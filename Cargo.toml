@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members  = ["crates/verin-core", "crates/verin-macros"]
+
+[workspace.package]
+edition      = "2024"
+rust-version = "1.85"
+license      = "MIT OR Apache-2.0"
+authors      = ["Dan Kubb <dan.kubb@gmail.com>"]
+repository   = "https://github.com/dkubb/verin"
+
+[workspace.lints.rust]
+unsafe_code             = "forbid"
+warnings                = "deny"
+future_incompatible     = { level = "deny", priority = -1 }
+missing_docs            = "deny"
+let_underscore_drop     = "deny"
+unused                  = { level = "deny", priority = -1 }
+rust_2018_idioms        = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
+unexpected_cfgs         = { level = "deny", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)'] }
+
+[workspace.lints.clippy]
+all         = { level = "deny", priority = -1 }
+pedantic    = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic       = "deny"
+todo        = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+
+[package]
+name          = "verin"
+version       = "0.0.0"
+description   = "Verus-verified, parse-don't-validate refinement types for Rust"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+autoexamples  = false
+
+[dependencies]
+verin-core   = { path = "crates/verin-core" }
+verin-macros = { path = "crates/verin-macros" }
+
+[dev-dependencies]
+trybuild = "1.0"
+
+[lints]
+workspace = true

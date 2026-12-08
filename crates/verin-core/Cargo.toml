@@ -1,0 +1,12 @@
+[package]
+name          = "verin-core"
+version       = "0.0.0"
+description   = "Core no_std refinement kernel and verified primitives for verin"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+
+[lints]
+workspace = true
