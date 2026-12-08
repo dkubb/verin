@@ -146,6 +146,40 @@ impl InternalPair {
     }
 }
 
+/// Verified half-open span exercising `exec = ..., spec = ...` under plain Cargo (zero `vstd`).
+#[verin::model]
+#[verin::check(
+    EmptyOrInverted,
+    "span must satisfy begin < end",
+    exec = Self::check_nonempty,
+    spec = Self::spec_nonempty
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedSpan {
+    /// Start offset.
+    begin: usize,
+    /// End offset.
+    end: usize,
+}
+
+verin::verus! {
+    impl VerifiedSpan {
+        /// Spec predicate stripped cleanly under plain Cargo.
+        pub open spec fn spec_nonempty(begin: usize, end: usize) -> bool {
+            begin < end
+        }
+
+        /// Exec predicate enforcing `begin < end`.
+        #[inline]
+        const fn check_nonempty(begin: &usize, end: &usize) -> (out: bool)
+            ensures
+                out == Self::spec_nonempty(*begin, *end),
+        {
+            *begin < *end
+        }
+    }
+}
+
 /// Touch private fixtures so dead-code analysis passes without warnings.
 #[inline]
 #[must_use]
@@ -223,6 +257,10 @@ mod tests {
 
         let bucket = BucketIdx::const_new::<2>();
         assert_eq!(bucket_lookup(&[10, 20, 30, 40], bucket), 30);
+        let span = VerifiedSpan::try_new(2, 5).expect("valid span");
+        assert_eq!(span.into_parts(), (2, 5));
+        assert!(VerifiedSpan::try_new(5, 2).is_err());
+        assert!(VerifiedSpan::try_new_all(5, 2).is_err());
         assert!(exercise_private_fixtures());
     }
 }

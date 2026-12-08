@@ -9,11 +9,17 @@ use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Typ
 
 use crate::domain_str::parse_usize_range;
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
+use crate::verus_emit::{ModelVerusCheck, emit_model_verus};
+
+enum CheckMode {
+    SelfRef(Box<Expr>),
+    FieldsWithSpec { exec_expr: Box<Expr>, spec_expr: Box<Expr> },
+}
 
 struct CheckSpec {
     variant: Ident,
     message: LitStr,
-    check_expr: Expr,
+    mode: CheckMode,
 }
 
 impl Parse for CheckSpec {
@@ -22,11 +28,38 @@ impl Parse for CheckSpec {
         let _: Token![,] = input.parse()?;
         let message: LitStr = input.parse()?;
         let _: Token![,] = input.parse()?;
-        let check_expr: Expr = input.parse()?;
+        let mode = if input.peek2(Token![=]) {
+            let exec_key: Ident = input.parse()?;
+            if exec_key != "exec" {
+                return Err(syn::Error::new(
+                    exec_key.span(),
+                    "expected `exec = ...` in Verus-verified `#[verin::check(...)]`",
+                ));
+            }
+            drop(input.parse::<Token![=]>());
+            let exec_expr: Expr = input.parse()?;
+            let _: Token![,] = input.parse()?;
+            let spec_key: Ident = input.parse()?;
+            if spec_key != "spec" {
+                return Err(syn::Error::new(
+                    spec_key.span(),
+                    "expected `spec = ...` after `exec = ...` in `#[verin::check(...)]`",
+                ));
+            }
+            let _: Token![=] = input.parse()?;
+            let spec_expr: Expr = input.parse()?;
+            CheckMode::FieldsWithSpec {
+                exec_expr: Box::new(exec_expr),
+                spec_expr: Box::new(spec_expr),
+            }
+        } else {
+            let check_expr: Expr = input.parse()?;
+            CheckMode::SelfRef(Box::new(check_expr))
+        };
         if !input.is_empty() {
             return Err(input.error("unexpected extra tokens in `#[verin::check(...)]`"));
         }
-        Ok(Self { variant, message, check_expr })
+        Ok(Self { variant, message, mode })
     }
 }
 
@@ -401,12 +434,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     }
 
+    let has_field_constraints = field_preds.iter().any(Option::is_some);
+    let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
+    if any_verus_spec
+        && (has_field_constraints || checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_))))
+    {
+        return Err(syn::Error::new(
+            name.span(),
+            "`#[verin::model]` with `exec = ..., spec = ...` checks cannot mix plain `#[verin::check]` or field-level `#[verin(...)]` predicates",
+        ));
+    }
+
     let mut inv_fast_checks = Vec::new();
     let mut inv_all_checks = Vec::new();
+    let mut verus_checks = Vec::new();
     for check in &checks {
         let variant = &check.variant;
         let msg = &check.message;
-        let expr = &check.check_expr;
         let variant_doc = format!("Cross-field invariant violated: {}", msg.value());
         err_variants.push(quote! {
             #[doc = #variant_doc]
@@ -415,16 +459,37 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         display_arms.push(quote! {
             Self::#variant => f.write_str(#msg),
         });
-        inv_fast_checks.push(quote! {
-            if !(#expr)(&__candidate) {
-                return ::core::result::Result::Err(#err_name::#variant);
+        match &check.mode {
+            CheckMode::SelfRef(expr) => {
+                inv_fast_checks.push(quote! {
+                    if !(#expr)(&__candidate) {
+                        return ::core::result::Result::Err(#err_name::#variant);
+                    }
+                });
+                inv_all_checks.push(quote! {
+                    if !(#expr)(&__candidate) {
+                        __collector.push(#err_name::#variant);
+                    }
+                });
             }
-        });
-        inv_all_checks.push(quote! {
-            if !(#expr)(&__candidate) {
-                __collector.push(#err_name::#variant);
+            CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
+                inv_fast_checks.push(quote! {
+                    if !(#exec_expr)(#(&#field_idents),*) {
+                        return ::core::result::Result::Err(#err_name::#variant);
+                    }
+                });
+                inv_all_checks.push(quote! {
+                    if !(#exec_expr)(#(&#field_idents),*) {
+                        __collector.push(#err_name::#variant);
+                    }
+                });
+                verus_checks.push(ModelVerusCheck {
+                    variant,
+                    exec_expr: exec_expr.as_ref(),
+                    spec_expr: spec_expr.as_ref(),
+                });
             }
-        });
+        }
     }
 
     if err_variants.is_empty() {
@@ -447,16 +512,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! { (#(self.#field_idents),*) }
     };
 
-    let inv_all_block = if inv_all_checks.is_empty() {
-        quote! {}
-    } else {
-        quote! {
-            if __collector.is_empty() {
-                #(#inv_all_checks)*
-            }
-        }
-    };
-
     let serde_fields: Vec<ModelSerdeField<'_>> = field_idents
         .iter()
         .zip(field_tys.iter())
@@ -464,6 +519,115 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .map(|((ident, ty), pred_ty)| ModelSerdeField { ident, ty, pred_ty })
         .collect();
     let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
+
+    let (struct_and_core_impl, try_new_all_body) = if any_verus_spec {
+        let verus_impl = emit_model_verus(
+            vis,
+            name,
+            &struct_attrs,
+            &clean_fields,
+            &field_idents,
+            &field_tys,
+            &err_name,
+            &verus_checks,
+            &into_parts_ret,
+            &into_parts_body,
+        );
+        let core = quote! {
+            ::verin::__verin_if_not_verus! {
+                #(#struct_attrs)*
+                #vis struct #name {
+                    #(#clean_fields,)*
+                }
+
+                impl #name {
+                    /// Fail-fast constructor enforcing every cross-field invariant
+                    /// before constructing `Self`.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns the first invariant error encountered.
+                    #[inline]
+                    #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                        #(#inv_fast_checks)*
+                        ::core::result::Result::Ok(Self { #(#field_idents),* })
+                    }
+
+                    #(#getters)*
+
+                    /// Consume the model and return its validated fields in declaration order.
+                    #[inline]
+                    #[must_use]
+                    #vis fn into_parts(self) -> #into_parts_ret {
+                        #into_parts_body
+                    }
+                }
+            }
+
+            #verus_impl
+        };
+        let all_body = quote! {
+            #(#inv_all_checks)*
+            match __collector.into_report() {
+                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
+                ::core::option::Option::None => {
+                    ::core::result::Result::Ok(Self { #(#field_idents),* })
+                }
+            }
+        };
+        (core, all_body)
+    } else {
+        let inv_all_block = if inv_all_checks.is_empty() {
+            quote! {}
+        } else {
+            quote! {
+                if __collector.is_empty() {
+                    #(#inv_all_checks)*
+                }
+            }
+        };
+        let core = quote! {
+            #(#struct_attrs)*
+            #vis struct #name {
+                #(#clean_fields,)*
+            }
+
+            impl #name {
+                /// Fail-fast constructor enforcing every field constraint and
+                /// cross-field invariant in declaration order.
+                ///
+                /// # Errors
+                ///
+                /// Returns the first field or invariant error encountered.
+                #[inline]
+                #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                    #(#fast_checks)*
+                    let __candidate = Self { #(#field_idents),* };
+                    #(#inv_fast_checks)*
+                    ::core::result::Result::Ok(__candidate)
+                }
+
+                #(#getters)*
+
+                /// Consume the model and return its validated fields in declaration order.
+                #[inline]
+                #[must_use]
+                #vis fn into_parts(self) -> #into_parts_ret {
+                    #into_parts_body
+                }
+            }
+        };
+        let all_body = quote! {
+            #(#all_checks)*
+            let __candidate = Self { #(#field_idents),* };
+            #inv_all_block
+            match __collector.into_report() {
+                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
+                ::core::option::Option::None => ::core::result::Result::Ok(__candidate),
+            }
+        };
+        (core, all_body)
+    };
 
     Ok(quote! {
         #(#gates)*
@@ -475,11 +639,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
             let _ = assert_model_fields;
         };
-
-        #(#struct_attrs)*
-        #vis struct #name {
-            #(#clean_fields,)*
-        }
 
         /// Domain validation error returned when constructing this model.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -498,23 +657,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         impl ::core::error::Error for #err_name {}
 
+        #struct_and_core_impl
+
         impl ::verin::Value for #name {}
 
         impl #name {
-            /// Fail-fast constructor enforcing every field constraint and
-            /// cross-field invariant in declaration order.
-            ///
-            /// # Errors
-            ///
-            /// Returns the first field or invariant error encountered.
-            #[inline]
-            #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
-                #(#fast_checks)*
-                let __candidate = Self { #(#field_idents),* };
-                #(#inv_fast_checks)*
-                ::core::result::Result::Ok(__candidate)
-            }
-
             /// Bounded multi-error constructor collecting up to
             /// [`verin::DEFAULT_MAX_REPORT_ERRORS`] failures for user-facing
             /// validation responses.
@@ -541,22 +688,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
                 let mut __collector = ::verin::ValidationCollector::with_limit(max_errors);
-                #(#all_checks)*
-                let __candidate = Self { #(#field_idents),* };
-                #inv_all_block
-                match __collector.into_report() {
-                    ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
-                    ::core::option::Option::None => ::core::result::Result::Ok(__candidate),
-                }
-            }
-
-            #(#getters)*
-
-            /// Consume the model and return its validated fields in declaration order.
-            #[inline]
-            #[must_use]
-            #vis fn into_parts(self) -> #into_parts_ret {
-                #into_parts_body
+                #try_new_all_body
             }
         }
 

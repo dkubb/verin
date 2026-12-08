@@ -52,7 +52,71 @@ pub struct PositiveCount(i32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NonPositive(i32);
 
+/// Half-open byte span with Verus-verified `start < end` type invariant.
+#[verin::model]
+#[verin::check(
+    EmptyOrInverted,
+    "span must satisfy start < end",
+    exec = Self::check_nonempty,
+    spec = Self::spec_nonempty
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditSpan {
+    /// First byte offset (inclusive).
+    start: usize,
+    /// End byte offset (exclusive).
+    end: usize,
+}
+
 verin::verus! {
+    impl EditSpan {
+        /// Specification predicate enforcing `start < end`.
+        pub open spec fn spec_nonempty(start: usize, end: usize) -> bool {
+            start < end
+        }
+
+        /// Executable predicate matching [`Self::spec_nonempty`].
+        #[inline]
+        fn check_nonempty(start: &usize, end: &usize) -> (out: bool)
+            ensures
+                out == Self::spec_nonempty(*start, *end),
+        {
+            *start < *end
+        }
+
+        /// Panic-free span width proving `end - start >= 1` with ZERO `requires`.
+        #[inline]
+        #[must_use]
+        pub fn width(&self) -> (out: usize)
+            ensures
+                out >= 1,
+                out == self.spec_end() - self.spec_start(),
+        {
+            let lo = *self.start();
+            let hi = *self.end();
+            hi - lo
+        }
+
+        /// Shift both endpoints by `offset`, preserving `start < end` without overflow.
+        #[inline]
+        #[must_use]
+        pub fn shift(self, offset: usize) -> (out: Option<Self>)
+            ensures
+                match out {
+                    Some(shifted) =>
+                        shifted.spec_start() == self.spec_start() + offset
+                        && shifted.spec_end() == self.spec_end() + offset,
+                    None => self.spec_end() + offset > usize::MAX,
+                },
+        {
+            let (lo, hi) = self.into_parts();
+            match (lo.checked_add(offset), hi.checked_add(offset)) {
+                (Some(s), Some(e)) => Self::try_new(s, e).ok(),
+                _ => None,
+            }
+        }
+    }
+
     /// Downstream proof matching `examples/16_verus_ledger_proof.rs`:
     /// Z3 proves `discount <= price_cents` and zero underflow with ZERO `requires`.
     pub fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)

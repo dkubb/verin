@@ -254,3 +254,178 @@ pub fn emit_numeric_verus(
         }
     }
 }
+
+/// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
+pub struct ModelVerusCheck<'a> {
+    pub variant: &'a Ident,
+    pub exec_expr: &'a syn::Expr,
+    pub spec_expr: &'a syn::Expr,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn emit_model_verus(
+    vis: &Visibility,
+    name: &Ident,
+    struct_attrs: &[Attribute],
+    clean_fields: &[TokenStream],
+    field_idents: &[Ident],
+    field_tys: &[Type],
+    err_name: &Ident,
+    checks: &[ModelVerusCheck<'_>],
+    into_parts_ret: &TokenStream,
+    into_parts_body: &TokenStream,
+) -> TokenStream {
+    let verus_mod = format_ident!("__verin_verus_model_{name}");
+    let imp = verus_implies();
+    let spec_getters: Vec<Ident> =
+        field_idents.iter().map(|id| format_ident!("spec_{id}")).collect();
+
+    let spec_getter_fns: Vec<TokenStream> = field_idents
+        .iter()
+        .zip(field_tys.iter())
+        .zip(spec_getters.iter())
+        .map(|((ident, ty), spec_fn)| {
+            let doc = format!("Verus specification accessor for the `{ident}` field.");
+            quote! {
+                #[doc = #doc]
+                pub closed spec fn #spec_fn(&self) -> #ty {
+                    self.#ident
+                }
+            }
+        })
+        .collect();
+
+    let inv_on_self_fields: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let spec = c.spec_expr;
+            quote! { (#spec)(#(self.#field_idents),*) }
+        })
+        .collect();
+
+    let inv_on_self_spec_getters: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let spec = c.spec_expr;
+            quote! { (#spec)(#(self.#spec_getters()),*) }
+        })
+        .collect();
+
+    let inv_on_args: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let spec = c.spec_expr;
+            quote! { (#spec)(#(#field_idents),*) }
+        })
+        .collect();
+
+    let exec_checks: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let exec = c.exec_expr;
+            let variant = c.variant;
+            quote! {
+                if !(#exec)(#(&#field_idents),*) {
+                    return ::core::result::Result::Err(#err_name::#variant);
+                }
+            }
+        })
+        .collect();
+
+    let verified_getters: Vec<TokenStream> = field_idents
+        .iter()
+        .zip(field_tys.iter())
+        .zip(spec_getters.iter())
+        .map(|((ident, ty), spec_fn)| {
+            let doc = format!(
+                "Borrow the validated `{ident}` field, exposing the carried `#[verifier::type_invariant]` to Z3."
+            );
+            quote! {
+                #[doc = #doc]
+                #[inline]
+                #[must_use]
+                pub fn #ident(&self) -> (out: &#ty)
+                    ensures
+                        *out == self.#spec_fn(),
+                        #(#inv_on_self_spec_getters,)*
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    &self.#ident
+                }
+            }
+        })
+        .collect();
+
+    let into_parts_ensures = if spec_getters.len() == 1 {
+        let sg = &spec_getters[0];
+        quote! { out == self.#sg() }
+    } else {
+        quote! { out == (#(self.#spec_getters()),*) }
+    };
+
+    quote! {
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #(#struct_attrs)*
+                #vis struct #name {
+                    #(#clean_fields,)*
+                }
+            }
+
+            #[allow(non_snake_case, unused_imports)]
+            mod #verus_mod {
+                use super::{#err_name, #name};
+                use ::verin::__private::vstd::prelude::*;
+
+                ::verin::__private::verus! {
+                    #[verifier::external_type_specification]
+                    #[allow(missing_docs)]
+                    pub struct ExModelErr(#err_name);
+
+                    impl #name {
+                        #(#spec_getter_fns)*
+
+                        #[verifier::type_invariant]
+                        spec fn verin_type_invariant(self) -> bool {
+                            #(#inv_on_self_fields &&)* true
+                        }
+
+                        /// Fail-fast Z3-verified constructor enforcing every declared
+                        /// cross-field invariant before constructing `Self`.
+                        #[inline]
+                        pub fn try_new(#(#field_idents: #field_tys),*) -> (out: Result<Self, #err_name>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    #(res.#spec_getters() == #field_idents &&)*
+                                    #(#inv_on_args &&)*
+                                    true
+                                ),
+                                out matches Err(_) #imp !(#(#inv_on_args &&)* true),
+                        {
+                            #(#exec_checks)*
+                            ::core::result::Result::Ok(Self { #(#field_idents),* })
+                        }
+
+                        #(#verified_getters)*
+
+                        /// Consume the model and return its validated fields in declaration order.
+                        #[inline]
+                        #[must_use]
+                        pub fn into_parts(self) -> (out: #into_parts_ret)
+                            ensures
+                                #into_parts_ensures,
+                                #(#inv_on_self_spec_getters,)*
+                        {
+                            proof {
+                                use_type_invariant(&self);
+                            }
+                            #into_parts_body
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

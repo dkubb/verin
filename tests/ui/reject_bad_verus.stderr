@@ -1,4 +1,4 @@
-error: `verin::verus!` currently supports `fn` items
+error: `verin::verus!` currently supports `fn` and `impl` items
  --> tests/ui/reject_bad_verus.rs:1:1
   |
 1 | / verin::verus! {

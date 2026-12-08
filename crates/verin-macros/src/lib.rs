@@ -743,6 +743,98 @@ mod tests {
             .is_ok()
         );
 
+        // Verus-verified `exec = ..., spec = ...` models (both 1-field and multi-field):
+        for ok in [
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                pub struct VerifiedOne {
+                    value: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Empty, "start < end", exec = Self::check_span, spec = Self::spec_span)]
+                pub struct VerifiedTwo {
+                    start: usize,
+                    end: usize,
+                }
+            ),
+        ] {
+            assert!(model::expand(&quote!(), ok).is_ok());
+        }
+
+        for bad in [
+            quote!(
+                #[verin::check(Bad, "bad", wrong = Self::a, spec = Self::b)]
+                pub struct BadExecKey {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a, wrong = Self::b)]
+                pub struct BadSpecKey {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", 123 = Self::a, spec = Self::b)]
+                pub struct BadExecIdent {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = , spec = Self::b)]
+                pub struct BadExecExpr {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a spec = Self::b)]
+                pub struct MissingComma {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a, 123 = Self::b)]
+                pub struct BadSpecIdent {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a, spec Self::b)]
+                pub struct MissingSpecEq {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a, spec = )]
+                pub struct BadSpecExpr {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(Bad, "bad", exec = Self::a, spec = Self::b extra)]
+                pub struct ExtraSpecToks {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                #[verin::check(B, "b", Self::b)]
+                pub struct MixedCheckModes {
+                    a: usize,
+                }
+            ),
+            quote!(
+                #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                pub struct MixedFieldConstraint {
+                    #[verin(1..=10)]
+                    a: u8,
+                }
+            ),
+        ] {
+            assert!(model::expand(&quote!(), bad).is_err());
+        }
+
         for (attr, item) in [
             (
                 quote!(extra),
@@ -1388,6 +1480,32 @@ mod tests {
             fn unit_fn(a: u64) {
                 let _ = a;
             }
+            impl Foo {
+                pub open spec fn s(a: u64) -> bool { a > 0 }
+                proof fn p(a: u64) {}
+                pub fn with_match_comma(a: u64) -> (out: u64)
+                    ensures
+                        match out { 0 => true, _ => true },
+                {
+                    a
+                }
+                pub fn with_match_brace(a: u64) -> (out: u64)
+                    ensures match out { 0 => true, _ => true }
+                {
+                    a
+                }
+                pub fn with_match_clause(a: u64) -> (out: u64)
+                    ensures match out { 0 => true, _ => true }
+                    decreases a
+                {
+                    a
+                }
+                pub fn with_ensures_eof(a: u64) -> (out: u64)
+                    ensures true
+                {
+                    a
+                }
+            }
         });
         assert!(ok.is_ok());
         let rendered = crate::finish_tokens(ok).to_string();
@@ -1395,11 +1513,17 @@ mod tests {
         assert!(rendered.contains("fn f (a : u64) -> u64"));
         assert!(rendered.contains("fn g (a : u64) -> (u64 , u64)"));
         assert!(rendered.contains("fn plain (a : u64) -> u64"));
+        assert!(rendered.contains("impl Foo"));
 
         for bad in [
             quote!(),
             quote!(
                 struct NotAFn {}
+            ),
+            quote!(
+                impl Foo {
+                    struct BadInsideImpl {}
+                }
             ),
             quote!(fn missing_params {}),
             quote!(fn trailing_no_body(x: u64)),

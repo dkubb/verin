@@ -37,7 +37,7 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | Trait bridges for Layer 0–1 traits declared outside `verus!` |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`) | Zero-sized predicate marker and atomic error type bridges |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`) | Zero-sized compile-time gate markers holding `PhantomData<fn() -> T>` |
-| `crates/verin-macros/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`) | Macro-emitted bridge for each domain type's generated plain-Rust `*Error` enum |
+| `crates/verin-macros/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
 
 ## Verified Proof Inventory
 
@@ -56,6 +56,9 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 1. **Downstream Consumer (`tests/verus_consumer`):** Automatic
     `#[verifier::type_invariant]` and `View` (`@`) propagation for
     `#[verin::domain]` (`..=100`, `1024..=65535`, `1..`, `..=0`,
-    `index_below(4)`, `widens_to(Port)`) and `#[verin::closed_set]`, proving
-    `apply_discount`, `bucket_total`, `widen_user_port`, `quote_cabin_fare`,
-    and `verified_domain_arithmetic` with zero extra `requires` clauses.
+    `index_below(4)`, `widens_to(Port)`), `#[verin::closed_set]`, and
+    `#[verin::model]` (`exec = ..., spec = ...` pre-construction verified
+    invariants on `EditSpan`), proving `apply_discount`, `bucket_total`,
+    `widen_user_port`, `quote_cabin_fare`, `verified_domain_arithmetic`,
+    `EditSpan::width`, and `EditSpan::shift` with zero extra `requires`
+    clauses.
