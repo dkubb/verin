@@ -6,9 +6,16 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use verin_core::{And, Chain, DomainType, Either, Normalize, Or, Predicate, Refined, Value};
+pub use verin_core::{
+    AboveMax, And, AtLeast, AtMost, BelowMin, Chain, DomainType, Either, IndexBelow,
+    IndexOutOfRange, Normalize, Numeric, Or, ParseError, Predicate, RangeError, Refined, Value,
+    Within,
+};
 
 /// Curated everyday imports for `verin` domain modelling.
 pub mod prelude {
-    pub use crate::{And, Chain, DomainType, Either, Normalize, Or, Predicate, Refined, Value};
+    pub use crate::{
+        And, AtLeast, AtMost, Chain, DomainType, Either, IndexBelow, Normalize, Or, Predicate,
+        Refined, Value, Within,
+    };
 }

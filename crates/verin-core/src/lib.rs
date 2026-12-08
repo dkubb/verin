@@ -6,11 +6,17 @@
 extern crate alloc;
 
 pub mod composition;
+pub mod implies;
 pub mod kernel;
+pub mod primitive;
 
 pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
+};
+pub use primitive::{
+    AboveMax, AtLeast, AtMost, BelowMin, IndexBelow, IndexOutOfRange, Numeric, ParseError,
+    RangeError, Within,
 };
 
 #[cfg(test)]
@@ -203,5 +209,102 @@ mod tests {
         assert_value::<Result<u8, u16>>();
         assert_value::<(u8, u16)>();
         assert_value::<Refined<i32, Even>>();
+    }
+
+    #[test]
+    fn numeric_predicates_errors_and_const_ctors() {
+        type Band = Refined<i32, Within<5, 10>>;
+        type Min10 = Refined<i32, AtLeast<10>>;
+        type Max50 = Refined<u16, AtMost<50>>;
+
+        assert_eq!(*Band::try_new(5).unwrap().as_inner(), 5);
+        assert_eq!(*Band::try_new(10).unwrap().as_inner(), 10);
+        let low = Band::try_new(4).unwrap_err();
+        assert_eq!(low, RangeError::BelowMin { value: 4 });
+        assert_eq!(format!("{low}"), "value 4 is below the allowed minimum");
+        let high = Band::try_new(11).unwrap_err();
+        assert_eq!(high, RangeError::AboveMax { value: 11 });
+        assert_eq!(format!("{high}"), "value 11 exceeds the allowed maximum");
+
+        assert_eq!(*Min10::try_new(10).unwrap().as_inner(), 10);
+        let below = Min10::try_new(9).unwrap_err();
+        assert_eq!(below, BelowMin { value: 9 });
+        assert_eq!(format!("{below}"), "value 9 is below the allowed minimum");
+
+        assert_eq!(*Max50::try_new(50).unwrap().as_inner(), 50);
+        let above = Max50::try_new(51).unwrap_err();
+        assert_eq!(above, AboveMax { value: 51 });
+        assert_eq!(format!("{above}"), "value 51 exceeds the allowed maximum");
+
+        // Const constructors across all branches:
+        assert_eq!(*Refined::<i32, Within<5, 10>>::const_try_new(7).unwrap().as_inner(), 7);
+        assert_eq!(
+            Refined::<i32, Within<5, 10>>::const_try_new(4),
+            Err(RangeError::BelowMin { value: 4 })
+        );
+        assert_eq!(
+            Refined::<i32, Within<5, 10>>::const_try_new(11),
+            Err(RangeError::AboveMax { value: 11 })
+        );
+        assert_eq!(*Refined::<i32, AtLeast<5>>::const_try_new(5).unwrap().as_inner(), 5);
+        assert_eq!(Refined::<i32, AtLeast<5>>::const_try_new(4), Err(BelowMin { value: 4 }));
+        assert_eq!(*Refined::<u8, AtMost<100>>::const_try_new(100).unwrap().as_inner(), 100);
+        assert_eq!(Refined::<u8, AtMost<100>>::const_try_new(101), Err(AboveMax { value: 101 }));
+
+        // Exercise Numeric::to_i128 across all supported integer widths:
+        assert_eq!(1_i8.to_i128(), 1);
+        assert_eq!(1_i16.to_i128(), 1);
+        assert_eq!(1_i32.to_i128(), 1);
+        assert_eq!(1_i64.to_i128(), 1);
+        assert_eq!(1_i128.to_i128(), 1);
+        assert_eq!(1_isize.to_i128(), 1);
+        assert_eq!(1_u8.to_i128(), 1);
+        assert_eq!(1_u16.to_i128(), 1);
+        assert_eq!(1_u32.to_i128(), 1);
+        assert_eq!(1_u64.to_i128(), 1);
+        assert_eq!(1_usize.to_i128(), 1);
+
+        // ParseError Display + Error::source:
+        let parse_err: ParseError<OddError, TooLargeError> = ParseError::Parse(OddError);
+        assert_eq!(format!("{parse_err}"), "value must be even");
+        assert!(parse_err.source().is_some());
+        let dom_err: ParseError<OddError, TooLargeError> = ParseError::Domain(TooLargeError);
+        assert_eq!(format!("{dom_err}"), "value exceeds maximum");
+        assert!(dom_err.source().is_some());
+    }
+
+    #[test]
+    fn index_below_and_implies_widening() {
+        type Idx4 = Refined<usize, IndexBelow<4>>;
+
+        let idx = Idx4::try_new(1).unwrap();
+        let mut table = [10, 20, 30, 40];
+        assert_eq!(*idx.get_from(&table), 20);
+        *idx.get_mut_from(&mut table) = 25;
+        assert_eq!(table[1], 25);
+
+        assert_eq!(*idx.checked_add(2).unwrap().as_inner(), 3);
+        assert_eq!(idx.checked_add(3), None);
+        assert_eq!(idx.checked_add(usize::MAX), None);
+        assert_eq!(*idx.checked_sub(1).unwrap().as_inner(), 0);
+        assert_eq!(idx.checked_sub(2), None);
+
+        let oob = Idx4::try_new(4).unwrap_err();
+        assert_eq!(oob, IndexOutOfRange { value: 4 });
+        assert_eq!(format!("{oob}"), "index 4 is out of range");
+
+        // Sealed Implies weakening edges:
+        let wide_idx: Refined<usize, IndexBelow<8>> = idx.weaken();
+        assert_eq!(*wide_idx.as_inner(), 1);
+
+        let tight = Refined::<u32, Within<1, 500>>::try_new(250).unwrap();
+        let wide: Refined<u32, Within<1, 10_000>> = tight.weaken();
+        let ge: Refined<u32, AtLeast<1>> = wide.weaken();
+        let ge0: Refined<u32, AtLeast<0>> = ge.weaken();
+        assert_eq!(*ge0.as_inner(), 250);
+
+        let le: Refined<u32, AtMost<500>> = tight.weaken();
+        let le_wide: Refined<u32, AtMost<1_000>> = le.weaken();
+        assert_eq!(*le_wide.as_inner(), 250);
     }
 }
