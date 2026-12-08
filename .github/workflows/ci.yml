@@ -63,13 +63,16 @@ jobs:
             install -m 0755 "$tmp/mado" "$HOME/.cargo/bin/mado"
           fi
           mado --version
-      - name: Check formatting, markdown, llms-full.txt, AST hygiene, and supply chain
-        run: |
-          just fmt-check
-          just docs
-          just llms-full-check
-          just verify
-          just deny
+      - name: Check rustfmt
+        run: just fmt-check
+      - name: Check markdown lint (mado)
+        run: just docs
+      - name: Check llms-full.txt freshness
+        run: just llms-full-check
+      - name: Run AST hygiene & TCB verifier
+        run: just verify
+      - name: Run cargo-deny supply-chain check
+        run: just deny
 
   lint-doc:
     name: Clippy & Rustdoc
@@ -84,10 +87,12 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
-      - name: Run clippy (all-features and no-default-features) and rustdoc
-        run: |
-          just lint
-          just doc-build
+      - name: Run clippy (all-features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run clippy (no-default-features)
+        run: cargo clippy --workspace --no-default-features -- -D warnings
+      - name: Build rustdoc
+        run: just doc-build
 
   test:
     name: Workspace Tests & Examples
@@ -101,10 +106,10 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
-      - name: Run workspace unit, integration, doc tests, and examples
-        run: |
-          cargo test --workspace --all-features -- --skip compile_fail_guards
-          just examples
+      - name: Run workspace unit, integration, and doc tests
+        run: cargo test --workspace --all-features -- --skip compile_fail_guards
+      - name: Run examples
+        run: just examples
 
   ui-tests:
     name: Compile-Fail UI Tests
@@ -134,11 +139,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tests/plain_consumer -> target
-      - name: Verify standalone plain consumer (strict clippy::restriction + zero vstd)
+      - name: Clippy plain_consumer (strict clippy::restriction)
+        run: cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
+      - name: Rustdoc plain_consumer (--document-private-items)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/plain_consumer/Cargo.toml --no-deps --document-private-items
+      - name: Test plain_consumer
+        run: cargo test --manifest-path tests/plain_consumer/Cargo.toml
+      - name: Verify zero vstd in plain_consumer dependency tree
         run: |
-          cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
-          RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/plain_consumer/Cargo.toml --no-deps --document-private-items
-          cargo test --manifest-path tests/plain_consumer/Cargo.toml
           if cargo tree --manifest-path tests/plain_consumer/Cargo.toml | grep -q "vstd"; then
             echo "ERROR: plain_consumer pulled vstd" >&2
             exit 1
@@ -156,11 +164,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: skills/verin-to-rust/tests -> target
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: just@1.58.0
+      - name: Clippy verin-to-rust differential harness
+        run: cargo clippy --manifest-path skills/verin-to-rust/tests/Cargo.toml --all-targets -- -D warnings
       - name: Run verin-to-rust differential proptests
-        run: just skill-diff
+        run: cargo test --manifest-path skills/verin-to-rust/tests/Cargo.toml
 
   msrv:
     name: MSRV 1.85.0
