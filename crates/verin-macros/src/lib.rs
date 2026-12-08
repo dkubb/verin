@@ -465,6 +465,19 @@ mod tests {
             .is_ok()
         );
 
+        assert!(
+            closed_set::expand(
+                &quote!(),
+                quote!(
+                    enum PrivSet {
+                        #[verin(wire = "a")]
+                        A,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+
         for (attr, item) in [
             (
                 quote!(extra),
@@ -1500,6 +1513,23 @@ mod tests {
                 {
                     a
                 }
+                pub fn with_if_else_clause(a: u64) -> (out: u64)
+                    ensures if a > 0 { out > 0 } else { out == 0 } == true
+                {
+                    if a > 0 {
+                        proof { assert(a > 0); }
+                        a
+                    } else {
+                        0
+                    }
+                }
+                #[inline]
+                pub fn with_path_tuple() -> (core::option::Option<u8>, bool) {
+                    (None, true)
+                }
+                pub fn with_impl_ret() -> impl Copy {
+                    0u8
+                }
                 pub fn with_ensures_eof(a: u64) -> (out: u64)
                     ensures true
                 {
@@ -1514,6 +1544,9 @@ mod tests {
         assert!(rendered.contains("fn g (a : u64) -> (u64 , u64)"));
         assert!(rendered.contains("fn plain (a : u64) -> u64"));
         assert!(rendered.contains("impl Foo"));
+        assert!(rendered.contains("core :: option :: Option < u8 >"));
+        let plain_part = rendered.split("__verin_if_verus").next().unwrap();
+        assert!(!plain_part.contains("assert (a > 0)"));
 
         for bad in [
             quote!(),
@@ -1534,6 +1567,107 @@ mod tests {
 
     #[test]
     fn branch_edge_cases_across_macro_parsers() {
+        // `child_mod_vis` covers all visibility variants:
+        for vis_ts in [
+            quote!(pub),
+            quote!(),
+            quote!(pub(crate)),
+            quote!(pub(self)),
+            quote!(pub(super)),
+            quote!(pub(in crate::foo)),
+        ] {
+            let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
+            assert!(!crate::verus_emit::child_mod_vis(&vis).is_empty());
+        }
+        // Misplaced modifier clauses (`widens_to`, `no_proptest`, `error_copy`) fail closed:
+        for (attr, item) in [
+            (
+                quote!(1..=10, error_copy),
+                quote!(
+                    pub struct A(u8);
+                ),
+            ),
+            (
+                quote!(1s..=5s, widens_to(X)),
+                quote!(
+                    pub struct A(Duration);
+                ),
+            ),
+            (
+                quote!(1s..=5s, no_proptest),
+                quote!(
+                    pub struct A(Duration);
+                ),
+            ),
+            (
+                quote!(1s..=5s, error_copy),
+                quote!(
+                    pub struct A(Duration);
+                ),
+            ),
+            (
+                quote!(non_empty, widens_to(X)),
+                quote!(
+                    pub struct A(String);
+                ),
+            ),
+            (
+                quote!(len(1..=4), widens_to(X)),
+                quote!(
+                    pub struct A(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len(1..=4), no_proptest),
+                quote!(
+                    pub struct A(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len(1..=4), error_copy),
+                quote!(
+                    pub struct A(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len_entries(1..=4), widens_to(X)),
+                quote!(
+                    pub struct A(BTreeMap<u8, u8>);
+                ),
+            ),
+            (
+                quote!(len_entries(1..=4), no_proptest),
+                quote!(
+                    pub struct A(BTreeMap<u8, u8>);
+                ),
+            ),
+            (
+                quote!(len_entries(1..=4), error_copy),
+                quote!(
+                    pub struct A(BTreeMap<u8, u8>);
+                ),
+            ),
+            (
+                quote!(finite, widens_to(X)),
+                quote!(
+                    pub struct A(f64);
+                ),
+            ),
+            (
+                quote!(finite, no_proptest),
+                quote!(
+                    pub struct A(f64);
+                ),
+            ),
+            (
+                quote!(finite, error_copy),
+                quote!(
+                    pub struct A(f64);
+                ),
+            ),
+        ] {
+            assert_domain_err(attr, item);
+        }
         // Duplicate duration range hits `dur_constraint.is_some()` branch in `domain.rs`.
         assert_domain_err(
             quote!(250ms..=30s, 1s..=5s),

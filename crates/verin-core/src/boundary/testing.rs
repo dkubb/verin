@@ -83,8 +83,11 @@ pub fn str_domain_strategy_with_lens<D>(lens: &'static [usize]) -> BoxedStrategy
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    let (_, _, pool) = str_spec_from_schema(&D::schema());
-    proptest::sample::select(lens)
+    let (lo, hi, pool) = str_spec_from_schema(&D::schema());
+    let valid_lens: Vec<usize> =
+        lens.iter().copied().filter(|&len| len >= lo && len <= hi).collect();
+    let chosen = if valid_lens.is_empty() { lens.to_vec() } else { valid_lens };
+    proptest::sample::select(chosen)
         .prop_flat_map(move |len| {
             proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
         })

@@ -253,10 +253,30 @@ impl Parse for DomainArgs {
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
         {
             (Some(constraint), None, false, None, None, None) => {
+                if error_copy {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "`error_copy` is only valid on string `#[verin::domain]` types",
+                    ));
+                }
                 DomainKind::Numeric { constraint, widens_to, no_proptest }
             }
-            (None, Some(constraint), false, None, None, None) => DomainKind::Duration(constraint),
+            (None, Some(constraint), false, None, None, None) => {
+                if !widens_to.is_empty() || no_proptest || error_copy {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "unsupported modifier clause on duration `#[verin::domain]`",
+                    ));
+                }
+                DomainKind::Duration(constraint)
+            }
             (None, None, true, None, None, None) => {
+                if !widens_to.is_empty() {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "`widens_to(...)` is only supported on numeric `#[verin::domain]` types",
+                    ));
+                }
                 if str_preds.is_empty() {
                     return Err(syn::Error::new(
                         Span::call_site(),
@@ -272,14 +292,34 @@ impl Parse for DomainArgs {
                 })
             }
             (None, None, false, Some(kind), None, None) => {
+                if !widens_to.is_empty() || no_proptest || error_copy {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "unsupported modifier clause on collection `#[verin::domain]`",
+                    ));
+                }
                 DomainKind::Collection(CollectionDomainArgs { kind })
             }
             (None, None, false, None, Some(len_entries), None) => {
+                if !widens_to.is_empty() || no_proptest || error_copy {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "unsupported modifier clause on map `#[verin::domain]`",
+                    ));
+                }
                 DomainKind::Collection(CollectionDomainArgs {
                     kind: CollectionKind::Map { len_entries },
                 })
             }
-            (None, None, false, None, None, Some(boundary)) => DomainKind::Boundary(boundary),
+            (None, None, false, None, None, Some(boundary)) => {
+                if !widens_to.is_empty() || no_proptest || error_copy {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "unsupported modifier clause on boundary `#[verin::domain]`",
+                    ));
+                }
+                DomainKind::Boundary(boundary)
+            }
             (None, None, false, None, None, None) => {
                 return Err(syn::Error::new(
                     Span::call_site(),

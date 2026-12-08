@@ -459,6 +459,16 @@ fn hex_discrete_lengths_path_proptest_and_opt_outs() {
     assert_eq!(GitOid::try_new("a".repeat(41)), Err(GitOidError::ByteLen { actual: 41 }));
     let cap_err: Result<GitOid, _> = serde_json::from_str(&format!("\"{}\"", "a".repeat(65)));
     assert!(cap_err.is_err());
+    let oid_json = serde_json::to_value(schemars::schema_for!(GitOid)).unwrap();
+    assert_eq!(oid_json["pattern"].as_str(), Some("^[0-9a-f]*$"));
+
+    #[verin::domain(bytes(0 | 4), non_empty, each_char(ascii_hexdigit_lower))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonEmptyOrZeroHex(String);
+    prop_total(proptest::prelude::any::<NonEmptyOrZeroHex>(), |v| {
+        assert_eq!(v.as_ref().len(), 4);
+    });
+    drop(verin::testing::str_domain_strategy_with_lens::<NonEmptyOrZeroHex>(&[99]));
 
     prop_total(proptest::prelude::any::<RelPath>(), |path| {
         assert_ne!(path.as_ref(), "");

@@ -9,7 +9,7 @@
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream verbatim to `::verin::__private::verus! { ... }`.
 
-use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
 
 fn is_verus_clause(ident: &str) -> bool {
@@ -33,7 +33,9 @@ fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
     }
     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
     match (inner.first(), inner.get(1)) {
-        (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon))) if colon.as_char() == ':' => {
+        (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon)))
+            if colon.as_char() == ':' && colon.spacing() == Spacing::Alone =>
+        {
             Some(inner[2..].to_vec())
         }
         _ => None,
@@ -54,7 +56,14 @@ fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
             i += 2;
             continue;
         }
-        out.push(tokens[i].clone());
+        match &tokens[i] {
+            TokenTree::Group(g) => {
+                let mut rebuilt = Group::new(g.delimiter(), strip_proof_blocks(g.stream()));
+                rebuilt.set_span(g.span());
+                out.push(TokenTree::Group(rebuilt));
+            }
+            other => out.push(other.clone()),
+        }
         i += 1;
     }
     out.into_iter().collect()
@@ -119,11 +128,21 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
 
 fn is_clause_continuation(next: Option<&TokenTree>) -> bool {
     match next {
-        Some(TokenTree::Punct(p)) => p.as_char() == ',',
+        Some(TokenTree::Punct(p)) => {
+            matches!(p.as_char(), ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-')
+        }
         Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
-        Some(TokenTree::Ident(id)) => is_verus_clause(&id.to_string()),
+        Some(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            s == "else" || is_verus_clause(&s)
+        }
         _ => false,
     }
+}
+
+fn is_impl_header(header: &[TokenTree]) -> bool {
+    header.iter().all(|t| !matches!(t, TokenTree::Ident(id) if id == "fn"))
+        && header.iter().any(|t| matches!(t, TokenTree::Ident(id) if id == "impl"))
 }
 
 fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
@@ -144,7 +163,7 @@ fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
                     continue;
                 }
                 let header = &tokens[start..i];
-                if header.iter().any(|t| matches!(t, TokenTree::Ident(id) if id == "impl")) {
+                if is_impl_header(header) {
                     let inner_tokens: Vec<TokenTree> = g.stream().into_iter().collect();
                     let inner_items = strip_items(&inner_tokens)?;
                     let header_ts: TokenStream = header.iter().cloned().collect();

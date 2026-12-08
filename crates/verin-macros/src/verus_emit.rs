@@ -11,6 +11,27 @@ use syn::{Attribute, Ident, Type, Visibility};
 
 use crate::domain::NumericConstraint;
 
+/// Compute visibility for items declared inside a private child module
+/// (`mod __verin_verus_*`) so they match the enclosing item's visibility
+/// without violating `unreachable_pub` or Verus visibility rules.
+pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
+    match vis {
+        Visibility::Public(_) => quote!(pub),
+        Visibility::Inherited => quote!(pub(super)),
+        Visibility::Restricted(r) => {
+            if r.path.is_ident("crate") {
+                quote!(pub(crate))
+            } else if r.path.is_ident("self") {
+                quote!(pub(super))
+            } else if r.path.is_ident("super") {
+                quote!(pub(in super::super))
+            } else {
+                quote!(pub(crate))
+            }
+        }
+    }
+}
+
 /// Build Verus's 3-character `==>` implication token with `Spacing::Joint`
 /// (plain `quote! { ==> }` splits into `==` (Alone) + `>`).
 fn verus_implies() -> TokenStream {
@@ -166,14 +187,14 @@ pub fn emit_numeric_verus(
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
             }
 
-            #[allow(non_snake_case, unused_imports)]
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
             mod #mod_name {
                 use super::*;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
-                    #[allow(missing_docs)]
+                    #[allow(missing_docs, unreachable_pub)]
                     pub struct ExDomainErr(#err_name);
 
                     impl View for #name {
@@ -276,6 +297,7 @@ pub fn emit_model_verus(
     into_parts_body: &TokenStream,
 ) -> TokenStream {
     let verus_mod = format_ident!("__verin_verus_model_{name}");
+    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let spec_getters: Vec<Ident> =
         field_idents.iter().map(|id| format_ident!("spec_{id}")).collect();
@@ -288,7 +310,7 @@ pub fn emit_model_verus(
             let doc = format!("Verus specification accessor for the `{ident}` field.");
             quote! {
                 #[doc = #doc]
-                pub closed spec fn #spec_fn(&self) -> #ty {
+                #mvis closed spec fn #spec_fn(&self) -> #ty {
                     self.#ident
                 }
             }
@@ -344,7 +366,7 @@ pub fn emit_model_verus(
                 #[doc = #doc]
                 #[inline]
                 #[must_use]
-                pub fn #ident(&self) -> (out: &#ty)
+                #mvis const fn #ident(&self) -> (out: &#ty)
                     ensures
                         *out == self.#spec_fn(),
                         #(#inv_on_self_spec_getters,)*
@@ -374,14 +396,14 @@ pub fn emit_model_verus(
                 }
             }
 
-            #[allow(non_snake_case, unused_imports)]
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
             mod #verus_mod {
-                use super::{#err_name, #name};
+                use super::*;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
-                    #[allow(missing_docs)]
+                    #[allow(missing_docs, unreachable_pub)]
                     pub struct ExModelErr(#err_name);
 
                     impl #name {
@@ -395,7 +417,7 @@ pub fn emit_model_verus(
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// cross-field invariant before constructing `Self`.
                         #[inline]
-                        pub fn try_new(#(#field_idents: #field_tys),*) -> (out: Result<Self, #err_name>)
+                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (out: Result<Self, #err_name>)
                             ensures
                                 out matches Ok(res) #imp (
                                     #(res.#spec_getters() == #field_idents &&)*
@@ -413,7 +435,7 @@ pub fn emit_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
-                        pub fn into_parts(self) -> (out: #into_parts_ret)
+                        #mvis fn into_parts(self) -> (out: #into_parts_ret)
                             ensures
                                 #into_parts_ensures,
                                 #(#inv_on_self_spec_getters,)*

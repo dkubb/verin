@@ -139,8 +139,9 @@ pub mod prelude {
     pub use crate::{
         And, AtLeast, AtMost, Chain, ClosedSet, Distinct, DistinctBy, DomainType, DurationAtLeast,
         DurationAtMost, DurationInRange, Either, Finite, FloatInRange, IndexBelow, LenBytes,
-        LenChars, LenEntries, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Or,
-        ParseError, Predicate, PrintableLine, Refined, Schema, ToAsciiLowercase, ToAsciiUppercase,
-        TotalMap, Trim, ValidationReport, Value, Within, closed_set, domain, model, verus,
+        LenBytesEither, LenChars, LenEntries, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath,
+        Normalize, Or, ParseError, Predicate, PrintableLine, Refined, Schema, ToAsciiLowercase,
+        ToAsciiUppercase, TotalMap, Trim, ValidationReport, Value, Within, closed_set, domain,
+        model, verus,
     };
 }

@@ -47,6 +47,36 @@ pub enum CabinClass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PositiveCount(i32);
 
+/// Private closed set verifying `closed spec fn view` and `unreachable_pub`
+/// compatibility under `cargo-verus` (regression guard for `rti` `Status`/`SuiteClass`).
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InternalStatus {
+    /// Completed cleanly.
+    #[verin(wire = "ok")]
+    Ok,
+    /// Terminated with failure.
+    #[verin(wire = "fail")]
+    Fail,
+}
+
+/// Crate-scoped model referencing another model (`EditSpan`), verifying
+/// `use super::*;` and `pub(crate)` visibility inside `emit_model_verus`.
+#[verin::model]
+#[verin::check(
+    TooWide,
+    "width must not exceed limit",
+    exec = Self::check_within_limit,
+    spec = Self::spec_within_limit
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoundedSpan {
+    /// Verified half-open span.
+    span: EditSpan,
+    /// Maximum permitted width.
+    limit: usize,
+}
+
 /// Non-positive signed offset `<= 0`.
 #[verin::domain(..=0)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +127,13 @@ verin::verus! {
             hi - lo
         }
 
+        /// Const accessor exercising `const fn` Verus getters (`E0015` regression guard).
+        #[inline]
+        #[must_use]
+        pub const fn as_endpoints(&self) -> (usize, usize) {
+            (*self.start(), *self.end())
+        }
+
         /// Shift both endpoints by `offset`, preserving `start < end` without overflow.
         #[inline]
         #[must_use]
@@ -115,6 +152,32 @@ verin::verus! {
                 _ => None,
             }
         }
+    }
+
+    impl BoundedSpan {
+        /// Spec predicate enforcing `span` width <= `limit`.
+        pub(crate) closed spec fn spec_within_limit(span: EditSpan, limit: usize) -> bool {
+            span.spec_end() - span.spec_start() <= limit
+        }
+
+        /// Exec predicate matching [`Self::spec_within_limit`].
+        #[inline]
+        fn check_within_limit(span: &EditSpan, limit: &usize) -> (out: bool)
+            ensures
+                out == Self::spec_within_limit(*span, *limit),
+        {
+            (*span.end() - *span.start()) <= *limit
+        }
+    }
+
+    /// Touch private `InternalStatus` and `BoundedSpan` in a verified function.
+    pub fn check_internal_verus_items() -> (out: usize)
+        ensures
+            out < 2,
+    {
+        let status = InternalStatus::Ok;
+        let _ = BoundedSpan::try_new;
+        status.verus_index()
     }
 
     /// Downstream proof matching `examples/16_verus_ledger_proof.rs`:

@@ -9,6 +9,7 @@ use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
 use crate::serde_emit::emit_closed_set_serde;
+use crate::verus_emit::child_mod_vis;
 
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
@@ -84,6 +85,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let schema_impls = emit_closed_set_json_schema(name);
     let arb_impls = emit_closed_set_arbitrary(name);
     let verus_mod = quote::format_ident!("__verin_verus_closed_{name}");
+    let mvis = child_mod_vis(vis);
+    let view_spec_vis =
+        if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -95,16 +99,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #item_enum
             }
 
-            #[allow(non_snake_case, unused_imports)]
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
             mod #verus_mod {
-                use super::#name;
+                use super::*;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
                     impl View for #name {
                         type V = int;
 
-                        open spec fn view(&self) -> int {
+                        #view_spec_vis spec fn view(&self) -> int {
                             match self {
                                 #(Self::#idents => #indices as int,)*
                             }
@@ -115,7 +119,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        pub fn verus_index(&self) -> (out: usize)
+                        #mvis fn verus_index(&self) -> (out: usize)
                             ensures
                                 (out as int) == self@,
                                 0 <= (out as int) && (out as int) < (#count as int),

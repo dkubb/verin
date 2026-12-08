@@ -40,7 +40,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             })),
             ..SchemaObject::default()
         }),
-        Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque } => {
+        Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: _ } => {
             let eff_min =
                 if charset.allow_non_ascii { *min_chars } else { (*min_chars).max(*min_bytes) };
             let eff_max = if charset.allow_non_ascii {
@@ -52,7 +52,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
                     (None, None) => None,
                 }
             };
-            let pattern = if *opaque { None } else { charset.to_regex_pattern() };
+            let pattern = charset.to_regex_pattern();
             JsonSchemaVal::Object(SchemaObject {
                 instance_type: Some(InstanceType::String.into()),
                 string: Some(Box::new(StringValidation {

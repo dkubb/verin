@@ -19,4 +19,5 @@ vstd  = { version = "=0.0.0-2026-12-06-0432", default-features = false, features
 unsafe_code     = "forbid"
 warnings        = "deny"
 missing_docs    = "deny"
+unreachable_pub = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)'] }
