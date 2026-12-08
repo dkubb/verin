@@ -6,18 +6,20 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "schemars")]
+pub use verin_core::schema_to_schemars;
 pub use verin_core::{
     AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
     AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError,
-    CharLiteral, CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
-    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, Finite,
-    FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange,
-    InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec,
-    NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError, Predicate, PrintableLine,
-    PrintableLineChar, RangeError, Refined, StrCarrier, StrRule, ToAsciiLowercase,
-    ToAsciiUppercase, TotalMap, TotalMapError, Trim, ValidationCollector, ValidationReport, Value,
-    Within, check_distinct_by,
+    CharLiteral, CharOr, CharPredicate, CharSet, CharSetOf, ClosedSet, ClosedSetError,
+    DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker,
+    DomainType, DuplicateError, DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either,
+    EmptyError, Finite, FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow,
+    IndexOutOfRange, InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems,
+    NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError,
+    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, Refined, Schema,
+    StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
+    Trim, ValidationCollector, ValidationReport, Value, Within, check_distinct_by,
 };
 #[cfg(feature = "serde")]
 pub use verin_core::{CapPolicy, DeserializeRule, StrCapPolicy, deserialize_normalized_str};
@@ -33,6 +35,15 @@ pub use verin_core::{IsNfc, NormalizeNfc, NotNfcError};
 pub use verin_core::{MatchesRegex, PatternMismatch, RegexPattern};
 pub use verin_macros::{Value, closed_set, domain, model};
 
+/// Boundary testing matrices and constructive `proptest` utilities.
+#[cfg(feature = "proptest")]
+pub mod testing {
+    pub use verin_core::boundary::testing::{
+        BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total,
+        str_domain_strategy,
+    };
+}
+
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
 #[doc(hidden)]
 pub mod __private {
@@ -42,13 +53,19 @@ pub mod __private {
     #[cfg(feature = "chrono")]
     pub use verin_core::DateRangeGate;
     pub use verin_core::FloatRangeGate;
+    #[cfg(feature = "schemars")]
+    pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::serde;
+    #[cfg(feature = "proptest")]
+    pub use verin_core::boundary::testing::proptest;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenGate,
         NonEmptyGate, WithinGate,
     };
+    #[cfg(feature = "schemars")]
+    pub use verin_core::schema_to_schemars;
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, RefinedFieldSeed, deserialize_capped_map, deserialize_capped_string,
@@ -56,12 +73,15 @@ pub mod __private {
     };
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
+    #[cfg(feature = "proptest")]
+    pub use verin_core::{closed_set_strategy, int_domain_strategy, str_domain_strategy};
 }
 
 /// Curated everyday imports for `verin` domain modelling.
 pub mod prelude {
     pub use crate::{
         And, AtLeast, AtMost, Chain, ClosedSet, DomainType, Either, IndexBelow, Normalize, Or,
-        Predicate, Refined, TotalMap, ValidationReport, Value, Within, closed_set, domain, model,
+        Predicate, Refined, Schema, TotalMap, ValidationReport, Value, Within, closed_set, domain,
+        model,
     };
 }

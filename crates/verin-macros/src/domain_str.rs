@@ -8,6 +8,7 @@ use syn::{
     Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Token, Type, Visibility, parenthesized,
 };
 
+use crate::schema_emit::{emit_domain_json_schema, emit_str_arbitrary};
 use crate::serde_emit::emit_string_serde;
 
 pub enum StrNorm {
@@ -445,6 +446,83 @@ pub fn expand_string_domain(
         },
     );
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
+    let schema_impls = emit_domain_json_schema(name);
+    let arb_impls = emit_str_arbitrary(name);
+
+    let schema_expr = args.predicates.iter().fold(
+        quote!(::verin::Schema::Str {
+            min_chars: 0,
+            max_chars: ::core::option::Option::None,
+            min_bytes: 0,
+            max_bytes: ::core::option::Option::None,
+            charset: ::verin::CharSet::ANY,
+            opaque: false,
+        }),
+        |acc, pred| {
+            let next = match pred {
+                StrPredSpec::Chars(min, max) => quote!(::verin::Schema::Str {
+                    min_chars: #min,
+                    max_chars: ::core::option::Option::Some(#max),
+                    min_bytes: 0,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::ANY,
+                    opaque: false,
+                }),
+                StrPredSpec::Bytes(min, max) => quote!(::verin::Schema::Str {
+                    min_chars: 0,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: #min,
+                    max_bytes: ::core::option::Option::Some(#max),
+                    charset: ::verin::CharSet::ANY,
+                    opaque: false,
+                }),
+                StrPredSpec::NonEmpty => quote!(::verin::Schema::Str {
+                    min_chars: 1,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: 1,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::ANY,
+                    opaque: false,
+                }),
+                StrPredSpec::EachChar(first, rest) => {
+                    let char_ty = char_pred_tokens(first, rest);
+                    quote!(::verin::Schema::Str {
+                        min_chars: 0,
+                        max_chars: ::core::option::Option::None,
+                        min_bytes: 0,
+                        max_bytes: ::core::option::Option::None,
+                        charset: <#char_ty as ::verin::CharSetOf>::CHAR_SET,
+                        opaque: false,
+                    })
+                }
+                StrPredSpec::PrintableLine => quote!(::verin::Schema::Str {
+                    min_chars: 0,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: 0,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::PRINTABLE_LINE,
+                    opaque: false,
+                }),
+                StrPredSpec::NormalRelativePath => quote!(::verin::Schema::Str {
+                    min_chars: 1,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: 1,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::ANY,
+                    opaque: true,
+                }),
+                StrPredSpec::Custom(_, _) => quote!(::verin::Schema::Str {
+                    min_chars: 0,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: 0,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::ANY,
+                    opaque: true,
+                }),
+            };
+            quote!((#acc).intersect(&(#next)))
+        },
+    );
 
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
         quote! {
@@ -601,6 +679,11 @@ pub fn expand_string_domain(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                #schema_expr
+            }
         }
 
         impl ::core::convert::AsRef<str> for #name {
@@ -653,5 +736,7 @@ pub fn expand_string_domain(
 
         #borrowed_block
         #serde_impls
+        #schema_impls
+        #arb_impls
     }
 }

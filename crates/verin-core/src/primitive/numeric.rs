@@ -21,6 +21,9 @@ pub trait Numeric: Sealed + Value + Copy + Ord + Debug + Display {
 
     /// Losslessly widen `self` into `i128`.
     fn to_i128(self) -> i128;
+
+    /// Narrow an `i128` into `Self`, returning `None` if out of carrier range.
+    fn from_i128(value: i128) -> Option<Self>;
 }
 
 macro_rules! impl_numeric {
@@ -38,6 +41,11 @@ macro_rules! impl_numeric {
                 #[allow(clippy::cast_lossless)]
                 fn to_i128(self) -> i128 {
                     self as i128
+                }
+
+                #[inline]
+                fn from_i128(value: i128) -> Option<Self> {
+                    Self::try_from(value).ok()
                 }
             }
         )*

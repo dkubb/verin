@@ -13,6 +13,8 @@ proc-macro = true
 
 [features]
 default       = []
+proptest      = []
+schemars      = []
 serde         = []
 chrono-serde  = ["serde"]
 decimal-serde = ["serde"]

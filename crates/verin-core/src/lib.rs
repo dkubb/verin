@@ -5,12 +5,14 @@
 
 extern crate alloc;
 
+pub mod algebra;
 pub mod boundary;
 pub mod composition;
 pub mod implies;
 pub mod kernel;
 pub mod primitive;
 
+pub use algebra::{CharSet, CharSetOf, PredicateSchema, Schema, StrSchemaOf};
 #[cfg(feature = "chrono")]
 pub use boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate, ymd_to_ce_days};
 #[cfg(feature = "decimal")]
@@ -23,10 +25,17 @@ pub use boundary::float::{
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+#[cfg(feature = "schemars")]
+pub use boundary::schemars::schema_to_schemars;
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     CapPolicy, DeserializeRule, RefinedFieldSeed, StrCapPolicy, deserialize_capped_map,
     deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
+};
+#[cfg(feature = "proptest")]
+pub use boundary::testing::{
+    BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total,
+    str_domain_strategy,
 };
 #[cfg(feature = "unicode")]
 pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
@@ -811,5 +820,10 @@ mod tests {
 
         assert_eq!(NormalizeNfc::normalize(decomposed), composed);
         assert_eq!(NormalizeNfc::normalize(composed.clone()), composed);
+    }
+
+    #[test]
+    fn charset_mask_range_runtime_helper() {
+        assert_eq!(algebra::schema::mask_range(b'0', b'9'), CharSet::ASCII_DIGIT.ascii_mask);
     }
 }

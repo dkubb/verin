@@ -7,6 +7,7 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
+use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
 use crate::serde_emit::emit_closed_set_serde;
 
 #[allow(clippy::too_many_lines)]
@@ -78,6 +79,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let indices: Vec<usize> = (0..count).collect();
     let max_wire_bytes = wires.iter().map(|w| w.len()).max().unwrap_or(0);
     let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
+    let schema_impls = emit_closed_set_json_schema(name);
+    let arb_impls = emit_closed_set_arbitrary(name);
 
     Ok(quote! {
         #item_enum
@@ -174,6 +177,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         #serde_impls
+        #schema_impls
+        #arb_impls
     })
 }
 

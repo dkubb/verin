@@ -9,6 +9,7 @@ mod domain_collection;
 mod domain_duration;
 mod domain_str;
 mod model;
+mod schema_emit;
 mod serde_emit;
 mod value;
 

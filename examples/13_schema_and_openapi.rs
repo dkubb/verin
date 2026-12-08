@@ -1,8 +1,8 @@
-//! Self-hosted canonical `Schema` algebra and OpenAPI / JSON Schema export.
+//! Self-hosted canonical `Schema` algebra and `OpenAPI` / JSON Schema export.
 //!
 //! Least-power choice: declare the domain invariant ONCE on the Rust type and
-//! derive runtime validation, `serde` DoS caps, `Schema` intersection checks,
-//! AND `schemars` JSON Schema / OpenAPI from that single verified source of truth.
+//! derive runtime validation, `serde` `DoS` caps, `Schema` intersection checks,
+//! AND `schemars` JSON Schema / `OpenAPI` from that single verified source of truth.
 
 use verin::{DomainType, Schema};
 
@@ -25,7 +25,7 @@ pub struct PrivilegedPort(u16);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlightCode(String);
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Inspect canonical verified schemas at runtime:
     let user_schema = UserPort::schema();
     let priv_schema = PrivilegedPort::schema();
@@ -36,12 +36,13 @@ fn main() {
     // 2. Emit OpenAPI / JSON Schema directly from the same verified `Schema`
     //    (requires `schemars` feature):
     let port_json_schema = schemars::schema_for!(UserPort);
-    let port_json = serde_json::to_value(&port_json_schema).unwrap();
-    assert_eq!(port_json["minimum"], 1024);
-    assert_eq!(port_json["maximum"], 49_151);
+    let port_json = serde_json::to_value(&port_json_schema)?;
+    assert_eq!(port_json["minimum"], 1024.0);
+    assert_eq!(port_json["maximum"], 49_151.0);
 
     let flight_json_schema = schemars::schema_for!(FlightCode);
-    let flight_json = serde_json::to_value(&flight_json_schema).unwrap();
+    let flight_json = serde_json::to_value(&flight_json_schema)?;
     assert_eq!(flight_json["minLength"], 3);
     assert_eq!(flight_json["maxLength"], 8);
+    Ok(())
 }

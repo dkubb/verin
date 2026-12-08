@@ -112,4 +112,11 @@ pub trait DomainType: Sized + Value {
 
     /// Wrap an already-verified [`Refined`] value (used by zero-cost `widens_to`).
     fn from_refined(refined: Refined<Self::Raw, Self::Predicate>) -> Self;
+
+    /// Canonical closed-form [`crate::Schema`] describing this domain type's
+    /// carried invariant.
+    #[must_use]
+    fn schema() -> crate::algebra::Schema {
+        crate::algebra::Schema::Opaque
+    }
 }

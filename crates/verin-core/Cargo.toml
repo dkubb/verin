@@ -14,7 +14,9 @@ chrono        = ["dep:chrono"]
 chrono-serde  = ["chrono", "serde", "chrono/serde"]
 decimal       = ["dep:rust_decimal"]
 decimal-serde = ["decimal", "serde", "rust_decimal/serde"]
+proptest      = ["dep:proptest"]
 regex         = ["dep:regex"]
+schemars      = ["dep:schemars", "dep:serde_json"]
 serde         = ["dep:serde"]
 unicode       = ["dep:unicode-normalization"]
 url           = ["dep:url"]
@@ -22,9 +24,12 @@ url-serde     = ["url", "serde", "url/serde"]
 
 [dependencies]
 chrono                = { version = "0.4", default-features = false, optional = true }
+proptest              = { version = "1.6", default-features = false, features = ["std"], optional = true }
 regex                 = { version = "1.11", default-features = false, features = ["std", "unicode-perl"], optional = true }
 rust_decimal          = { version = "1.37", default-features = false, optional = true }
+schemars              = { version = "0.8", default-features = false, optional = true }
 serde                 = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
+serde_json            = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 unicode-normalization = { version = "0.1", default-features = false, optional = true }
 url                   = { version = "2.5", default-features = false, optional = true }
 

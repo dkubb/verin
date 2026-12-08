@@ -24,6 +24,7 @@ use crate::domain_str::{
     StrDomainArgs, StrPredSpec, expand_string_domain, parse_custom_predicate, parse_each_char,
     parse_normalizers, parse_usize_range,
 };
+use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 
 enum DomainKind {
@@ -636,6 +637,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
+    let arb_impls = emit_int_arbitrary(name);
 
     Ok(quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -726,6 +729,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
         }
 
         impl ::core::convert::AsRef<#inner_ty> for #name {
@@ -770,5 +778,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
         #(#widen_impls)*
         #serde_impls
+        #schema_impls
+        #arb_impls
     })
 }

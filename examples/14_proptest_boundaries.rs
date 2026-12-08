@@ -35,11 +35,8 @@ fn main() {
 
     // 2. Constructive property test: every generated `(DiscountRate, u64)` is
     //    guaranteed valid (no rejection sampling) and `apply_discount` never panics.
-    prop_total(
-        proptest::prelude::any::<(DiscountRate, u64)>(),
-        |(rate, price)| {
-            let discounted = apply_discount(rate, price);
-            assert!(discounted <= price);
-        },
-    );
+    prop_total(proptest::prelude::any::<(DiscountRate, u64)>(), |(rate, price)| {
+        let discounted = apply_discount(rate, price);
+        assert!(discounted <= price);
+    });
 }

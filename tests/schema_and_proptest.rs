@@ -1,0 +1,371 @@
+//! S8 tests: canonical `Schema` algebra, 3-way `jsonschema` differential oracle,
+//! and constructive `proptest` / `verin::testing` boundary matrices.
+
+#![cfg(all(feature = "schemars", feature = "proptest"))]
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde_json::json;
+use verin::testing::{
+    assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total, str_domain_strategy,
+};
+use verin::{
+    And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase, AtLeast,
+    AtMost, CharLiteral, CharOr, CharSet, Distinct, DistinctBy, DistinctChecker, DomainType,
+    DuplicateError, DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Finite,
+    FloatInRange, IndexBelow, LenBytes, LenChars, LenEntries, LenItems, NonEmpty,
+    NormalRelativePath, Predicate, PredicateSchema, PrintableLineChar, Refined, Schema, StrRule,
+    Value, Within, check_distinct_by, schema_to_schemars,
+};
+
+#[verin::domain(1024..=49_151)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UserPort(u16);
+
+#[verin::domain(1..=1_023)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PrivPort(u16);
+
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(3..=8),
+    each_char(ascii_uppercase | ascii_digit),
+    borrowed = FlightCodeRef,
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlightCode(String);
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tier {
+    #[verin(wire = "free")]
+    Free,
+    #[verin(wire = "pro")]
+    Pro,
+}
+
+struct SelfKey;
+impl DistinctChecker<u8> for SelfKey {
+    fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+        check_distinct_by(items, |x| x)
+    }
+}
+
+#[test]
+fn three_way_differential_oracle_runtime_schema_jsonschema() {
+    let port_schema = UserPort::schema();
+    let port_json = serde_json::to_value(schemars::schema_for!(UserPort)).unwrap();
+    let port_validator = jsonschema::validator_for(&port_json).unwrap();
+    for x in [0_u16, 1, 1023, 1024, 8080, 49_151, 49_152, u16::MAX] {
+        let rt = UserPort::try_new(x).is_ok();
+        let sc = port_schema.denotes_i128(i128::from(x));
+        let js = port_validator.is_valid(&json!(x));
+        assert_eq!(rt, sc, "runtime vs schema mismatch for {x}");
+        assert_eq!(rt, js, "runtime vs jsonschema mismatch for {x}");
+    }
+
+    let code_schema = FlightCode::schema();
+    let code_json = serde_json::to_value(schemars::schema_for!(FlightCode)).unwrap();
+    let code_validator = jsonschema::validator_for(&code_json).unwrap();
+    for s in ["", "AB", "ABC", "BA2490", "12345678", "123456789", "ab12", "AB-12", "AB 12"] {
+        let rt = FlightCodeRef::try_new(s).is_ok();
+        let sc = code_schema.denotes_str(s);
+        let js = code_validator.is_valid(&json!(s));
+        assert_eq!(rt, sc, "runtime vs schema mismatch for {s:?}");
+        assert_eq!(rt, js, "runtime vs jsonschema mismatch for {s:?}");
+    }
+
+    let tier_schema = Schema::of_closed_set::<Tier>();
+    let tier_json = serde_json::to_value(schemars::schema_for!(Tier)).unwrap();
+    let tier_validator = jsonschema::validator_for(&tier_json).unwrap();
+    for s in ["free", "pro", "enterprise", ""] {
+        let rt = Tier::parse(s).is_ok();
+        let sc = tier_schema.denotes_str(s);
+        let js = tier_validator.is_valid(&json!(s));
+        assert_eq!(rt, sc, "runtime vs schema mismatch for {s:?}");
+        assert_eq!(rt, js, "runtime vs jsonschema mismatch for {s:?}");
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn schema_algebra_charset_and_schemars_full_matrix() {
+    assert_eq!(UserPort::schema().intersect(&PrivPort::schema()), Schema::Empty);
+    assert_eq!(
+        Schema::IntInterval { min: 1, max: 10 }.intersect(&Schema::IntInterval { min: 5, max: 20 }),
+        Schema::IntInterval { min: 5, max: 10 }
+    );
+    assert_eq!(Schema::Empty.intersect(&Schema::Opaque), Schema::Empty);
+    assert_eq!(Schema::Opaque.intersect(&Schema::Empty), Schema::Empty);
+    assert_eq!(
+        Schema::Opaque.intersect(&Schema::IntInterval { min: 0, max: 5 }),
+        Schema::IntInterval { min: 0, max: 5 }
+    );
+    assert_eq!(
+        Schema::IntInterval { min: 0, max: 5 }.intersect(&Schema::Opaque),
+        Schema::IntInterval { min: 0, max: 5 }
+    );
+    assert_eq!(
+        Schema::FloatInterval { min: 0.0, max: 1.0 }
+            .intersect(&Schema::FloatInterval { min: 0.5, max: 2.0 }),
+        Schema::FloatInterval { min: 0.5, max: 1.0 }
+    );
+    assert_eq!(
+        Schema::FloatInterval { min: 0.0, max: 0.4 }
+            .intersect(&Schema::FloatInterval { min: 0.5, max: 1.0 }),
+        Schema::Empty
+    );
+    assert!(Schema::FloatInterval { min: 0.0, max: 1.0 }.denotes_f64(0.5));
+    assert!(!Schema::FloatInterval { min: 0.0, max: 1.0 }.denotes_f64(f64::NAN));
+    assert!(!Schema::FloatInterval { min: 0.0, max: 1.0 }.denotes_f64(2.0));
+    assert!(!Schema::Opaque.denotes_str("x"));
+
+    let cs1 = Schema::ClosedSet { variants: vec!["a", "b"] };
+    let cs2 = Schema::ClosedSet { variants: vec!["b", "c"] };
+    let cs3 = Schema::ClosedSet { variants: vec!["d"] };
+    assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b"] });
+    assert_eq!(cs1.intersect(&cs3), Schema::Empty);
+
+    let seq1 = Schema::Seq { min_items: 1, max_items: Some(5) };
+    let seq2 = Schema::Seq { min_items: 3, max_items: None };
+    let seq3 = Schema::Seq { min_items: 6, max_items: Some(10) };
+    assert_eq!(seq1.intersect(&seq2), Schema::Seq { min_items: 3, max_items: Some(5) });
+    assert_eq!(seq1.intersect(&seq3), Schema::Empty);
+
+    let map1 = Schema::Map { min_entries: 1, max_entries: Some(5) };
+    let map2 = Schema::Map { min_entries: 2, max_entries: Some(4) };
+    let map3 = Schema::Map { min_entries: 6, max_entries: None };
+    assert_eq!(map1.intersect(&map2), Schema::Map { min_entries: 2, max_entries: Some(4) });
+    assert_eq!(map1.intersect(&map3), Schema::Empty);
+
+    assert_eq!(seq1.intersect(&map1), Schema::Empty);
+
+    let str_c = <StrRule<LenChars<5, 10>> as PredicateSchema<String>>::schema();
+    let str_b = <StrRule<LenBytes<1, 3>> as PredicateSchema<String>>::schema();
+    assert_eq!(str_c.intersect(&str_b), Schema::Empty);
+    let str_u = <StrRule<EachChar<AsciiUppercase>> as PredicateSchema<String>>::schema();
+    let str_d = <StrRule<EachChar<AsciiDigit>> as PredicateSchema<String>>::schema();
+    let str_ne = <StrRule<NonEmpty> as PredicateSchema<String>>::schema();
+    assert_eq!(str_u.intersect(&str_d).intersect(&str_ne), Schema::Empty);
+    assert!(!str_b.denotes_str(""));
+    assert!(!str_b.denotes_str("1234"));
+    assert!(!str_c.denotes_str("ab"));
+    assert!(!str_c.denotes_str("12345678901"));
+
+    assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
+    assert_eq!(CharSet::ANY.to_regex_pattern(), None);
+    assert!(CharSet::literal('é').allow_non_ascii);
+    assert!(CharSet::literal('é').contains('é'));
+    assert!(!CharSet::ASCII_DIGIT.contains('é'));
+    let two_run = CharSet::literal('a').union(CharSet::literal('b'));
+    assert_eq!(two_run.to_regex_pattern().as_deref(), Some("^[ab]*$"));
+    let escaped = CharSet::literal('-').union(CharSet::literal('['));
+    assert_eq!(escaped.to_regex_pattern().as_deref(), Some("^[\\-\\[]*$"));
+
+    for schema in [
+        <Within<1, 5> as PredicateSchema<u8>>::schema(),
+        <AtLeast<1> as PredicateSchema<u8>>::schema(),
+        <AtMost<5> as PredicateSchema<u8>>::schema(),
+        <IndexBelow<4> as PredicateSchema<usize>>::schema(),
+        <Finite as PredicateSchema<f64>>::schema(),
+        <FloatInRange<0, 1, 1, 1> as PredicateSchema<f64>>::schema(),
+        <DurationInRange<1, 2> as PredicateSchema<Duration>>::schema(),
+        <DurationAtLeast<1> as PredicateSchema<Duration>>::schema(),
+        <DurationAtMost<2> as PredicateSchema<Duration>>::schema(),
+        <StrRule<And<LenChars<1, 4>, EachChar<CharOr<AsciiLowercase, AsciiAlphabetic>>>> as PredicateSchema<String>>::schema(),
+        <StrRule<And<LenBytes<1, 4>, EachChar<CharOr<AsciiAlphanumeric, CharLiteral<'-'>>>>> as PredicateSchema<String>>::schema(),
+        <StrRule<And<NormalRelativePath, EachChar<PrintableLineChar>>> as PredicateSchema<String>>::schema(),
+        <LenItems<1, 3> as PredicateSchema<Vec<u8>>>::schema(),
+        <Distinct as PredicateSchema<Vec<u8>>>::schema(),
+        <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
+        <LenEntries<0, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema(),
+        <And<LenItems<1, 3>, Distinct> as PredicateSchema<Vec<u8>>>::schema(),
+    ] {
+        drop(schema_to_schemars(&schema));
+    }
+
+    assert_eq!(schema_to_schemars(&Schema::Empty), schemars::schema::Schema::Bool(false));
+    assert_eq!(schema_to_schemars(&Schema::Opaque), schemars::schema::Schema::Bool(true));
+    for extra in [
+        str_c,
+        str_b,
+        str_ne,
+        <StrRule<NormalRelativePath> as PredicateSchema<String>>::schema(),
+        <StrRule<And<LenChars<1, 5>, And<LenBytes<1, 4>, EachChar<AsciiDigit>>>> as PredicateSchema<String>>::schema(),
+        <StrRule<And<LenChars<1, 5>, EachChar<AsciiDigit>>> as PredicateSchema<String>>::schema(),
+        <StrRule<EachChar<AsciiDigit>> as PredicateSchema<String>>::schema(),
+        cs1,
+        seq1,
+        map1,
+    ] {
+        drop(schema_to_schemars(&extra));
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpaqueInt(Refined<u8, Within<1, 5>>);
+impl Value for OpaqueInt {}
+impl DomainType for OpaqueInt {
+    type Raw = u8;
+    type Predicate = Within<1, 5>;
+    type Error = verin::RangeError<u8>;
+    fn try_new(raw: u8) -> Result<Self, Self::Error> {
+        Refined::try_new(raw).map(Self)
+    }
+    fn as_inner(&self) -> &u8 {
+        self.0.as_inner()
+    }
+    fn into_inner(self) -> u8 {
+        self.0.into_inner()
+    }
+    fn as_refined(&self) -> &Refined<u8, Within<1, 5>> {
+        &self.0
+    }
+    fn into_refined(self) -> Refined<u8, Within<1, 5>> {
+        self.0
+    }
+    fn from_refined(refined: Refined<u8, Within<1, 5>>) -> Self {
+        Self(refined)
+    }
+}
+
+struct NonEmptyCustom;
+impl Predicate<String> for NonEmptyCustom {
+    type Error = verin::EmptyError;
+    fn check(value: &String) -> Result<(), Self::Error> {
+        if value.is_empty() { Err(verin::EmptyError) } else { Ok(()) }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct OpaqueStr(Refined<String, NonEmptyCustom>);
+impl Value for OpaqueStr {}
+impl DomainType for OpaqueStr {
+    type Raw = String;
+    type Predicate = NonEmptyCustom;
+    type Error = verin::EmptyError;
+    fn try_new(raw: String) -> Result<Self, Self::Error> {
+        Refined::try_new(raw).map(Self)
+    }
+    fn as_inner(&self) -> &String {
+        self.0.as_inner()
+    }
+    fn into_inner(self) -> String {
+        self.0.into_inner()
+    }
+    fn as_refined(&self) -> &Refined<String, NonEmptyCustom> {
+        &self.0
+    }
+    fn into_refined(self) -> Refined<String, NonEmptyCustom> {
+        self.0
+    }
+    fn from_refined(refined: Refined<String, NonEmptyCustom>) -> Self {
+        Self(refined)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EmptyCharsetStr(Refined<String, StrRule<LenChars<0, 0>>>);
+impl Value for EmptyCharsetStr {}
+impl DomainType for EmptyCharsetStr {
+    type Raw = String;
+    type Predicate = StrRule<LenChars<0, 0>>;
+    type Error = verin::CharLenError;
+    fn try_new(raw: String) -> Result<Self, Self::Error> {
+        Refined::try_new(raw).map(Self)
+    }
+    fn as_inner(&self) -> &String {
+        self.0.as_inner()
+    }
+    fn into_inner(self) -> String {
+        self.0.into_inner()
+    }
+    fn as_refined(&self) -> &Refined<String, Self::Predicate> {
+        &self.0
+    }
+    fn into_refined(self) -> Refined<String, Self::Predicate> {
+        self.0
+    }
+    fn from_refined(refined: Refined<String, Self::Predicate>) -> Self {
+        Self(refined)
+    }
+    fn schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: Some(0),
+            min_bytes: 0,
+            max_bytes: Some(0),
+            charset: CharSet::EMPTY,
+            opaque: false,
+        }
+    }
+}
+
+#[test]
+fn boundary_probes_and_constructive_proptest_cover_all_carriers() {
+    macro_rules! check_int_width {
+        ($name:ident, $ty:ty) => {{
+            #[verin::domain(1..=10)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct $name($ty);
+            assert_boundaries::<$name>();
+        }};
+    }
+    check_int_width!(WI8, i8);
+    check_int_width!(WI16, i16);
+    check_int_width!(WI32, i32);
+    check_int_width!(WI64, i64);
+    check_int_width!(WI128, i128);
+    check_int_width!(WIsize, isize);
+    check_int_width!(WU8, u8);
+    check_int_width!(WU16, u16);
+    check_int_width!(WU32, u32);
+    check_int_width!(WU64, u64);
+    check_int_width!(WUsize, usize);
+
+    // Carrier-edge domains (`min == u8::MIN` -> below is None; `max == u8::MAX` -> above is None):
+    #[verin::domain(..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ZeroFloor(u8);
+    assert_boundaries::<ZeroFloor>();
+
+    #[verin::domain(10..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MaxCeil(u8);
+    assert_boundaries::<MaxCeil>();
+
+    assert_boundaries::<FlightCode>();
+
+    #[verin::domain(bytes(0..=4), chars(0..=4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct OptTag(String);
+    assert_boundaries::<OptTag>();
+
+    #[verin::domain(non_empty)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AnyNonEmpty(String);
+    assert_boundaries::<AnyNonEmpty>();
+
+    #[verin::domain(normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RelPath(String);
+    assert_boundaries::<RelPath>();
+
+    assert_eq!(OpaqueInt::schema(), Schema::Opaque);
+    assert_boundaries::<OpaqueInt>();
+    prop_total(int_domain_strategy::<OpaqueInt>(), |v| assert!(*v.as_inner() >= 1));
+
+    assert_boundaries::<OpaqueStr>();
+    prop_total(str_domain_strategy::<OpaqueStr>(), |s| assert_ne!(s.as_inner(), ""));
+
+    assert_boundaries::<EmptyCharsetStr>();
+    prop_total(str_domain_strategy::<EmptyCharsetStr>(), |s| assert_eq!(s.as_inner(), ""));
+    prop_total(proptest::prelude::any::<(UserPort, FlightCode, Tier)>(), |(p, f, t)| {
+        assert!(*p.as_inner() >= 1024);
+        assert!(f.as_ref().len() >= 3);
+        assert_ne!(t.as_str(), "");
+    });
+    prop_total(closed_set_strategy::<Tier>(), |t| assert_ne!(t.as_str(), ""));
+    prop_total(str_domain_strategy::<AnyNonEmpty>(), |s| assert_ne!(s.as_inner(), ""));
+}
