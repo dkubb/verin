@@ -669,3 +669,84 @@ fn hex_discrete_lengths_path_proptest_and_opt_outs() {
         assert!(v.as_ref().len().is_multiple_of(2));
     });
 }
+
+#[test]
+fn int_and_discrete_str_strategies_honor_schema_bounds() {
+    use proptest::test_runner::{Config, TestRunner};
+
+    #[verin::domain(42..=42)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SingletonU64(u64);
+
+    #[verin::domain(bytes(2..=4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedStr24(String);
+
+    let strict_config =
+        || Config { max_global_rejects: 0, max_local_rejects: 0, ..Config::with_cases(32) };
+    let int_cases = core::cell::Cell::new(0usize);
+    TestRunner::new(strict_config())
+        .run(&proptest::prelude::any::<SingletonU64>(), |v| {
+            int_cases.set(int_cases.get() + 1);
+            assert_eq!(*v.as_inner(), 42);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(int_cases.get(), 32);
+
+    let str_cases = core::cell::Cell::new(0usize);
+    TestRunner::new(strict_config())
+        .run(&verin::__private::str_domain_strategy_with_lens::<BoundedStr24>(&[1, 3, 9]), |s| {
+            str_cases.set(str_cases.get() + 1);
+            assert_eq!(s.as_ref().len(), 3);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(str_cases.get(), 32);
+}
+
+#[test]
+#[should_panic(expected = "schema value 0 must be accepted")]
+fn assert_boundaries_panics_when_domain_contradicts_schema() {
+    #[derive(Debug, Clone, Copy, verin::Value)]
+    struct AlwaysFail;
+    impl verin::Predicate<u8> for AlwaysFail {
+        type Error = ();
+        fn check(_value: &u8) -> Result<(), ()> {
+            Err(())
+        }
+    }
+
+    #[derive(Debug, verin::Value)]
+    struct BrokenDomain(verin::Refined<u8, AlwaysFail>);
+
+    impl verin::DomainType for BrokenDomain {
+        type Raw = u8;
+        type Predicate = AlwaysFail;
+        type Error = ();
+
+        fn try_new(raw: u8) -> Result<Self, ()> {
+            verin::Refined::try_new(raw).map(Self)
+        }
+        fn as_inner(&self) -> &u8 {
+            self.0.as_inner()
+        }
+        fn into_inner(self) -> u8 {
+            self.0.into_inner()
+        }
+        fn as_refined(&self) -> &verin::Refined<u8, AlwaysFail> {
+            &self.0
+        }
+        fn into_refined(self) -> verin::Refined<u8, AlwaysFail> {
+            self.0
+        }
+        fn from_refined(refined: verin::Refined<u8, AlwaysFail>) -> Self {
+            Self(refined)
+        }
+        fn schema() -> Schema {
+            Schema::IntInterval { min: 0, max: 5 }
+        }
+    }
+
+    assert_boundaries::<BrokenDomain>();
+}

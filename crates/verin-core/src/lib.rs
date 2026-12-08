@@ -503,28 +503,46 @@ mod tests {
         use core::time::Duration;
 
         type Backoff = Refined<Duration, DurationInRange<250_000_000, 30_000_000_000>>;
+        type SubSecWindow = Refined<Duration, DurationInRange<1_500_000_000, 1_500_000_000>>;
         type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
         type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
 
+        let d_min = Duration::from_millis(250);
+        let d_max = Duration::from_secs(30);
+        let d_sub = Duration::new(1, 500_000_000);
         let d1 = Duration::from_secs(1);
         let d0 = Duration::from_millis(10);
         let d60 = Duration::from_secs(60);
 
+        assert_eq!(*Backoff::try_new(d_min).unwrap().as_inner(), d_min);
         assert_eq!(*Backoff::try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(*Backoff::try_new(d_max).unwrap().as_inner(), d_max);
         assert_eq!(Backoff::try_new(d0), Err(RangeError::BelowMin { value: d0 }));
         assert_eq!(Backoff::try_new(d60), Err(RangeError::AboveMax { value: d60 }));
 
+        assert_eq!(*Backoff::const_try_new(d_min).unwrap().as_inner(), d_min);
         assert_eq!(*Backoff::const_try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(*Backoff::const_try_new(d_max).unwrap().as_inner(), d_max);
         assert_eq!(Backoff::const_try_new(d0), Err(RangeError::BelowMin { value: d0 }));
         assert_eq!(Backoff::const_try_new(d60), Err(RangeError::AboveMax { value: d60 }));
+
+        // Exact seconds + subsec_nanos arithmetic check and DURATION_MAX_NANOS identity:
+        assert_eq!(DURATION_MAX_NANOS, Duration::MAX.as_nanos());
+        assert_eq!(*SubSecWindow::try_new(d_sub).unwrap().as_inner(), d_sub);
+        assert_eq!(*SubSecWindow::const_try_new(d_sub).unwrap().as_inner(), d_sub);
+        assert!(SubSecWindow::try_new(Duration::new(1, 499_999_999)).is_err());
+        assert!(SubSecWindow::try_new(Duration::new(1, 500_000_001)).is_err());
 
         assert_eq!(*MinDelay::try_new(d1).unwrap().as_inner(), d1);
         assert_eq!(MinDelay::try_new(d0), Err(BelowMin { value: d0 }));
         assert_eq!(*MinDelay::const_try_new(d1).unwrap().as_inner(), d1);
         assert_eq!(MinDelay::const_try_new(d0), Err(BelowMin { value: d0 }));
 
+        let d5 = Duration::from_secs(5);
+        assert_eq!(*MaxDelay::try_new(d5).unwrap().as_inner(), d5);
         assert_eq!(*MaxDelay::try_new(d1).unwrap().as_inner(), d1);
         assert_eq!(MaxDelay::try_new(d60), Err(AboveMax { value: d60 }));
+        assert_eq!(*MaxDelay::const_try_new(d5).unwrap().as_inner(), d5);
         assert_eq!(*MaxDelay::const_try_new(d1).unwrap().as_inner(), d1);
         assert_eq!(MaxDelay::const_try_new(d60), Err(AboveMax { value: d60 }));
     }
@@ -755,6 +773,7 @@ mod tests {
     #[test]
     fn float_predicates_reject_nan_inf_and_out_of_range() {
         type UnitInterval = FloatInRange<0, 1, 1, 1>;
+        type QuarterToThreeQuarters = FloatInRange<1, 4, 3, 4>;
 
         assert!(Finite::check(&0.5_f32).is_ok());
         assert_eq!(Finite::check(&f32::NAN), Err(FiniteError::IsNan));
@@ -781,7 +800,6 @@ mod tests {
         assert_eq!(UnitInterval::check(&-0.1_f64), Err(FloatRangeError::BelowMin { value: -0.1 }));
         assert_eq!(UnitInterval::check(&1.1_f64), Err(FloatRangeError::AboveMax { value: 1.1 }));
 
-        type QuarterToThreeQuarters = FloatInRange<1, 4, 3, 4>;
         assert!(QuarterToThreeQuarters::check(&0.25_f64).is_ok());
         assert!(QuarterToThreeQuarters::check(&0.75_f64).is_ok());
         assert_eq!(
@@ -855,6 +873,11 @@ mod tests {
     fn http_url_enforces_pre_and_post_parse_caps_and_policy() {
         let ok = parse_http_url("https://hooks.example.com/v1/orders").unwrap();
         assert_eq!(ok.as_inner().host_str(), Some("hooks.example.com"));
+
+        // Exact HTTP_URL_MAX_LEN boundary (2048 bytes) must be accepted:
+        let exact_max = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN - 20));
+        assert_eq!(exact_max.len(), HTTP_URL_MAX_LEN);
+        assert!(parse_http_url(&exact_max).is_ok());
 
         // Pre-parse cap:
         let raw_long = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN));

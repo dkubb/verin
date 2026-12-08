@@ -248,3 +248,19 @@ where
     });
     assert!(result.is_ok(), "prop_total failed: {result:?}");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assert_int_boundaries_probes_exact_midpoint_and_neighbors() {
+        let mut seen = Vec::new();
+        let schema = Schema::IntInterval { min: 10, max: 20 };
+        assert_int_boundaries_impl(&schema, 0, 100, &mut |v| {
+            seen.push(v);
+            (10..=20).contains(&v)
+        });
+        assert_eq!(seen, alloc::vec![10, 20, 15, 9, 21]);
+    }
+}
