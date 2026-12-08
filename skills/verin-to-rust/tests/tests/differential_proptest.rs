@@ -1,0 +1,117 @@
+//! Tier-1 differential property tests (known-good constructive generators,
+//! known-bad / boundary generators, and arbitrary random inputs) proving exact
+//! parity between `verin` and standalone Rust code produced via
+//! `skills/verin-to-rust/SKILL.md`.
+
+use proptest::prelude::*;
+use verin_to_rust_tests::{
+    assert_carrier_equiv, assert_discount_equiv, assert_edit_span_equiv, assert_fare_tier_equiv,
+    assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv, assert_source_path_equiv,
+    fuzz_step, verin_ref,
+};
+
+fn adversarial_string() -> impl Strategy<Value = String> {
+    prop_oneof![
+        // Known-good constructive values from `verin`:
+        any::<verin_ref::CarrierCode>().prop_map(|c| c.as_ref().to_owned()),
+        any::<verin_ref::GitTreeId>().prop_map(|g| g.as_ref().to_owned()),
+        any::<verin_ref::SourcePath>().prop_map(|p| p.as_ref().to_owned()),
+        // Known-bad / near-boundary edge cases:
+        prop::sample::select(vec![
+            String::new(),
+            " ".to_owned(),
+            "  lh  ".to_owned(),
+            "\u{00a0}ab\u{2003}".to_owned(),
+            "A".repeat(40),
+            "a".repeat(39),
+            "a".repeat(41),
+            "a".repeat(65),
+            " ".repeat(70) + "LH",
+            "a/b/c".to_owned(),
+            "/abs".to_owned(),
+            "a//b".to_owned(),
+            "a/./b".to_owned(),
+            "a/../b".to_owned(),
+            "a\\b".to_owned(),
+            "C:foo".to_owned(),
+            "a\x00b".to_owned(),
+            "a\x7fb".to_owned(),
+            "economy".to_owned(),
+            "business".to_owned(),
+            "first".to_owned(),
+            "Economy".to_owned(),
+        ]),
+        // Fully arbitrary Unicode strings:
+        any::<String>(),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn diff_discount_rate_all_u8(raw in any::<u8>()) {
+        assert_discount_equiv(raw);
+    }
+
+    #[test]
+    fn diff_ports_known_good_bad_and_random(
+        raw in prop_oneof![
+            any::<verin_ref::Port>().prop_map(|p| *p.as_inner()),
+            any::<verin_ref::UserPort>().prop_map(|p| *p.as_inner()),
+            prop::sample::select(vec![0u16, 1, 1023, 1024, 65534, 65535]),
+            any::<u16>(),
+        ]
+    ) {
+        assert_ports_equiv(raw);
+    }
+
+    #[test]
+    fn diff_carrier_code_known_good_bad_and_random(raw in adversarial_string()) {
+        assert_carrier_equiv(&raw);
+    }
+
+    #[test]
+    fn diff_git_oid_known_good_bad_and_random(raw in adversarial_string()) {
+        assert_git_oid_equiv(&raw);
+    }
+
+    #[test]
+    fn diff_source_path_known_good_bad_and_random(raw in adversarial_string()) {
+        assert_source_path_equiv(&raw);
+    }
+
+    #[test]
+    fn diff_fare_tier_and_total_map(
+        raw in adversarial_string(),
+        fares in (any::<u32>(), any::<u32>(), any::<u32>()),
+    ) {
+        assert_fare_tier_equiv(&raw, fares);
+    }
+
+    #[test]
+    fn diff_order_lines_known_good_bad_and_random(
+        items in prop::collection::vec((0u16..16, any::<u16>()), 0..=10),
+    ) {
+        assert_order_lines_equiv(&items);
+    }
+
+    #[test]
+    fn diff_edit_span_and_strict_serde(
+        start in prop_oneof![0usize..20, any::<usize>()],
+        end in prop_oneof![0usize..20, any::<usize>()],
+        extra_key in any::<bool>(),
+    ) {
+        let json = if extra_key {
+            format!(r#"{{"start":{start},"end":{end},"extra":1}}"#)
+        } else {
+            format!(r#"{{"start":{start},"end":{end}}}"#)
+        };
+        assert_edit_span_equiv(start, end, &json);
+    }
+
+    #[test]
+    fn diff_random_raw_bytes_via_fuzz_entrypoint(data in prop::collection::vec(any::<u8>(), 0..=160)) {
+        fuzz_step(&data);
+    }
+}

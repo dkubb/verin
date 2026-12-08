@@ -149,7 +149,7 @@ impl UserPort {
 impl From<UserPort> for Port {
     #[inline]
     fn from(port: UserPort) -> Self {
-        const { assert!(UserPort::MIN >= Port::MIN.get() && UserPort::MAX <= Port::MAX.get()) };
+        const { assert!(UserPort::MIN >= Port::MIN.get() && UserPort::MAX == Port::MAX.get()) };
         Self(port.0)
     }
 }
@@ -274,7 +274,10 @@ impl From<UserPort> for Port {
    destination's error and `serde` style.
 1. **Port boundary defenses and tests:** Preserve DoS caps at untrusted ingress
    boundaries, port unit boundary tests (and constructive `Arbitrary` / native
-   Verus proofs only where used in the destination repo).
+   Verus proofs only where used in the destination repo). If you have the
+   original `verin` implementation alongside the port and want high-assurance
+   parity checking before dropping `verin`, see
+   [differential-verification.md](./references/differential-verification.md).
 1. **Verify under the destination's full gates:** Run `cargo test`, `cargo clippy`
    under the destination's lints, `cargo doc`, and `cargo verus verify` (if
    applicable), confirming zero `verin` dependencies remain.

@@ -119,5 +119,17 @@ fuzz target="all" seconds="15":
         run_one "{{target}}"
     fi
 
+# Differential property tests comparing verin against skills/verin-to-rust standalone Rust
+skill-diff:
+    cargo clippy --manifest-path skills/verin-to-rust/tests/Cargo.toml --all-targets -- -D warnings
+    cargo test --manifest-path skills/verin-to-rust/tests/Cargo.toml
+
+# Opt-in coverage-guided cargo-fuzz differential harness for skills/verin-to-rust
+skill-fuzz seconds="15":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    (cd skills/verin-to-rust/tests && cargo fuzz run fuzz-verin-to-rust -- -max_total_time="{{seconds}}" -rss_limit_mb=4096)
+
 # Full PR verification gate
 ci: fmt-check lint verify test examples doc-build docs llms-full-check

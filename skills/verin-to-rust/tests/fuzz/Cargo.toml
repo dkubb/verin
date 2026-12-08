@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name         = "verin-to-rust-fuzz"
+version      = "0.0.0"
+edition      = "2024"
+publish      = false
+description  = "Opt-in coverage-guided cargo-fuzz differential harness for skills/verin-to-rust."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys       = "0.4"
+verin-to-rust-tests = { path = ".." }
+
+[[bin]]
+name = "fuzz-verin-to-rust"
+path = "fuzz_targets/fuzz_verin_to_rust.rs"
+test = false
+doc  = false
+bench = false
