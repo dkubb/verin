@@ -84,5 +84,38 @@ consumers: verus
     fi
     echo "plain_consumer: passed with 0 vstd dependencies"
 
+# Supply-chain license, advisory, and source check
+deny:
+    cargo deny check
+
+# Verify true MSRV (1.85.0) on standalone plain_consumer
+msrv:
+    RUSTUP_TOOLCHAIN=1.85.0 cargo test --manifest-path tests/plain_consumer/Cargo.toml
+
+# Opt-in mutation testing over verin-core (excluded from ci and pre-push)
+[positional-arguments]
+mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MUTANTS_TMP="$PWD/target/mutants-tmp"
+    mkdir -p "$MUTANTS_TMP"
+    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace -j 2 "$@"
+
+# Opt-in differential cargo-fuzz harnesses (excluded from ci and pre-push)
+fuzz target="all" seconds="15":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    run_one() {
+        cargo fuzz run "$1" -- -max_total_time="{{seconds}}" -rss_limit_mb=4096
+    }
+    if [[ "{{target}}" == "all" ]]; then
+        run_one fuzz_serde_streaming
+        run_one fuzz_schema_oracle
+        run_one fuzz_path_and_url
+    else
+        run_one "{{target}}"
+    fi
+
 # Full PR verification gate
 ci: fmt-check lint verify test examples doc-build docs llms-full-check

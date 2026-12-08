@@ -3,4 +3,6 @@ Cargo.lock
 *.profraw
 *.profdata
 /mutants.out*
+/fuzz/corpus
+/fuzz/artifacts
 /.tools

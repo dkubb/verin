@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members  = ["crates/verin-core", "crates/verin-macros"]
-exclude  = ["tests/plain_consumer", "tests/verus_consumer"]
+exclude  = ["fuzz", "tests/plain_consumer", "tests/verus_consumer"]
 
 [workspace.package]
 edition      = "2024"
@@ -35,6 +35,8 @@ unreachable = "deny"
 name          = "verin"
 version       = "0.0.0"
 description   = "Verus-verified, parse-don't-validate refinement types for Rust"
+keywords      = ["refinement", "newtype", "validation", "verus", "no-std"]
+categories    = ["data-structures", "no-std", "parsing", "rust-patterns"]
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
@@ -61,8 +63,8 @@ url-serde     = ["url", "serde", "verin-core/url-serde", "verin-macros/url-serde
 verus         = ["verin-core/verus"]
 
 [dependencies]
-verin-core   = { path = "crates/verin-core" }
-verin-macros = { path = "crates/verin-macros" }
+verin-core   = { version = "0.0.0", path = "crates/verin-core" }
+verin-macros = { version = "0.0.0", path = "crates/verin-macros" }
 
 [dev-dependencies]
 chrono       = { version = "0.4", default-features = false }

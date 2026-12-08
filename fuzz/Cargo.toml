@@ -1,0 +1,38 @@
+[workspace]
+
+[package]
+name         = "verin-fuzz"
+version      = "0.0.0"
+edition      = "2024"
+publish      = false
+description  = "Opt-in differential cargo-fuzz harnesses for verin."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary     = { version = "1.4", features = ["derive"] }
+libfuzzer-sys = "0.4"
+serde_json    = "1.0"
+verin         = { path = "..", features = ["serde", "schemars", "url"] }
+
+[[bin]]
+name = "fuzz_serde_streaming"
+path = "fuzz_targets/fuzz_serde_streaming.rs"
+test = false
+doc  = false
+bench = false
+
+[[bin]]
+name = "fuzz_schema_oracle"
+path = "fuzz_targets/fuzz_schema_oracle.rs"
+test = false
+doc  = false
+bench = false
+
+[[bin]]
+name = "fuzz_path_and_url"
+path = "fuzz_targets/fuzz_path_and_url.rs"
+test = false
+doc  = false
+bench = false

@@ -418,6 +418,7 @@ mod tests {
     #[test]
     fn normal_relative_path_checks_all_rejection_classes() {
         assert!(NormalRelativePath::check("a").is_ok());
+        assert!(NormalRelativePath::check("my folder/file.txt").is_ok());
         assert!(NormalRelativePath::check("invoices/2026/receipt.pdf").is_ok());
         assert_eq!(NormalRelativePath::check(""), Err(PathError::Empty));
         assert_eq!(

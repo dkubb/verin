@@ -27,13 +27,14 @@ fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
     if let Type::Path(tp) = ty {
         let len = tp.path.segments.len();
         for (idx, seg) in tp.path.segments.iter().enumerate() {
-            if idx + 1 == len
-                && seg.ident == "Vec"
-                && let PathArguments::AngleBracketed(ref args) = seg.arguments
-                && args.args.len() == 1
-                && let GenericArgument::Type(elem) = &args.args[0]
-            {
-                return Ok(elem);
+            if idx + 1 == len && seg.ident == "Vec" {
+                if let PathArguments::AngleBracketed(ref args) = seg.arguments {
+                    if args.args.len() == 1 {
+                        if let GenericArgument::Type(elem) = &args.args[0] {
+                            return Ok(elem);
+                        }
+                    }
+                }
             }
         }
     }

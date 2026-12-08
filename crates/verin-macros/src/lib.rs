@@ -1333,6 +1333,7 @@ mod tests {
                 ensures out <= 100,
             {
                 proof { assert(a < 100); }
+                let _ = other_fn(a);
                 proof(a)
             }
             fn g(a: u64) -> (u64, u64)

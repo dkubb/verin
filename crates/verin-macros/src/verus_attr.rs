@@ -32,13 +32,12 @@ fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
         return None;
     }
     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-    if let (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon))) =
-        (inner.first(), inner.get(1))
-        && colon.as_char() == ':'
-    {
-        return Some(inner[2..].to_vec());
+    match (inner.first(), inner.get(1)) {
+        (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon))) if colon.as_char() == ':' => {
+            Some(inner[2..].to_vec())
+        }
+        _ => None,
     }
-    None
 }
 
 fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
@@ -46,10 +45,12 @@ fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        if let TokenTree::Ident(id) = &tokens[i]
-            && id == "proof"
-            && matches!(tokens.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
-        {
+        let is_proof_block = matches!(
+            (&tokens[i], tokens.get(i + 1)),
+            (TokenTree::Ident(id), Some(TokenTree::Group(g)))
+                if id == "proof" && g.delimiter() == Delimiter::Brace
+        );
+        if is_proof_block {
             i += 2;
             continue;
         }
@@ -82,20 +83,18 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
     let mut plain_header: Vec<TokenTree> = header[..after_params].to_vec();
     let mut i = after_params;
     while i < header.len() {
-        if let TokenTree::Ident(id) = &header[i]
-            && is_verus_clause(&id.to_string())
-        {
+        if matches!(&header[i], TokenTree::Ident(id) if is_verus_clause(&id.to_string())) {
             break;
         }
         if is_arrow(header, i) {
             plain_header.push(header[i].clone());
             plain_header.push(header[i + 1].clone());
             i += 2;
-            if let Some(TokenTree::Group(g)) = header.get(i)
-                && let Some(ret_ty) = unwrap_named_return(g)
-            {
-                plain_header.extend(ret_ty);
-                i += 1;
+            if let Some(TokenTree::Group(g)) = header.get(i) {
+                if let Some(ret_ty) = unwrap_named_return(g) {
+                    plain_header.extend(ret_ty);
+                    i += 1;
+                }
             }
             continue;
         }
@@ -121,12 +120,12 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
     let mut start = 0usize;
     let mut i = 0usize;
     while i < tokens.len() {
-        if let TokenTree::Group(g) = &tokens[i]
-            && g.delimiter() == Delimiter::Brace
-        {
-            let header = &tokens[start..i];
-            plain_items.push(strip_single_fn(header, g)?);
-            start = i + 1;
+        if let TokenTree::Group(g) = &tokens[i] {
+            if g.delimiter() == Delimiter::Brace {
+                let header = &tokens[start..i];
+                plain_items.push(strip_single_fn(header, g)?);
+                start = i + 1;
+            }
         }
         i += 1;
     }

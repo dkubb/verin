@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: Core CI & Plain Consumer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2.49.17
+        with:
+          tool: just@1.40.0, rust-script@0.35.0, mado@0.2.0, cargo-deny@0.18.2
+      - name: Run full CI gate
+        run: just ci
+      - name: Run cargo-deny supply-chain check
+        run: just deny
+      - name: Verify standalone plain consumer (zero vstd)
+        run: |
+          cargo test --manifest-path tests/plain_consumer/Cargo.toml
+          if cargo tree --manifest-path tests/plain_consumer/Cargo.toml | grep -q "vstd"; then
+            echo "ERROR: plain_consumer pulled vstd" >&2
+            exit 1
+          fi
+
+  msrv:
+    name: MSRV 1.85.0
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - name: Verify plain_consumer compiles and passes tests on Rust 1.85.0
+        run: cargo test --manifest-path tests/plain_consumer/Cargo.toml
+
+  coverage:
+    name: 100% 4-Axis Coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: dtolnay/rust-toolchain@nightly-2026-09-03
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2.49.17
+        with:
+          tool: just@1.40.0, cargo-llvm-cov@0.8.7
+      - name: Run 4-axis 100% coverage gate
+        run: just coverage
+
+  verus:
+    name: Verus Formal Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: taiki-e/install-action@v2.49.17
+        with:
+          tool: just@1.40.0
+      - name: Install pinned Verus 0.2026.12.06.d8ac11a
+        run: |
+          mkdir -p .tools
+          curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip" -o .tools/verus.zip
+          unzip -q .tools/verus.zip -d .tools
+          echo "$PWD/.tools/verus-x86-linux" >> "$GITHUB_PATH"
+      - name: Run Verus proofs on verin-core and verus_consumer
+        run: just verus

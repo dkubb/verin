@@ -212,26 +212,39 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
     let escaped = CharSet::literal('-').union(CharSet::literal('['));
     assert_eq!(escaped.to_regex_pattern().as_deref(), Some("^[\\-\\[]*$"));
 
-    for schema in [
-        <Within<1, 5> as PredicateSchema<u8>>::schema(),
-        <AtLeast<1> as PredicateSchema<u8>>::schema(),
-        <AtMost<5> as PredicateSchema<u8>>::schema(),
-        <IndexBelow<4> as PredicateSchema<usize>>::schema(),
-        <Finite as PredicateSchema<f64>>::schema(),
-        <FloatInRange<0, 1, 1, 1> as PredicateSchema<f64>>::schema(),
-        <DurationInRange<1, 2> as PredicateSchema<Duration>>::schema(),
-        <DurationAtLeast<1> as PredicateSchema<Duration>>::schema(),
-        <DurationAtMost<2> as PredicateSchema<Duration>>::schema(),
-        <StrRule<And<LenChars<1, 4>, EachChar<CharOr<AsciiLowercase, AsciiAlphabetic>>>> as PredicateSchema<String>>::schema(),
-        <StrRule<And<LenBytes<1, 4>, EachChar<CharOr<AsciiAlphanumeric, CharLiteral<'-'>>>>> as PredicateSchema<String>>::schema(),
-        <StrRule<And<NormalRelativePath, EachChar<PrintableLineChar>>> as PredicateSchema<String>>::schema(),
-        <LenItems<1, 3> as PredicateSchema<Vec<u8>>>::schema(),
-        <Distinct as PredicateSchema<Vec<u8>>>::schema(),
-        <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
-        <LenEntries<0, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema(),
-        <And<LenItems<1, 3>, Distinct> as PredicateSchema<Vec<u8>>>::schema(),
+    for (schema, expected_type) in [
+        (<Within<1, 5> as PredicateSchema<u8>>::schema(), Some("integer")),
+        (<AtLeast<1> as PredicateSchema<u8>>::schema(), Some("integer")),
+        (<AtMost<5> as PredicateSchema<u8>>::schema(), Some("integer")),
+        (<IndexBelow<4> as PredicateSchema<usize>>::schema(), Some("integer")),
+        (<Finite as PredicateSchema<f64>>::schema(), Some("number")),
+        (<FloatInRange<0, 1, 1, 1> as PredicateSchema<f64>>::schema(), Some("number")),
+        (<DurationInRange<1, 2> as PredicateSchema<Duration>>::schema(), None),
+        (<DurationAtLeast<1> as PredicateSchema<Duration>>::schema(), None),
+        (<DurationAtMost<2> as PredicateSchema<Duration>>::schema(), None),
+        (
+            <StrRule<And<LenChars<1, 4>, EachChar<CharOr<AsciiLowercase, AsciiAlphabetic>>>> as PredicateSchema<String>>::schema(),
+            Some("string"),
+        ),
+        (
+            <StrRule<And<LenBytes<1, 4>, EachChar<CharOr<AsciiAlphanumeric, CharLiteral<'-'>>>>> as PredicateSchema<String>>::schema(),
+            Some("string"),
+        ),
+        (
+            <StrRule<And<NormalRelativePath, EachChar<PrintableLineChar>>> as PredicateSchema<String>>::schema(),
+            Some("string"),
+        ),
+        (<LenItems<1, 3> as PredicateSchema<Vec<u8>>>::schema(), Some("array")),
+        (<Distinct as PredicateSchema<Vec<u8>>>::schema(), None),
+        (<DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(), None),
+        (<LenEntries<0, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema(), Some("object")),
+        (<And<LenItems<1, 3>, Distinct> as PredicateSchema<Vec<u8>>>::schema(), Some("array")),
+        (Schema::of_closed_set::<Tier>(), Some("string")),
     ] {
-        drop(schema_to_schemars(&schema));
+        let rendered = serde_json::to_value(schema_to_schemars(&schema)).unwrap();
+        if let Some(ty) = expected_type {
+            assert_eq!(rendered["type"].as_str(), Some(ty), "schema type mismatch for {schema:?}");
+        }
     }
 
     assert_eq!(schema_to_schemars(&Schema::Empty), schemars::schema::Schema::Bool(false));

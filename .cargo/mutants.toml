@@ -1,0 +1,14 @@
+# Opt-in mutation testing scope for `verin` (`just mutants`).
+# Never wired into `just ci` or `pre-push`.
+
+examine_globs = [
+    "crates/verin-core/src/**/*.rs",
+]
+
+exclude_globs = [
+    "crates/verin-core/src/verus_proofs.rs",
+]
+
+test_workspace = true
+additional_cargo_test_args = ["--all-features", "--", "--skip", "compile_fail_guards"]
+timeout_multiplier = 3.0
