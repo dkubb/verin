@@ -1,0 +1,19 @@
+error[E0277]: `Cell<u8>` is not a `verin::Value` (immutable carrier)
+ --> tests/ui/reject_derive_value_cell.rs:3:10
+  |
+3 | #[derive(verin::Value)]
+  |          ^^^^^^^^^^^^ carriers inside `Refined` must have no interior mutability
+  |
+  = help: the trait `Value` is not implemented for `Cell<u8>`
+  = note: add `#[derive(verin::Value)]` to immutable structs; never wrap `Cell`, `RefCell`, `Mutex`, or `Atomic*`
+  = help: the following other types implement trait `Value`:
+            &T
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+  = note: this error originates in the derive macro `verin::Value` (in Nightly builds, run with -Z macro-backtrace for more info)

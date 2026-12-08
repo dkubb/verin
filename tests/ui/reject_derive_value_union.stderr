@@ -1,0 +1,5 @@
+error: `#[derive(verin::Value)]` cannot be derived for unions
+ --> tests/ui/reject_derive_value_union.rs:2:1
+  |
+2 | union BadUnion {
+  | ^^^^^

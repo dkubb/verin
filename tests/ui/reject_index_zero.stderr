@@ -1,0 +1,5 @@
+error: `index_below(0)` leaves no valid index; bound must be > 0
+ --> tests/ui/reject_index_zero.rs:1:29
+  |
+1 | #[verin::domain(index_below(0))]
+  |                             ^

@@ -19,9 +19,14 @@ lint:
 test:
     cargo test --workspace --all-features
 
-# Build and run registered examples
+# Build and execute every registered example
 examples:
-    cargo test --examples --all-features
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for ex in $(awk '/^\[\[example\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; f=0}' Cargo.toml); do
+        echo "Running example: $ex"
+        cargo run --quiet --all-features --example "$ex"
+    done
 
 # Check markdown documentation formatting
 docs:

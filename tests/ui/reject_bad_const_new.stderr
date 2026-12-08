@@ -1,0 +1,13 @@
+error[E0080]: evaluation panicked: constant value violates domain invariant for `DiscountRate`
+ --> tests/ui/reject_bad_const_new.rs:1:1
+  |
+1 | #[verin::domain(..=100)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `DiscountRate::const_new::<101>::{constant#0}` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/reject_bad_const_new.rs:1:1
+  |
+1 | #[verin::domain(..=100)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

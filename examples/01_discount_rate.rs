@@ -32,19 +32,19 @@ fn apply_discount(rate: DiscountRate, price_cents: u64) -> u64 {
     price_cents - discount
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Compile-time constant: editing `15` to `101` is a compile error.
     let promo = DiscountRate::STANDARD_PROMO;
     assert_eq!(apply_discount(promo, 100), 85);
     assert_eq!(apply_discount(promo, u64::MAX), 15_679_732_462_653_118_873);
 
     // Runtime construction from untrusted integer or string (CLI / query param).
-    let half_off = DiscountRate::try_new(50).unwrap();
-    let parsed = DiscountRate::from_str("50").unwrap();
+    let half_off = DiscountRate::try_new(50)?;
+    let parsed = DiscountRate::from_str("50")?;
     assert_eq!(half_off, parsed);
     assert_eq!(half_off.to_string(), "50");
 
     // Exhaustive error matching: only `AboveMax` exists because `u8` cannot go below 0.
-    let err = DiscountRate::try_new(101).unwrap_err();
-    assert_eq!(err, DiscountRateError::AboveMax { value: 101 });
+    assert_eq!(DiscountRate::try_new(101), Err(DiscountRateError::AboveMax { value: 101 }));
+    Ok(())
 }

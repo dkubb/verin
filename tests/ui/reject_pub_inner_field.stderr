@@ -1,0 +1,5 @@
+error: inner field of `#[verin::domain]` must be private to protect the construction boundary
+ --> tests/ui/reject_pub_inner_field.rs:2:24
+  |
+2 | pub struct PublicInner(pub u8);
+  |                        ^^^

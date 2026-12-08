@@ -58,11 +58,11 @@ and automatically carried as a `#[verifier::type_invariant]` under Verus.
 ```text
 verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV-pinned)
 ├── crates/verin-core     (#![no_std] + alloc, #![forbid(unsafe_code)])
-│   ├── kernel/        Layer 0: `Refined<T, R>` (`pub(in crate::kernel) fn from_proven`),
-│   │                  `Value`, `Predicate`, `Normalize`, `Rule`, `Implies`, `DomainType`
+│   ├── kernel/        Layer 0: `Refined<T, P>` (`pub(in crate::kernel) fn from_proven`),
+│   │                  `Value`, `Predicate`, `Normalize`, `Implies`, `DomainType`
 │   ├── primitive/     Layer 1: numeric, index, string, normalize, path, duration,
 │   │                  collection, map, closed_set, total_map (atomic errors)
-│   ├── composition/   Layer 1: `And`, `Or`, `Normalized`, `Either`
+│   ├── composition/   Layer 1: `And`, `Or`, `Chain`, `Either`
 │   ├── implies/       Layer 1: sealed compile-time-gated widening edges
 │   ├── algebra/       Layer 2: self-hosted canonical `Schema` (`IntInterval`,
 │   │                  `FloatInterval`, `DecimalInterval`, `StrSchema`, `CharSet`,

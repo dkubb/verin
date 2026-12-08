@@ -49,8 +49,5 @@ fn main() {
     let slot = ShardSlot::const_new::<1>();
     assert_eq!(shard_quota(&quotas, slot), limit);
 
-    assert_eq!(
-        ShardSlot::try_new(4).unwrap_err(),
-        ShardSlotError::OutOfRange { value: 4 }
-    );
+    assert_eq!(ShardSlot::try_new(4), Err(ShardSlotError::OutOfRange { value: 4 }));
 }
