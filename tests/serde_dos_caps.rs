@@ -470,4 +470,26 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     assert!(serde_json::from_str::<Payload>(&huge_key).is_err());
     // ClosedSet cap rejection:
     assert!(serde_json::from_str::<Mode>(r#""way-too-long-variant""#).is_err());
+
+    // Exact StrChars UTF-8 byte-ceiling boundary (3 × 4-byte emoji == 12 bytes == max * 4):
+    #[verin::domain(chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThreeChars(String);
+
+    let emoji_ok: ThreeChars = serde_json::from_str(r#""😀😀😀""#).unwrap();
+    assert_eq!(emoji_ok.as_ref(), "😀😀😀");
+    let ascii_over = serde_json::from_str::<ThreeChars>(r#""abcd""#).unwrap_err();
+    assert!(ascii_over.to_string().contains("ingress cap"), "unexpected error: {ascii_over}");
+
+    // And<L, R> selects the tighter cap regardless of whether L or R carries it:
+    {
+        type LeftCapped = Refined<Vec<usize>, And<LenItems<1, 2>, Distinct>>;
+        type RightCapped = Refined<Vec<usize>, And<Distinct, LenItems<1, 2>>>;
+        let pulled_l = AtomicUsize::new(0);
+        assert!(LeftCapped::deserialize(CountingSeqDe { total: 100, pulled: &pulled_l }).is_err());
+        assert_eq!(pulled_l.load(Ordering::SeqCst), 3);
+        let pulled_r = AtomicUsize::new(0);
+        assert!(RightCapped::deserialize(CountingSeqDe { total: 100, pulled: &pulled_r }).is_err());
+        assert_eq!(pulled_r.load(Ordering::SeqCst), 3);
+    }
 }
