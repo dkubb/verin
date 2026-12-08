@@ -33,5 +33,5 @@ All notable changes to `verin` are documented in this file.
     automatic `#[verifier::type_invariant]` / `View` emission, audited TCB
     manifest in `docs/verification.md`) with zero `vstd` in plain Cargo builds.
 - 16 runnable examples, 4-axis 100.00% coverage gate (`regions`, `functions`,
-    `lines`, `branches`), `README.md`, `SKILL.md`, `llms.txt`, `llms-full.txt`,
+    `lines`, `branches`), `README.md`, `skills/verin/SKILL.md`, `llms.txt`, `llms-full.txt`,
     and twin downstream consumers (`plain_consumer`, `verus_consumer`).

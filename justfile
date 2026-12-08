@@ -65,7 +65,7 @@ verus:
         exit 1
     fi
 
-# Generate llms-full.txt bundle from README.md, SKILL.md, and examples/*.rs
+# Generate llms-full.txt bundle from README.md, skills/verin/SKILL.md, and examples/*.rs
 llms-full:
     rust-script scripts/gen_llms_full.rs
 

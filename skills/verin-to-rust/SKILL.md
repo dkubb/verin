@@ -32,8 +32,8 @@ needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
 
 ## When Not to Use
 
-- The destination repository can depend on `verin` directly (use `SKILL.md`
-  instead).
+- The destination repository can depend on `verin` directly (use
+  `skills/verin/SKILL.md` instead).
 - You want a literal `cargo expand` dump rather than idiomatic hand-written
   Rust.
 

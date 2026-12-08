@@ -14,10 +14,10 @@ fn build_bundle() -> Result<String, String> {
     let mut out = String::new();
     out.push_str("# verin — Complete LLM Reference\n\n");
     out.push_str(
-        "Generated from `README.md`, `SKILL.md`, and `examples/*.rs` via `scripts/gen_llms_full.rs`.\n\n",
+        "Generated from `README.md`, `skills/verin/SKILL.md`, and `examples/*.rs` via `scripts/gen_llms_full.rs`.\n\n",
     );
 
-    for doc in ["README.md", "SKILL.md"] {
+    for doc in ["README.md", "skills/verin/SKILL.md"] {
         let content = fs::read_to_string(doc).map_err(|e| format!("read {doc}: {e}"))?;
         out.push_str(&format!("<!-- BEGIN {doc} -->\n"));
         out.push_str(content.trim_end());
