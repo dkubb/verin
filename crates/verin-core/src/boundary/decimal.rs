@@ -14,7 +14,7 @@ impl Value for Decimal {}
 /// Maximum scale supported by `rust_decimal::Decimal`.
 pub const DECIMAL_MAX_SCALE: u32 = 28;
 
-const fn pow10(exp: u32) -> i128 {
+pub(crate) const fn pow10(exp: u32) -> i128 {
     let mut acc: i128 = 1;
     let mut i = 0;
     while i < exp {

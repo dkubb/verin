@@ -708,6 +708,7 @@ mod tests {
             (2000, 2, 29),
             (2024, 2, 29),
             (2025, 1, 1),
+            (2025, 2, 28),
             (2025, 4, 30),
             (2035, 12, 31),
             (-100, 3, 15),
@@ -715,6 +716,10 @@ mod tests {
             let expected = NaiveDate::from_ymd_opt(y, m, d).unwrap().num_days_from_ce();
             assert_eq!(ymd_to_ce_days(y, m, d), Some(expected));
         }
+        assert_eq!(ymd_to_ce_days(-5_879_610, 6, 22), Some(i32::MIN));
+        assert_eq!(ymd_to_ce_days(-5_879_610, 6, 21), None);
+        assert_eq!(ymd_to_ce_days(5_879_611, 7, 11), Some(i32::MAX));
+        assert_eq!(ymd_to_ce_days(5_879_611, 7, 12), None);
         assert_eq!(ymd_to_ce_days(2025, 0, 1), None);
         assert_eq!(ymd_to_ce_days(2025, 13, 1), None);
         assert_eq!(ymd_to_ce_days(2025, 1, 0), None);
@@ -723,20 +728,26 @@ mod tests {
         assert_eq!(ymd_to_ce_days(i32::MAX, 1, 1), None);
         assert_eq!(ymd_to_ce_days(i32::MIN, 1, 1), None);
 
+        let min_date = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let max_date = NaiveDate::from_ymd_opt(2035, 12, 31).unwrap();
         let ok = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
         let low = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
         let high = NaiveDate::from_ymd_opt(2036, 1, 1).unwrap();
 
+        assert!(DateInRange::<MIN, MAX>::check(&min_date).is_ok());
         assert!(DateInRange::<MIN, MAX>::check(&ok).is_ok());
+        assert!(DateInRange::<MIN, MAX>::check(&max_date).is_ok());
         assert_eq!(DateInRange::<MIN, MAX>::check(&low), Err(RangeError::BelowMin { value: low }));
         assert_eq!(
             DateInRange::<MIN, MAX>::check(&high),
             Err(RangeError::AboveMax { value: high })
         );
 
+        assert!(DateAtLeast::<MIN>::check(&min_date).is_ok());
         assert!(DateAtLeast::<MIN>::check(&ok).is_ok());
         assert_eq!(DateAtLeast::<MIN>::check(&low), Err(BelowMin { value: low }));
 
+        assert!(DateAtMost::<MAX>::check(&max_date).is_ok());
         assert!(DateAtMost::<MAX>::check(&ok).is_ok());
         assert_eq!(DateAtMost::<MAX>::check(&high), Err(AboveMax { value: high }));
     }
@@ -751,12 +762,36 @@ mod tests {
         assert_eq!(format!("{}", FiniteError::IsNan), "floating-point value must not be NaN");
         assert_eq!(format!("{}", FiniteError::IsInfinite), "floating-point value must be finite");
 
+        assert!(UnitInterval::check(&0.0_f64).is_ok());
         assert!(UnitInterval::check(&0.5_f64).is_ok());
+        assert!(UnitInterval::check(&1.0_f64).is_ok());
+        assert!(UnitInterval::check(&0.0_f32).is_ok());
         assert!(UnitInterval::check(&0.5_f32).is_ok());
+        assert!(UnitInterval::check(&1.0_f32).is_ok());
+        assert_eq!(
+            UnitInterval::check(&-0.1_f32),
+            Err(FloatRangeError::BelowMin { value: -0.1_f32 })
+        );
+        assert_eq!(
+            UnitInterval::check(&1.1_f32),
+            Err(FloatRangeError::AboveMax { value: 1.1_f32 })
+        );
         assert_eq!(UnitInterval::check(&f64::NAN), Err(FloatRangeError::IsNan));
         assert_eq!(UnitInterval::check(&f64::NEG_INFINITY), Err(FloatRangeError::IsInfinite));
         assert_eq!(UnitInterval::check(&-0.1_f64), Err(FloatRangeError::BelowMin { value: -0.1 }));
         assert_eq!(UnitInterval::check(&1.1_f64), Err(FloatRangeError::AboveMax { value: 1.1 }));
+
+        type QuarterToThreeQuarters = FloatInRange<1, 4, 3, 4>;
+        assert!(QuarterToThreeQuarters::check(&0.25_f64).is_ok());
+        assert!(QuarterToThreeQuarters::check(&0.75_f64).is_ok());
+        assert_eq!(
+            QuarterToThreeQuarters::check(&0.24_f64),
+            Err(FloatRangeError::BelowMin { value: 0.24 })
+        );
+        assert_eq!(
+            QuarterToThreeQuarters::check(&0.76_f64),
+            Err(FloatRangeError::AboveMax { value: 0.76 })
+        );
 
         assert_eq!(
             format!("{}", FloatRangeError::<f64>::IsNan),
@@ -782,7 +817,9 @@ mod tests {
         use rust_decimal::Decimal;
 
         type PriceRange = DecimalInRange<1, 2, 99_999_999, 2>;
+        assert!(PriceRange::check(&Decimal::new(1, 2)).is_ok());
         assert!(PriceRange::check(&Decimal::new(1999, 2)).is_ok());
+        assert!(PriceRange::check(&Decimal::new(99_999_999, 2)).is_ok());
         assert_eq!(
             PriceRange::check(&Decimal::ZERO),
             Err(RangeError::BelowMin { value: Decimal::ZERO })
@@ -790,10 +827,20 @@ mod tests {
         let too_big = Decimal::new(100_000_000, 2);
         assert_eq!(PriceRange::check(&too_big), Err(RangeError::AboveMax { value: too_big }));
 
-        // Exercise equal-integer-part comparison and runtime helper directly:
+        // Exercise pow10 and cross-scale comparison directly:
+        assert_eq!(boundary::decimal::pow10(0), 1);
+        assert_eq!(boundary::decimal::pow10(2), 100);
         assert!(DecimalInRange::<1, 1, 5, 1>::check(&Decimal::new(3, 1)).is_ok());
         assert!(boundary::decimal::decimal_le(1, 2, 10, 2));
         assert!(boundary::decimal::decimal_le(1, 0, 2, 0));
+        assert!(boundary::decimal::decimal_le(15, 1, 150, 2));
+        assert!(boundary::decimal::decimal_le(150, 2, 15, 1));
+        assert!(!boundary::decimal::decimal_le(151, 2, 15, 1));
+        assert!(!boundary::decimal::decimal_le(15, 1, 149, 2));
+        assert!(boundary::decimal::decimal_le(99, 2, 1, 0));
+        assert!(!boundary::decimal::decimal_le(1, 0, 99, 2));
+        assert!(boundary::decimal::decimal_le(100, 2, 1, 0));
+        assert!(!boundary::decimal::decimal_le(101, 2, 1, 0));
         assert!(!boundary::decimal::decimal_le(5, 1, 1, 1));
         assert!(!boundary::decimal::decimal_le(2, 0, 1, 0));
 
