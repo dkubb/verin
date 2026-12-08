@@ -10,7 +10,17 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
-enum DomainConstraint {
+use crate::domain_str::{
+    StrDomainArgs, StrPredSpec, expand_string_domain, parse_custom_predicate, parse_each_char,
+    parse_normalizers, parse_usize_range,
+};
+
+enum DomainKind {
+    Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
+    String(StrDomainArgs),
+}
+
+enum NumericConstraint {
     Within(i128, i128),
     AtLeast(i128),
     AtMost(i128),
@@ -18,58 +28,96 @@ enum DomainConstraint {
 }
 
 struct DomainArgs {
-    constraint: DomainConstraint,
-    widens_to: Vec<Type>,
+    kind: DomainKind,
 }
 
 impl Parse for DomainArgs {
+    #[allow(clippy::too_many_lines)]
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut constraint: Option<DomainConstraint> = None;
+        let mut num_constraint: Option<NumericConstraint> = None;
         let mut widens_to: Vec<Type> = Vec::new();
+        let mut str_norms = Vec::new();
+        let mut str_preds = Vec::new();
+        let mut borrowed: Option<Ident> = None;
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
-                if ident == "index_below" {
-                    if constraint.is_some() {
+                match ident.to_string().as_str() {
+                    "index_below" => {
+                        if num_constraint.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate primary constraint in `#[verin::domain]`",
+                            ));
+                        }
+                        let content;
+                        parenthesized!(content in input);
+                        let lit: syn::LitInt = content.parse()?;
+                        let n: usize = lit.base10_parse()?;
+                        if n == 0 {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                "`index_below(0)` leaves no valid index; bound must be > 0",
+                            ));
+                        }
+                        if !content.is_empty() {
+                            return Err(
+                                content.error("unexpected extra tokens inside `index_below(...)`")
+                            );
+                        }
+                        num_constraint = Some(NumericConstraint::IndexBelow(n));
+                    }
+                    "widens_to" => {
+                        let content;
+                        parenthesized!(content in input);
+                        let targets: Punctuated<Type, Token![,]> =
+                            Punctuated::parse_separated_nonempty(&content)?;
+                        widens_to.extend(targets);
+                    }
+                    "normalize" => {
+                        str_norms.extend(parse_normalizers(input)?);
+                    }
+                    "chars" => {
+                        let (min, max) = parse_usize_range(input)?;
+                        str_preds.push(StrPredSpec::Chars(min, max));
+                    }
+                    "bytes" => {
+                        let (min, max) = parse_usize_range(input)?;
+                        str_preds.push(StrPredSpec::Bytes(min, max));
+                    }
+                    "non_empty" => {
+                        str_preds.push(StrPredSpec::NonEmpty);
+                    }
+                    "each_char" => {
+                        let (first, rest) = parse_each_char(input)?;
+                        str_preds.push(StrPredSpec::EachChar(first, rest));
+                    }
+                    "printable_line" => {
+                        str_preds.push(StrPredSpec::PrintableLine);
+                    }
+                    "normal_relative_path" => {
+                        str_preds.push(StrPredSpec::NormalRelativePath);
+                    }
+                    "predicate" => {
+                        str_preds.push(parse_custom_predicate(input)?);
+                    }
+                    "borrowed" => {
+                        let _: Token![=] = input.parse()?;
+                        borrowed = Some(input.parse::<Ident>()?);
+                    }
+                    _ => {
                         return Err(syn::Error::new(
                             ident.span(),
-                            "duplicate primary constraint in `#[verin::domain]`",
+                            format!("unrecognized `#[verin::domain]` clause `{ident}`"),
                         ));
                     }
-                    let content;
-                    parenthesized!(content in input);
-                    let lit: syn::LitInt = content.parse()?;
-                    let n: usize = lit.base10_parse()?;
-                    if n == 0 {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "`index_below(0)` leaves no valid index; bound must be > 0",
-                        ));
-                    }
-                    if !content.is_empty() {
-                        return Err(
-                            content.error("unexpected extra tokens inside `index_below(...)`")
-                        );
-                    }
-                    constraint = Some(DomainConstraint::IndexBelow(n));
-                } else if ident == "widens_to" {
-                    let content;
-                    parenthesized!(content in input);
-                    let targets: Punctuated<Type, Token![,]> =
-                        Punctuated::parse_separated_nonempty(&content)?;
-                    widens_to.extend(targets);
-                } else {
-                    return Err(syn::Error::new(
-                        ident.span(),
-                        format!("unrecognized `#[verin::domain]` clause `{ident}`"),
-                    ));
                 }
             } else {
-                if constraint.is_some() {
+                if num_constraint.is_some() {
                     return Err(input.error("duplicate range constraint in `#[verin::domain]`"));
                 }
                 let range_expr: ExprRange = input.parse()?;
-                constraint = Some(parse_numeric_range(&range_expr)?);
+                num_constraint = Some(parse_numeric_range(&range_expr)?);
             }
 
             if !input.is_empty() {
@@ -77,27 +125,50 @@ impl Parse for DomainArgs {
             }
         }
 
-        let Some(constraint) = constraint else {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "`#[verin::domain(...)]` requires at least one constraint",
-            ));
+        let has_str = !str_norms.is_empty() || !str_preds.is_empty() || borrowed.is_some();
+        let kind = match (num_constraint, has_str) {
+            (Some(constraint), false) => DomainKind::Numeric { constraint, widens_to },
+            (None, true) => {
+                if str_preds.is_empty() {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "string `#[verin::domain]` requires at least one predicate clause",
+                    ));
+                }
+                DomainKind::String(StrDomainArgs {
+                    normalizers: str_norms,
+                    predicates: str_preds,
+                    borrowed,
+                })
+            }
+            (Some(_), true) => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "cannot mix numeric and string constraints in one `#[verin::domain]`",
+                ));
+            }
+            (None, false) => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "`#[verin::domain(...)]` requires at least one constraint",
+                ));
+            }
         };
 
-        Ok(Self { constraint, widens_to })
+        Ok(Self { kind })
     }
 }
 
-fn parse_numeric_range(range: &ExprRange) -> syn::Result<DomainConstraint> {
+fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
     match (&range.start, &range.limits, &range.end) {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
-            Ok(DomainConstraint::Within(parse_i128_expr(start)?, parse_i128_expr(end)?))
+            Ok(NumericConstraint::Within(parse_i128_expr(start)?, parse_i128_expr(end)?))
         }
         (None, RangeLimits::Closed(_), Some(end)) => {
-            Ok(DomainConstraint::AtMost(parse_i128_expr(end)?))
+            Ok(NumericConstraint::AtMost(parse_i128_expr(end)?))
         }
         (Some(start), RangeLimits::HalfOpen(_), None) => {
-            Ok(DomainConstraint::AtLeast(parse_i128_expr(start)?))
+            Ok(NumericConstraint::AtLeast(parse_i128_expr(start)?))
         }
         (_, RangeLimits::HalfOpen(_), Some(_)) => Err(syn::Error::new(
             range.span(),
@@ -173,19 +244,27 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let name = &item_struct.ident;
     let attrs = &item_struct.attrs;
     let inner_ty = &field.ty;
+
+    let (raw_constraint, widens_to) = match args.kind {
+        DomainKind::String(str_args) => {
+            return Ok(expand_string_domain(vis, name, attrs, &str_args));
+        }
+        DomainKind::Numeric { constraint, widens_to } => (constraint, widens_to),
+    };
+
     let err_name = format_ident!("{name}Error");
 
     // Auto-canonicalize `0..=MAX` on unsigned integers to `AtMost(MAX)` so no
     // dead `BelowMin` error variant or branch is ever generated.
-    let constraint = match args.constraint {
-        DomainConstraint::Within(0, max) if is_unsigned_int_type(inner_ty) => {
-            DomainConstraint::AtMost(max)
+    let constraint = match raw_constraint {
+        NumericConstraint::Within(0, max) if is_unsigned_int_type(inner_ty) => {
+            NumericConstraint::AtMost(max)
         }
         other => other,
     };
 
     let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match constraint {
-        DomainConstraint::Within(min, max) => (
+        NumericConstraint::Within(min, max) => (
             quote! { ::verin::Within<#min, #max> },
             quote! { ::verin::__private::WithinGate<#inner_ty, #min, #max> },
             quote! {
@@ -232,7 +311,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             },
             quote! {},
         ),
-        DomainConstraint::AtLeast(min) => (
+        NumericConstraint::AtLeast(min) => (
             quote! { ::verin::AtLeast<#min> },
             quote! { ::verin::__private::AtLeastGate<#inner_ty, #min> },
             quote! {
@@ -268,7 +347,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             },
             quote! {},
         ),
-        DomainConstraint::AtMost(max) => (
+        NumericConstraint::AtMost(max) => (
             quote! { ::verin::AtMost<#max> },
             quote! { ::verin::__private::AtMostGate<#inner_ty, #max> },
             quote! {
@@ -304,7 +383,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             },
             quote! {},
         ),
-        DomainConstraint::IndexBelow(n) => (
+        NumericConstraint::IndexBelow(n) => (
             quote! { ::verin::IndexBelow<#n> },
             quote! { ::verin::__private::IndexGate<#n> },
             quote! {
@@ -376,8 +455,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         ),
     };
 
-    let widen_impls: Vec<TokenStream> = args
-        .widens_to
+    let widen_impls: Vec<TokenStream> = widens_to
         .iter()
         .map(|target| {
             quote! {
@@ -398,7 +476,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         })
         .collect();
 
-    let widen_method = match args.widens_to.as_slice() {
+    let widen_method = match widens_to.as_slice() {
         [] => quote! {},
         [single] => quote! {
             /// Zero-cost proof-preserving widening into the target domain type.

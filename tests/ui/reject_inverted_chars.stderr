@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: length range MIN must be <= MAX
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin::__private::LenGate<8, 3> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/primitive/string.rs
+  |
+  |         assert!(MIN <= MAX, "length range MIN must be <= MAX");
+  |         ------------------------------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^

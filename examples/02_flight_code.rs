@@ -34,9 +34,9 @@ fn gate_assignment<'a>(
     gates.get(code.as_str()).copied()
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Ingress trims surrounding whitespace and uppercases once at the boundary.
-    let ba: FlightCode = "  ba2490 \n".parse().unwrap();
+    let ba: FlightCode = "  ba2490 \n".parse()?;
     assert_eq!(ba.as_ref(), "BA2490");
 
     let mut gates = HashMap::new();
@@ -46,19 +46,14 @@ fn main() {
     assert_eq!(gate_assignment(&gates, ba.as_domain_ref()), Some("Gate B14"));
 
     // Or validate a borrowed `&str` directly with zero heap allocation:
-    let borrowed = FlightCodeRef::try_new("BA2490").unwrap();
+    let borrowed = FlightCodeRef::try_new("BA2490")?;
     assert_eq!(gate_assignment(&gates, borrowed), Some("Gate B14"));
 
     // Exact minimal error enum — no dead `ByteLen` / `HexLen` / `Empty` variants.
+    assert_eq!(FlightCode::try_from("AB"), Err(FlightCodeError::CharLen { actual: 2 }));
     assert_eq!(
-        FlightCode::try_from("AB").unwrap_err(),
-        FlightCodeError::CharLen { actual: 2 }
+        FlightCode::try_from("BA-249"),
+        Err(FlightCodeError::InvalidChar { byte_offset: 2, ch: '-' })
     );
-    assert_eq!(
-        FlightCode::try_from("BA-249").unwrap_err(),
-        FlightCodeError::InvalidChar {
-            byte_offset: 2,
-            ch: '-',
-        }
-    );
+    Ok(())
 }

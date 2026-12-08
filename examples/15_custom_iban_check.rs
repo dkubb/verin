@@ -11,6 +11,7 @@ use verin::Predicate;
 /// Error returned when an IBAN fails ISO-13616 MOD-97 checksum validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadIbanChecksum {
+    /// Observed MOD-97 remainder (valid IBANs always yield `1`).
     pub remainder: u32,
 }
 
@@ -43,11 +44,7 @@ impl Predicate<str> for IbanChecksum {
                 return Err(BadIbanChecksum { remainder: 0 });
             }
         }
-        if rem == 1 {
-            Ok(())
-        } else {
-            Err(BadIbanChecksum { remainder: rem })
-        }
+        if rem == 1 { Ok(()) } else { Err(BadIbanChecksum { remainder: rem }) }
     }
 }
 
@@ -61,18 +58,18 @@ impl Predicate<str> for IbanChecksum {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Iban(String);
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Valid German test IBAN (MOD-97 == 1):
-    let iban: Iban = "  de89370400440532013000 ".parse().unwrap();
+    let iban: Iban = "  de89370400440532013000 ".parse()?;
     assert_eq!(iban.as_ref(), "DE89370400440532013000");
 
     // Wrong check digit fails cleanly in the custom predicate variant:
-    let err = "DE89370400440532013001".parse::<Iban>().unwrap_err();
-    assert!(matches!(err, IbanError::IbanChecksum(BadIbanChecksum { .. })));
+    assert!(matches!(
+        "DE89370400440532013001".parse::<Iban>(),
+        Err(IbanError::IbanChecksum(BadIbanChecksum { .. }))
+    ));
 
     // Short strings fail before the checksum predicate ever runs:
-    assert_eq!(
-        "DE89".parse::<Iban>().unwrap_err(),
-        IbanError::CharLen { actual: 4 }
-    );
+    assert_eq!("DE89".parse::<Iban>(), Err(IbanError::CharLen { actual: 4 }));
+    Ok(())
 }

@@ -53,8 +53,20 @@ name = "01_discount_rate"
 path = "examples/01_discount_rate.rs"
 
 [[example]]
+name = "02_flight_code"
+path = "examples/02_flight_code.rs"
+
+[[example]]
+name = "06_upload_path"
+path = "examples/06_upload_path.rs"
+
+[[example]]
 name = "11_rate_limit_widening"
 path = "examples/11_rate_limit_widening.rs"
+
+[[example]]
+name = "15_custom_iban_check"
+path = "examples/15_custom_iban_check.rs"
 
 [lints]
 workspace = true

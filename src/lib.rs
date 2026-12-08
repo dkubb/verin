@@ -19,6 +19,8 @@ pub use verin_macros::{Value, domain};
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
 #[doc(hidden)]
 pub mod __private {
+    extern crate alloc;
+    pub use alloc::string::String;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{AtLeastGate, AtMostGate, IndexGate, LenGate, WithinGate};
 }

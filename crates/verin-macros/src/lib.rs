@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod domain;
+mod domain_str;
 mod value;
 
 use proc_macro::TokenStream;
@@ -276,5 +277,72 @@ mod tests {
                 fn not_a_struct() {}
             ),
         );
+    }
+
+    #[test]
+    fn domain_str_valid_forms() {
+        assert_domain_ok(
+            quote!(
+                normalize(trim, ascii_uppercase, ascii_lowercase),
+                chars(3..=8),
+                bytes(1..=16),
+                non_empty,
+                each_char(
+                    ascii_uppercase
+                        | ascii_lowercase
+                        | ascii_digit
+                        | ascii_alphabetic
+                        | ascii_alphanumeric
+                        | '-'
+                ),
+                printable_line,
+                normal_relative_path,
+                predicate(MyCheck),
+                borrowed = CodeRef,
+            ),
+            quote!(
+                pub struct Code(String);
+            ),
+        );
+        assert_domain_ok(
+            quote!(normal_relative_path),
+            quote!(
+                pub struct P(String);
+            ),
+        );
+    }
+
+    #[test]
+    fn domain_str_invalid_syntax() {
+        for bad in [
+            quote!(normalize()),
+            quote!(normalize(bad_norm)),
+            quote!(normalize(trim)),
+            quote!(0..=10, non_empty),
+            quote!(chars(1..8)),
+            quote!(chars("a"..=8)),
+            quote!(chars(1..="b")),
+            quote!(chars(1..=8 9)),
+            quote!(each_char()),
+            quote!(each_char(bogus)),
+            quote!(predicate((u8, u8))),
+            quote!(predicate(A B)),
+            quote!(bytes("x")),
+            quote!(non_empty, borrowed Foo),
+            quote!(non_empty, borrowed = 123),
+            quote!(normalize(123)),
+            quote!(normalize(trim ascii_uppercase)),
+            quote!(chars(42)),
+            quote!(each_char(123)),
+            quote!(each_char(ascii_digit ascii_uppercase)),
+            quote!(predicate(123)),
+        ] {
+            assert_domain_err(
+                bad,
+                quote!(
+                    pub struct S(String);
+                ),
+            );
+        }
     }
 }

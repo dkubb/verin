@@ -20,32 +20,18 @@ fn resolve_object_path(tenant_root: &Path, upload: UploadPathRef<'_>) -> PathBuf
     tenant_root.join(upload.as_str())
 }
 
-fn main() {
-    let clean = UploadPath::try_from("invoices/2026/receipt.pdf").unwrap();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let clean = UploadPath::try_from("invoices/2026/receipt.pdf")?;
     let full = resolve_object_path(Path::new("/var/data/tenant-42"), clean.as_domain_ref());
-    assert_eq!(
-        full,
-        PathBuf::from("/var/data/tenant-42/invoices/2026/receipt.pdf")
-    );
+    assert_eq!(full, PathBuf::from("/var/data/tenant-42/invoices/2026/receipt.pdf"));
 
     // Rejects parent traversal, Unix roots, Windows drives, and NUL bytes:
+    assert_eq!(UploadPath::try_from("../etc/passwd"), Err(UploadPathError::ParentSegment));
+    assert_eq!(UploadPath::try_from("/etc/passwd"), Err(UploadPathError::AbsoluteRoot));
     assert_eq!(
-        UploadPath::try_from("../etc/passwd").unwrap_err(),
-        UploadPathError::ParentSegment
+        UploadPath::try_from("C:\\Windows\\system.ini"),
+        Err(UploadPathError::ForbiddenByte { byte_offset: 2, byte: b'\\' })
     );
-    assert_eq!(
-        UploadPath::try_from("/etc/passwd").unwrap_err(),
-        UploadPathError::AbsoluteRoot
-    );
-    assert_eq!(
-        UploadPath::try_from("C:\\Windows\\system.ini").unwrap_err(),
-        UploadPathError::ForbiddenByte {
-            byte_offset: 2,
-            byte: b'\\',
-        }
-    );
-    assert_eq!(
-        UploadPath::try_from("./receipt.pdf").unwrap_err(),
-        UploadPathError::CurrentSegment
-    );
+    assert_eq!(UploadPath::try_from("./receipt.pdf"), Err(UploadPathError::CurrentSegment));
+    Ok(())
 }
