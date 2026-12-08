@@ -39,9 +39,16 @@ needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
 
 ## Core Principles
 
-1. **State-space minimization first:** Always tighten the inner representation
-   before adding runtime checks (`NonZero<T>`, semantic enums, fixed byte
-   arrays, `BTreeSet`/`BTreeMap`, structural non-empty structs).
+1. **State-space minimization first, governed by usage:** Start with the
+   tightest, most constrained representation that eliminates invalid states
+   (`NonZero<T>`, semantic enums, fixed byte arrays, `BTreeSet`/`BTreeMap`,
+   structural non-empty structs). When multiple representations are
+   equivalently constrained, pick the one that best fits current callsites.
+   **Usage overrides tightness:** do not pick a tighter representation if
+   callsites would repeatedly convert it into another data structure only to
+   use and throw it away (for example, keep a constrained `String` newtype
+   rather than a binary enum if callsites primarily borrow `&str` under
+   `#![forbid(unsafe_code)]`).
 1. **Principle of least power:** Pick the simplest primitive that enforces the
    invariant and fits callsites. Never introduce generic complexity (e.g.,
    `impl Into<String>`, generic wrappers, custom `serde` visitors) without a
@@ -158,11 +165,16 @@ impl From<UserPort> for Port {
 ### 2. Strings, Normalization, Borrowed Views, Discrete Formats, and Paths
 
 - **Carrier:**
-    - First check whether a tighter structural representation exists and fits
-      callsites (e.g., `enum GitTreeId { Sha1([u8; 20]), Sha256([u8; 32]) }`
-      when callers store/hash/compare binary digests rather than borrowing
-      `&str`).
-    - Otherwise use `String` **only** as the private inner field of a
+    - Start with the tightest structural representation when callsites don't
+      need repeated `&str` borrowing — for example
+      `enum GitTreeId { Sha1([u8; 20]), Sha256([u8; 32]) }` (zero invalid bit
+      patterns, `Copy`, zero heap allocations) when callers store, compare,
+      hash, or format at edges.
+    - Avoid fixed ASCII byte arrays (`[u8; 40]`) when callsites need `&str`
+      under `#![forbid(unsafe_code)]`, since borrowing `&str` safely requires
+      re-validating UTF-8 on every call.
+    - When callsites primarily borrow `&str` (avoiding repeated throwaway
+      formatting), use `String` **only** as the private inner field of a
       constrained newtype whose constructor enforces length, alphabet, or path
       rules — never leave an unconstrained bare `String`.
 - **Constructors:**
