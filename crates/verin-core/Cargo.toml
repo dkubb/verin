@@ -11,9 +11,17 @@ repository.workspace   = true
 [features]
 default = []
 chrono  = ["dep:chrono"]
+decimal = ["dep:rust_decimal"]
+regex   = ["dep:regex"]
+unicode = ["dep:unicode-normalization"]
+url     = ["dep:url"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, optional = true }
+chrono                = { version = "0.4", default-features = false, optional = true }
+regex                 = { version = "1.11", default-features = false, features = ["std", "unicode-perl"], optional = true }
+rust_decimal          = { version = "1.37", default-features = false, optional = true }
+unicode-normalization = { version = "0.1", default-features = false, optional = true }
+url                   = { version = "2.5", default-features = false, optional = true }
 
 [lints]
 workspace = true

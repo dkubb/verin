@@ -10,6 +10,10 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
+use crate::domain_boundary::{
+    BoundaryDomainArgs, DecimalLit, expand_boundary_domain, looks_like_float_or_decimal_range,
+    parse_decimal_or_float_range,
+};
 use crate::domain_collection::{
     CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
 };
@@ -26,6 +30,7 @@ enum DomainKind {
     Duration(DurationConstraint),
     String(StrDomainArgs),
     Collection(CollectionDomainArgs),
+    Boundary(BoundaryDomainArgs),
 }
 
 enum NumericConstraint {
@@ -51,6 +56,10 @@ impl Parse for DomainArgs {
         let mut vec_len: Option<(usize, usize)> = None;
         let mut vec_distinct: Option<VecDistinct> = None;
         let mut map_len: Option<(usize, usize)> = None;
+        let mut dec_range: Option<(DecimalLit, DecimalLit)> = None;
+        let mut max_scale: Option<u32> = None;
+        let mut finite = false;
+        let mut http_url = false;
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
@@ -161,6 +170,30 @@ impl Parse for DomainArgs {
                         }
                         vec_distinct = Some(VecDistinct::By(key_fn));
                     }
+                    "max_scale" => {
+                        if max_scale.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `max_scale` clause in `#[verin::domain]`",
+                            ));
+                        }
+                        let _: Token![=] = input.parse()?;
+                        let lit: syn::LitInt = input.parse()?;
+                        let scale: u32 = lit.base10_parse()?;
+                        if scale > 28 {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                "`max_scale` must be <= 28 for `Decimal`",
+                            ));
+                        }
+                        max_scale = Some(scale);
+                    }
+                    "finite" => {
+                        finite = true;
+                    }
+                    "http_url" => {
+                        http_url = true;
+                    }
                     _ => {
                         return Err(syn::Error::new(
                             ident.span(),
@@ -169,12 +202,14 @@ impl Parse for DomainArgs {
                     }
                 }
             } else {
-                if num_constraint.is_some() || dur_constraint.is_some() {
+                if num_constraint.is_some() || dur_constraint.is_some() || dec_range.is_some() {
                     return Err(input.error("duplicate range constraint in `#[verin::domain]`"));
                 }
                 let range_expr: ExprRange = input.parse()?;
                 if looks_like_duration_range(&range_expr) {
                     dur_constraint = Some(parse_duration_range(&range_expr)?);
+                } else if looks_like_float_or_decimal_range(&range_expr) {
+                    dec_range = Some(parse_decimal_or_float_range(&range_expr)?);
                 } else {
                     num_constraint = Some(parse_numeric_range(&range_expr)?);
                 }
@@ -191,12 +226,28 @@ impl Parse for DomainArgs {
             (None, Some(distinct)) => Some(CollectionKind::VecDistinctOnly(distinct)),
             (None, None) => None,
         };
-        let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len) {
-            (Some(constraint), None, false, None, None) => {
+        let boundary_kind = match (dec_range, max_scale, finite, http_url) {
+            (Some((min, max)), ms, false, false) => {
+                Some(BoundaryDomainArgs::DecimalRange { min, max, max_scale: ms })
+            }
+            (None, Some(ms), false, false) => Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
+            (None, None, true, false) => Some(BoundaryDomainArgs::Finite),
+            (None, None, false, true) => Some(BoundaryDomainArgs::HttpUrl),
+            (None, None, false, false) => None,
+            _ => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "cannot mix incompatible boundary clauses in one `#[verin::domain]`",
+                ));
+            }
+        };
+        let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
+        {
+            (Some(constraint), None, false, None, None, None) => {
                 DomainKind::Numeric { constraint, widens_to }
             }
-            (None, Some(constraint), false, None, None) => DomainKind::Duration(constraint),
-            (None, None, true, None, None) => {
+            (None, Some(constraint), false, None, None, None) => DomainKind::Duration(constraint),
+            (None, None, true, None, None, None) => {
                 if str_preds.is_empty() {
                     return Err(syn::Error::new(
                         Span::call_site(),
@@ -209,15 +260,16 @@ impl Parse for DomainArgs {
                     borrowed,
                 })
             }
-            (None, None, false, Some(kind), None) => {
+            (None, None, false, Some(kind), None, None) => {
                 DomainKind::Collection(CollectionDomainArgs { kind })
             }
-            (None, None, false, None, Some(len_entries)) => {
+            (None, None, false, None, Some(len_entries), None) => {
                 DomainKind::Collection(CollectionDomainArgs {
                     kind: CollectionKind::Map { len_entries },
                 })
             }
-            (None, None, false, None, None) => {
+            (None, None, false, None, None, Some(boundary)) => DomainKind::Boundary(boundary),
+            (None, None, false, None, None, None) => {
                 return Err(syn::Error::new(
                     Span::call_site(),
                     "`#[verin::domain(...)]` requires at least one constraint",
@@ -330,6 +382,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
         DomainKind::Collection(coll) => {
             return expand_collection_domain(vis, name, attrs, inner_ty, &coll);
+        }
+        DomainKind::Boundary(boundary) => {
+            return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary);
         }
         DomainKind::Numeric { constraint, widens_to } => (constraint, widens_to),
     };

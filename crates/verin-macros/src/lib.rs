@@ -4,6 +4,7 @@
 
 mod closed_set;
 mod domain;
+mod domain_boundary;
 mod domain_collection;
 mod domain_duration;
 mod domain_str;
@@ -1107,6 +1108,193 @@ mod tests {
             ),
         ] {
             assert!(model::expand(&attr, item).is_err());
+        }
+    }
+
+    #[test]
+    fn domain_boundary_forms() {
+        for (attr, item) in [
+            (
+                quote!(0.0..=1.0),
+                quote!(
+                    pub struct Prob(f64);
+                ),
+            ),
+            (
+                quote!(-1.5..=2),
+                quote!(
+                    pub struct SignedFloat(f32);
+                ),
+            ),
+            (
+                quote!(-2..=1.5),
+                quote!(
+                    pub struct MixedFloat(f64);
+                ),
+            ),
+            (
+                quote!(finite),
+                quote!(
+                    pub struct Fin(f64);
+                ),
+            ),
+            (
+                quote!(0.01..=999_999.99, max_scale = 2),
+                quote!(
+                    pub struct Price(Decimal);
+                ),
+            ),
+            (
+                quote!(0.0..=100.0),
+                quote!(
+                    pub struct Pct(Decimal);
+                ),
+            ),
+            (
+                quote!(max_scale = 4),
+                quote!(
+                    pub struct Scaled(Decimal);
+                ),
+            ),
+            (
+                quote!(http_url),
+                quote!(
+                    pub struct Hook(Url);
+                ),
+            ),
+            (
+                quote!(0.0..=1.0),
+                quote!(
+                    pub struct NonPath((f64,));
+                ),
+            ),
+        ] {
+            assert_domain_ok(attr, item);
+        }
+
+        for (attr, item) in [
+            (
+                quote!(0.0..1.0),
+                quote!(
+                    pub struct HalfOpen(f64);
+                ),
+            ),
+            (
+                quote!(1e2..=2.0),
+                quote!(
+                    pub struct Sci(f64);
+                ),
+            ),
+            (
+                quote!(0.00000000000000000000000000001..=1.0),
+                quote!(
+                    pub struct Scale29(Decimal);
+                ),
+            ),
+            (
+                quote!(999999999999999999999999999999999999999999.0..=1.0),
+                quote!(
+                    pub struct OverflowMant(Decimal);
+                ),
+            ),
+            (
+                quote!(-"x"..=1.0),
+                quote!(
+                    pub struct BadNegStart(f64);
+                ),
+            ),
+            (
+                quote!("x"..=1.0),
+                quote!(
+                    pub struct BadStart(f64);
+                ),
+            ),
+            (
+                quote!(0.0..="x"),
+                quote!(
+                    pub struct BadEnd(f64);
+                ),
+            ),
+            (
+                quote!(9999999999999999999999.0..=9999999999999999999999.5),
+                quote!(
+                    pub struct HugeFloatNum(f64);
+                ),
+            ),
+            (
+                quote!(0.0..=9999999999999999999999.5),
+                quote!(
+                    pub struct HugeFloatMaxNum(f64);
+                ),
+            ),
+            (
+                quote!(0.000000000000000000001..=1.0),
+                quote!(
+                    pub struct HugeFloatDen(f64);
+                ),
+            ),
+            (
+                quote!(0.0..=1.0, max_scale = 2),
+                quote!(
+                    pub struct FloatWithScale(f64);
+                ),
+            ),
+            (
+                quote!(max_scale = 2),
+                quote!(
+                    pub struct FloatScaleOnly(f32);
+                ),
+            ),
+            (
+                quote!(max_scale = 29),
+                quote!(
+                    pub struct ScaleTooBig(Decimal);
+                ),
+            ),
+            (
+                quote!(max_scale = 2, max_scale = 3),
+                quote!(
+                    pub struct DupScale(Decimal);
+                ),
+            ),
+            (
+                quote!(max_scale 2),
+                quote!(
+                    pub struct NoEqScale(Decimal);
+                ),
+            ),
+            (
+                quote!(max_scale = "x"),
+                quote!(
+                    pub struct NonIntScale(Decimal);
+                ),
+            ),
+            (
+                quote!(max_scale = 99999999999999999),
+                quote!(
+                    pub struct HugeScale(Decimal);
+                ),
+            ),
+            (
+                quote!(finite, http_url),
+                quote!(
+                    pub struct MixedBound(f64);
+                ),
+            ),
+            (
+                quote!(0.0..=1.0, 0.5..=2.0),
+                quote!(
+                    pub struct DupFloatRange(f64);
+                ),
+            ),
+            (
+                quote!(0.0..=1.0, non_empty),
+                quote!(
+                    pub struct MixFamily(f64);
+                ),
+            ),
+        ] {
+            assert_domain_err(attr, item);
         }
     }
 }

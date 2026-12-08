@@ -11,15 +11,24 @@ pub use verin_core::{
     AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError,
     CharLiteral, CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
     DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, IndexBelow,
-    IndexOutOfRange, InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems,
-    NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError,
-    Predicate, PrintableLine, PrintableLineChar, RangeError, Refined, StrCarrier, StrRule,
-    ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError, Trim, ValidationCollector,
-    ValidationReport, Value, Within, check_distinct_by,
+    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, Finite,
+    FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange,
+    InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec,
+    NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError, Predicate, PrintableLine,
+    PrintableLineChar, RangeError, Refined, StrCarrier, StrRule, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMap, TotalMapError, Trim, ValidationCollector, ValidationReport, Value,
+    Within, check_distinct_by,
 };
+#[cfg(feature = "decimal")]
+pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
+#[cfg(feature = "url")]
+pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
+#[cfg(feature = "unicode")]
+pub use verin_core::{IsNfc, NormalizeNfc, NotNfcError};
+#[cfg(feature = "regex")]
+pub use verin_core::{MatchesRegex, PatternMismatch, RegexPattern};
 pub use verin_macros::{Value, closed_set, domain, model};
 
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
@@ -30,11 +39,14 @@ pub mod __private {
     pub use alloc::vec::Vec;
     #[cfg(feature = "chrono")]
     pub use verin_core::DateRangeGate;
+    pub use verin_core::FloatRangeGate;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenGate,
         NonEmptyGate, WithinGate,
     };
+    #[cfg(feature = "decimal")]
+    pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
 }
 
 /// Curated everyday imports for `verin` domain modelling.

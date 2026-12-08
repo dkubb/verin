@@ -21,20 +21,12 @@ fn triage_label(score: ConfidenceScore) -> &'static str {
     }
 }
 
-fn main() {
-    let high = ConfidenceScore::try_new(0.92).unwrap();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let high = ConfidenceScore::try_new(0.92)?;
     assert_eq!(triage_label(high), "auto-approve");
 
-    assert_eq!(
-        ConfidenceScore::try_new(f64::NAN).unwrap_err(),
-        ConfidenceScoreError::IsNan
-    );
-    assert_eq!(
-        ConfidenceScore::try_new(f64::INFINITY).unwrap_err(),
-        ConfidenceScoreError::IsInfinite
-    );
-    assert_eq!(
-        ConfidenceScore::try_new(1.05).unwrap_err(),
-        ConfidenceScoreError::AboveMax { value: 1.05 }
-    );
+    assert_eq!(ConfidenceScore::try_new(f64::NAN), Err(ConfidenceScoreError::IsNan));
+    assert_eq!(ConfidenceScore::try_new(f64::INFINITY), Err(ConfidenceScoreError::IsInfinite));
+    assert_eq!(ConfidenceScore::try_new(1.05), Err(ConfidenceScoreError::AboveMax { value: 1.05 }));
+    Ok(())
 }

@@ -44,14 +44,21 @@ autoexamples  = false
 [features]
 default = []
 chrono  = ["verin-core/chrono"]
+decimal = ["verin-core/decimal"]
+regex   = ["verin-core/regex"]
+unicode = ["verin-core/unicode"]
+url     = ["verin-core/url"]
 
 [dependencies]
 verin-core   = { path = "crates/verin-core" }
 verin-macros = { path = "crates/verin-macros" }
 
 [dev-dependencies]
-chrono   = { version = "0.4", default-features = false }
-trybuild = "1.0"
+chrono       = { version = "0.4", default-features = false }
+regex        = { version = "1.11", default-features = false, features = ["std", "unicode-perl"] }
+rust_decimal = { version = "1.37", default-features = false }
+trybuild     = "1.0"
+url          = { version = "2.5", default-features = false }
 
 [[example]]
 name = "01_discount_rate"
@@ -66,8 +73,22 @@ name = "03_retry_backoff"
 path = "examples/03_retry_backoff.rs"
 
 [[example]]
+name = "04_money_invoice"
+path = "examples/04_money_invoice.rs"
+required-features = ["decimal"]
+
+[[example]]
+name = "05_confidence_score"
+path = "examples/05_confidence_score.rs"
+
+[[example]]
 name = "06_upload_path"
 path = "examples/06_upload_path.rs"
+
+[[example]]
+name = "07_webhook_url"
+path = "examples/07_webhook_url.rs"
+required-features = ["url"]
 
 [[example]]
 name = "08_cabin_class_fares"

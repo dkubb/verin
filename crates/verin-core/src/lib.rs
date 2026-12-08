@@ -13,6 +13,20 @@ pub mod primitive;
 
 #[cfg(feature = "chrono")]
 pub use boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate, ymd_to_ce_days};
+#[cfg(feature = "decimal")]
+pub use boundary::decimal::{
+    DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleError,
+    DecimalScaleGate,
+};
+pub use boundary::float::{
+    Finite, FiniteError, FloatCarrier, FloatInRange, FloatRangeError, FloatRangeGate,
+};
+#[cfg(feature = "regex")]
+pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+#[cfg(feature = "unicode")]
+pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
+#[cfg(feature = "url")]
+pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
@@ -656,5 +670,141 @@ mod tests {
 
         assert!(DateAtMost::<MAX>::check(&ok).is_ok());
         assert_eq!(DateAtMost::<MAX>::check(&high), Err(AboveMax { value: high }));
+    }
+
+    #[test]
+    fn float_predicates_reject_nan_inf_and_out_of_range() {
+        type UnitInterval = FloatInRange<0, 1, 1, 1>;
+
+        assert!(Finite::check(&0.5_f32).is_ok());
+        assert_eq!(Finite::check(&f32::NAN), Err(FiniteError::IsNan));
+        assert_eq!(Finite::check(&f32::INFINITY), Err(FiniteError::IsInfinite));
+        assert_eq!(format!("{}", FiniteError::IsNan), "floating-point value must not be NaN");
+        assert_eq!(format!("{}", FiniteError::IsInfinite), "floating-point value must be finite");
+
+        assert!(UnitInterval::check(&0.5_f64).is_ok());
+        assert!(UnitInterval::check(&0.5_f32).is_ok());
+        assert_eq!(UnitInterval::check(&f64::NAN), Err(FloatRangeError::IsNan));
+        assert_eq!(UnitInterval::check(&f64::NEG_INFINITY), Err(FloatRangeError::IsInfinite));
+        assert_eq!(UnitInterval::check(&-0.1_f64), Err(FloatRangeError::BelowMin { value: -0.1 }));
+        assert_eq!(UnitInterval::check(&1.1_f64), Err(FloatRangeError::AboveMax { value: 1.1 }));
+
+        assert_eq!(
+            format!("{}", FloatRangeError::<f64>::IsNan),
+            "floating-point value must not be NaN"
+        );
+        assert_eq!(
+            format!("{}", FloatRangeError::<f64>::IsInfinite),
+            "floating-point value must be finite"
+        );
+        assert_eq!(
+            format!("{}", FloatRangeError::BelowMin { value: -1.0_f64 }),
+            "value -1 is below the allowed minimum"
+        );
+        assert_eq!(
+            format!("{}", FloatRangeError::AboveMax { value: 2.0_f64 }),
+            "value 2 exceeds the allowed maximum"
+        );
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    fn decimal_range_and_scale_predicates() {
+        use rust_decimal::Decimal;
+
+        type PriceRange = DecimalInRange<1, 2, 99_999_999, 2>;
+        assert!(PriceRange::check(&Decimal::new(1999, 2)).is_ok());
+        assert_eq!(
+            PriceRange::check(&Decimal::ZERO),
+            Err(RangeError::BelowMin { value: Decimal::ZERO })
+        );
+        let too_big = Decimal::new(100_000_000, 2);
+        assert_eq!(PriceRange::check(&too_big), Err(RangeError::AboveMax { value: too_big }));
+
+        // Exercise equal-integer-part comparison and runtime helper directly:
+        assert!(DecimalInRange::<1, 1, 5, 1>::check(&Decimal::new(3, 1)).is_ok());
+        assert!(boundary::decimal::decimal_le(1, 2, 10, 2));
+        assert!(boundary::decimal::decimal_le(1, 0, 2, 0));
+        assert!(!boundary::decimal::decimal_le(5, 1, 1, 1));
+        assert!(!boundary::decimal::decimal_le(2, 0, 1, 0));
+
+        assert!(DecimalMaxScale::<2>::check(&Decimal::new(1999, 2)).is_ok());
+        let scale_err = DecimalMaxScale::<2>::check(&Decimal::new(19_995, 3)).unwrap_err();
+        assert_eq!(scale_err, DecimalScaleError { actual: 3 });
+        assert_eq!(format!("{scale_err}"), "decimal scale 3 exceeds allowed maximum");
+    }
+
+    #[cfg(feature = "url")]
+    #[test]
+    fn http_url_enforces_pre_and_post_parse_caps_and_policy() {
+        let ok = parse_http_url("https://hooks.example.com/v1/orders").unwrap();
+        assert_eq!(ok.as_inner().host_str(), Some("hooks.example.com"));
+
+        // Pre-parse cap:
+        let raw_long = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN));
+        let pre_err = parse_http_url(&raw_long).unwrap_err();
+        assert_eq!(pre_err, HttpUrlError::TooLong { actual: raw_long.len() });
+        assert!(format!("{pre_err}").contains("exceeds"));
+
+        // Post-parse cap via percent-encoding expansion (interior spaces become `%20`, 3x expansion):
+        let expanding = format!("https://example.com/{}x", " ".repeat(800));
+        assert!(expanding.len() <= HTTP_URL_MAX_LEN);
+        let post_err = parse_http_url(&expanding).unwrap_err();
+        assert!(matches!(post_err, HttpUrlError::TooLong { actual } if actual > HTTP_URL_MAX_LEN));
+
+        assert_eq!(parse_http_url("not a url"), Err(HttpUrlError::InvalidUrl));
+        assert_eq!(format!("{}", HttpUrlError::InvalidUrl), "input is not a valid URL");
+        assert_eq!(parse_http_url("javascript:alert(1)"), Err(HttpUrlError::UnsupportedScheme));
+        assert_eq!(
+            format!("{}", HttpUrlError::UnsupportedScheme),
+            "URL scheme must be `http` or `https`"
+        );
+        assert_eq!(
+            parse_http_url("https://admin:secret@example.com/hook"),
+            Err(HttpUrlError::HasUserinfo)
+        );
+        assert_eq!(
+            parse_http_url("https://:secret@example.com/hook"),
+            Err(HttpUrlError::HasUserinfo)
+        );
+        assert_eq!(
+            format!("{}", HttpUrlError::HasUserinfo),
+            "URL must not contain embedded credentials"
+        );
+        assert_eq!(parse_http_url("https://example.com/hook#frag"), Err(HttpUrlError::HasFragment));
+        assert_eq!(format!("{}", HttpUrlError::HasFragment), "URL must not contain a `#fragment`");
+    }
+
+    #[cfg(feature = "regex")]
+    #[test]
+    fn regex_pattern_predicate() {
+        extern crate std;
+        use std::sync::OnceLock;
+
+        struct DigitsOnly;
+        impl RegexPattern for DigitsOnly {
+            fn regex() -> &'static regex::Regex {
+                static RE: OnceLock<regex::Regex> = OnceLock::new();
+                RE.get_or_init(|| regex::Regex::new("^[0-9]+$").unwrap())
+            }
+        }
+
+        assert!(MatchesRegex::<DigitsOnly>::check("12345").is_ok());
+        assert_eq!(MatchesRegex::<DigitsOnly>::check("12a45"), Err(PatternMismatch));
+        assert_eq!(format!("{PatternMismatch}"), "string does not match required pattern");
+    }
+
+    #[cfg(feature = "unicode")]
+    #[test]
+    fn unicode_nfc_normalizer_and_predicate() {
+        let decomposed = String::from("e\u{0301}");
+        let composed = String::from("\u{00e9}");
+
+        assert_eq!(IsNfc::check(&decomposed), Err(NotNfcError));
+        assert_eq!(format!("{NotNfcError}"), "string must be in Unicode NFC form");
+        assert!(IsNfc::check(&composed).is_ok());
+
+        assert_eq!(NormalizeNfc::normalize(decomposed), composed);
+        assert_eq!(NormalizeNfc::normalize(composed.clone()), composed);
     }
 }

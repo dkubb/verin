@@ -5,3 +5,12 @@
 
 #[cfg(feature = "chrono")]
 pub mod date;
+#[cfg(feature = "decimal")]
+pub mod decimal;
+pub mod float;
+#[cfg(feature = "regex")]
+pub mod pattern;
+#[cfg(feature = "unicode")]
+pub mod unicode;
+#[cfg(feature = "url")]
+pub mod url;
