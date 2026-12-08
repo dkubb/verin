@@ -33,7 +33,7 @@ pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 pub use verin_core::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "regex")]
 pub use verin_core::{MatchesRegex, PatternMismatch, RegexPattern};
-pub use verin_macros::{Value, closed_set, domain, model};
+pub use verin_macros::{Value, closed_set, domain, model, verus};
 
 /// Boundary testing matrices and constructive `proptest` utilities.
 #[cfg(feature = "proptest")]
@@ -42,6 +42,44 @@ pub mod testing {
         BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total,
         str_domain_strategy,
     };
+}
+
+/// Internal macro-level `cfg(verus_keep_ghost)` dispatcher evaluated when
+/// compiling `verin` itself, so downstream crates never see `#[cfg(verus_keep_ghost)]`
+/// or trigger `unexpected_cfgs` warnings.
+#[cfg(verus_keep_ghost)]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_verus {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Internal macro-level `cfg(verus_keep_ghost)` dispatcher (no-op under plain `cargo`).
+#[cfg(not(verus_keep_ghost))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_verus {
+    ($($tt:tt)*) => {};
+}
+
+/// Internal macro-level `cfg(not(verus_keep_ghost))` dispatcher (active under plain `cargo`).
+#[cfg(not(verus_keep_ghost))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_not_verus {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Internal macro-level `cfg(not(verus_keep_ghost))` dispatcher (no-op under Verus).
+#[cfg(verus_keep_ghost)]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_not_verus {
+    ($($tt:tt)*) => {};
 }
 
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
@@ -66,6 +104,10 @@ pub mod __private {
     };
     #[cfg(feature = "schemars")]
     pub use verin_core::schema_to_schemars;
+    #[cfg(feature = "verus")]
+    pub use verin_core::vstd;
+    #[cfg(feature = "verus")]
+    pub use verin_core::vstd::prelude::verus;
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, RefinedFieldSeed, deserialize_capped_map, deserialize_capped_string,

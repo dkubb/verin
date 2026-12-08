@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members  = ["crates/verin-core", "crates/verin-macros"]
+exclude  = ["tests/verus_consumer"]
 
 [workspace.package]
 edition      = "2024"
@@ -41,6 +42,9 @@ authors.workspace      = true
 repository.workspace   = true
 autoexamples  = false
 
+[package.metadata.verus]
+verify = true
+
 [features]
 default       = []
 chrono        = ["verin-core/chrono"]
@@ -54,6 +58,7 @@ serde         = ["verin-core/serde", "verin-macros/serde"]
 unicode       = ["verin-core/unicode"]
 url           = ["verin-core/url"]
 url-serde     = ["url", "serde", "verin-core/url-serde", "verin-macros/url-serde"]
+verus         = ["verin-core/verus"]
 
 [dependencies]
 verin-core   = { path = "crates/verin-core" }
@@ -136,6 +141,10 @@ required-features = ["proptest"]
 [[example]]
 name = "15_custom_iban_check"
 path = "examples/15_custom_iban_check.rs"
+
+[[example]]
+name = "16_verus_ledger_proof"
+path = "examples/16_verus_ledger_proof.rs"
 
 [lints]
 workspace = true

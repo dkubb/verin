@@ -6,6 +6,8 @@
 //! proc-macros.
 
 use core::time::Duration;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use super::carrier::Refined;
 use super::traits::force_gate;
@@ -71,6 +73,7 @@ impl<const MAX_NANOS: u128> Refined<Duration, DurationAtMost<MAX_NANOS>> {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Const-compatible checked constructor for `IndexBelow<N>`.
     ///
@@ -94,9 +97,51 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
     }
 }
 
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    impl<const N: usize> Refined<usize, IndexBelow<N>> {
+        /// Verified checked constructor for `IndexBelow<N>`.
+        #[inline]
+        pub fn const_try_new(raw: usize) -> (out: Result<Self, IndexOutOfRange>)
+            ensures
+                out matches Ok(v) ==> (v.spec_inner() == raw && (raw as int) < (N as int)),
+                out matches Err(_) ==> (raw as int) >= (N as int),
+        {
+            force_gate::<IndexGate<N>>();
+            if raw < N {
+                Ok(Self::from_proven(raw))
+            } else {
+                Err(IndexOutOfRange { value: raw })
+            }
+        }
+
+        /// Verified checked subtraction preserving `0..N`.
+        #[inline]
+        #[must_use]
+        pub fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
+            requires
+                (self.spec_inner() as int) < (N as int),
+            ensures
+                out matches Some(v) ==> (
+                    (v.spec_inner() as int) == (self.spec_inner() as int) - (rhs as int)
+                    && (v.spec_inner() as int) < (N as int)
+                ),
+                out matches None ==> (self.spec_inner() as int) < (rhs as int),
+        {
+            let cur = *self.as_inner();
+            if cur >= rhs {
+                Some(Self::from_proven(cur - rhs))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 macro_rules! impl_numeric_const_ctors {
     ($($ty:ty),* $(,)?) => {
         $(
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
             impl<const MIN: i128, const MAX: i128> Refined<$ty, Within<MIN, MAX>> {
                 /// Const-compatible checked constructor for `Within<MIN, MAX>`.
                 ///
@@ -118,6 +163,37 @@ macro_rules! impl_numeric_const_ctors {
                 }
             }
 
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MIN: i128, const MAX: i128> Refined<$ty, Within<MIN, MAX>> {
+                    /// Verified checked constructor for `Within<MIN, MAX>`.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, RangeError<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (MIN as int) <= (raw as int)
+                                && (raw as int) <= (MAX as int)
+                            ),
+                            out matches Err(_) ==> (
+                                (raw as int) < (MIN as int) || (raw as int) > (MAX as int)
+                            ),
+                    {
+                        force_gate::<WithinGate<$ty, MIN, MAX>>();
+                        let v = raw as i128;
+                        if v < MIN {
+                            Err(RangeError::BelowMin { value: raw })
+                        } else if v > MAX {
+                            Err(RangeError::AboveMax { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
             impl<const MIN: i128> Refined<$ty, AtLeast<MIN>> {
                 /// Const-compatible checked constructor for `AtLeast<MIN>`.
                 ///
@@ -136,6 +212,31 @@ macro_rules! impl_numeric_const_ctors {
                 }
             }
 
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MIN: i128> Refined<$ty, AtLeast<MIN>> {
+                    /// Verified checked constructor for `AtLeast<MIN>`.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, BelowMin<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (MIN as int) <= (raw as int)
+                            ),
+                            out matches Err(_) ==> (raw as int) < (MIN as int),
+                    {
+                        force_gate::<AtLeastGate<$ty, MIN>>();
+                        if (raw as i128) < MIN {
+                            Err(BelowMin { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
             impl<const MAX: i128> Refined<$ty, AtMost<MAX>> {
                 /// Const-compatible checked constructor for `AtMost<MAX>`.
                 ///
@@ -150,6 +251,30 @@ macro_rules! impl_numeric_const_ctors {
                         Err(AboveMax { value: raw })
                     } else {
                         Ok(Self::from_proven(raw))
+                    }
+                }
+            }
+
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MAX: i128> Refined<$ty, AtMost<MAX>> {
+                    /// Verified checked constructor for `AtMost<MAX>`.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, AboveMax<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (raw as int) <= (MAX as int)
+                            ),
+                            out matches Err(_) ==> (raw as int) > (MAX as int),
+                    {
+                        force_gate::<AtMostGate<$ty, MAX>>();
+                        if (raw as i128) > MAX {
+                            Err(AboveMax { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
                     }
                 }
             }

@@ -26,6 +26,7 @@ use crate::domain_str::{
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
+use crate::verus_emit::emit_numeric_verus;
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
@@ -35,7 +36,7 @@ enum DomainKind {
     Boundary(BoundaryDomainArgs),
 }
 
-enum NumericConstraint {
+pub(crate) enum NumericConstraint {
     Within(i128, i128),
     AtLeast(i128),
     AtMost(i128),
@@ -639,59 +640,76 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     let arb_impls = emit_int_arbitrary(name);
+    let verus_impls = emit_numeric_verus(
+        vis,
+        name,
+        attrs,
+        inner_ty,
+        &pred_ty,
+        &err_name,
+        &constraint,
+        is_unsigned_int_type(inner_ty),
+        &try_new_map,
+    );
 
     Ok(quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
-        #(#attrs)*
-        #[repr(transparent)]
-        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        ::verin::__verin_if_not_verus! {
+            #(#attrs)*
+            #[repr(transparent)]
+            #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        }
 
         #err_def
 
-        impl #name {
-            /// Validate `raw` against the domain invariant and construct `Self`.
-            ///
-            /// # Errors
-            ///
-            /// Returns an error variant when `raw` violates the domain invariant.
-            #[inline]
-            pub const fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                #try_new_map
-            }
+        ::verin::__verin_if_not_verus! {
+            impl #name {
+                /// Validate `raw` against the domain invariant and construct `Self`.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error variant when `raw` violates the domain invariant.
+                #[inline]
+                pub const fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                    #try_new_map
+                }
 
-            /// Compile-time checked constant constructor.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            pub const fn const_new<const N: #inner_ty>() -> Self {
-                const {
-                    #[allow(clippy::panic)]
-                    match Self::try_new(N) {
-                        ::core::result::Result::Ok(value) => value,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                /// Compile-time checked constant constructor.
+                ///
+                /// Invalid constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                pub const fn const_new<const N: #inner_ty>() -> Self {
+                    const {
+                        #[allow(clippy::panic)]
+                        match Self::try_new(N) {
+                            ::core::result::Result::Ok(value) => value,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
                     }
                 }
-            }
 
-            /// Zero-cost shared borrow of the underlying value.
-            #[inline]
-            #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
+                /// Zero-cost shared borrow of the underlying value.
+                #[inline]
+                #[must_use]
+                pub const fn as_inner(&self) -> &#inner_ty {
+                    self.0.as_inner()
+                }
 
-            /// Consume this domain value and return the underlying carrier.
-            #[inline]
-            #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
-            }
+                /// Consume this domain value and return the underlying carrier.
+                #[inline]
+                #[must_use]
+                pub fn into_inner(self) -> #inner_ty {
+                    self.0.into_inner()
+                }
 
-            #widen_method
-            #extra_methods
+                #widen_method
+                #extra_methods
+            }
         }
+
+        #verus_impls
 
         impl ::verin::Value for #name {}
 

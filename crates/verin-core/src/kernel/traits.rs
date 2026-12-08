@@ -15,9 +15,20 @@ pub trait Gate: Sealed {
 }
 
 /// Force compile-time evaluation of [`Gate::VALID`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[inline]
 pub const fn force_gate<G: Gate>() {
     let () = G::VALID;
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Force compile-time evaluation of [`Gate::VALID`].
+    #[verifier::external_body]
+    #[inline]
+    pub const fn force_gate<G: Gate>() {
+        let () = G::VALID;
+    }
 }
 
 /// Trivially valid compile-time gate.

@@ -1,0 +1,9 @@
+error: `verin::verus!` currently supports `fn` items
+ --> tests/ui/reject_bad_verus.rs:1:1
+  |
+1 | / verin::verus! {
+2 | |     struct NotAFn {}
+3 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `verin::verus` (in Nightly builds, run with -Z macro-backtrace for more info)

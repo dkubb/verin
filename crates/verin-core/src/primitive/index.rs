@@ -3,6 +3,8 @@
 
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, force_gate};
@@ -46,6 +48,7 @@ impl<const N: usize> Predicate<usize> for IndexBelow<N> {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Panic-free shared indexing into a fixed-size `[T; N]` array.
     #[inline]
@@ -71,6 +74,46 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
                 Err(_) => None,
             },
             None => None,
+        }
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    impl<const N: usize> Refined<usize, IndexBelow<N>> {
+        /// Verified panic-free shared indexing into a fixed-size `[T; N]` array.
+        #[inline]
+        #[must_use]
+        pub fn get_from<'a, T>(&self, array: &'a [T; N]) -> (out: &'a T)
+            requires
+                (self.spec_inner() as int) < (N as int),
+            ensures
+                *out == array[self.spec_inner() as int],
+        {
+            let idx = *self.as_inner();
+            &array[idx]
+        }
+
+        /// Verified checked addition preserving the `0..N` bound.
+        #[inline]
+        #[must_use]
+        pub fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+            ensures
+                out matches Some(v) ==> (
+                    (v.spec_inner() as int) == (self.spec_inner() as int) + (rhs as int)
+                    && (v.spec_inner() as int) < (N as int)
+                ),
+                out matches None ==> (self.spec_inner() as int) + (rhs as int) >= (N as int),
+        {
+            let cur = *self.as_inner();
+            if rhs < N && cur < N - rhs {
+                match Self::const_try_new(cur + rhs) {
+                    Ok(idx) => Some(idx),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
         }
     }
 }

@@ -16,30 +16,37 @@ pub struct DiscountRate(u8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerBucket(usize);
 
-/// Under `cargo verus verify`:
-/// - `rate`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= rate@ <= 100`
-///   automatically (no `requires` clause on `apply_discount`).
-/// - Z3 proves `discount <= price_cents` and that `price_cents - discount`
-///   cannot underflow for any `u64`.
-#[verin::verus]
-fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
-    ensures
-        out <= price_cents,
-{
-    let pct = *rate.as_inner() as u128;
-    let discount = ((price_cents as u128) * pct / 100) as u64;
-    price_cents - discount
-}
+verin::verus! {
+    /// Under `cargo verus verify`:
+    /// - `rate`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= rate@ <= 100`
+    ///   automatically (no `requires` clause on `apply_discount`).
+    /// - Z3 proves `discount <= price_cents` and that `price_cents - discount`
+    ///   cannot underflow for any `u64`.
+    #[allow(clippy::cast_lossless, clippy::cast_possible_truncation)]
+    fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
+        ensures
+            out <= price_cents,
+    {
+        let pct = *rate.as_inner() as u128;
+        proof {
+            assert(((price_cents as u128) * pct) / 100 <= price_cents as u128) by (nonlinear_arith)
+                requires
+                    pct <= 100,
+            ;
+        }
+        let discount = ((price_cents as u128) * pct / 100) as u64;
+        price_cents - discount
+    }
 
-/// Under `cargo verus verify`:
-/// - `bucket`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= bucket@ < 4`,
-///   proving `totals[bucket]` is statically in-bounds without a panic branch.
-#[verin::verus]
-fn bucket_total(totals: &[u64; 4], bucket: LedgerBucket) -> (out: u64)
-    ensures
-        out == totals[bucket@],
-{
-    *bucket.get_from(totals)
+    /// Under `cargo verus verify`:
+    /// - `bucket`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= bucket@ < 4`,
+    ///   proving `totals[bucket]` is statically in-bounds without a panic branch.
+    fn bucket_total(totals: &[u64; 4], bucket: LedgerBucket) -> (out: u64)
+        ensures
+            out == totals[bucket@],
+    {
+        *bucket.get_from(totals)
+    }
 }
 
 fn main() {

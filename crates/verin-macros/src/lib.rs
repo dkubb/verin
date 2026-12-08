@@ -12,6 +12,8 @@ mod model;
 mod schema_emit;
 mod serde_emit;
 mod value;
+mod verus_attr;
+mod verus_emit;
 
 use proc_macro::TokenStream;
 
@@ -55,6 +57,19 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Declare functions with Verus specification clauses (`requires`, `ensures`,
+/// `decreases`, named returns `-> (out: T)`, and `proof { ... }` blocks) that
+/// verify under `cargo verus verify` and compile cleanly under plain `cargo`
+/// with zero Verus dependency and zero runtime overhead.
+#[proc_macro]
+pub fn verus(input: TokenStream) -> TokenStream {
+    let ts: proc_macro2::TokenStream = input.into();
+    match verus_attr::expand(&ts) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
 mod tests {
@@ -77,6 +92,12 @@ mod tests {
             quote!(..=100),
             quote!(
                 pub struct Pct(u8);
+            ),
+        );
+        assert_domain_ok(
+            quote!(..=0),
+            quote!(
+                pub struct NonPos(i32);
             ),
         );
         assert_domain_ok(
@@ -1297,6 +1318,48 @@ mod tests {
             ),
         ] {
             assert_domain_err(attr, item);
+        }
+    }
+
+    #[test]
+    fn verus_macro_strips_specs_and_validates_errors() {
+        let ok = crate::verus_attr::expand(&quote! {
+            fn f(a: u64) -> (out: u64)
+                requires a < 100,
+                ensures out <= 100,
+            {
+                proof { assert(a < 100); }
+                let proof = a;
+                proof
+            }
+            fn g(a: u64) -> (u64, u64)
+                ensures true,
+            {
+                (a, a)
+            }
+            fn h(a: u64) -> [u64; 1] {
+                [a]
+            }
+            fn unit_fn(a: u64) {
+                let _ = a;
+            }
+        });
+        assert!(ok.is_ok_and(|ts| {
+            let rendered = ts.to_string();
+            rendered.contains("__verin_if_verus")
+                && rendered.contains("fn f (a : u64) -> u64")
+                && rendered.contains("fn g (a : u64) -> (u64 , u64)")
+        }));
+
+        for bad in [
+            quote!(),
+            quote!(
+                struct NotAFn {}
+            ),
+            quote!(fn missing_params {}),
+            quote!(fn trailing_no_body(x: u64)),
+        ] {
+            assert!(crate::verus_attr::expand(&bad).is_err(), "expected error");
         }
     }
 }

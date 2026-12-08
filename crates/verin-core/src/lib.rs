@@ -11,6 +11,12 @@ pub mod composition;
 pub mod implies;
 pub mod kernel;
 pub mod primitive;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+pub mod verus_proofs;
+
+#[cfg(feature = "verus")]
+pub use vstd;
 
 pub use algebra::{CharSet, CharSetOf, PredicateSchema, Schema, StrSchemaOf};
 #[cfg(feature = "chrono")]

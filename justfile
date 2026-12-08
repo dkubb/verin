@@ -45,5 +45,25 @@ verify:
 coverage:
     cargo llvm-cov --workspace --all-features --fail-under-regions 100 --fail-under-functions 100 --fail-under-lines 100
 
+# Run Verus formal verification on verin-core and downstream verus_consumer
+verus:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
+        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
+    fi
+    out_core=$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1)
+    echo "$out_core"
+    if grep -q "automatically chose triggers" <<<"$out_core"; then
+        echo "ERROR: verin-core emitted auto-chosen trigger notes" >&2
+        exit 1
+    fi
+    out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1)
+    echo "$out_consumer"
+    if grep -q "automatically chose triggers" <<<"$out_consumer"; then
+        echo "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
+        exit 1
+    fi
+
 # Full PR verification gate
 ci: fmt-check lint verify test examples doc-build docs

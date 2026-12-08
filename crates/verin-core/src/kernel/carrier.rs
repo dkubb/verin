@@ -16,21 +16,131 @@ use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
 use crate::primitive::{NonEmptyVec, StrRule};
 
+/// Zero-sized, variance-neutral predicate marker preserving `Send`/`Sync`/
+/// `Unpin` and `#[repr(transparent)]` layout while remaining Verus-friendly.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[repr(transparent)]
+struct PredMarker<P>(PhantomData<fn() -> P>);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<P> PredMarker<P> {
+    #[inline]
+    const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<P> Clone for PredMarker<P> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<P> Copy for PredMarker<P> {}
+
 /// Zero-cost `#[repr(transparent)]` wrapper guaranteeing `inner` satisfies
 /// pure predicate `P`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[repr(transparent)]
 pub struct Refined<T: Value, P> {
     inner: T,
-    _pred: PhantomData<fn() -> P>,
+    pred: PredMarker<P>,
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(P)]
+    #[repr(transparent)]
+    struct PredMarker<P>(PhantomData<fn() -> P>);
+
+    impl<P> PredMarker<P> {
+        #[verifier::external_body]
+        #[inline]
+        const fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    impl<P> Clone for PredMarker<P> {
+        #[verifier::external_body]
+        #[inline]
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+
+    impl<P> Copy for PredMarker<P> {}
+
+    /// Zero-cost `#[repr(transparent)]` wrapper guaranteeing `inner` satisfies
+    /// pure predicate `P`.
+    #[verifier::reject_recursive_types(P)]
+    #[repr(transparent)]
+    pub struct Refined<T: Value, P> {
+        inner: T,
+        pred: PredMarker<P>,
+    }
+
+    impl<T: Value, P> Refined<T, P> {
+        /// Ghost accessor exposing the wrapped inner value inside Verus specs.
+        pub closed spec fn spec_inner(self) -> T {
+            self.inner
+        }
+
+        /// Verified internal raw constructor inside `crate::kernel`.
+        #[inline]
+        pub(in crate::kernel) const fn from_proven(inner: T) -> (out: Self)
+            ensures
+                out.spec_inner() == inner,
+        {
+            Self { inner, pred: PredMarker::new() }
+        }
+
+        /// Zero-cost shared borrow of the inner value with Verus specification.
+        #[inline]
+        #[must_use]
+        pub const fn as_inner(&self) -> (out: &T)
+            ensures
+                *out == self.spec_inner(),
+        {
+            &self.inner
+        }
+
+        /// Move the inner value out of the refinement carrier with Verus specification.
+        #[inline]
+        #[must_use]
+        pub fn into_inner(self) -> (out: T)
+            ensures
+                out == self.spec_inner(),
+        {
+            self.inner
+        }
+
+        /// Zero-cost proof-preserving weakening along a sealed [`Implies`] edge.
+        #[inline]
+        #[must_use]
+        pub fn weaken<W>(self) -> (out: Refined<T, W>)
+            where
+                P: Implies<T, W>,
+            ensures
+                out.spec_inner() == self.spec_inner(),
+        {
+            Refined::<T, W>::from_proven(self.inner)
+        }
+    }
 }
 
 impl<T: Value, P> Value for Refined<T, P> {}
 
 impl<T: Value, P> Refined<T, P> {
     /// Sole internal raw constructor, strictly confined to `crate::kernel`.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     pub(in crate::kernel) const fn from_proven(inner: T) -> Self {
-        Self { inner, _pred: PhantomData }
+        Self { inner, pred: PredMarker::new() }
     }
 
     /// Narrow `raw` according to pure predicate `P` and wrap the validated value.
@@ -62,6 +172,7 @@ impl<T: Value, P> Refined<T, P> {
     }
 
     /// Zero-cost shared borrow of the inner value.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     #[must_use]
     pub const fn as_inner(&self) -> &T {
@@ -69,6 +180,7 @@ impl<T: Value, P> Refined<T, P> {
     }
 
     /// Move the inner value out of the refinement carrier.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     #[must_use]
     pub fn into_inner(self) -> T {
@@ -79,6 +191,7 @@ impl<T: Value, P> Refined<T, P> {
     ///
     /// Evaluates `P::EdgeGate::VALID` at compile time and moves `inner`
     /// without re-running validation.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     #[must_use]
     pub fn weaken<W>(self) -> Refined<T, W>
@@ -188,8 +301,9 @@ impl<T: Value, P> AsRef<[T]> for Refined<Vec<T>, P> {
 
 impl<T: Value + Clone, P> Clone for Refined<T, P> {
     #[inline]
+    #[allow(clippy::clone_on_copy)]
     fn clone(&self) -> Self {
-        Self::from_proven(self.inner.clone())
+        Self { inner: self.inner.clone(), pred: self.pred.clone() }
     }
 }
 

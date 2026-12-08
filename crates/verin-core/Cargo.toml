@@ -8,6 +8,9 @@ license.workspace      = true
 authors.workspace      = true
 repository.workspace   = true
 
+[package.metadata.verus]
+verify = true
+
 [features]
 default       = []
 chrono        = ["dep:chrono"]
@@ -21,6 +24,7 @@ serde         = ["dep:serde"]
 unicode       = ["dep:unicode-normalization"]
 url           = ["dep:url"]
 url-serde     = ["url", "serde", "url/serde"]
+verus         = ["dep:vstd"]
 
 [dependencies]
 chrono                = { version = "0.4", default-features = false, optional = true }
@@ -32,6 +36,7 @@ serde                 = { version = "1.0", default-features = false, features = 
 serde_json            = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 unicode-normalization = { version = "0.1", default-features = false, optional = true }
 url                   = { version = "2.5", default-features = false, optional = true }
+vstd                  = { version = "=0.0.0-2026-12-06-0432", default-features = false, features = ["alloc"], optional = true }
 
 [lints]
 workspace = true
