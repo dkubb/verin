@@ -184,6 +184,7 @@ pub fn emit_numeric_verus(
                         }
                     }
 
+                    #[allow(clippy::same_name_method)]
                     impl #name {
                         #[verifier::type_invariant]
                         spec fn verin_type_invariant(self) -> bool {

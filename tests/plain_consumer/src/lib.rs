@@ -45,12 +45,62 @@ pub struct RetryDelay(Duration);
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FareTier {
-    /// Economy cabin.
-    #[verin(wire = "economy")]
-    Economy,
     /// Business cabin.
     #[verin(wire = "business")]
     Business,
+    /// Economy cabin.
+    #[verin(wire = "economy")]
+    Economy,
+}
+
+/// Relative upload path.
+#[verin::domain(normal_relative_path)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadPath(String);
+
+/// HTTPS webhook URL.
+#[verin::domain(http_url)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookUrl(url::Url);
+
+/// Non-negative monetary amount.
+#[verin::domain(0.00..=1_000_000.00, max_scale = 2)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Money(rust_decimal::Decimal);
+
+/// Finite unit-interval confidence score.
+#[verin::domain(0.0..=1.0)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Confidence(f64);
+
+/// Non-empty bounded list of distinct ports.
+#[verin::domain(len(1..=8), distinct_by(Port::as_inner))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortList(Vec<Port>);
+
+/// Derived value struct checking `#[derive(verin::Value)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+#[non_exhaustive]
+pub struct ValueMarker {
+    /// Port value.
+    pub port: Port,
+}
+
+/// Crate-internal string domain checking `#vis` method generation.
+#[verin::domain(non_empty)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InternalTag(String);
+
+/// Crate-internal closed set checking `#vis` method generation.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InternalState {
+    /// Active state.
+    #[verin(wire = "active")]
+    Active,
+    /// Idle state.
+    #[verin(wire = "idle")]
+    Idle,
 }
 
 /// Strict multi-field API payload with cross-field invariant.
@@ -60,20 +110,52 @@ pub enum FareTier {
 pub struct PortRangeRequest {
     /// Carrier identifier.
     carrier: CarrierCode,
-    /// Minimum port.
-    min_port: UserPort,
     /// Maximum port.
     max_port: UserPort,
+    /// Minimum port.
+    min_port: UserPort,
 }
 
 impl PortRangeRequest {
+    /// Checks that `max_port >= min_port`.
     const fn ports_ordered(&self) -> bool {
         *self.max_port.as_inner() >= *self.min_port.as_inner()
     }
 }
 
+/// Private model exercising `#vis` method generation on `#[verin::model]`.
+#[verin::model]
+#[verin::check(NotOrdered, "second must be >= first", Self::ordered)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InternalPair {
+    /// First port.
+    first: Port,
+    /// Second port.
+    second: Port,
+}
+
+impl InternalPair {
+    /// Checks ordering.
+    const fn ordered(&self) -> bool {
+        *self.second.as_inner() >= *self.first.as_inner()
+    }
+}
+
+/// Touch private fixtures so dead-code analysis passes without warnings.
+#[inline]
+#[must_use]
+pub fn exercise_private_fixtures() -> bool {
+    let tag = InternalTag::try_new("ok".to_owned()).is_ok();
+    let state = InternalState::parse("active") == Ok(InternalState::Active)
+        && InternalState::Active.as_str() == "active"
+        && InternalState::members().len() == 2;
+    let pair = InternalPair::try_new(Port::const_new::<80>(), Port::const_new::<443>()).is_ok();
+    tag && state && pair
+}
+
 verin::verus! {
     /// Executes cleanly under plain Cargo with ZERO Verus dependency.
+    #[inline]
     #[must_use]
     pub fn bucket_lookup(totals: &[u64; 4], idx: BucketIdx) -> (out: u64)
         ensures
@@ -136,5 +218,6 @@ mod tests {
 
         let bucket = BucketIdx::const_new::<2>();
         assert_eq!(bucket_lookup(&[10, 20, 30, 40], bucket), 30);
+        assert!(exercise_private_fixtures());
     }
 }

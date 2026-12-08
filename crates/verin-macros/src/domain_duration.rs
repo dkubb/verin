@@ -101,6 +101,7 @@ pub fn expand_duration_domain(
             quote! {
                 /// Domain validation error returned when constructing this duration.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Duration fell below the allowed minimum.
                     BelowMin {
@@ -147,6 +148,7 @@ pub fn expand_duration_domain(
             quote! {
                 /// Domain validation error returned when constructing this duration.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Duration fell below the allowed minimum.
                     BelowMin {
@@ -182,6 +184,7 @@ pub fn expand_duration_domain(
             quote! {
                 /// Domain validation error returned when constructing this duration.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Duration exceeded the allowed maximum.
                     AboveMax {
@@ -225,6 +228,7 @@ pub fn expand_duration_domain(
 
         #err_def
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` against the duration invariant and construct `Self`.
             ///
@@ -232,7 +236,7 @@ pub fn expand_duration_domain(
             ///
             /// Returns an error variant when `raw` violates the duration bounds.
             #[inline]
-            pub const fn try_new(raw: ::core::time::Duration) -> ::core::result::Result<Self, #err_name> {
+            #vis const fn try_new(raw: ::core::time::Duration) -> ::core::result::Result<Self, #err_name> {
                 #try_new_map
             }
 
@@ -240,7 +244,7 @@ pub fn expand_duration_domain(
             #[inline]
             #[must_use]
             #[allow(clippy::panic)]
-            pub const fn const_new(raw: ::core::time::Duration) -> Self {
+            #vis const fn const_new(raw: ::core::time::Duration) -> Self {
                 match Self::try_new(raw) {
                     ::core::result::Result::Ok(value) => value,
                     ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
@@ -250,14 +254,14 @@ pub fn expand_duration_domain(
             /// Zero-cost shared borrow of the underlying `Duration`.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &::core::time::Duration {
+            #vis const fn as_inner(&self) -> &::core::time::Duration {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying `Duration`.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> ::core::time::Duration {
+            #vis fn into_inner(self) -> ::core::time::Duration {
                 self.0.into_inner()
             }
         }

@@ -72,6 +72,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         entries.push((variant.ident.clone(), wire_str));
     }
 
+    item_enum.attrs.push(syn::parse_quote!(#[allow(clippy::exhaustive_enums)]));
+    let vis = &item_enum.vis;
     let name = &item_enum.ident;
     let count = entries.len();
     let idents: Vec<_> = entries.iter().map(|(id, _)| id).collect();
@@ -129,11 +131,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         impl ::verin::Value for #name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Canonical wire string for this variant.
             #[inline]
             #[must_use]
-            pub const fn as_str(self) -> &'static str {
+            #vis const fn as_str(self) -> &'static str {
                 match self {
                     #(Self::#idents => #wires,)*
                 }
@@ -142,7 +145,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// All variants in declaration order.
             #[inline]
             #[must_use]
-            pub const fn members() -> &'static [Self] {
+            #vis const fn members() -> &'static [Self] {
                 &[#(Self::#idents,)*]
             }
 
@@ -152,7 +155,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ///
             /// Returns [`::verin::ClosedSetError`] when `raw` does not match any variant.
             #[inline]
-            pub fn parse(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+            #vis fn parse(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
                 match raw {
                     #(#wires => ::core::result::Result::Ok(Self::#idents),)*
                     _ => ::core::result::Result::Err(::verin::ClosedSetError::new(raw)),

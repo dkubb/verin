@@ -18,7 +18,22 @@ url          = { version = "2.5", default-features = false }
 verin        = { path = "../..", features = ["chrono", "decimal", "proptest", "schemars", "serde", "url"] }
 
 [lints.rust]
-unsafe_code     = "forbid"
-warnings        = "deny"
-missing_docs    = "deny"
-unexpected_cfgs = "deny"
+unsafe_code                  = "forbid"
+warnings                     = "deny"
+missing_docs                 = "deny"
+unexpected_cfgs              = "deny"
+unreachable_pub              = "deny"
+missing_debug_implementations = "deny"
+missing_copy_implementations  = "deny"
+
+[lints.clippy]
+all      = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery  = { level = "deny", priority = -1 }
+blanket_clippy_restriction_lints = "allow"
+restriction = { level = "deny", priority = -1 }
+pub_with_shorthand = "allow"
+implicit_return = "allow"
+
+[lints.rustdoc]
+all = { level = "deny", priority = -1 }

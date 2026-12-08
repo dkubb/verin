@@ -410,6 +410,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             quote! {
                 /// Domain validation error returned when constructing this type.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Value fell below the allowed inclusive minimum.
                     BelowMin {
@@ -457,6 +458,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             quote! {
                 /// Domain validation error returned when constructing this type.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Value fell below the allowed inclusive minimum.
                     BelowMin {
@@ -493,6 +495,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             quote! {
                 /// Domain validation error returned when constructing this type.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Value exceeded the allowed inclusive maximum.
                     AboveMax {
@@ -529,6 +532,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             quote! {
                 /// Domain validation error returned when constructing this index.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Index was greater than or equal to the upper bound.
                     OutOfRange {
@@ -561,21 +565,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Panic-free shared indexing into a fixed-size `[T; N]` array.
                 #[inline]
                 #[must_use]
-                pub const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> &'a T {
+                #vis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> &'a T {
                     self.0.get_from(array)
                 }
 
                 /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
                 #[inline]
                 #[must_use]
-                pub const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
+                #vis const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
                     self.0.get_mut_from(array)
                 }
 
                 /// Checked addition preserving the `0..N` bound.
                 #[inline]
                 #[must_use]
-                pub const fn checked_add(self, rhs: usize) -> ::core::option::Option<Self> {
+                #vis const fn checked_add(self, rhs: usize) -> ::core::option::Option<Self> {
                     match self.0.checked_add(rhs) {
                         ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
                         ::core::option::Option::None => ::core::option::Option::None,
@@ -585,7 +589,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Checked subtraction preserving the `0..N` bound.
                 #[inline]
                 #[must_use]
-                pub const fn checked_sub(self, rhs: usize) -> ::core::option::Option<Self> {
+                #vis const fn checked_sub(self, rhs: usize) -> ::core::option::Option<Self> {
                     match self.0.checked_sub(rhs) {
                         ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
                         ::core::option::Option::None => ::core::option::Option::None,
@@ -622,7 +626,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             /// Zero-cost proof-preserving widening into the target domain type.
             #[inline]
             #[must_use]
-            pub fn widen(self) -> #single {
+            #vis fn widen(self) -> #single {
                 <#single as ::core::convert::From<Self>>::from(self)
             }
         },
@@ -630,7 +634,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             /// Zero-cost proof-preserving widening into a declared target domain type.
             #[inline]
             #[must_use]
-            pub fn widen<T: ::core::convert::From<Self>>(self) -> T {
+            #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
                 <T as ::core::convert::From<Self>>::from(self)
             }
         },
@@ -665,6 +669,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #err_def
 
         ::verin::__verin_if_not_verus! {
+            #[allow(clippy::same_name_method)]
             impl #name {
                 /// Validate `raw` against the domain invariant and construct `Self`.
                 ///
@@ -672,7 +677,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 ///
                 /// Returns an error variant when `raw` violates the domain invariant.
                 #[inline]
-                pub const fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                #vis const fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                     #try_new_map
                 }
 
@@ -681,7 +686,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Invalid constants fail to compile with zero runtime overhead.
                 #[inline]
                 #[must_use]
-                pub const fn const_new<const N: #inner_ty>() -> Self {
+                #vis const fn const_new<const N: #inner_ty>() -> Self {
                     const {
                         #[allow(clippy::panic)]
                         match Self::try_new(N) {
@@ -694,14 +699,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Zero-cost shared borrow of the underlying value.
                 #[inline]
                 #[must_use]
-                pub const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#inner_ty {
                     self.0.as_inner()
                 }
 
                 /// Consume this domain value and return the underlying carrier.
                 #[inline]
                 #[must_use]
-                pub fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #inner_ty {
                     self.0.into_inner()
                 }
 

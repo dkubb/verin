@@ -67,6 +67,7 @@ pub fn expand_collection_domain(
 
                 /// Domain validation error returned when constructing this map.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Map entry count fell outside the allowed range.
                     Len {
@@ -87,6 +88,7 @@ pub fn expand_collection_domain(
 
                 impl ::core::error::Error for #err_name {}
 
+                #[allow(clippy::same_name_method)]
                 impl #name {
                     /// Validate `raw` against the map invariant and construct `Self`.
                     ///
@@ -94,7 +96,7 @@ pub fn expand_collection_domain(
                     ///
                     /// Returns an error variant when `raw` violates the entry count bound.
                     #[inline]
-                    pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                    #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                         match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::LenError { actual }) => {
@@ -106,14 +108,14 @@ pub fn expand_collection_domain(
                     /// Zero-cost shared borrow of the underlying map.
                     #[inline]
                     #[must_use]
-                    pub const fn as_inner(&self) -> &#inner_ty {
+                    #vis const fn as_inner(&self) -> &#inner_ty {
                         self.0.as_inner()
                     }
 
                     /// Consume this domain value and return the underlying map.
                     #[inline]
                     #[must_use]
-                    pub fn into_inner(self) -> #inner_ty {
+                    #vis fn into_inner(self) -> #inner_ty {
                         self.0.into_inner()
                     }
                 }
@@ -234,6 +236,8 @@ fn build_distinct_tokens(
             let checker_ident = format_ident!("__VerinDistinct{name}");
             helper_items.push(quote! {
                 #[doc(hidden)]
+                #[derive(Debug, Clone, Copy)]
+                #[allow(clippy::exhaustive_structs)]
                 #vis struct #checker_ident;
 
                 impl ::verin::DistinctChecker<#elem_ty> for #checker_ident {
@@ -347,14 +351,14 @@ fn expand_vec_domain(
             /// Panic-free borrow of the first item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            pub fn first(&self) -> &#elem_ty {
+            #vis fn first(&self) -> &#elem_ty {
                 self.0.first()
             }
 
             /// Panic-free borrow of the last item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            pub fn last(&self) -> &#elem_ty {
+            #vis fn last(&self) -> &#elem_ty {
                 self.0.last()
             }
         }
@@ -374,6 +378,7 @@ fn expand_vec_domain(
 
         /// Domain validation error returned when constructing or mutating this collection.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
         }
@@ -388,6 +393,7 @@ fn expand_vec_domain(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` against the collection invariant and construct `Self`.
             ///
@@ -395,7 +401,7 @@ fn expand_vec_domain(
             ///
             /// Returns an error variant when `raw` violates any collection constraint.
             #[inline]
-            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
                     ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                     ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
@@ -409,7 +415,7 @@ fn expand_vec_domain(
             /// Returns an error variant and leaves `self` unchanged if pushing
             /// `item` would violate any collection constraint.
             #[inline]
-            pub fn try_push(&mut self, item: #elem_ty) -> ::core::result::Result<(), #err_name> {
+            #vis fn try_push(&mut self, item: #elem_ty) -> ::core::result::Result<(), #err_name> {
                 match self.0.try_push(item) {
                     ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
                     ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
@@ -419,14 +425,14 @@ fn expand_vec_domain(
             /// Zero-cost shared borrow of the underlying vector.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
+            #vis const fn as_inner(&self) -> &#inner_ty {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying vector.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
+            #vis fn into_inner(self) -> #inner_ty {
                 self.0.into_inner()
             }
 

@@ -28,8 +28,10 @@ jobs:
         run: just ci
       - name: Run cargo-deny supply-chain check
         run: just deny
-      - name: Verify standalone plain consumer (zero vstd)
+      - name: Verify standalone plain consumer (strict clippy::restriction + zero vstd)
         run: |
+          cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/plain_consumer/Cargo.toml --no-deps --document-private-items
           cargo test --manifest-path tests/plain_consumer/Cargo.toml
           if cargo tree --manifest-path tests/plain_consumer/Cargo.toml | grep -q "vstd"; then
             echo "ERROR: plain_consumer pulled vstd" >&2

@@ -357,7 +357,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #[doc = #getter_doc]
             #[inline]
             #[must_use]
-            pub const fn #ident(&self) -> &#ty {
+            #vis const fn #ident(&self) -> &#ty {
                 &self.#ident
             }
         });
@@ -483,6 +483,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         /// Domain validation error returned when constructing this model.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
         }
@@ -507,7 +508,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ///
             /// Returns the first field or invariant error encountered.
             #[inline]
-            pub fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                 #(#fast_checks)*
                 let __candidate = Self { #(#field_idents),* };
                 #(#inv_fast_checks)*
@@ -523,7 +524,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// Returns a [`verin::ValidationReport`] listing failing fields or
             /// violated cross-field invariants.
             #[inline]
-            pub fn try_new_all(
+            #vis fn try_new_all(
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
                 Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#field_idents),*)
@@ -535,7 +536,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ///
             /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
             #[inline]
-            pub fn try_new_all_capped(
+            #vis fn try_new_all_capped(
                 max_errors: usize,
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
@@ -554,7 +555,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// Consume the model and return its validated fields in declaration order.
             #[inline]
             #[must_use]
-            pub fn into_parts(self) -> #into_parts_ret {
+            #vis fn into_parts(self) -> #into_parts_ret {
                 #into_parts_body
             }
         }

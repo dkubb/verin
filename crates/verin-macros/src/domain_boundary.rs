@@ -208,6 +208,7 @@ fn expand_float_range(
 
         /// Domain validation error returned when constructing this float domain type.
         #[derive(Debug, Clone, Copy, PartialEq)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Value was IEEE-754 `NaN`.
             IsNan,
@@ -242,6 +243,7 @@ fn expand_float_range(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` (rejecting `NaN`, `±inf`, and out-of-range values).
             ///
@@ -249,7 +251,7 @@ fn expand_float_range(
             ///
             /// Returns an error variant when `raw` violates the float invariant.
             #[inline]
-            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
                     ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                     ::core::result::Result::Err(::verin::FloatRangeError::IsNan) => {
@@ -270,14 +272,14 @@ fn expand_float_range(
             /// Zero-cost shared borrow of the underlying float.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
+            #vis const fn as_inner(&self) -> &#inner_ty {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying float.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
+            #vis fn into_inner(self) -> #inner_ty {
                 self.0.into_inner()
             }
         }
@@ -370,6 +372,7 @@ fn expand_float_finite(
 
         /// Domain validation error returned when constructing this finite float type.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Value was IEEE-754 `NaN`.
             IsNan,
@@ -388,6 +391,7 @@ fn expand_float_finite(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` is neither `NaN` nor infinite.
             ///
@@ -395,7 +399,7 @@ fn expand_float_finite(
             ///
             /// Returns `IsNan` or `IsInfinite` when `raw` is non-finite.
             #[inline]
-            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
                     ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                     ::core::result::Result::Err(::verin::FiniteError::IsNan) => {
@@ -410,14 +414,14 @@ fn expand_float_finite(
             /// Zero-cost shared borrow of the underlying float.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
+            #vis const fn as_inner(&self) -> &#inner_ty {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying float.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
+            #vis fn into_inner(self) -> #inner_ty {
                 self.0.into_inner()
             }
         }
@@ -595,6 +599,7 @@ fn expand_decimal(
 
         /// Domain validation error returned when constructing this decimal type.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
         }
@@ -609,6 +614,7 @@ fn expand_decimal(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` against the decimal domain invariant.
             ///
@@ -616,7 +622,7 @@ fn expand_decimal(
             ///
             /// Returns an error variant when `raw` violates range or scale bounds.
             #[inline]
-            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
                     ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                     ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err),
@@ -626,14 +632,14 @@ fn expand_decimal(
             /// Zero-cost shared borrow of the underlying decimal.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
+            #vis const fn as_inner(&self) -> &#inner_ty {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying decimal.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
+            #vis fn into_inner(self) -> #inner_ty {
                 self.0.into_inner()
             }
         }
@@ -727,6 +733,7 @@ fn expand_http_url(
 
         /// Domain validation error returned when parsing or validating an HTTP/HTTPS URL.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Raw or canonical URL exceeded 2,048 bytes.
             TooLong {
@@ -771,6 +778,7 @@ fn expand_http_url(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate an already-parsed URL against the hardened `http_url` policy.
             ///
@@ -779,7 +787,7 @@ fn expand_http_url(
             /// Returns an error variant when the URL exceeds 2,048 bytes or violates
             /// scheme, userinfo, or fragment restrictions.
             #[inline]
-            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw)
                     .map(Self)
                     .map_err(#err_name::from_core)
@@ -788,21 +796,21 @@ fn expand_http_url(
             /// Return the verified host string of this HTTP/HTTPS URL.
             #[inline]
             #[must_use]
-            pub fn host_str(&self) -> &str {
+            #vis fn host_str(&self) -> &str {
                 self.0.as_inner().host_str().unwrap_or("")
             }
 
             /// Zero-cost shared borrow of the underlying URL.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &#inner_ty {
+            #vis const fn as_inner(&self) -> &#inner_ty {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying URL.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> #inner_ty {
+            #vis fn into_inner(self) -> #inner_ty {
                 self.0.into_inner()
             }
         }

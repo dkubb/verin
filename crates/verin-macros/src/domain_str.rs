@@ -540,7 +540,7 @@ pub fn expand_string_domain(
                 ///
                 /// Returns an error variant when `raw` violates the domain invariant.
                 #[inline]
-                pub fn try_new(raw: &'a str) -> ::core::result::Result<Self, #err_name> {
+                #vis fn try_new(raw: &'a str) -> ::core::result::Result<Self, #err_name> {
                     match ::verin::Refined::<&'a str, #rule_ty>::try_new(raw) {
                         ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                         ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
@@ -552,7 +552,7 @@ pub fn expand_string_domain(
                 /// Borrow the validated string slice.
                 #[inline]
                 #[must_use]
-                pub const fn as_str(&self) -> &'a str {
+                #vis const fn as_str(&self) -> &'a str {
                     *self.0.as_inner()
                 }
             }
@@ -575,7 +575,7 @@ pub fn expand_string_domain(
                 /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
                 #[inline]
                 #[must_use]
-                pub fn as_domain_ref(&self) -> #ref_name<'_> {
+                #vis fn as_domain_ref(&self) -> #ref_name<'_> {
                     #ref_name(self.0.as_str_refined())
                 }
             }
@@ -600,6 +600,7 @@ pub fn expand_string_domain(
 
         /// Domain validation error returned when constructing this type.
         #err_derives
+        #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
         }
@@ -614,6 +615,7 @@ pub fn expand_string_domain(
 
         impl ::core::error::Error for #err_name {}
 
+        #[allow(clippy::same_name_method)]
         impl #name {
             /// Validate `raw` against the domain invariant and construct `Self`.
             ///
@@ -621,7 +623,7 @@ pub fn expand_string_domain(
             ///
             /// Returns an error variant when `raw` violates the domain invariant.
             #[inline]
-            pub fn try_new(raw: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(raw: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
                 match #try_new_call {
                     ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                     ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
@@ -633,14 +635,14 @@ pub fn expand_string_domain(
             /// Zero-cost shared borrow of the underlying `String`.
             #[inline]
             #[must_use]
-            pub const fn as_inner(&self) -> &::verin::__private::String {
+            #vis const fn as_inner(&self) -> &::verin::__private::String {
                 self.0.as_inner()
             }
 
             /// Consume this domain value and return the underlying `String`.
             #[inline]
             #[must_use]
-            pub fn into_inner(self) -> ::verin::__private::String {
+            #vis fn into_inner(self) -> ::verin::__private::String {
                 self.0.into_inner()
             }
         }
