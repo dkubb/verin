@@ -605,12 +605,42 @@ pub mod standalone {
 
     // --- 3. Closed set + named-field TotalMap replacement ---
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum FareTier {
         Economy,
         Business,
         First,
+    }
+
+    impl<'de> Deserialize<'de> for FareTier {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            const MAX_WIRE_BYTES: usize = "business".len();
+
+            struct FareTierVisitor;
+
+            impl Visitor<'_> for FareTierVisitor {
+                type Value = FareTier;
+
+                fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                    f.write_str("a FareTier wire string (`economy`, `business`, or `first`)")
+                }
+
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    if v.len() > MAX_WIRE_BYTES {
+                        return Err(E::custom("fare tier wire value exceeds ingress cap"));
+                    }
+                    match v {
+                        "economy" => Ok(FareTier::Economy),
+                        "business" => Ok(FareTier::Business),
+                        "first" => Ok(FareTier::First),
+                        other => Err(E::unknown_variant(other, &["economy", "business", "first"])),
+                    }
+                }
+            }
+
+            deserializer.deserialize_str(FareTierVisitor)
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -733,13 +763,17 @@ pub mod standalone {
                     f.write_str("a sequence of 1..=8 line items with distinct SKUs")
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    let mut items =
-                        Vec::with_capacity(seq.size_hint().unwrap_or(0).min(OrderLines::MAX_ITEMS));
-                    while let Some(item) = seq.next_element::<LineItem>()? {
-                        if items.len() >= OrderLines::MAX_ITEMS {
-                            return Err(de::Error::custom("order lines exceed 8-item ingress cap"));
+                    let mut items = Vec::with_capacity(
+                        seq.size_hint().unwrap_or(0).min(OrderLines::MAX_ITEMS).min(64),
+                    );
+                    while items.len() < OrderLines::MAX_ITEMS {
+                        match seq.next_element::<LineItem>()? {
+                            Some(item) => items.push(item),
+                            None => break,
                         }
-                        items.push(item);
+                    }
+                    if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::custom("order lines exceed 8-item ingress cap"));
                     }
                     OrderLines::try_new(items).map_err(de::Error::custom)
                 }
@@ -797,11 +831,38 @@ pub mod standalone {
 
     impl<'de> Deserialize<'de> for EditSpan {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            #[derive(Deserialize)]
-            #[serde(field_identifier, rename_all = "snake_case")]
+            const MAX_KEY_BYTES: usize = 64;
+
             enum Field {
                 Start,
                 End,
+            }
+
+            struct FieldVisitor;
+
+            impl Visitor<'_> for FieldVisitor {
+                type Value = Field;
+
+                fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                    f.write_str("field name `start` or `end`")
+                }
+
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    if v.len() > MAX_KEY_BYTES {
+                        return Err(E::custom("field name exceeds 64-byte ingress cap"));
+                    }
+                    match v {
+                        "start" => Ok(Field::Start),
+                        "end" => Ok(Field::End),
+                        other => Err(E::unknown_field(other, &["start", "end"])),
+                    }
+                }
+            }
+
+            impl<'de> Deserialize<'de> for Field {
+                fn deserialize<D2: Deserializer<'de>>(deserializer: D2) -> Result<Self, D2::Error> {
+                    deserializer.deserialize_str(FieldVisitor)
+                }
             }
 
             struct SpanVisitor;
@@ -1123,6 +1184,59 @@ pub struct FuzzCase {
     pub raw_json: String,
 }
 
+/// Assert raw unquoted JSON wire-deserialization parity across all 9 construct types.
+///
+/// # Panics
+///
+/// Panics if `verin` and standalone implementations disagree on admitting `raw_json`.
+pub fn assert_raw_json_equiv(raw_json: &str) {
+    assert_eq!(
+        serde_json::from_str::<verin_ref::DiscountRate>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::DiscountRate>(raw_json).is_ok(),
+        "DiscountRate raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::Port>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::Port>(raw_json).is_ok(),
+        "Port raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::UserPort>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::UserPort>(raw_json).is_ok(),
+        "UserPort raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::CarrierCode>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::CarrierCode>(raw_json).is_ok(),
+        "CarrierCode raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::GitTreeId>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::GitTreeId>(raw_json).is_ok(),
+        "GitTreeId raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::SourcePath>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::SourcePath>(raw_json).is_ok(),
+        "SourcePath raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::FareTier>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::FareTier>(raw_json).is_ok(),
+        "FareTier raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::OrderLines>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::OrderLines>(raw_json).is_ok(),
+        "OrderLines raw JSON mismatch on {raw_json:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<verin_ref::EditSpan>(raw_json).is_ok(),
+        serde_json::from_str::<standalone::EditSpan>(raw_json).is_ok(),
+        "EditSpan raw JSON mismatch on {raw_json:?}"
+    );
+}
+
 /// Single coverage-guided fuzz step exercising every construct family on arbitrary bytes.
 ///
 /// # Panics
@@ -1135,6 +1249,7 @@ pub fn fuzz_step(data: &[u8]) {
         assert_source_path_equiv(s);
         assert_fare_tier_equiv(s, (100, 300, 900));
         assert_edit_span_equiv(0, 1, s);
+        assert_raw_json_equiv(s);
     }
     let mut u = Unstructured::new(data);
     if let Ok(case) = FuzzCase::arbitrary(&mut u) {
@@ -1146,5 +1261,6 @@ pub fn fuzz_step(data: &[u8]) {
         assert_fare_tier_equiv(&case.text, case.fares);
         assert_order_lines_equiv(&case.items);
         assert_edit_span_equiv(case.span.0, case.span.1, &case.raw_json);
+        assert_raw_json_equiv(&case.raw_json);
     }
 }

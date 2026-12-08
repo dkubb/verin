@@ -18,9 +18,11 @@ inputs you did *not* hand-write.
     - **Rejection-class parity:** When both return `Err`, both fail for the
       same semantic cause (e.g., `BelowMin`, `ByteLen { actual }`,
       `InvalidChar { byte_offset, ch }`, `ParentSegment`).
-    - **Wire parity:** `serde_json::from_str` accepts/rejects identically on
-      both types (including `MAX + 1` DoS caps on untrusted ingress types) and
-      serializes to identical JSON.
+    - **Wire parity:** Feed **both** canonical re-serialized JSON and arbitrary
+      raw unquoted JSON strings directly into `serde_json::from_str` for every
+      type (not only structs), catching derive wire-shape differences such as
+      positional JSON arrays (`[4, 6]` via `visit_seq`), externally-tagged unit
+      enums (`{"economy":null}`), duplicate JSON keys, and `MAX + 1` DoS caps.
 1. Run both tiers below until zero counterexamples remain, then remove the
    temporary `verin` dev-dependency and bridge module.
 

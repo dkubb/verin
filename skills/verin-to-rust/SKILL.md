@@ -191,18 +191,29 @@ impl From<UserPort> for Port {
 - **Serde on bounded strings:**
     - At **untrusted ingress boundaries** (HTTP/API payloads, external inputs):
       emit a custom `serde::de::Visitor` that rejects inputs exceeding `MAX`
-      (plus normalization slack when normalizing) *before* allocating a
-      `String`.
+      (plus normalization slack — `MAX + 64` for `trim`-normalized `verin`
+      strings) *before* allocating a `String`.
     - For **trusted/internal data**: use plain
-      `#[serde(try_from = "String", into = "String")]`.
+      `#[serde(try_from = "String", into = "String")]`. Note that for
+      `trim`-normalized domains, `verin`'s `Deserialize` always enforces
+      `MAX + 64` on the wire while plain `try_from = "String"` accepts
+      arbitrarily padded strings.
 
 ### 3. Closed Sets (`#[verin::closed_set]`) and `TotalMap<K, V>`
 
 - **Wire representation & `serde`:**
-    - Prefer standard `#[derive(Serialize, Deserialize)]` with
-      `#[serde(rename_all = "...")]` / `#[serde(rename = "...")]` when the enum
-      only crosses `serde` boundaries; prune `as_str`, `parse`, and `ALL`
-      unless non-test callsites invoke them.
+    - Beware that `#[derive(Deserialize)]` on a unit enum calls
+      `deserialize_enum`, which accepts externally-tagged objects like
+      `{"economy":null}` in `serde_json` (and integer variant indices in
+      non-JSON formats), whereas `#[verin::closed_set]` only accepts capped
+      wire strings.
+    - When strict string-only wire parity or ingress capping is required at an
+      untrusted boundary, write a `visit_str`-only `serde::de::Visitor` capped
+      at the longest canonical variant byte length.
+    - Prefer `#[derive(Serialize, Deserialize)]` with
+      `#[serde(rename_all = "...")]` / `#[serde(rename = "...")]` on trusted
+      internal enums; prune `as_str`, `parse`, and `ALL` unless non-test
+      callsites invoke them.
     - When `parse` is called directly, return `Option<Self>` if callers only
       branch on match/mismatch, or `Result<Self, FooError>` if callers report
       the bad wire value.
@@ -225,15 +236,24 @@ impl From<UserPort> for Port {
   callsites need a contiguous `&[T]` slice, in which case keep a `Vec<T>`
   newtype.
 - **Uniqueness (`distinct` / `distinct_by`):**
-    - If insertion order does **not** matter: upgrade `Vec<T>` + `distinct` to
-      `BTreeSet<T>`, and `Vec<Item>` + `distinct_by(Item::key)` to
-      `BTreeMap<Key, RestOfItem>`.
-    - If insertion order **does** matter: keep `Vec` (or `{ first, rest }`) and
-      check uniqueness on construction/`try_push`. Only reach for `IndexSet` /
-      `IndexMap` when concrete scale + ordering requirements justify it (never
-      "just in case").
-- **Serde:** Custom `SeqAccess`/`MapAccess` streaming `MAX + 1` abort at
-  untrusted ingress boundaries; plain `#[serde(try_from = "...")]` otherwise.
+    - If insertion order does **not** matter and wire format permits: upgrade
+      `Vec<T>` + `distinct` to `BTreeSet<T>`, and `Vec<Item>` +
+      `distinct_by(Item::key)` to `BTreeMap<Key, RestOfItem>`. Note that
+      switching `Vec<Item>` to `BTreeMap` changes JSON wire format from an
+      array of objects to a JSON object unless a custom array `Serialize` /
+      `Deserialize` impl is kept.
+    - If insertion order **does** matter (or array JSON wire format must be
+      preserved): keep `Vec` (or `{ first, rest }`) and check uniqueness on
+      construction/`try_push`. Only reach for `IndexSet` / `IndexMap` when
+      concrete scale + ordering requirements justify it (never "just in case").
+- **Serde:** Beware that `#[serde(try_from = "BTreeSet<T>")]` and
+  `#[serde(try_from = "BTreeMap<K, V>")]` silently deduplicate duplicate items
+  or keys before `try_from` runs, whereas `verin` rejects duplicates
+  immediately. At untrusted ingress boundaries, write a custom
+  `SeqAccess`/`MapAccess` visitor that caps speculative `Vec::with_capacity`
+  at `.min(MAX).min(64)`, rejects duplicate keys/items immediately, and probes
+  element `MAX + 1` with `serde::de::IgnoredAny` instead of decoding an
+  unbounded `(MAX + 1)`-th element.
 
 ### 5. Multi-Field Models (`#[verin::model]`)
 

@@ -6,8 +6,8 @@
 use proptest::prelude::*;
 use verin_to_rust_tests::{
     assert_carrier_equiv, assert_discount_equiv, assert_edit_span_equiv, assert_fare_tier_equiv,
-    assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv, assert_source_path_equiv,
-    fuzz_step, verin_ref,
+    assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv, assert_raw_json_equiv,
+    assert_source_path_equiv, fuzz_step, verin_ref,
 };
 
 fn adversarial_string() -> impl Strategy<Value = String> {
@@ -117,8 +117,27 @@ proptest! {
 }
 
 #[test]
-fn diff_edit_span_rejects_positional_json_array_and_duplicate_keys() {
+fn diff_strict_raw_json_wire_parity_regressions() {
     assert_edit_span_equiv(4, 6, "[4, 6]");
     assert_edit_span_equiv(4, 6, "\r\r [4,\n6   ]      \t\t\t\t\t\t\t\t ");
     assert_edit_span_equiv(1, 5, r#"{"start":1,"start":2,"end":5}"#);
+
+    // Externally-tagged unit enum objects (accepted by #[derive(Deserialize)], rejected by verin):
+    assert_raw_json_equiv(r#"{"economy":null}"#);
+    assert_raw_json_equiv(r#"{"business":null}"#);
+    assert_raw_json_equiv(r#"{"first":null}"#);
+
+    // Oversized OrderLines with invalid 9th element must abort on cap via IgnoredAny:
+    let nine_with_bad_tail = r#"[{"sku":1,"qty":1},{"sku":2,"qty":1},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},"bad"]"#;
+    assert_raw_json_equiv(nine_with_bad_tail);
+    let err = serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
+        .expect_err("9th element must trigger ingress cap before LineItem decode");
+    assert!(err.to_string().contains("ingress cap"), "unexpected error: {err}");
+
+    // Oversized EditSpan key must abort at 64-byte cap before echoing key in error:
+    let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
+    assert_raw_json_equiv(&huge_key);
+    let key_err = serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(&huge_key)
+        .expect_err("200-byte key must trigger 64-byte ingress cap");
+    assert!(key_err.to_string().contains("64-byte ingress cap"), "unexpected error: {key_err}");
 }
