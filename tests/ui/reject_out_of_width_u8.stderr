@@ -1,8 +1,7 @@
 error[E0080]: evaluation panicked: AtMost<MAX>: MAX exceeds carrier maximum
  --> $RUST/core/src/panic.rs
   |
-  |         $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<verin::__private::AtMostGate<u8, 300> as verin::__private::Gate>::VALID` failed here
+  = note: evaluation of `<verin::__private::AtMostGate<u8, 300> as verin::__private::Gate>::VALID` failed here
   |
  ::: crates/verin-core/src/primitive/numeric.rs
   |

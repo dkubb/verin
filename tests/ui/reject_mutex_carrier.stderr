@@ -28,10 +28,5 @@ error[E0599]: the associated function or constant `try_new` exists for struct `R
 13 |     let _ = Refined::<Mutex<u8>, Any>::try_new(Mutex::new(1));
    |                                        ^^^^^^^ associated function or constant cannot be called on `Refined<std::sync::Mutex<u8>, Any>` due to unsatisfied trait bounds
    |
-  ::: $RUST/std/src/sync/poison/mutex.rs
-   |
-   | pub struct Mutex<T: ?Sized> {
-   | --------------------------- doesn't satisfy `std::sync::Mutex<u8>: Value`
-   |
    = note: the following trait bounds were not satisfied:
            `std::sync::Mutex<u8>: Value`

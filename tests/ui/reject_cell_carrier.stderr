@@ -28,10 +28,5 @@ error[E0599]: the associated function or constant `try_new` exists for struct `R
 13 |     let _ = Refined::<Cell<u8>, Any>::try_new(Cell::new(1));
    |                                       ^^^^^^^ associated function or constant cannot be called on `Refined<Cell<u8>, Any>` due to unsatisfied trait bounds
    |
-  ::: $RUST/core/src/cell.rs
-   |
-   | pub struct Cell<T: ?Sized> {
-   | -------------------------- doesn't satisfy `Cell<u8>: Value`
-   |
    = note: the following trait bounds were not satisfied:
            `Cell<u8>: Value`
