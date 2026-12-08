@@ -10,12 +10,12 @@ use core::time::Duration;
 ///
 /// Inverted bounds (`30s..=250ms`), overflowing literals, or missing units
 /// fail at compile time.
-#[vs::domain(250ms..=30s)]
+#[verin::domain(250ms..=30s)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RetryBackoff(Duration);
 
 /// Upper-bounded request timeout (`<= 5 minutes`).
-#[vs::domain(..=5m)]
+#[verin::domain(..=5m)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestTimeout(Duration);
 

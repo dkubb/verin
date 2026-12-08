@@ -5,15 +5,15 @@
 //! values constructively WITH ZERO REJECTION LOOPS and works seamlessly even
 //! when `trim` is combined with `chars(3..=8)`.
 
-use vs::testing::{assert_boundaries, prop_total};
+use verin::testing::{assert_boundaries, prop_total};
 
 /// Percentage discount in `0..=100`.
-#[vs::domain(..=100)]
+#[verin::domain(..=100)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscountRate(u8);
 
 /// Normalized flight code (`trim` + `ascii_uppercase` + `3..=8` chars).
-#[vs::domain(
+#[verin::domain(
     normalize(trim, ascii_uppercase),
     chars(3..=8),
     each_char(ascii_uppercase | ascii_digit),

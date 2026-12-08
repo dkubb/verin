@@ -13,7 +13,7 @@ use core::str::FromStr;
 /// - `DiscountRate::const_new::<const N: u8>() -> Self` (compile-time checked)
 /// - `FromStr`, `TryFrom<u8>`, `Display`, `AsRef<u8>`, `as_inner`, `into_inner`
 /// - `DiscountRateError::AboveMax { value: u8 }` (zero dead variants)
-#[vs::domain(..=100)]
+#[verin::domain(..=100)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DiscountRate(u8);
 

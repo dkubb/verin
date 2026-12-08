@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Also demonstrates `widens_to(RelativePath)` when passing to APIs that accept
 /// non-normalized `.` segments.
-#[vs::domain(normal_relative_path, borrowed = UploadPathRef)]
+#[verin::domain(normal_relative_path, borrowed = UploadPathRef)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UploadPath(String);
 

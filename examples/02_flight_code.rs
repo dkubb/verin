@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// - `FlightCodeRef<'a>` (zero-allocation `Copy` borrowed view, `#![forbid(unsafe_code)]`)
 /// - `FlightCodeError` containing ONLY `CharLen { actual }` and
 ///   `InvalidChar { byte_offset, ch }` — zero `unreachable` arms needed.
-#[vs::domain(
+#[verin::domain(
     normalize(trim, ascii_uppercase),
     chars(3..=8),
     each_char(ascii_uppercase | ascii_digit),

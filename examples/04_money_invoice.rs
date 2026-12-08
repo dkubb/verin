@@ -7,12 +7,12 @@
 use rust_decimal::Decimal;
 
 /// Positive currency unit price in `0.01..=999_999.99` with at most 2 decimal places.
-#[vs::domain(0.01..=999_999.99, max_scale = 2)]
+#[verin::domain(0.01..=999_999.99, max_scale = 2)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitPrice(Decimal);
 
 /// Non-negative tax rate in `0.0000..=0.5000` (up to 4 decimal places).
-#[vs::domain(0.0..=0.5, max_scale = 4)]
+#[verin::domain(0.0..=0.5, max_scale = 4)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaxRate(Decimal);
 

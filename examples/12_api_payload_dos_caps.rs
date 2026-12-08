@@ -7,34 +7,34 @@
 use std::collections::BTreeMap;
 
 /// Short deployment tag (`1..=16` UTF-8 bytes, pre-allocation capped).
-#[vs::domain(bytes(1..=16), each_char(ascii_lowercase | ascii_digit | '-'))]
+#[verin::domain(bytes(1..=16), each_char(ascii_lowercase | ascii_digit | '-'))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReleaseTag(String);
 
 /// Environment variable name (`1..=32` uppercase ASCII identifier chars).
-#[vs::domain(bytes(1..=32), each_char(ascii_uppercase | ascii_digit | '_'))]
+#[verin::domain(bytes(1..=32), each_char(ascii_uppercase | ascii_digit | '_'))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EnvKey(String);
 
 /// Environment variable value (`0..=256` UTF-8 bytes, single-line printable).
-#[vs::domain(bytes(0..=256), printable_line)]
+#[verin::domain(bytes(0..=256), printable_line)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvValue(String);
 
 /// HTTP API request payload with bounded strings, bounded `Vec`, and bounded `BTreeMap`.
 ///
-/// With the `serde` feature enabled, `#[vs::model]` generates strict flat
+/// With the `serde` feature enabled, `#[verin::model]` generates strict flat
 /// deserialization rejecting unknown, duplicate, and missing fields while
 /// enforcing every field's streaming cap before allocating tail items.
-#[vs::model]
+#[verin::model]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateDeploymentRequest {
     tag: ReleaseTag,
 
-    #[vs(len(1..=3))]
+    #[verin(len(1..=3))]
     regions: Vec<ReleaseTag>,
 
-    #[vs(len_entries(0..=8))]
+    #[verin(len_entries(0..=8))]
     env: BTreeMap<EnvKey, EnvValue>,
 }
 

@@ -8,7 +8,7 @@
 use url::Url;
 
 /// Validated outbound webhook endpoint URL (`http`/`https`, <= 2,048 bytes).
-#[vs::domain(http_url)]
+#[verin::domain(http_url)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WebhookUrl(Url);
 

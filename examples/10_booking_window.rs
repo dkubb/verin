@@ -1,7 +1,7 @@
 //! Cross-field product invariant (`BookingWindow`) with fail-fast and
 //! bounded multi-error constructors.
 //!
-//! Least-power choice: use `#[vs::model]` + `#[vs::invariant]` when an invariant
+//! Least-power choice: use `#[verin::model]` + `#[verin::invariant]` when an invariant
 //! spans multiple fields. Fields stay private, `try_new` fails fast for untrusted
 //! wire traffic, and `try_new_all` collects all field/invariant errors (capped)
 //! for user-facing API 422 responses.
@@ -9,21 +9,21 @@
 use chrono::NaiveDate;
 
 /// Flight itinerary window whose return date never precedes departure.
-#[vs::model]
+#[verin::model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookingWindow {
-    #[vs(2025-01-01..=2035-12-31)]
+    #[verin(2025-01-01..=2035-12-31)]
     depart: NaiveDate,
 
-    #[vs(2025-01-01..=2035-12-31)]
+    #[verin(2025-01-01..=2035-12-31)]
     return_on: NaiveDate,
 }
 
-#[vs::invariant]
+#[verin::invariant]
 impl BookingWindow {
     /// Enforced at construction in plain Rust and elevated to a Z3 proof
     /// obligation under `cargo verus verify`.
-    #[vs::check(ReturnBeforeDeparture, "return date must be on or after departure")]
+    #[verin::check(ReturnBeforeDeparture, "return date must be on or after departure")]
     fn chronological(&self) -> bool {
         self.return_on >= self.depart
     }

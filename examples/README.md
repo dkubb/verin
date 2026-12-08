@@ -1,6 +1,6 @@
-# `vs` Examples (Design-by-Example)
+# `verin` Examples (Design-by-Example)
 
-Each file in this directory demonstrates **one focused aspect** of `vs` using
+Each file in this directory demonstrates **one focused aspect** of `verin` using
 concrete Domain-Driven Design (DDD) value objects, entities, and boundaries.
 Every example is self-contained and follows the same four-part flow:
 
@@ -15,21 +15,21 @@ Every example is self-contained and follows the same four-part flow:
 
 ## Problem-to-Example Index
 
-| Problem / Domain Concept | Example | Key `vs` Feature |
+| Problem / Domain Concept | Example | Key `verin` Feature |
 | --- | --- | --- |
-| Bounded integer (`0..=100`) & total math | [01_discount_rate.rs](01_discount_rate.rs) | `#[vs::domain(0..=100)]`, `const_new` |
+| Bounded integer (`0..=100`) & total math | [01_discount_rate.rs](01_discount_rate.rs) | `#[verin::domain(0..=100)]`, `const_new` |
 | Normalized string code + zero-alloc borrow | [02_flight_code.rs](02_flight_code.rs) | `trim`, `chars`, `each_char`, `FromStr`, `Borrow<str>`, borrowed ref |
 | Human-readable duration bounds | [03_retry_backoff.rs](03_retry_backoff.rs) | `250ms..=30s`, compile-time `const_new` |
 | Fixed-point currency & tax rates | [04_money_invoice.rs](04_money_invoice.rs) | `Decimal` range, `max_scale`, `max_precision` |
 | Probability / ML score without `NaN` | [05_confidence_score.rs](05_confidence_score.rs) | Finite float range `0.0..=1.0`, rejects `NaN` / `±inf` |
 | Safe relative file upload path | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL |
 | SSRF-hardened webhook URL | [07_webhook_url.rs](07_webhook_url.rs) | `http_url` (`<= 2048` bytes, no userinfo/fragment) |
-| Finite wire enum + exhaustive pricing table | [08_cabin_class_fares.rs](08_cabin_class_fares.rs) | `#[vs::closed_set]` + `TotalMap<K, V>` |
+| Finite wire enum + exhaustive pricing table | [08_cabin_class_fares.rs](08_cabin_class_fares.rs) | `#[verin::closed_set]` + `TotalMap<K, V>` |
 | Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push` |
-| Cross-field date window + form errors | [10_booking_window.rs](10_booking_window.rs) | `#[vs::model]`, `#[vs::invariant]`, `try_new` vs `try_new_all` |
+| Cross-field date window + form errors | [10_booking_window.rs](10_booking_window.rs) | `#[verin::model]`, `#[verin::invariant]`, `try_new` vs `try_new_all` |
 | Proof-preserving widening & array indexing | [11_rate_limit_widening.rs](11_rate_limit_widening.rs) | `widens_to(...)`, `index_below(N)`, `get_from` |
 | DoS-capped HTTP JSON ingress | [12_api_payload_dos_caps.rs](12_api_payload_dos_caps.rs) | Pre-alloc / streaming `serde` caps, strict fields |
 | Verified `Schema` algebra & OpenAPI export | [13_schema_and_openapi.rs](13_schema_and_openapi.rs) | `Schema` intersection/empty check + `schemars` `JsonSchema` |
 | Constructive property & boundary testing | [14_proptest_boundaries.rs](14_proptest_boundaries.rs) | `Arbitrary` (works with `trim`), `assert_boundaries`, `prop_total` |
-| Custom domain checksum invariant | [15_custom_iban_check.rs](15_custom_iban_check.rs) | Custom pure `Predicate<T>` + `#[derive(vs::Value)]` |
+| Custom domain checksum invariant | [15_custom_iban_check.rs](15_custom_iban_check.rs) | Custom pure `Predicate<T>` + `#[derive(verin::Value)]` |
 | Downstream Verus formal proofs | [16_verus_ledger_proof.rs](16_verus_ledger_proof.rs) | Carried `#[verifier::type_invariant]` with zero code changes |

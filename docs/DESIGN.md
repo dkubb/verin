@@ -1,22 +1,22 @@
-# `vs` Architecture & Design Specification
+# `verin` Architecture & Design Specification
 
-`vs` (versus) is a `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]` Rust
+`verin` is a `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]` Rust
 library for parse-don't-validate refinement types. Untrusted inputs cross a
 single audited construction boundary (`try_new` or gated wire/DB/CLI decoding)
-*versus* domain invariants; downstream code receives a zero-cost
+against domain invariants; downstream code receives a zero-cost
 `#[repr(transparent)]` type whose invariant is enforced in ordinary stable Rust
 and automatically carried as a `#[verifier::type_invariant]` under Verus.
 
 ## Core Design Principles
 
 1. **Nominal domain types are first-class.**
-   `#[vs::domain(...)]`, `#[vs::model]`, `#[vs::invariant]`, and
-   `#[vs::closed_set]` operate on native Rust structs and enums with private
+   `#[verin::domain(...)]`, `#[verin::model]`, `#[verin::invariant]`, and
+   `#[verin::closed_set]` operate on native Rust structs and enums with private
    fields. `Refined<T, R>` remains the minimal Layer 0 kernel underneath.
 1. **Single audited construction boundary enforced by Rust visibility.**
-   `Refined::from_proven` is `pub(in crate::kernel)` inside `vs-core`. Neither
+   `Refined::from_proven` is `pub(in crate::kernel)` inside `verin-core`. Neither
    Layer 1–2 modules, Layer 4 boundary adapters (`serde`, `schemars`,
-   `proptest`, `float`, `decimal`, `chrono`, `url`, `regex`), nor `vs-macros`
+   `proptest`, `float`, `decimal`, `chrono`, `url`, `regex`), nor `verin-macros`
    proc-macro expansions can call `from_proven`—enforced directly by `rustc`.
 1. **Zero `#[coverage(off)]`, zero `unreachable` panic traps.**
    Every primitive predicate has an exact, minimal atomic error type with no
@@ -34,7 +34,7 @@ and automatically carried as a `#[verifier::type_invariant]` under Verus.
    `proptest` generation works seamlessly even with `trim` + `chars(MIN..=MAX)`.
 1. **Heterogeneous conjunction without `ErrorLift` plumbing.**
    `And<A, B>` composes arbitrary error types directly via
-   `Either<A::Error, B::Error>`, and `#[vs::domain]` flattens them into the
+   `Either<A::Error, B::Error>`, and `#[verin::domain]` flattens them into the
    domain error enum. There are no `AndLift`, `AllLift`, `AndCollection`,
    `AllMap`, or `*Lift` combinators.
 1. **Explicit `CapPolicy` on wire deserialization (zero weak defaults).**
@@ -47,17 +47,17 @@ and automatically carried as a `#[verifier::type_invariant]` under Verus.
    `pub struct FooRef<'a>(Refined<&'a str, ...>)` alongside `Borrow<str>` and
    `AsRef<str>`, preserving `#![forbid(unsafe_code)]` and Verus compatibility.
 1. **Invisible Verus plumbing in plain Rust.**
-   Plain-Rust consumers see idiomatic Rust (`#[derive(vs::Value)]` for the
+   Plain-Rust consumers see idiomatic Rust (`#[derive(verin::Value)]` for the
    no-interior-mutability contract, `FromStr`, `Borrow<str>`, `serde`,
    `schemars`, `proptest`) with zero Verus terminology. Under
-   `cfg(verus_only)` (or `#[vs::verus]`), `Value` adds `Model + StableModel`
+   `cfg(verus_only)` (or `#[verin::verus]`), `Value` adds `Model + StableModel`
    and every domain type emits its `#[verifier::type_invariant]` automatically.
 
 ## Crate & Module Layout
 
 ```text
-vs (root facade crate: `#![no_std]`, curated root + `vs::prelude`, MSRV-pinned)
-├── crates/vs-core     (#![no_std] + alloc, #![forbid(unsafe_code)])
+verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV-pinned)
+├── crates/verin-core     (#![no_std] + alloc, #![forbid(unsafe_code)])
 │   ├── kernel/        Layer 0: `Refined<T, R>` (`pub(in crate::kernel) fn from_proven`),
 │   │                  `Value`, `Predicate`, `Normalize`, `Rule`, `Implies`, `DomainType`
 │   ├── primitive/     Layer 1: numeric, index, string, normalize, path, duration,
@@ -70,9 +70,9 @@ vs (root facade crate: `#![no_std]`, curated root + `vs::prelude`, MSRV-pinned)
 │   └── boundary/      Layer 4 (cannot call `from_proven`!): `serde`, `schemars`,
 │                      `proptest`, `testing`, `float`, `decimal`, `chrono`,
 │                      `url`, `regex`, `unicode`
-└── crates/vs-macros   Layer 3 proc-macro crate (outside soundness TCB; cannot call `from_proven`!)
-                       `#[vs::domain]`, `#[vs::model]`, `#[vs::invariant]`,
-                       `#[vs::closed_set]`, `#[derive(vs::Value)]`, `#[vs::verus]`
+└── crates/verin-macros   Layer 3 proc-macro crate (outside soundness TCB; cannot call `from_proven`!)
+                       `#[verin::domain]`, `#[verin::model]`, `#[verin::invariant]`,
+                       `#[verin::closed_set]`, `#[derive(verin::Value)]`, `#[verin::verus]`
 ```
 
 ## Deterministic Verification Gates

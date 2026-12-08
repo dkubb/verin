@@ -5,7 +5,7 @@
 //! structurally excludes `NaN`, `±inf`, and out-of-range values at ingress.
 
 /// Classifier confidence probability in `[0.0, 1.0]` (never `NaN` or infinite).
-#[vs::domain(0.0..=1.0)]
+#[verin::domain(0.0..=1.0)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConfidenceScore(f64);
 

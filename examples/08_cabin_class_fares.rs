@@ -1,25 +1,25 @@
 //! Finite wire vocabulary (`CabinClass`) paired with a total map (`TotalMap`).
 //!
 //! Least-power choice: whenever a string field has a small, fixed set of known
-//! values, use `#[vs::closed_set]` instead of a regex or `String`. Pairing it
+//! values, use `#[verin::closed_set]` instead of a regex or `String`. Pairing it
 //! with `TotalMap<CabinClass, V>` guarantees every cabin class has a fare and
 //! makes lookup O(1) and panic-free.
 
-use vs::TotalMap;
+use verin::TotalMap;
 
 /// Closed set of airline cabin classes with canonical wire strings.
 ///
 /// Duplicate wire strings fail at compile time. Generates `parse`, `as_str`,
 /// `members`, `FromStr`, `TryFrom<&str>`, `Display`, `AsRef<str>`, exact
 /// `Schema`, `serde`, `schemars`, and `proptest` impls.
-#[vs::closed_set]
+#[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CabinClass {
-    #[vs(wire = "economy")]
+    #[verin(wire = "economy")]
     Economy,
-    #[vs(wire = "business")]
+    #[verin(wire = "business")]
     Business,
-    #[vs(wire = "first")]
+    #[verin(wire = "first")]
     First,
 }
 

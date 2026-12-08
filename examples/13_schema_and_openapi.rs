@@ -4,20 +4,20 @@
 //! derive runtime validation, `serde` DoS caps, `Schema` intersection checks,
 //! AND `schemars` JSON Schema / OpenAPI from that single verified source of truth.
 
-use vs::{DomainType, Schema};
+use verin::{DomainType, Schema};
 
 /// TCP port in the registered user-port band (`1024..=49151`).
-#[vs::domain(1024..=49_151)]
+#[verin::domain(1024..=49_151)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserPort(u16);
 
 /// Privileged well-known port (`1..=1023`).
-#[vs::domain(1..=1_023)]
+#[verin::domain(1..=1_023)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrivilegedPort(u16);
 
 /// Normalized 3..=8 uppercase ASCII alphanumeric flight code.
-#[vs::domain(
+#[verin::domain(
     normalize(trim, ascii_uppercase),
     chars(3..=8),
     each_char(ascii_uppercase | ascii_digit),

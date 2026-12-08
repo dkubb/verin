@@ -7,12 +7,12 @@
 use core::num::NonZeroU16;
 
 /// SKU identifier in 2..=16 uppercase ASCII characters.
-#[vs::domain(chars(2..=16), each_char(ascii_uppercase | ascii_digit | '-'))]
+#[verin::domain(chars(2..=16), each_char(ascii_uppercase | ascii_digit | '-'))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sku(String);
 
-/// One order line item; `#[derive(vs::Value)]` asserts zero interior mutability.
-#[derive(Debug, Clone, PartialEq, Eq, vs::Value)]
+/// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
 pub struct LineItem {
     pub sku: Sku,
     pub quantity: NonZeroU16,
@@ -25,7 +25,7 @@ impl LineItem {
 }
 
 /// Non-empty order with 1..=64 line items and no duplicate SKUs.
-#[vs::domain(len(1..=64), distinct_by(LineItem::sku))]
+#[verin::domain(len(1..=64), distinct_by(LineItem::sku))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderLines(Vec<LineItem>);
 

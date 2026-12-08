@@ -7,7 +7,7 @@
 //! checked at compile time and proved in Verus.
 
 /// Tenant-wide API rate limit in requests per second (`1..=10_000`).
-#[vs::domain(1..=10_000)]
+#[verin::domain(1..=10_000)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RateLimit(u32);
 
@@ -15,12 +15,12 @@ pub struct RateLimit(u32);
 ///
 /// If `BurstLimit` were ever changed to `1..=20_000`, `widens_to(RateLimit)`
 /// would fail to compile immediately.
-#[vs::domain(1..=500, widens_to(RateLimit))]
+#[verin::domain(1..=500, widens_to(RateLimit))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BurstLimit(u32);
 
 /// Fixed shard slot index in `0..4` for panic-free array indexing.
-#[vs::domain(index_below(4))]
+#[verin::domain(index_below(4))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShardSlot(usize);
 

@@ -1,18 +1,18 @@
 //! Downstream Verus formal verification using the EXACT same domain types.
 //!
 //! Under ordinary `cargo`, this code compiles with zero Verus dependency and
-//! zero runtime overhead. Under `cargo verus verify`, every `vs` domain type
+//! zero runtime overhead. Under `cargo verus verify`, every `verin` domain type
 //! carries a machine-checked `#[verifier::type_invariant]` into caller proofs
 //! so Z3 proves arithmetic bounds and array indexing safety with ZERO extra
 //! `requires` clauses or runtime checks.
 
 /// Percentage discount in `0..=100`.
-#[vs::domain(..=100)]
+#[verin::domain(..=100)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscountRate(u8);
 
 /// Fixed ledger bucket index in `0..4`.
-#[vs::domain(index_below(4))]
+#[verin::domain(index_below(4))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerBucket(usize);
 
@@ -21,7 +21,7 @@ pub struct LedgerBucket(usize);
 ///   automatically (no `requires` clause on `apply_discount`).
 /// - Z3 proves `discount <= price_cents` and that `price_cents - discount`
 ///   cannot underflow for any `u64`.
-#[vs::verus]
+#[verin::verus]
 fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
     ensures
         out <= price_cents,
@@ -34,7 +34,7 @@ fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
 /// Under `cargo verus verify`:
 /// - `bucket`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= bucket@ < 4`,
 ///   proving `totals[bucket]` is statically in-bounds without a panic branch.
-#[vs::verus]
+#[verin::verus]
 fn bucket_total(totals: &[u64; 4], bucket: LedgerBucket) -> (out: u64)
     ensures
         out == totals[bucket@],

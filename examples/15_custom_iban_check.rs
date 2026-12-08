@@ -3,10 +3,10 @@
 //! Least-power choice: reach for a custom `Predicate` only when a domain rule
 //! cannot be expressed with built-in primitives (such as ISO-13616 MOD-97 IBAN
 //! check digits). Combine built-in rules (`normalize`, `chars`, `each_char`)
-//! with the custom predicate so `vs` still handles length/charset/DoS bounds
+//! with the custom predicate so `verin` still handles length/charset/DoS bounds
 //! and generates a flat domain error enum.
 
-use vs::Predicate;
+use verin::Predicate;
 
 /// Error returned when an IBAN fails ISO-13616 MOD-97 checksum validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl Predicate<str> for IbanChecksum {
 }
 
 /// International Bank Account Number with normalized uppercase ASCII and MOD-97 check.
-#[vs::domain(
+#[verin::domain(
     normalize(trim, ascii_uppercase),
     chars(15..=34),
     each_char(ascii_uppercase | ascii_digit),
