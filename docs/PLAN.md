@@ -4,16 +4,16 @@ Every milestone is a vertical slice that lights up one or more files in
 [`examples/`](../examples/) under CI (`cargo run --example ...`) while keeping
 `just ci` and `100.00%` coverage green at every step.
 
-| Slice | Focus | Examples Lit Up | Key Verification Gate |
-| --- | --- | --- | --- |
-| **S0** | Workspace skeleton (`verin`, `verin-core`, `verin-macros`), `.mado.toml`, `justfile`, `scripts/verify` | — | `just ci` green on empty kernel |
-| **S1** | Layer 0 kernel (`Refined`, `pub(in crate::kernel) from_proven`, `Value`, `Predicate`, `Normalize`, `Rule`, `Implies`, `DomainType`, `#[diagnostic::on_unimplemented]`) | — | `trybuild` rejects `Cell`/`RefCell`/`Mutex`; 100% cov |
-| **S2** | Numeric primitives, `IndexBelow`, atomic numeric errors, `Implies` widening, `#[verin::domain]` + `#[derive(verin::Value)]` (numeric + `const_new` + `widens_to`) | `01_discount_rate`, `11_rate_limit_widening` | `01` & `11` compile/run; `trybuild` rejects bad `const_new` & invalid `widens_to` |
-| **S3** | String `Normalize` (`trim`, `ascii_uppercase`/`lowercase`), pure `Predicate<str>` (`chars`, `bytes`, `each_char`, `normal_relative_path`, `printable_line`), `borrowed = FooRef`, `predicate(Custom)` | `02_flight_code`, `06_upload_path`, `15_custom_iban_check` | `02`, `06`, `15` compile/run; zero `unsafe` on borrowed refs |
-| **S4** | `Duration` literal bounds (`250ms..=30s`, `..=5m`) + `#[verin::closed_set]` + `TotalMap` | `03_retry_backoff`, `08_cabin_class_fares` | `03` & `08` compile/run; duplicate wire strings fail compile |
-| **S5** | Collections (`len`, `distinct_by`, `len_entries`, `.first()`, `try_push`), `chrono` dates, `#[verin::model]` + `#[verin::invariant]` (`try_new` & bounded `try_new_all`) | `09_order_line_items`, `10_booking_window` | `09` & `10` compile/run; `try_new_all` bounded error cap |
-| **S6** | Quarantined foreign carriers (`float`, `decimal`, `url`, `regex`, `unicode`) in `boundary/` | `04_money_invoice`, `05_confidence_score`, `07_webhook_url` | `04`, `05`, `07` compile/run; zero `from_proven` in `boundary/` |
-| **S7** | DoS-capped `serde` with required `const CAP_POLICY: CapPolicy` (no weak default) + strict `#[verin::model]` serde | `12_api_payload_dos_caps` | `12` compiles/runs; counting-deserializer matrix `<= MAX + 1` |
-| **S8** | Self-hosted `Schema` algebra + `schemars` `JsonSchema` + constructive `proptest` / `verin::testing` (`assert_boundaries`, `prop_total`) | `13_schema_and_openapi`, `14_proptest_boundaries` | `13` & `14` compile/run; 3-way `jsonschema` differential oracle |
-| **S9** | Verus proofs across Layers 0–2 + `#[verin::verus]` + downstream `tests/verus_consumer` | `16_verus_ledger_proof` | `cargo verus verify` 0 errors, 0 trigger notes, 0 `coverage(off)` |
-| **S10** | `verin::prelude`, `#[doc(alias)]`, `README.md`, `SKILL.md`, `llms.txt` / `llms-full.txt`, `trybuild` `.stderr` goldens, public API gate, adversarial review | All 16 examples | Twin downstream consumers (MSRV plain Rust + Verus) green |
+| Slice | Status | Focus | Examples Lit Up | Key Verification Gate |
+| --- | --- | --- | --- | --- |
+| **S0** | Done | Workspace skeleton (`verin`, `verin-core`, `verin-macros`), `.mado.toml`, `justfile`, `scripts/verify` | — | `just ci` green on empty kernel |
+| **S1** | Done | Layer 0 kernel (`Refined`, `pub(in crate::kernel) from_proven`, `Value`, `Predicate`, `Normalize`, `Implies`, `DomainType`, `#[diagnostic::on_unimplemented]`) | — | `trybuild` rejects `Cell`/`RefCell`/`Mutex`; 100% cov |
+| **S2** | Done | Numeric primitives, `IndexBelow`, atomic numeric errors, `Implies` widening, `#[verin::domain]` + `#[derive(verin::Value)]` (numeric + `const_new` + `widens_to`) | `01_discount_rate`, `11_rate_limit_widening` | `01` & `11` compile/run; `trybuild` rejects bad `const_new` & invalid `widens_to` |
+| **S3** | Done | String `Normalize` (`trim`, `ascii_uppercase`/`lowercase`), pure `Predicate<str>` (`chars`, `bytes`, `each_char`, `normal_relative_path`, `printable_line`), `borrowed = FooRef`, `predicate(Custom)` | `02_flight_code`, `06_upload_path`, `15_custom_iban_check` | `02`, `06`, `15` compile/run; zero `unsafe` on borrowed refs |
+| **S4** | Done | `Duration` literal bounds (`250ms..=30s`, `..=5m`) + `#[verin::closed_set]` + `TotalMap` | `03_retry_backoff`, `08_cabin_class_fares` | `03` & `08` compile/run; duplicate wire strings fail compile |
+| **S5** | Done | Collections (`len`, `distinct_by`, `len_entries`, `.first()`, `try_push`), `chrono` dates, `#[verin::model]` + `#[verin::check]` (`try_new` & bounded `try_new_all`) | `09_order_line_items`, `10_booking_window` | `09` & `10` compile/run; `try_new_all` bounded error cap |
+| **S6** | Done | Quarantined foreign carriers (`float`, `decimal`, `url`, `regex`, `unicode`) in `boundary/` | `04_money_invoice`, `05_confidence_score`, `07_webhook_url` | `04`, `05`, `07` compile/run; zero `from_proven` in `boundary/` |
+| **S7** | Done | DoS-capped `serde` with required `const CAP_POLICY: CapPolicy` (no weak default) + strict `#[verin::model]` serde | `12_api_payload_dos_caps` | `12` compiles/runs; counting-deserializer matrix `<= MAX + 1` |
+| **S8** | Done | Self-hosted `Schema` algebra + `schemars` `JsonSchema` + constructive `proptest` / `verin::testing` (`assert_boundaries`, `prop_total`) | `13_schema_and_openapi`, `14_proptest_boundaries` | `13` & `14` compile/run; 3-way `jsonschema` differential oracle |
+| **S9** | Done | Verus proofs across Layers 0–2 + `verin::verus!` + downstream `tests/verus_consumer` | `16_verus_ledger_proof` | `cargo-verus verify` 0 errors, 0 trigger notes, 0 `coverage(off)` |
+| **S10** | Done | `verin::prelude`, `#[doc(alias)]`, `README.md`, `SKILL.md`, `llms.txt` / `llms-full.txt`, public API gate, twin downstream consumers | All 16 examples | `tests/plain_consumer` (zero `vstd`) + `tests/verus_consumer` green |

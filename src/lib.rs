@@ -2,11 +2,40 @@
 //!
 //! Narrow untrusted inputs at a single audited construction boundary and carry
 //! zero-cost domain invariants downstream.
+//!
+//! # Quick Start
+//!
+//! ```rust
+//! #[verin::domain(..=100)]
+//! #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+//! pub struct DiscountRate(u8);
+//!
+//! let pct = DiscountRate::const_new::<20>();
+//! assert_eq!(*pct.as_inner(), 20);
+//! assert!(DiscountRate::try_new(101).is_err());
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "serde")]
+#[doc(alias = "dos_cap")]
+#[doc(alias = "serde_cap")]
+pub use verin_core::CapPolicy;
+#[doc(alias = "newtype")]
+#[doc(alias = "refinement")]
+#[doc(alias = "parse_dont_validate")]
+#[doc(alias = "validated")]
+pub use verin_core::Refined;
+#[doc(alias = "openapi")]
+#[doc(alias = "json_schema")]
+pub use verin_core::Schema;
+#[doc(alias = "enum_map")]
+#[doc(alias = "total_map")]
+pub use verin_core::TotalMap;
 #[cfg(feature = "schemars")]
+#[doc(alias = "openapi")]
+#[doc(alias = "json_schema")]
 pub use verin_core::schema_to_schemars;
 pub use verin_core::{
     AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
@@ -17,23 +46,39 @@ pub use verin_core::{
     EmptyError, Finite, FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow,
     IndexOutOfRange, InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems,
     NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError,
-    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, Refined, Schema,
-    StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
-    Trim, ValidationCollector, ValidationReport, Value, Within, check_distinct_by,
+    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
+    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, ValidationCollector,
+    ValidationReport, Value, Within, check_distinct_by,
 };
-#[cfg(feature = "serde")]
-pub use verin_core::{CapPolicy, DeserializeRule, StrCapPolicy, deserialize_normalized_str};
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
+#[cfg(feature = "serde")]
+pub use verin_core::{DeserializeRule, StrCapPolicy, deserialize_normalized_str};
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 #[cfg(feature = "unicode")]
 pub use verin_core::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "regex")]
 pub use verin_core::{MatchesRegex, PatternMismatch, RegexPattern};
-pub use verin_macros::{Value, closed_set, domain, model, verus};
+pub use verin_macros::Value;
+#[doc(alias = "enum_wire")]
+#[doc(alias = "finite_set")]
+pub use verin_macros::closed_set;
+#[doc(alias = "newtype")]
+#[doc(alias = "refinement")]
+#[doc(alias = "bounded")]
+#[doc(alias = "nonempty")]
+#[doc(alias = "validated")]
+pub use verin_macros::domain;
+#[doc(alias = "record")]
+#[doc(alias = "struct_validation")]
+#[doc(alias = "invariant")]
+pub use verin_macros::model;
+#[doc(alias = "formal_verification")]
+#[doc(alias = "proof")]
+pub use verin_macros::verus;
 
 /// Boundary testing matrices and constructive `proptest` utilities.
 #[cfg(feature = "proptest")]
@@ -122,8 +167,10 @@ pub mod __private {
 /// Curated everyday imports for `verin` domain modelling.
 pub mod prelude {
     pub use crate::{
-        And, AtLeast, AtMost, Chain, ClosedSet, DomainType, Either, IndexBelow, Normalize, Or,
-        Predicate, Refined, Schema, TotalMap, ValidationReport, Value, Within, closed_set, domain,
-        model,
+        And, AtLeast, AtMost, Chain, ClosedSet, Distinct, DistinctBy, DomainType, DurationAtLeast,
+        DurationAtMost, DurationInRange, Either, Finite, FloatInRange, IndexBelow, LenBytes,
+        LenChars, LenEntries, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Or,
+        ParseError, Predicate, PrintableLine, Refined, Schema, ToAsciiLowercase, ToAsciiUppercase,
+        TotalMap, Trim, ValidationReport, Value, Within, closed_set, domain, model, verus,
     };
 }

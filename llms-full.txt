@@ -1,0 +1,1132 @@
+# verin — Complete LLM Reference
+
+Generated from `README.md`, `SKILL.md`, and `examples/*.rs` via `scripts/gen_llms_full.rs`.
+
+<!-- BEGIN README.md -->
+# `verin`
+
+Verus-verified, parse-don't-validate refinement types for Rust.
+
+`verin` narrows untrusted inputs once at a single audited construction boundary
+(`Refined::from_proven`, strictly `pub(in crate::kernel)`) and carries zero-cost
+`#[repr(transparent)]` domain invariants downstream — with exact zero-dead-error
+types, DoS-capped `serde`, OpenAPI `schemars` export, constructive `proptest`
+generators, and optional machine-checked Verus proofs.
+
+## Design Guarantees
+
+- **Zero `unsafe`:** `#![forbid(unsafe_code)]` across `verin`, `verin-core`,
+    and `verin-macros`.
+- **Single construction boundary:** `Refined::from_proven` is
+    `pub(in crate::kernel)` and AST-audited by `scripts/verify.rs`.
+- **Pure carried invariants:** `Predicate<T>` borrows `&T`; ingress
+    canonicalizers implement `Normalize<T>` and run strictly before checking.
+- **No interior mutability:** Carriers implement `Value`; `Cell`, `RefCell`,
+    and `Mutex` fail to compile.
+- **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
+    with compile-time gate checks and zero runtime re-validation.
+- **DoS-capped `serde`:** Streaming caps abort at `MAX + 1` bytes or items
+    before allocating unbounded payloads, and `#[verin::model]` rejects unknown
+    or duplicate keys.
+- **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
+    and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
+    and downstream `#[verin::domain]` + `verin::verus!` proofs.
+
+## Quick Start
+
+```rust
+use verin::prelude::*;
+
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscountRate(u8);
+
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(2..=3),
+    each_char(ascii_uppercase | ascii_digit),
+    borrowed = FlightCodeRef
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightCode(String);
+
+fn main() {
+    let rate = DiscountRate::const_new::<20>();
+    assert_eq!(*rate.as_inner(), 20);
+    assert!(DiscountRate::try_new(101).is_err());
+
+    let code = FlightCode::try_from(" lh ").expect("valid flight code");
+    assert_eq!(code.as_ref(), "LH");
+    assert_eq!(code.as_domain_ref().as_str(), "LH");
+}
+```
+
+## Least-Power Ladder
+
+Reach for the smallest tool that expresses your invariant:
+
+1. **Numeric bounds & finite indices:** `#[verin::domain(1024..=65535)]`,
+    `#[verin::domain(..=100)]`, `#[verin::domain(index_below(4))]`,
+    `widens_to(Target)`.
+1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
+    total, panic-free lookup tables over every enum variant.
+1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
+    `bytes(...)` / `each_char(...)` / `printable_line` / `normal_relative_path`,
+    with optional `borrowed = FooRef`.
+1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
+    `#[verin::domain(len(1..=20), distinct_by(Item::sku))]`,
+    `#[verin::domain(len_entries(1..=16))]`.
+1. **Multi-field models:** `#[verin::model]` with inline `#[verin(...)]`
+    constraints, `#[verin::check(Variant, "msg", Self::method)]` cross-field
+    invariants, fail-fast `try_new`, and bounded `try_new_all`.
+1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
+    `max_scale = N`, `http_url`, `chrono` date ranges, `regex`, `unicode` NFC.
+1. **Formal proofs:** `verin::verus! { ... }` with carried
+    `#[verifier::type_invariant]` bounds and zero `vstd` in plain Cargo builds.
+
+## Cargo Features
+
+| Feature | Enables |
+| --- | --- |
+| *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
+| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde |
+| `schemars` | `schemars 0.8` `JsonSchema` export derived from canonical `Schema` |
+| `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
+| `chrono` / `chrono-serde` | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`) |
+| `decimal` / `decimal-serde` | `rust_decimal::Decimal` range and `max_scale` predicates |
+| `url` / `url-serde` | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs |
+| `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
+| `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
+| `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+
+## Runnable Examples
+
+Every feature in `verin` is backed by a runnable example executed in CI:
+
+| Example | Demonstrates |
+| --- | --- |
+| `01_discount_rate` | Unsigned `..=100`, `const_new`, exact single-variant error |
+| `02_flight_code` | String `normalize`, `chars`, `each_char`, zero-`unsafe` `borrowed` ref |
+| `03_retry_backoff` | `Duration` literal bounds (`250ms..=30s`) |
+| `04_money_invoice` | `Decimal` bounds and `max_scale = 2` |
+| `05_confidence_score` | Finite `f64` ranges rejecting `NaN` and infinities |
+| `06_upload_path` | Traversal-free `normal_relative_path` |
+| `07_webhook_url` | `http_url` with pre- and post-parse length caps |
+| `08_cabin_class_fares` | `#[verin::closed_set]` and total `TotalMap` |
+| `09_order_line_items` | Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`) |
+| `10_booking_window` | `#[verin::model]` + `chrono` dates + `#[verin::check]` + `try_new_all` |
+| `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
+| `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
+| `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
+| `14_proptest_boundaries` | Constructive `proptest` generators and `assert_boundaries` |
+| `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
+| `16_verus_ledger_proof` | `verin::verus!` with carried `#[verifier::type_invariant]` bounds |
+
+## Verification & Development
+
+```bash
+just ci         # fmt, clippy (--all-features & --no-default-features), verify, test, 16 examples, rustdoc, docs
+just coverage   # 100.00% regions, functions, and lines (0 #[coverage(off)])
+just verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
+just consumers  # standalone plain-Rust consumer (zero vstd) + Verus consumer
+```
+
+## License
+
+Dual-licensed under MIT or Apache-2.0.
+<!-- END README.md -->
+
+<!-- BEGIN SKILL.md -->
+---
+name: verin
+description: >
+  Model Rust domain types, multi-field models, DoS-capped serde boundaries,
+  OpenAPI schemas, constructive proptests, and optional Verus formal proofs
+  using the verin crate.
+---
+
+# Using `verin` Correctly
+
+Follow this playbook whenever defining validated domain types, API payloads, or
+verified functions with `verin`.
+
+## 1. Choose the Least-Power Primitive
+
+1. **Integer ranges & array indices:** Use `#[verin::domain(min..=max)]`,
+    `#[verin::domain(min..)]`, `#[verin::domain(..=max)]`, or
+    `#[verin::domain(index_below(N))]`.
+    - Unsigned `0..=MAX` auto-canonicalizes to `AtMost<MAX>` (no dead
+        `BelowMin` error variant).
+    - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
+        `Implies` edges; invalid widenings fail to compile.
+1. **Finite closed sets:** Use `#[verin::closed_set]` with
+    `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
+    total, panic-free indexed tables over every variant.
+1. **Strings & relative paths:** Put ingress canonicalizers inside
+    `normalize(...)` (`trim`, `ascii_uppercase`, `ascii_lowercase`) and pure
+    checks after (`chars(min..=max)`, `bytes(min..=max)`, `non_empty`,
+    `each_char(...)`, `printable_line`, `normal_relative_path`,
+    `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
+    view (`as_domain_ref()`).
+1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`) such as
+    `#[verin::domain(250ms..=30s)]`.
+1. **Collections:** Use `len(min..=max)` + optional `distinct` /
+    `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
+    `BTreeMap<K, V>`. When `min >= 1`, `.first()` and `.last()` return `&T`
+    without `Option`.
+1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
+    inline `#[verin(...)]` constraints, and struct-level cross-field checks
+    `#[verin::check(Variant, "message", Self::predicate_fn)]`.
+    - Call `try_new(...)` for fail-fast construction.
+    - Call `try_new_all(...)` or `try_new_all_capped::<CAP>(...)` to collect a
+        non-empty, bounded `ValidationReport<ModelError>`.
+1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
+    `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`), and
+    `DateInRange` / `DateAtLeast` / `DateAtMost` (`chrono::NaiveDate`).
+
+## 2. Boundary & Ecosystem Integrations
+
+- **DoS-capped `serde`:** Enable `features = ["serde"]`. Built-in string,
+    collection, and `#[verin::model]` deserializers abort streaming at
+    `MAX + 1` bytes or items and reject unknown or duplicate keys. Custom
+    `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
+- **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Every numeric,
+    string, and closed-set domain type implements `schemars::JsonSchema`
+    directly from `DomainType::schema()`.
+- **Constructive property testing:** Enable `features = ["proptest"]`. Use
+    `verin::testing::assert_boundaries::<MyDomain>()` and
+    `verin::testing::prop_total(...)` to sample directly from `Schema` with
+    zero rejection loops.
+- **Optional Verus formal verification:** Wrap functions with
+    `verin::verus! { ... }`. Under plain `cargo`, specs and `proof { ... }`
+    blocks are stripped with zero `vstd` dependency. Under `cargo verus verify`
+    (with `features = ["verus"]`), `#[verin::domain]` types automatically carry
+    `#[verifier::type_invariant]` and `View` (`@`) into caller proofs.
+
+## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
+
+- Public inner fields on `#[verin::domain]` or `#[verin::model]` structs.
+- Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) via `Value`.
+- Inverted bounds (`10..=5`, `chars(5..=2)`, `index_below(0)`, out-of-width
+    literals like `..=300` on `u8`).
+- Normalizers placed inside `And` / `Or` (normalizers are not `Predicate`).
+- Invalid `const_new::<N>()` constants or unsound `widens_to(Target)` edges.
+- Duplicate `#[verin(wire = "...")]` strings on `#[verin::closed_set]`.
+<!-- END SKILL.md -->
+
+## Runnable Examples
+
+### `examples/01_discount_rate.rs`
+
+```rust
+//! Bounded integer domain type (`DiscountRate`) and total arithmetic.
+//!
+//! Least-power choice: `u8` already bounds the lower end at `0`, so
+//! `..=100` (equivalent to `0..=100` on `u8`) narrows the upper end to
+//! the exact percentage domain with a single reachable error variant.
+
+use core::str::FromStr;
+
+/// Percentage discount in `0..=100`.
+///
+/// Generates:
+/// - `DiscountRate::try_new(u8) -> Result<Self, DiscountRateError>` (`const fn`)
+/// - `DiscountRate::const_new::<const N: u8>() -> Self` (compile-time checked)
+/// - `FromStr`, `TryFrom<u8>`, `Display`, `AsRef<u8>`, `as_inner`, `into_inner`
+/// - `DiscountRateError::AboveMax { value: u8 }` (zero dead variants)
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DiscountRate(u8);
+
+impl DiscountRate {
+    /// Default promotional discount validated at compile time (zero `.unwrap()`).
+    pub const STANDARD_PROMO: Self = Self::const_new::<15>();
+}
+
+/// Apply a discount to `price_cents` without re-checking `rate <= 100`.
+///
+/// The type guarantees `0 <= rate <= 100`, so `discount <= price_cents`
+/// and the subtraction cannot underflow.
+fn apply_discount(rate: DiscountRate, price_cents: u64) -> u64 {
+    let pct = u128::from(*rate.as_inner());
+    let discount = u64::try_from(u128::from(price_cents) * pct / 100).unwrap_or(price_cents);
+    price_cents - discount
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Compile-time constant: editing `15` to `101` is a compile error.
+    let promo = DiscountRate::STANDARD_PROMO;
+    assert_eq!(apply_discount(promo, 100), 85);
+    assert_eq!(apply_discount(promo, u64::MAX), 15_679_732_462_653_118_873);
+
+    // Runtime construction from untrusted integer or string (CLI / query param).
+    let half_off = DiscountRate::try_new(50)?;
+    let parsed = DiscountRate::from_str("50")?;
+    assert_eq!(half_off, parsed);
+    assert_eq!(half_off.to_string(), "50");
+
+    // Exhaustive error matching: only `AboveMax` exists because `u8` cannot go below 0.
+    assert_eq!(DiscountRate::try_new(101), Err(DiscountRateError::AboveMax { value: 101 }));
+    Ok(())
+}
+```
+
+### `examples/02_flight_code.rs`
+
+```rust
+//! Normalized string value object (`FlightCode`) with zero-allocation borrows.
+//!
+//! Least-power choice: `chars(3..=8)` + `each_char(ascii_alphanumeric)` is
+//! strictly simpler, faster, and algebraically inspectable compared to a regex.
+//! Ingress normalization (`trim`, `ascii_uppercase`) runs once at construction
+//! before the pure carried invariant is checked.
+
+use std::collections::HashMap;
+
+/// Normalized 3..=8 uppercase ASCII alphanumeric flight code (e.g. `"BA2490"`).
+///
+/// Generates:
+/// - `FlightCode` (owned `String`, implements `FromStr`, `TryFrom<&str>`,
+///   `Display`, `AsRef<str>`, `Borrow<str>`)
+/// - `FlightCodeRef<'a>` (zero-allocation `Copy` borrowed view, `#![forbid(unsafe_code)]`)
+/// - `FlightCodeError` containing ONLY `CharLen { actual }` and
+///   `InvalidChar { byte_offset, ch }` — zero `unreachable` arms needed.
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(3..=8),
+    each_char(ascii_uppercase | ascii_digit),
+    borrowed = FlightCodeRef,
+)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FlightCode(String);
+
+/// Accepts either an owned `&FlightCode` (via `.as_domain_ref()`) or a
+/// zero-allocation borrowed `FlightCodeRef::try_new("BA2490")`.
+fn gate_assignment<'a>(
+    gates: &'a HashMap<FlightCode, &'static str>,
+    code: FlightCodeRef<'_>,
+) -> Option<&'a str> {
+    // `Borrow<str>` lets `HashMap<FlightCode, _>` look up by `&str` with zero allocation.
+    gates.get(code.as_str()).copied()
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Ingress trims surrounding whitespace and uppercases once at the boundary.
+    let ba: FlightCode = "  ba2490 \n".parse()?;
+    assert_eq!(ba.as_ref(), "BA2490");
+
+    let mut gates = HashMap::new();
+    gates.insert(ba.clone(), "Gate B14");
+
+    // Pass owned value as proof-carrying borrowed view:
+    assert_eq!(gate_assignment(&gates, ba.as_domain_ref()), Some("Gate B14"));
+
+    // Or validate a borrowed `&str` directly with zero heap allocation:
+    let borrowed = FlightCodeRef::try_new("BA2490")?;
+    assert_eq!(gate_assignment(&gates, borrowed), Some("Gate B14"));
+
+    // Exact minimal error enum — no dead `ByteLen` / `HexLen` / `Empty` variants.
+    assert_eq!(FlightCode::try_from("AB"), Err(FlightCodeError::CharLen { actual: 2 }));
+    assert_eq!(
+        FlightCode::try_from("BA-249"),
+        Err(FlightCodeError::InvalidChar { byte_offset: 2, ch: '-' })
+    );
+    Ok(())
+}
+```
+
+### `examples/03_retry_backoff.rs`
+
+```rust
+//! Compile-time human-readable `Duration` bounds (`RetryBackoff`).
+//!
+//! Least-power choice: declare the exact operational retry window directly
+//! in natural duration units (`250ms..=30s`) instead of storing raw `u64`
+//! milliseconds or scattering `clamp` calls across retry loops.
+
+use core::time::Duration;
+
+/// Initial exponential-backoff delay between 250 milliseconds and 30 seconds.
+///
+/// Inverted bounds (`30s..=250ms`), overflowing literals, or missing units
+/// fail at compile time.
+#[verin::domain(250ms..=30s)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RetryBackoff(Duration);
+
+/// Upper-bounded request timeout (`<= 5 minutes`).
+#[verin::domain(..=5m)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestTimeout(Duration);
+
+impl RetryBackoff {
+    /// Checked at compile time: changing `1s` to `10ms` fails to compile.
+    pub const DEFAULT: Self = Self::const_new(Duration::from_secs(1));
+
+    /// Maximum allowed backoff delay checked at compile time.
+    pub const MAX: Self = Self::const_new(Duration::from_secs(30));
+}
+
+/// Compute the next backoff step capped at 30 seconds.
+fn next_backoff(current: RetryBackoff) -> RetryBackoff {
+    let doubled = current.as_inner().saturating_mul(2);
+    RetryBackoff::try_new(doubled).unwrap_or(RetryBackoff::MAX)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let first = RetryBackoff::DEFAULT;
+    assert_eq!(first.as_inner().as_secs(), 1);
+
+    let second = next_backoff(first);
+    assert_eq!(second.as_inner().as_secs(), 2);
+
+    let too_short = Duration::from_millis(50);
+    assert_eq!(
+        RetryBackoff::try_new(too_short),
+        Err(RetryBackoffError::BelowMin { value: too_short })
+    );
+
+    let timeout = RequestTimeout::try_new(Duration::from_secs(120))?;
+    assert_eq!(timeout.as_inner().as_secs(), 120);
+    Ok(())
+}
+```
+
+### `examples/04_money_invoice.rs`
+
+```rust
+//! Fixed-point financial amounts (`UnitPrice`, `TaxRate`) using `Decimal`.
+//!
+//! Least-power choice: financial quantities must never use binary floats
+//! (`f64`). Composing a decimal range with `max_scale = 2` enforces exact
+//! cent precision and prevents negative or sub-cent line prices at ingress.
+
+use rust_decimal::Decimal;
+
+/// Positive currency unit price in `0.01..=999_999.99` with at most 2 decimal places.
+#[verin::domain(0.01..=999_999.99, max_scale = 2)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitPrice(Decimal);
+
+/// Non-negative tax rate in `0.0000..=0.5000` (up to 4 decimal places).
+#[verin::domain(0.0..=0.5, max_scale = 4)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaxRate(Decimal);
+
+/// Compute tax-inclusive line total using already-validated operands.
+fn total_with_tax(price: UnitPrice, quantity: core::num::NonZeroU16, tax: TaxRate) -> Decimal {
+    let subtotal = *price.as_inner() * Decimal::from(quantity.get());
+    (subtotal * (Decimal::ONE + *tax.as_inner())).round_dp(2)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let price = UnitPrice::try_new(Decimal::new(1999, 2))?;
+    let tax = TaxRate::try_new(Decimal::new(825, 4))?; // 8.25%
+    let qty = core::num::NonZeroU16::new(2).ok_or("non-zero quantity")?;
+
+    assert_eq!(total_with_tax(price, qty, tax), Decimal::new(4328, 2));
+
+    // Reject zero / negative prices:
+    assert_eq!(
+        UnitPrice::try_new(Decimal::ZERO),
+        Err(UnitPriceError::BelowMin { value: Decimal::ZERO })
+    );
+
+    // Reject sub-cent precision (e.g. $19.995):
+    let sub_cent = Decimal::new(19_995, 3);
+    assert_eq!(UnitPrice::try_new(sub_cent), Err(UnitPriceError::ScaleExceedsMax { actual: 3 }));
+    Ok(())
+}
+```
+
+### `examples/05_confidence_score.rs`
+
+```rust
+//! Finite bounded floating-point probability (`ConfidenceScore`).
+//!
+//! Least-power choice: IEEE-754 floats admit `NaN` and `±inf`, which poison
+//! comparisons, sorting, and JSON serialization. Declaring `0.0..=1.0`
+//! structurally excludes `NaN`, `±inf`, and out-of-range values at ingress.
+
+/// Classifier confidence probability in `[0.0, 1.0]` (never `NaN` or infinite).
+#[verin::domain(0.0..=1.0)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConfidenceScore(f64);
+
+/// Classify a prediction without defensive `is_nan()` or range checks.
+fn triage_label(score: ConfidenceScore) -> &'static str {
+    let p = *score.as_inner();
+    if p >= 0.85 {
+        "auto-approve"
+    } else if p >= 0.50 {
+        "manual-review"
+    } else {
+        "reject"
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let high = ConfidenceScore::try_new(0.92)?;
+    assert_eq!(triage_label(high), "auto-approve");
+
+    assert_eq!(ConfidenceScore::try_new(f64::NAN), Err(ConfidenceScoreError::IsNan));
+    assert_eq!(ConfidenceScore::try_new(f64::INFINITY), Err(ConfidenceScoreError::IsInfinite));
+    assert_eq!(ConfidenceScore::try_new(1.05), Err(ConfidenceScoreError::AboveMax { value: 1.05 }));
+    Ok(())
+}
+```
+
+### `examples/06_upload_path.rs`
+
+```rust
+//! Path-traversal-safe relative upload path (`UploadPath`).
+//!
+//! Least-power choice: `normal_relative_path` rejects empty strings, Unix/Windows
+//! absolute roots, drive prefixes, UNC paths, backslashes, control/NUL bytes,
+//! empty segments, `.` segments, and `..` parent traversal — with zero regex
+//! and zero filesystem syscalls.
+
+use std::path::{Path, PathBuf};
+
+/// Normalized relative file path safe to join under a tenant upload root.
+///
+/// Also demonstrates `widens_to(RelativePath)` when passing to APIs that accept
+/// non-normalized `.` segments.
+#[verin::domain(normal_relative_path, borrowed = UploadPathRef)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UploadPath(String);
+
+/// Join an already-verified relative path beneath a trusted storage directory.
+fn resolve_object_path(tenant_root: &Path, upload: UploadPathRef<'_>) -> PathBuf {
+    tenant_root.join(upload.as_str())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let clean = UploadPath::try_from("invoices/2026/receipt.pdf")?;
+    let full = resolve_object_path(Path::new("/var/data/tenant-42"), clean.as_domain_ref());
+    assert_eq!(full, PathBuf::from("/var/data/tenant-42/invoices/2026/receipt.pdf"));
+
+    // Rejects parent traversal, Unix roots, Windows drives, and NUL bytes:
+    assert_eq!(UploadPath::try_from("../etc/passwd"), Err(UploadPathError::ParentSegment));
+    assert_eq!(UploadPath::try_from("/etc/passwd"), Err(UploadPathError::AbsoluteRoot));
+    assert_eq!(
+        UploadPath::try_from("C:\\Windows\\system.ini"),
+        Err(UploadPathError::ForbiddenByte { byte_offset: 2, byte: b'\\' })
+    );
+    assert_eq!(UploadPath::try_from("./receipt.pdf"), Err(UploadPathError::CurrentSegment));
+    Ok(())
+}
+```
+
+### `examples/07_webhook_url.rs`
+
+```rust
+//! Hardened outbound webhook destination (`WebhookUrl`).
+//!
+//! Least-power choice: `http_url` caps both raw ingress AND post-parse canonical
+//! URL length at 2,048 bytes (blocking percent-encoding / punycode expansion
+//! `DoS`), requires an `http` or `https` scheme with a host, and forbids embedded
+//! credentials (`user:pass@`) and fragments (`#...`).
+
+use url::Url;
+
+/// Validated outbound webhook endpoint URL (`http`/`https`, <= 2,048 bytes).
+#[verin::domain(http_url)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WebhookUrl(Url);
+
+/// Extract the verified host name for outbound allowlist logging.
+fn target_host(url: &WebhookUrl) -> &str {
+    url.host_str()
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let hook: WebhookUrl = "https://hooks.example.com/v1/orders".parse()?;
+    assert_eq!(target_host(&hook), "hooks.example.com");
+
+    // Rejects non-HTTP schemes, embedded credentials, fragments, and >2048B URLs:
+    assert_eq!(
+        "javascript:alert(1)".parse::<WebhookUrl>(),
+        Err(WebhookUrlError::UnsupportedScheme)
+    );
+    assert_eq!(
+        "https://admin:secret@example.com/hook".parse::<WebhookUrl>(),
+        Err(WebhookUrlError::HasUserinfo)
+    );
+    assert_eq!(
+        "https://example.com/hook#section".parse::<WebhookUrl>(),
+        Err(WebhookUrlError::HasFragment)
+    );
+    Ok(())
+}
+```
+
+### `examples/08_cabin_class_fares.rs`
+
+```rust
+//! Finite wire vocabulary (`CabinClass`) paired with a total map (`TotalMap`).
+//!
+//! Least-power choice: whenever a string field has a small, fixed set of known
+//! values, use `#[verin::closed_set]` instead of a regex or `String`. Pairing it
+//! with `TotalMap<CabinClass, V>` guarantees every cabin class has a fare and
+//! makes lookup O(1) and panic-free.
+
+use verin::TotalMap;
+
+/// Closed set of airline cabin classes with canonical wire strings.
+///
+/// Duplicate wire strings fail at compile time. Generates `parse`, `as_str`,
+/// `members`, `FromStr`, `TryFrom<&str>`, `Display`, `AsRef<str>`, exact
+/// `Schema`, `serde`, `schemars`, and `proptest` impls.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CabinClass {
+    /// Standard economy seating.
+    #[verin(wire = "economy")]
+    Economy,
+    /// Business class cabin.
+    #[verin(wire = "business")]
+    Business,
+    /// First class cabin.
+    #[verin(wire = "first")]
+    First,
+}
+
+/// Fare lookup cannot miss a cabin class because `TotalMap` proves totality.
+fn quote_fare_cents(fares: &TotalMap<CabinClass, u32>, cabin: CabinClass) -> u32 {
+    fares[cabin]
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cabin: CabinClass = "business".parse()?;
+    assert_eq!(cabin, CabinClass::Business);
+    assert_eq!(cabin.as_str(), "business");
+
+    let fares = TotalMap::try_new([
+        (CabinClass::Economy, 19_900),
+        (CabinClass::Business, 89_900),
+        (CabinClass::First, 189_900),
+    ])?;
+
+    assert_eq!(quote_fare_cents(&fares, cabin), 89_900);
+
+    // Missing a variant is rejected at construction:
+    let incomplete = TotalMap::try_new([(CabinClass::Economy, 19_900)]);
+    assert!(incomplete.is_err());
+
+    // Unknown wire values return a bounded diagnostic snippet (<= 64 chars):
+    let Err(err) = "steerage".parse::<CabinClass>() else {
+        return Err("expected invalid wire string to fail".into());
+    };
+    assert_eq!(err.received(), "steerage");
+    Ok(())
+}
+```
+
+### `examples/09_order_line_items.rs`
+
+```rust
+//! Bounded, non-empty, unique collection (`OrderLines`).
+//!
+//! Least-power choice: store `Vec<LineItem>` (keeping per-item domain types)
+//! refined by `len(1..=64)` and `distinct_by(LineItem::sku)` so callers get
+//! panic-free `.first()`, bounded `serde` streaming, and checked `try_push`.
+
+use core::num::NonZeroU16;
+
+/// SKU identifier in 2..=16 uppercase ASCII characters.
+#[verin::domain(chars(2..=16), each_char(ascii_uppercase | ascii_digit | '-'))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Sku(String);
+
+/// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LineItem {
+    /// Product SKU identifier.
+    pub sku: Sku,
+    /// Ordered item count (at least 1).
+    pub quantity: NonZeroU16,
+}
+
+impl LineItem {
+    fn sku(&self) -> &Sku {
+        &self.sku
+    }
+}
+
+/// Non-empty order with 1..=64 line items and no duplicate SKUs.
+#[verin::domain(len(1..=64), distinct_by(LineItem::sku))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderLines(Vec<LineItem>);
+
+/// Return the primary line item without `Option` or `.unwrap()` — `len(1..=64)`
+/// guarantees at least one item exists.
+fn primary_sku(lines: &OrderLines) -> &Sku {
+    &lines.first().sku
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let hat = LineItem {
+        sku: Sku::try_from("HAT-01")?,
+        quantity: NonZeroU16::new(1).ok_or("non-zero quantity")?,
+    };
+    let coat = LineItem {
+        sku: Sku::try_from("COAT-09")?,
+        quantity: NonZeroU16::new(2).ok_or("non-zero quantity")?,
+    };
+
+    let mut lines = OrderLines::try_new(vec![hat.clone()])?;
+    assert_eq!(primary_sku(&lines).as_ref(), "HAT-01");
+    assert_eq!(lines.last().sku.as_ref(), "HAT-01");
+
+    // Checked mutation preserves both length and uniqueness invariants:
+    lines.try_push(coat)?;
+    assert_eq!(lines.as_inner().len(), 2);
+    assert_eq!(lines.last().sku.as_ref(), "COAT-09");
+
+    // Pushing a duplicate SKU fails and leaves `lines` unchanged:
+    assert_eq!(lines.try_push(hat), Err(OrderLinesError::Duplicate { index: 2 }));
+    assert_eq!(lines.as_inner().len(), 2);
+
+    // Empty orders are rejected at construction:
+    assert_eq!(OrderLines::try_new(vec![]), Err(OrderLinesError::Len { actual: 0 }));
+    Ok(())
+}
+```
+
+### `examples/10_booking_window.rs`
+
+```rust
+//! Cross-field product invariant (`BookingWindow`) with fail-fast and
+//! bounded multi-error constructors.
+//!
+//! Least-power choice: use `#[verin::model]` + `#[verin::check(...)]` when an
+//! invariant spans multiple fields. Fields stay private, `try_new` fails fast
+//! for untrusted wire traffic, and `try_new_all` collects all field/invariant
+//! errors (capped) for user-facing API 422 responses.
+
+use chrono::NaiveDate;
+
+/// Flight itinerary window whose return date never precedes departure.
+#[verin::model]
+#[verin::check(
+    ReturnBeforeDeparture,
+    "return date must be on or after departure",
+    Self::chronological
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BookingWindow {
+    #[verin(2025-01-01..=2035-12-31)]
+    depart: NaiveDate,
+
+    #[verin(2025-01-01..=2035-12-31)]
+    return_on: NaiveDate,
+}
+
+impl BookingWindow {
+    /// Enforced at construction in plain Rust and elevated to a Z3 proof
+    /// obligation under `cargo verus verify`.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn chronological(&self) -> bool {
+        self.return_on >= self.depart
+    }
+}
+
+/// Compute trip length in days without risking negative durations.
+fn trip_days(window: BookingWindow) -> u64 {
+    let delta = *window.return_on() - *window.depart();
+    delta.num_days().unsigned_abs()
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let d1 = NaiveDate::from_ymd_opt(2026, 6, 10).ok_or("valid depart date")?;
+    let d2 = NaiveDate::from_ymd_opt(2026, 6, 17).ok_or("valid return date")?;
+
+    let window = BookingWindow::try_new(d1, d2)?;
+    assert_eq!(trip_days(window), 7);
+
+    // Fail-fast constructor rejects inverted dates immediately:
+    assert_eq!(BookingWindow::try_new(d2, d1), Err(BookingWindowError::ReturnBeforeDeparture));
+
+    // Bounded multi-error constructor reports every failing field at once (for HTTP 422):
+    let too_old = NaiveDate::from_ymd_opt(2020, 1, 1).ok_or("valid date")?;
+    let too_far = NaiveDate::from_ymd_opt(2099, 1, 1).ok_or("valid date")?;
+    let Err(report) = BookingWindow::try_new_all(too_old, too_far) else {
+        return Err("expected both dates to fail validation".into());
+    };
+    assert_eq!(report.errors().len(), 2);
+    Ok(())
+}
+```
+
+### `examples/11_rate_limit_widening.rs`
+
+```rust
+//! Zero-cost proof-preserving widening (`widens_to`) and finite array indexing
+//! (`index_below`).
+//!
+//! Least-power choice: declare widening explicitly between related nominal types
+//! so unrelated types (`UserId` vs `OrderId`) can never coerce into each other,
+//! while valid widenings (`BurstLimit` -> `RateLimit`) compile away to a no-op
+//! checked at compile time and proved in Verus.
+
+/// Tenant-wide API rate limit in requests per second (`1..=10_000`).
+#[verin::domain(1..=10_000)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RateLimit(u32);
+
+/// Stricter burst allowance (`1..=500`) that widens to `RateLimit` with zero runtime check.
+///
+/// If `BurstLimit` were ever changed to `1..=20_000`, `widens_to(RateLimit)`
+/// would fail to compile immediately.
+#[verin::domain(1..=500, widens_to(RateLimit))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BurstLimit(u32);
+
+/// Fixed shard slot index in `0..4` for panic-free array indexing.
+#[verin::domain(index_below(4))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShardSlot(usize);
+
+fn configure_limiter(limit: RateLimit) -> u32 {
+    *limit.as_inner()
+}
+
+fn shard_quota(quotas: &[RateLimit; 4], slot: ShardSlot) -> RateLimit {
+    // Panic-free and Verus-proved in-bounds via `IndexBelow<4>`.
+    *slot.get_from(quotas)
+}
+
+fn main() {
+    let burst = BurstLimit::const_new::<250>();
+
+    // Zero-cost widening — does NOT re-validate at runtime:
+    let limit: RateLimit = burst.widen();
+    assert_eq!(configure_limiter(limit), 250);
+
+    let quotas = [
+        RateLimit::const_new::<100>(),
+        RateLimit::const_new::<250>(),
+        RateLimit::const_new::<500>(),
+        RateLimit::const_new::<1_000>(),
+    ];
+    let slot = ShardSlot::const_new::<1>();
+    assert_eq!(shard_quota(&quotas, slot), limit);
+
+    assert_eq!(ShardSlot::try_new(4), Err(ShardSlotError::OutOfRange { value: 4 }));
+}
+```
+
+### `examples/12_api_payload_dos_caps.rs`
+
+```rust
+//! `DoS`-capped HTTP JSON ingress (`CreateDeploymentRequest`).
+//!
+//! Least-power choice: bound every string, sequence, and map at the type level
+//! so `serde` enforces pre-allocation and streaming wire caps BEFORE buffering
+//! untrusted payloads — and rejects unknown or duplicate JSON keys by default.
+
+use std::collections::BTreeMap;
+
+/// Short deployment tag (`1..=16` UTF-8 bytes, pre-allocation capped).
+#[verin::domain(bytes(1..=16), each_char(ascii_lowercase | ascii_digit | '-'))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReleaseTag(String);
+
+/// Environment variable name (`1..=32` uppercase ASCII identifier chars).
+#[verin::domain(bytes(1..=32), each_char(ascii_uppercase | ascii_digit | '_'))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EnvKey(String);
+
+/// Environment variable value (`0..=256` UTF-8 bytes, single-line printable).
+#[verin::domain(bytes(0..=256), printable_line)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvValue(String);
+
+/// HTTP API request payload with bounded strings, bounded `Vec`, and bounded `BTreeMap`.
+///
+/// With the `serde` feature enabled, `#[verin::model]` generates strict flat
+/// deserialization rejecting unknown, duplicate, and missing fields while
+/// enforcing every field's streaming cap before allocating tail items.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateDeploymentRequest {
+    tag: ReleaseTag,
+
+    #[verin(len(1..=3))]
+    regions: Vec<ReleaseTag>,
+
+    #[verin(len_entries(0..=8))]
+    env: BTreeMap<EnvKey, EnvValue>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let valid = r#"{
+        "tag": "v2-4-0",
+        "regions": ["us-east-1", "eu-west-1"],
+        "env": { "LOG_LEVEL": "info" }
+    }"#;
+    let req: CreateDeploymentRequest = serde_json::from_str(valid)?;
+    assert_eq!(req.tag().as_ref(), "v2-4-0");
+    assert_eq!(req.regions().len(), 2);
+
+    // Oversized string rejected pre-allocation (> 16 bytes):
+    let huge_tag = r#"{"tag":"this-release-tag-is-far-too-long","regions":["us-east-1"],"env":{}}"#;
+    assert!(serde_json::from_str::<CreateDeploymentRequest>(huge_tag).is_err());
+
+    // Oversized array aborts immediately on the 4th item without decoding tail items:
+    let too_many_regions = r#"{"tag":"v1","regions":["a","b","c","d","e","f"],"env":{}}"#;
+    assert!(serde_json::from_str::<CreateDeploymentRequest>(too_many_regions).is_err());
+
+    // Unknown fields are rejected strictly by default:
+    let unknown_field = r#"{"tag":"v1","regions":["us-east-1"],"env":{},"admin":true}"#;
+    assert!(serde_json::from_str::<CreateDeploymentRequest>(unknown_field).is_err());
+    Ok(())
+}
+```
+
+### `examples/13_schema_and_openapi.rs`
+
+```rust
+//! Self-hosted canonical `Schema` algebra and `OpenAPI` / JSON Schema export.
+//!
+//! Least-power choice: declare the domain invariant ONCE on the Rust type and
+//! derive runtime validation, `serde` `DoS` caps, `Schema` intersection checks,
+//! AND `schemars` JSON Schema / `OpenAPI` from that single verified source of truth.
+
+use verin::{DomainType, Schema};
+
+/// TCP port in the registered user-port band (`1024..=49151`).
+#[verin::domain(1024..=49_151)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserPort(u16);
+
+/// Privileged well-known port (`1..=1023`).
+#[verin::domain(1..=1_023)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrivilegedPort(u16);
+
+/// Normalized 3..=8 uppercase ASCII alphanumeric flight code.
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(3..=8),
+    each_char(ascii_uppercase | ascii_digit),
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightCode(String);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Inspect canonical verified schemas at runtime:
+    let user_schema = UserPort::schema();
+    let priv_schema = PrivilegedPort::schema();
+
+    // Exact intersection proves the two port bands are disjoint (`Schema::Empty`):
+    assert_eq!(user_schema.intersect(&priv_schema), Schema::Empty);
+
+    // 2. Emit OpenAPI / JSON Schema directly from the same verified `Schema`
+    //    (requires `schemars` feature):
+    let port_json_schema = schemars::schema_for!(UserPort);
+    let port_json = serde_json::to_value(&port_json_schema)?;
+    assert_eq!(port_json["minimum"], 1024.0);
+    assert_eq!(port_json["maximum"], 49_151.0);
+
+    let flight_json_schema = schemars::schema_for!(FlightCode);
+    let flight_json = serde_json::to_value(&flight_json_schema)?;
+    assert_eq!(flight_json["minLength"], 3);
+    assert_eq!(flight_json["maxLength"], 8);
+    Ok(())
+}
+```
+
+### `examples/14_proptest_boundaries.rs`
+
+```rust
+//! Constructive `proptest` generation, boundary matrices, and totality checks.
+//!
+//! Least-power choice: because ingress normalization (`trim`, `ascii_uppercase`)
+//! is separated from the pure carried invariant, `proptest` generates admissible
+//! values constructively WITH ZERO REJECTION LOOPS and works seamlessly even
+//! when `trim` is combined with `chars(3..=8)`.
+
+use verin::testing::{assert_boundaries, prop_total};
+
+/// Percentage discount in `0..=100`.
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscountRate(u8);
+
+/// Normalized flight code (`trim` + `ascii_uppercase` + `3..=8` chars).
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(3..=8),
+    each_char(ascii_uppercase | ascii_digit),
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightCode(String);
+
+fn apply_discount(rate: DiscountRate, price_cents: u64) -> u64 {
+    let pct = u128::from(*rate.as_inner());
+    let discount = u64::try_from(u128::from(price_cents) * pct / 100).unwrap_or(price_cents);
+    price_cents - discount
+}
+
+fn main() {
+    // 1. One-line boundary test matrix derived directly from each type's `Schema`:
+    //    checks min, min-1, max, max+1, edge chars, and schema-vs-runtime agreement.
+    assert_boundaries::<DiscountRate>();
+    assert_boundaries::<FlightCode>();
+
+    // 2. Constructive property test: every generated `(DiscountRate, u64)` is
+    //    guaranteed valid (no rejection sampling) and `apply_discount` never panics.
+    prop_total(proptest::prelude::any::<(DiscountRate, u64)>(), |(rate, price)| {
+        let discounted = apply_discount(rate, price);
+        assert!(discounted <= price);
+    });
+}
+```
+
+### `examples/15_custom_iban_check.rs`
+
+```rust
+//! Custom pure domain invariant (`Iban`) via `Predicate<T>`.
+//!
+//! Least-power choice: reach for a custom `Predicate` only when a domain rule
+//! cannot be expressed with built-in primitives (such as ISO-13616 MOD-97 IBAN
+//! check digits). Combine built-in rules (`normalize`, `chars`, `each_char`)
+//! with the custom predicate so `verin` still handles length/charset/DoS bounds
+//! and generates a flat domain error enum.
+
+use verin::Predicate;
+
+/// Error returned when an IBAN fails ISO-13616 MOD-97 checksum validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadIbanChecksum {
+    /// Observed MOD-97 remainder (valid IBANs always yield `1`).
+    pub remainder: u32,
+}
+
+impl core::fmt::Display for BadIbanChecksum {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "IBAN MOD-97 remainder was {}, expected 1", self.remainder)
+    }
+}
+
+impl core::error::Error for BadIbanChecksum {}
+
+/// Pure ISO-13616 MOD-97 checksum predicate (takes `&str`, cannot mutate).
+pub struct IbanChecksum;
+
+impl Predicate<str> for IbanChecksum {
+    type Error = BadIbanChecksum;
+
+    fn check(value: &str) -> Result<(), Self::Error> {
+        let Some((prefix, rest)) = value.as_bytes().split_at_checked(4) else {
+            return Err(BadIbanChecksum { remainder: 0 });
+        };
+        let mut rem: u32 = 0;
+        for &b in rest.iter().chain(prefix) {
+            if b.is_ascii_digit() {
+                rem = (rem * 10 + u32::from(b - b'0')) % 97;
+            } else if b.is_ascii_uppercase() {
+                let expanded = u32::from(b - b'A' + 10);
+                rem = (rem * 100 + expanded) % 97;
+            } else {
+                return Err(BadIbanChecksum { remainder: 0 });
+            }
+        }
+        if rem == 1 { Ok(()) } else { Err(BadIbanChecksum { remainder: rem }) }
+    }
+}
+
+/// International Bank Account Number with normalized uppercase ASCII and MOD-97 check.
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(15..=34),
+    each_char(ascii_uppercase | ascii_digit),
+    predicate(IbanChecksum),
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Iban(String);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Valid German test IBAN (MOD-97 == 1):
+    let iban: Iban = "  de89370400440532013000 ".parse()?;
+    assert_eq!(iban.as_ref(), "DE89370400440532013000");
+
+    // Wrong check digit fails cleanly in the custom predicate variant:
+    assert!(matches!(
+        "DE89370400440532013001".parse::<Iban>(),
+        Err(IbanError::IbanChecksum(BadIbanChecksum { .. }))
+    ));
+
+    // Short strings fail before the checksum predicate ever runs:
+    assert_eq!("DE89".parse::<Iban>(), Err(IbanError::CharLen { actual: 4 }));
+    Ok(())
+}
+```
+
+### `examples/16_verus_ledger_proof.rs`
+
+```rust
+//! Downstream Verus formal verification using the EXACT same domain types.
+//!
+//! Under ordinary `cargo`, this code compiles with zero Verus dependency and
+//! zero runtime overhead. Under `cargo verus verify`, every `verin` domain type
+//! carries a machine-checked `#[verifier::type_invariant]` into caller proofs
+//! so Z3 proves arithmetic bounds and array indexing safety with ZERO extra
+//! `requires` clauses or runtime checks.
+
+/// Percentage discount in `0..=100`.
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscountRate(u8);
+
+/// Fixed ledger bucket index in `0..4`.
+#[verin::domain(index_below(4))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerBucket(usize);
+
+verin::verus! {
+    /// Under `cargo verus verify`:
+    /// - `rate`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= rate@ <= 100`
+    ///   automatically (no `requires` clause on `apply_discount`).
+    /// - Z3 proves `discount <= price_cents` and that `price_cents - discount`
+    ///   cannot underflow for any `u64`.
+    #[allow(clippy::cast_lossless, clippy::cast_possible_truncation)]
+    fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
+        ensures
+            out <= price_cents,
+    {
+        let pct = *rate.as_inner() as u128;
+        proof {
+            assert(((price_cents as u128) * pct) / 100 <= price_cents as u128) by (nonlinear_arith)
+                requires
+                    pct <= 100,
+            ;
+        }
+        let discount = ((price_cents as u128) * pct / 100) as u64;
+        price_cents - discount
+    }
+
+    /// Under `cargo verus verify`:
+    /// - `bucket`'s carried `#[verifier::type_invariant]` gives Z3 `0 <= bucket@ < 4`,
+    ///   proving `totals[bucket]` is statically in-bounds without a panic branch.
+    fn bucket_total(totals: &[u64; 4], bucket: LedgerBucket) -> (out: u64)
+        ensures
+            out == totals[bucket@],
+    {
+        *bucket.get_from(totals)
+    }
+}
+
+fn main() {
+    let rate = DiscountRate::const_new::<20>();
+    assert_eq!(apply_discount(rate, 500), 400);
+
+    let totals = [100, 250, 400, 900];
+    let bucket = LedgerBucket::const_new::<2>();
+    assert_eq!(bucket_total(&totals, bucket), 400);
+}
+```
+

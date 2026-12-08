@@ -1,0 +1,131 @@
+# `verin`
+
+Verus-verified, parse-don't-validate refinement types for Rust.
+
+`verin` narrows untrusted inputs once at a single audited construction boundary
+(`Refined::from_proven`, strictly `pub(in crate::kernel)`) and carries zero-cost
+`#[repr(transparent)]` domain invariants downstream — with exact zero-dead-error
+types, DoS-capped `serde`, OpenAPI `schemars` export, constructive `proptest`
+generators, and optional machine-checked Verus proofs.
+
+## Design Guarantees
+
+- **Zero `unsafe`:** `#![forbid(unsafe_code)]` across `verin`, `verin-core`,
+    and `verin-macros`.
+- **Single construction boundary:** `Refined::from_proven` is
+    `pub(in crate::kernel)` and AST-audited by `scripts/verify.rs`.
+- **Pure carried invariants:** `Predicate<T>` borrows `&T`; ingress
+    canonicalizers implement `Normalize<T>` and run strictly before checking.
+- **No interior mutability:** Carriers implement `Value`; `Cell`, `RefCell`,
+    and `Mutex` fail to compile.
+- **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
+    with compile-time gate checks and zero runtime re-validation.
+- **DoS-capped `serde`:** Streaming caps abort at `MAX + 1` bytes or items
+    before allocating unbounded payloads, and `#[verin::model]` rejects unknown
+    or duplicate keys.
+- **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
+    and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
+    and downstream `#[verin::domain]` + `verin::verus!` proofs.
+
+## Quick Start
+
+```rust
+use verin::prelude::*;
+
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscountRate(u8);
+
+#[verin::domain(
+    normalize(trim, ascii_uppercase),
+    chars(2..=3),
+    each_char(ascii_uppercase | ascii_digit),
+    borrowed = FlightCodeRef
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightCode(String);
+
+fn main() {
+    let rate = DiscountRate::const_new::<20>();
+    assert_eq!(*rate.as_inner(), 20);
+    assert!(DiscountRate::try_new(101).is_err());
+
+    let code = FlightCode::try_from(" lh ").expect("valid flight code");
+    assert_eq!(code.as_ref(), "LH");
+    assert_eq!(code.as_domain_ref().as_str(), "LH");
+}
+```
+
+## Least-Power Ladder
+
+Reach for the smallest tool that expresses your invariant:
+
+1. **Numeric bounds & finite indices:** `#[verin::domain(1024..=65535)]`,
+    `#[verin::domain(..=100)]`, `#[verin::domain(index_below(4))]`,
+    `widens_to(Target)`.
+1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
+    total, panic-free lookup tables over every enum variant.
+1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
+    `bytes(...)` / `each_char(...)` / `printable_line` / `normal_relative_path`,
+    with optional `borrowed = FooRef`.
+1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
+    `#[verin::domain(len(1..=20), distinct_by(Item::sku))]`,
+    `#[verin::domain(len_entries(1..=16))]`.
+1. **Multi-field models:** `#[verin::model]` with inline `#[verin(...)]`
+    constraints, `#[verin::check(Variant, "msg", Self::method)]` cross-field
+    invariants, fail-fast `try_new`, and bounded `try_new_all`.
+1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
+    `max_scale = N`, `http_url`, `chrono` date ranges, `regex`, `unicode` NFC.
+1. **Formal proofs:** `verin::verus! { ... }` with carried
+    `#[verifier::type_invariant]` bounds and zero `vstd` in plain Cargo builds.
+
+## Cargo Features
+
+| Feature | Enables |
+| --- | --- |
+| *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
+| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde |
+| `schemars` | `schemars 0.8` `JsonSchema` export derived from canonical `Schema` |
+| `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
+| `chrono` / `chrono-serde` | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`) |
+| `decimal` / `decimal-serde` | `rust_decimal::Decimal` range and `max_scale` predicates |
+| `url` / `url-serde` | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs |
+| `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
+| `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
+| `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+
+## Runnable Examples
+
+Every feature in `verin` is backed by a runnable example executed in CI:
+
+| Example | Demonstrates |
+| --- | --- |
+| `01_discount_rate` | Unsigned `..=100`, `const_new`, exact single-variant error |
+| `02_flight_code` | String `normalize`, `chars`, `each_char`, zero-`unsafe` `borrowed` ref |
+| `03_retry_backoff` | `Duration` literal bounds (`250ms..=30s`) |
+| `04_money_invoice` | `Decimal` bounds and `max_scale = 2` |
+| `05_confidence_score` | Finite `f64` ranges rejecting `NaN` and infinities |
+| `06_upload_path` | Traversal-free `normal_relative_path` |
+| `07_webhook_url` | `http_url` with pre- and post-parse length caps |
+| `08_cabin_class_fares` | `#[verin::closed_set]` and total `TotalMap` |
+| `09_order_line_items` | Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`) |
+| `10_booking_window` | `#[verin::model]` + `chrono` dates + `#[verin::check]` + `try_new_all` |
+| `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
+| `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
+| `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
+| `14_proptest_boundaries` | Constructive `proptest` generators and `assert_boundaries` |
+| `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
+| `16_verus_ledger_proof` | `verin::verus!` with carried `#[verifier::type_invariant]` bounds |
+
+## Verification & Development
+
+```bash
+just ci         # fmt, clippy (--all-features & --no-default-features), verify, test, 16 examples, rustdoc, docs
+just coverage   # 100.00% regions, functions, and lines (0 #[coverage(off)])
+just verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
+just consumers  # standalone plain-Rust consumer (zero vstd) + Verus consumer
+```
+
+## License
+
+Dual-licensed under MIT or Apache-2.0.

@@ -9,6 +9,7 @@
 //! 1. Zero `#[coverage(off)]` annotations anywhere in the workspace.
 //! 2. Zero `from_proven` references outside `crates/verin-core/src/kernel/`.
 //! 3. Zero `unsafe` blocks, functions, traits, or impls anywhere in library/macro code.
+//! 4. Zero public `*Gate` exports at the `verin` crate root (`src/lib.rs`).
 
 use std::fs;
 use std::path::Path;
@@ -20,6 +21,20 @@ struct HygieneVisitor {
     file: String,
     allow_from_proven: bool,
     errors: Vec<String>,
+}
+
+fn collect_use_idents(tree: &syn::UseTree, out: &mut Vec<String>) {
+    match tree {
+        syn::UseTree::Path(p) => collect_use_idents(&p.tree, out),
+        syn::UseTree::Name(n) => out.push(n.ident.to_string()),
+        syn::UseTree::Rename(r) => out.push(r.rename.to_string()),
+        syn::UseTree::Group(g) => {
+            for item in &g.items {
+                collect_use_idents(item, out);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
+    }
 }
 
 impl HygieneVisitor {
@@ -116,11 +131,30 @@ fn main() -> ExitCode {
                 }
             };
             let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
+            let check_public_gates = path_str == "src/lib.rs";
             let mut visitor = HygieneVisitor {
-                file: path_str,
+                file: path_str.clone(),
                 allow_from_proven,
                 errors: Vec::new(),
             };
+            if check_public_gates {
+                for item in &parsed.items {
+                    if let syn::Item::Use(item_use) = item {
+                        if matches!(item_use.vis, syn::Visibility::Public(_)) {
+                            let mut idents = Vec::new();
+                            collect_use_idents(&item_use.tree, &mut idents);
+                            for name in idents {
+                                if name.ends_with("Gate") {
+                                    visitor.errors.push(format!(
+                                        "{}: forbidden top-level public `*Gate` export `{name}` (keep inside `__private`)",
+                                        path_str
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             visitor.visit_file(&parsed);
             all_errors.extend(visitor.errors);
             checked_files += 1;

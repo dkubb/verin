@@ -65,5 +65,24 @@ verus:
         exit 1
     fi
 
+# Generate llms-full.txt bundle from README.md, SKILL.md, and examples/*.rs
+llms-full:
+    rust-script scripts/gen_llms_full.rs
+
+# Verify llms-full.txt is up to date
+llms-full-check:
+    rust-script scripts/gen_llms_full.rs --check
+
+# Verify twin downstream consumers (plain Rust with zero vstd + Verus consumer)
+consumers: verus
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo test --manifest-path tests/plain_consumer/Cargo.toml
+    if cargo tree --manifest-path tests/plain_consumer/Cargo.toml | grep -q "vstd"; then
+        echo "ERROR: plain_consumer pulled vstd into its dependency tree" >&2
+        exit 1
+    fi
+    echo "plain_consumer: passed with 0 vstd dependencies"
+
 # Full PR verification gate
-ci: fmt-check lint verify test examples doc-build docs
+ci: fmt-check lint verify test examples doc-build docs llms-full-check

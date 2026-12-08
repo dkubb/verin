@@ -1,0 +1,29 @@
+# verin
+
+> Verus-verified, parse-don't-validate refinement types for Rust (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero `vstd` in plain Cargo builds).
+
+## Core Documentation
+
+- [README.md](README.md): Overview, quickstart, least-power ladder, feature matrix, and verification commands.
+- [SKILL.md](SKILL.md): Concise AI coding-agent playbook for modeling domains, models, DoS-capped serde, OpenAPI schemas, proptest, and Verus proofs.
+- [docs/PLAN.md](docs/PLAN.md): Example-driven vertical slice architecture and verification gates.
+- [llms-full.txt](llms-full.txt): Single-file bundle combining README, SKILL, and all 16 runnable examples.
+
+## Runnable Examples
+
+- [examples/01_discount_rate.rs](examples/01_discount_rate.rs): Unsigned `..=100` bounds, `const_new`, exact error enum.
+- [examples/02_flight_code.rs](examples/02_flight_code.rs): Normalized pure strings and zero-`unsafe` borrowed view (`borrowed = FlightCodeRef`).
+- [examples/03_retry_backoff.rs](examples/03_retry_backoff.rs): `Duration` literal bounds (`250ms..=30s`).
+- [examples/04_money_invoice.rs](examples/04_money_invoice.rs): `rust_decimal::Decimal` range and `max_scale = 2`.
+- [examples/05_confidence_score.rs](examples/05_confidence_score.rs): Finite floating-point range rejecting `NaN` and infinities.
+- [examples/06_upload_path.rs](examples/06_upload_path.rs): Traversal-free `normal_relative_path`.
+- [examples/07_webhook_url.rs](examples/07_webhook_url.rs): Pre- and post-parse DoS-capped `http_url`.
+- [examples/08_cabin_class_fares.rs](examples/08_cabin_class_fares.rs): `#[verin::closed_set]` and total `TotalMap<K, V>`.
+- [examples/09_order_line_items.rs](examples/09_order_line_items.rs): Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`).
+- [examples/10_booking_window.rs](examples/10_booking_window.rs): `#[verin::model]`, `chrono` dates, cross-field `#[verin::check]`, `try_new_all`.
+- [examples/11_rate_limit_widening.rs](examples/11_rate_limit_widening.rs): Zero-cost `widens_to` along sealed `Implies` edges.
+- [examples/12_api_payload_dos_caps.rs](examples/12_api_payload_dos_caps.rs): Streaming `MAX + 1` serde DoS caps and strict model deserialization.
+- [examples/13_schema_and_openapi.rs](examples/13_schema_and_openapi.rs): Self-hosted `Schema` algebra and `schemars` OpenAPI export.
+- [examples/14_proptest_boundaries.rs](examples/14_proptest_boundaries.rs): Constructive `proptest` generators and `verin::testing::assert_boundaries`.
+- [examples/15_custom_iban_check.rs](examples/15_custom_iban_check.rs): Custom pure `Predicate<str>` via `predicate(IbanChecksum)`.
+- [examples/16_verus_ledger_proof.rs](examples/16_verus_ledger_proof.rs): `verin::verus!` proofs carrying `#[verifier::type_invariant]` bounds.
