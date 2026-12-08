@@ -103,8 +103,24 @@ jobs:
           tool: just@1.58.0
       - name: Run workspace unit, integration, doc tests, and examples
         run: |
-          just test
+          cargo test --workspace --all-features -- --skip compile_fail_guards
           just examples
+
+  ui-tests:
+    name: Compile-Fail UI Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            . -> target/tests/trybuild
+      - name: Run trybuild compile-fail and pass UI suite
+        run: cargo test --test compile_fail --all-features
 
   plain-consumer:
     name: Plain Consumer (Strict Lints & Zero vstd)
@@ -178,8 +194,8 @@ jobs:
       - name: Run 4-axis 100% coverage gate
         run: just coverage
 
-  verus:
-    name: Verus Formal Verification
+  verus-core:
+    name: Verus (verin-core)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,10 +203,6 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            tests/verus_consumer -> target
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
@@ -211,5 +223,39 @@ jobs:
             unzip -q "$tmp/verus.zip" -d .tools
           fi
           echo "$PWD/.tools/verus-x86-linux" >> "$GITHUB_PATH"
-      - name: Run Verus proofs on verin-core and verus_consumer
-        run: just verus
+      - name: Run Verus proofs on verin-core
+        run: just verus-core
+
+  verus-consumer:
+    name: Verus (verus_consumer)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tests/verus_consumer -> target
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.58.0
+      - name: Cache pinned Verus 0.2026.12.06.d8ac11a
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/verus-x86-linux
+          key: verus-0.2026.12.06.d8ac11a-${{ runner.os }}-${{ runner.arch }}
+      - name: Install pinned Verus 0.2026.12.06.d8ac11a (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          if [ ! -x .tools/verus-x86-linux/cargo-verus ]; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            mkdir -p .tools
+            curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip" -o "$tmp/verus.zip"
+            printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "$tmp/verus.zip" | sha256sum -c -
+            unzip -q "$tmp/verus.zip" -d .tools
+          fi
+          echo "$PWD/.tools/verus-x86-linux" >> "$GITHUB_PATH"
+      - name: Run Verus proofs on verus_consumer
+        run: just verus-consumer

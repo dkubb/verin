@@ -45,8 +45,8 @@ verify:
 coverage:
     scripts/check-coverage
 
-# Run Verus formal verification on verin-core and downstream verus_consumer
-verus:
+# Run Verus formal verification on verin-core
+verus-core:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
@@ -58,12 +58,23 @@ verus:
         echo "ERROR: verin-core emitted auto-chosen trigger notes" >&2
         exit 1
     fi
+
+# Run Verus formal verification on downstream verus_consumer
+verus-consumer:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
+        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
+    fi
     out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1)
     echo "$out_consumer"
     if grep -q "automatically chose triggers" <<<"$out_consumer"; then
         echo "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
         exit 1
     fi
+
+# Run Verus formal verification on verin-core and downstream verus_consumer
+verus: verus-core verus-consumer
 
 # Generate llms-full.txt bundle from README.md, skills/verin/SKILL.md, and examples/*.rs
 llms-full:
