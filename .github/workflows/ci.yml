@@ -9,46 +9,115 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  ci:
-    name: Core CI & Plain Consumer
+  hygiene:
+    name: Hygiene, Docs & Supply Chain
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
           toolchain: 1.100.1
-          components: rustfmt, clippy
+          components: rustfmt
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0, cargo-deny@0.20.2
+      - name: Cache rust-script, mado, and script build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/rust-script
+            ~/.cargo/bin/mado
+            ~/.cache/rust-script
+          key: hygiene-tools-rs0.36.0-mado0.3.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/verify.rs') }}
+          restore-keys: |
+            hygiene-tools-rs0.36.0-mado0.3.1-${{ runner.os }}-${{ runner.arch }}-
       - name: Install pinned rust-script 0.36.0 (SHA-256 verified)
         run: |
           set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          curl -fsSL "https://github.com/fornwall/rust-script/releases/download/0.36.0/rust-script-x86_64-unknown-linux-musl.tar.gz" -o "$tmp/rust-script.tar.gz"
-          printf '%s  %s\n' "d6d0e0617f4a9e0dffdc1d9af84f62c77c39bb0504d00457889655c50f80096c" "$tmp/rust-script.tar.gz" | sha256sum -c -
-          tar -xzf "$tmp/rust-script.tar.gz" -C "$tmp" rust-script
-          install -m 0755 "$tmp/rust-script" "$HOME/.cargo/bin/rust-script"
+          if [ ! -x "$HOME/.cargo/bin/rust-script" ]; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL "https://github.com/fornwall/rust-script/releases/download/0.36.0/rust-script-x86_64-unknown-linux-musl.tar.gz" -o "$tmp/rust-script.tar.gz"
+            printf '%s  %s\n' "d6d0e0617f4a9e0dffdc1d9af84f62c77c39bb0504d00457889655c50f80096c" "$tmp/rust-script.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/rust-script.tar.gz" -C "$tmp" rust-script
+            install -m 0755 "$tmp/rust-script" "$HOME/.cargo/bin/rust-script"
+          fi
           rust-script --version
       - name: Install pinned mado 0.3.1 (SHA-256 verified)
         run: |
           set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          curl -fsSL "https://github.com/akiomik/mado/releases/download/v0.3.1/mado-Linux-gnu-x86_64.tar.gz" -o "$tmp/mado.tar.gz"
-          printf '%s  %s\n' "403f72360876d42301b79f879344ba27bf320ca885069db2c697cd21acaf1f4d" "$tmp/mado.tar.gz" | sha256sum -c -
-          tar -xzf "$tmp/mado.tar.gz" -C "$tmp" mado
-          install -m 0755 "$tmp/mado" "$HOME/.cargo/bin/mado"
+          if [ ! -x "$HOME/.cargo/bin/mado" ]; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL "https://github.com/akiomik/mado/releases/download/v0.3.1/mado-Linux-gnu-x86_64.tar.gz" -o "$tmp/mado.tar.gz"
+            printf '%s  %s\n' "403f72360876d42301b79f879344ba27bf320ca885069db2c697cd21acaf1f4d" "$tmp/mado.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/mado.tar.gz" -C "$tmp" mado
+            install -m 0755 "$tmp/mado" "$HOME/.cargo/bin/mado"
+          fi
           mado --version
-      - name: Run full CI gate
-        run: just ci
-      - name: Run cargo-deny supply-chain check
-        run: just deny
+      - name: Check formatting, markdown, llms-full.txt, AST hygiene, and supply chain
+        run: |
+          just fmt-check
+          just docs
+          just llms-full-check
+          just verify
+          just deny
+
+  lint-doc:
+    name: Clippy & Rustdoc
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.58.0
+      - name: Run clippy (all-features and no-default-features) and rustdoc
+        run: |
+          just lint
+          just doc-build
+
+  test:
+    name: Workspace Tests & Examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.58.0
+      - name: Run workspace unit, integration, doc tests, and examples
+        run: |
+          just test
+          just examples
+
+  plain-consumer:
+    name: Plain Consumer (Strict Lints & Zero vstd)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tests/plain_consumer -> target
       - name: Verify standalone plain consumer (strict clippy::restriction + zero vstd)
         run: |
           cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
@@ -59,6 +128,24 @@ jobs:
             exit 1
           fi
 
+  skill-diff:
+    name: Skill Differential Property Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: skills/verin-to-rust/tests -> target
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.58.0
+      - name: Run verin-to-rust differential proptests
+        run: just skill-diff
+
   msrv:
     name: MSRV 1.85.0
     runs-on: ubuntu-24.04
@@ -67,6 +154,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
           toolchain: 1.85.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tests/plain_consumer -> target
       - name: Verify plain_consumer compiles and passes tests on Rust 1.85.0
         run: cargo test --manifest-path tests/plain_consumer/Cargo.toml
 
@@ -79,6 +169,9 @@ jobs:
         with:
           toolchain: nightly-2026-09-03
           components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/llvm-cov-target
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0, cargo-llvm-cov@0.8.7
@@ -93,18 +186,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
           toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            tests/verus_consumer -> target
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
+      - name: Cache pinned Verus 0.2026.12.06.d8ac11a
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/verus-x86-linux
+          key: verus-0.2026.12.06.d8ac11a-${{ runner.os }}-${{ runner.arch }}
       - name: Install pinned Verus 0.2026.12.06.d8ac11a (SHA-256 verified)
         run: |
           set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          mkdir -p .tools
-          curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip" -o "$tmp/verus.zip"
-          printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "$tmp/verus.zip" | sha256sum -c -
-          unzip -q "$tmp/verus.zip" -d .tools
+          if [ ! -x .tools/verus-x86-linux/cargo-verus ]; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            mkdir -p .tools
+            curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip" -o "$tmp/verus.zip"
+            printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "$tmp/verus.zip" | sha256sum -c -
+            unzip -q "$tmp/verus.zip" -d .tools
+          fi
           echo "$PWD/.tools/verus-x86-linux" >> "$GITHUB_PATH"
       - name: Run Verus proofs on verin-core and verus_consumer
         run: just verus
