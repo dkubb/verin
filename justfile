@@ -51,6 +51,10 @@ verus-core:
     set -euo pipefail
     if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
         export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
+        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
     fi
     out_core=$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1)
     echo "$out_core"
@@ -65,6 +69,10 @@ verus-consumer:
     set -euo pipefail
     if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
         export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
+        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
     fi
     out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1)
     echo "$out_consumer"
