@@ -104,7 +104,7 @@ pub mod verin_ref {
 pub mod standalone {
     use core::fmt::{self, Display, Formatter};
     use core::num::NonZeroU16;
-    use serde::de::{self, SeqAccess, Visitor};
+    use serde::de::{self, MapAccess, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     // --- 1. Bounded integers + NonZeroU16 + widening ---
@@ -748,18 +748,10 @@ pub mod standalone {
         }
     }
 
-    // --- 5. Multi-field model with pre-construction check + strict serde ---
+    // --- 5. Multi-field model with pre-construction check + strict map-only serde ---
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(try_from = "RawEditSpan")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     pub struct EditSpan {
-        start: usize,
-        end: usize,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct RawEditSpan {
         start: usize,
         end: usize,
     }
@@ -803,10 +795,50 @@ pub mod standalone {
         }
     }
 
-    impl TryFrom<RawEditSpan> for EditSpan {
-        type Error = EditSpanError;
-        fn try_from(raw: RawEditSpan) -> Result<Self, Self::Error> {
-            Self::try_new(raw.start, raw.end)
+    impl<'de> Deserialize<'de> for EditSpan {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            #[derive(Deserialize)]
+            #[serde(field_identifier, rename_all = "snake_case")]
+            enum Field {
+                Start,
+                End,
+            }
+
+            struct SpanVisitor;
+
+            impl<'de> Visitor<'de> for SpanVisitor {
+                type Value = EditSpan;
+
+                fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                    f.write_str("an EditSpan JSON object with `start` and `end` fields")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut start: Option<usize> = None;
+                    let mut end: Option<usize> = None;
+                    while let Some(key) = map.next_key::<Field>()? {
+                        match key {
+                            Field::Start => {
+                                if start.is_some() {
+                                    return Err(de::Error::duplicate_field("start"));
+                                }
+                                start = Some(map.next_value()?);
+                            }
+                            Field::End => {
+                                if end.is_some() {
+                                    return Err(de::Error::duplicate_field("end"));
+                                }
+                                end = Some(map.next_value()?);
+                            }
+                        }
+                    }
+                    let start = start.ok_or_else(|| de::Error::missing_field("start"))?;
+                    let end = end.ok_or_else(|| de::Error::missing_field("end"))?;
+                    EditSpan::try_new(start, end).map_err(de::Error::custom)
+                }
+            }
+
+            deserializer.deserialize_struct("EditSpan", &["start", "end"], SpanVisitor)
         }
     }
 }

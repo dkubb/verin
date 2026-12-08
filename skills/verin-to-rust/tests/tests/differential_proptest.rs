@@ -115,3 +115,10 @@ proptest! {
         fuzz_step(&data);
     }
 }
+
+#[test]
+fn diff_edit_span_rejects_positional_json_array_and_duplicate_keys() {
+    assert_edit_span_equiv(4, 6, "[4, 6]");
+    assert_edit_span_equiv(4, 6, "\r\r [4,\n6   ]      \t\t\t\t\t\t\t\t ");
+    assert_edit_span_equiv(1, 5, r#"{"start":1,"start":2,"end":5}"#);
+}

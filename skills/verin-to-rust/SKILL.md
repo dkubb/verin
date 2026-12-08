@@ -245,10 +245,16 @@ impl From<UserPort> for Port {
 - **Prune `try_new_all` / `try_new_all_capped` / `ValidationReport`** unless a
   real callsite collects multiple errors at once; when one does, return a
   simple bounded `Vec<ModelError>` capped at the boundary limit.
-- **Serde:** Use a private
-  `#[derive(Deserialize)] #[serde(deny_unknown_fields)] struct RawModel { ... }`
-  plus `#[serde(try_from = "RawModel")]` by default; write a custom `MapAccess`
-  only if an untrusted boundary requires streaming field caps.
+- **Serde:** Beware that `#[derive(Deserialize)]` on a `RawModel` struct
+  generates both `visit_map` (JSON objects) and `visit_seq` (positional JSON
+  arrays such as `[4, 6]`), whereas `#[verin::model]` is strictly map-only.
+    - When strict object-only JSON wire parity or streaming field caps are
+      required at an untrusted boundary, write a `visit_map`-only
+      `serde::de::Visitor` rejecting positional arrays, duplicate fields, and
+      unknown fields.
+    - Only use a private `#[derive(Deserialize)] #[serde(deny_unknown_fields)]`
+      `RawModel` + `#[serde(try_from = "RawModel")]` when accepting positional
+      sequences is acceptable on trusted/internal inputs.
 
 ### 6. Errors, Proofs, Tests, and OpenAPI Schemas
 
