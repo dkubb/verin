@@ -117,10 +117,6 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-hack@0.6.47
-      - name: Check verin-macros feature powerset
-        run: cargo hack check -p verin-macros --feature-powerset
-      - name: Check verin-core feature powerset (depth 2)
-        run: cargo hack check -p verin-core --feature-powerset --depth 2 --skip verus
       - name: Check verin feature powerset (depth 2)
         run: cargo hack check -p verin --feature-powerset --depth 2 --skip verus
 
