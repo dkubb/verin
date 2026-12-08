@@ -63,13 +63,33 @@ pub fn emit_numeric_verus(
     constraint: &NumericConstraint,
     is_unsigned: bool,
     try_new_map: &TokenStream,
+    widens_to: &[Type],
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_{name}");
     let imp = verus_implies();
     let inv_on_inner = bounds_expr(constraint, is_unsigned, &quote! { self.0.spec_inner() });
+    let inv_on_refined = bounds_expr(constraint, is_unsigned, &quote! { refined.spec_inner() });
     let bounds_on_raw = bounds_expr(constraint, is_unsigned, &quote! { raw });
     let bounds_on_ref_out = bounds_expr(constraint, is_unsigned, &quote! { *out });
     let bounds_on_val_out = bounds_expr(constraint, is_unsigned, &quote! { out });
+
+    let verus_widen = match widens_to {
+        [single] => quote! {
+            /// Verified zero-cost widening into the declared target domain type.
+            #[inline]
+            #[must_use]
+            pub fn widen(self) -> (out: #single)
+                ensures
+                    out@ == self@,
+            {
+                proof {
+                    use_type_invariant(&self);
+                }
+                <#single>::__verin_from_refined(self.0.weaken())
+            }
+        },
+        _ => quote! {},
+    };
 
     let extra_verus_methods = match *constraint {
         NumericConstraint::IndexBelow(n) => quote! {
@@ -148,7 +168,7 @@ pub fn emit_numeric_verus(
 
             #[allow(non_snake_case, unused_imports)]
             mod #mod_name {
-                use super::{#name, #err_name};
+                use super::*;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
@@ -168,6 +188,20 @@ pub fn emit_numeric_verus(
                         #[verifier::type_invariant]
                         spec fn verin_type_invariant(self) -> bool {
                             #inv_on_inner
+                        }
+
+                        /// Internal Z3-checked constructor for zero-cost `widens_to`.
+                        #[doc(hidden)]
+                        #[inline]
+                        pub fn __verin_from_refined(
+                            refined: ::verin::Refined<#inner_ty, #pred_ty>,
+                        ) -> (out: Self)
+                            requires
+                                #inv_on_refined,
+                            ensures
+                                out@ == (refined.spec_inner() as int),
+                        {
+                            Self(refined)
                         }
 
                         /// Validate `raw` against the domain invariant and construct `Self`.
@@ -211,6 +245,7 @@ pub fn emit_numeric_verus(
                             self.0.into_inner()
                         }
 
+                        #verus_widen
                         #extra_verus_methods
                     }
                 }

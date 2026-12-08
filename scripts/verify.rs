@@ -10,6 +10,9 @@
 //! 2. Zero `from_proven` references outside `crates/verin-core/src/kernel/`.
 //! 3. Zero `unsafe` blocks, functions, traits, or impls anywhere in library/macro code.
 //! 4. Zero public `*Gate` exports at the `verin` crate root (`src/lib.rs`).
+//! 5. Zero `admit` / `assume` / `uninterp` anywhere; Verus TCB bridge attributes
+//!    (`external_body`, `external_type_specification`, `external_trait_specification`)
+//!    strictly confined to the audited manifest in `docs/verification.md`.
 
 use std::fs;
 use std::path::Path;
@@ -100,6 +103,44 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 }
 
+const TCB_ALLOWLIST: &[&str] = &[
+    "crates/verin-core/src/kernel/carrier.rs",
+    "crates/verin-core/src/kernel/traits.rs",
+    "crates/verin-core/src/verus_proofs.rs",
+    "crates/verin-macros/src/verus_emit.rs",
+];
+
+fn check_verus_tcb_tokens(file: &str, source: &str, errors: &mut Vec<String>) {
+    let allow_tcb = TCB_ALLOWLIST.contains(&file);
+    for (line_idx, raw_line) in source.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let line_no = line_idx + 1;
+        for forbidden in ["admit(", "assume(", "uninterp spec"] {
+            if trimmed.contains(forbidden) {
+                errors.push(format!(
+                    "{file}:{line_no}: forbidden Verus soundness escape `{forbidden}`"
+                ));
+            }
+        }
+        if !allow_tcb {
+            for tcb in [
+                "verifier::external_body",
+                "verifier::external_type_specification",
+                "verifier::external_trait_specification",
+            ] {
+                if trimmed.contains(tcb) {
+                    errors.push(format!(
+                        "{file}:{line_no}: unrecorded Verus TCB directive `{tcb}` outside docs/verification.md allowlist"
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let roots = ["src", "crates"];
     let mut all_errors = Vec::new();
@@ -156,6 +197,7 @@ fn main() -> ExitCode {
                 }
             }
             visitor.visit_file(&parsed);
+            check_verus_tcb_tokens(&path_str, &source, &mut visitor.errors);
             all_errors.extend(visitor.errors);
             checked_files += 1;
         }

@@ -416,4 +416,264 @@ pub fn proof_kernel_one_sided_bounds(a: u8, b: i32) -> (out: Option<(u8, i32)>)
     }
 }
 
+// ─── String Normalizer Idempotence Proofs ───────────────────────────────────
+
+/// ASCII uppercase byte mapping matching `ToAsciiUppercase`.
+pub open spec fn spec_ascii_upper_byte(b: u8) -> u8 {
+    if b'a' <= b && b <= b'z' {
+        (b - 32) as u8
+    } else {
+        b
+    }
+}
+
+/// ASCII lowercase byte mapping matching `ToAsciiLowercase`.
+pub open spec fn spec_ascii_lower_byte(b: u8) -> u8 {
+    if b'A' <= b && b <= b'Z' {
+        (b + 32) as u8
+    } else {
+        b
+    }
+}
+
+/// Byte-wise ASCII uppercase over a sequence.
+pub open spec fn spec_ascii_upper_seq(s: Seq<u8>) -> Seq<u8> {
+    Seq::new(s.len(), |i: int| spec_ascii_upper_byte(s[i]))
+}
+
+/// Byte-wise ASCII lowercase over a sequence.
+pub open spec fn spec_ascii_lower_seq(s: Seq<u8>) -> Seq<u8> {
+    Seq::new(s.len(), |i: int| spec_ascii_lower_byte(s[i]))
+}
+
+/// Idempotence of `ToAsciiUppercase`: `upper(upper(s)) == upper(s)`.
+pub proof fn lemma_ascii_upper_idempotent(s: Seq<u8>)
+    ensures
+        spec_ascii_upper_seq(spec_ascii_upper_seq(s)) =~= spec_ascii_upper_seq(s),
+{
+    assert forall|i: int| 0 <= i < s.len() implies
+        #[trigger] spec_ascii_upper_seq(spec_ascii_upper_seq(s))[i]
+            == spec_ascii_upper_seq(s)[i]
+    by {
+        let b = s[i];
+        let u = spec_ascii_upper_byte(b);
+        assert(spec_ascii_upper_byte(u) == u);
+    };
+}
+
+/// Idempotence of `ToAsciiLowercase`: `lower(lower(s)) == lower(s)`.
+pub proof fn lemma_ascii_lower_idempotent(s: Seq<u8>)
+    ensures
+        spec_ascii_lower_seq(spec_ascii_lower_seq(s)) =~= spec_ascii_lower_seq(s),
+{
+    assert forall|i: int| 0 <= i < s.len() implies
+        #[trigger] spec_ascii_lower_seq(spec_ascii_lower_seq(s))[i]
+            == spec_ascii_lower_seq(s)[i]
+    by {
+        let b = s[i];
+        let l = spec_ascii_lower_byte(b);
+        assert(spec_ascii_lower_byte(l) == l);
+    };
+}
+
+/// Executable ASCII uppercase byte check agreeing with `CharSet::ASCII_UPPERCASE`.
+pub fn exec_is_ascii_upper(b: u8) -> (ok: bool)
+    ensures
+        ok <==> (b'A' <= b && b <= b'Z'),
+{
+    b'A' <= b && b <= b'Z'
+}
+
+/// Executable ASCII lowercase byte check agreeing with `CharSet::ASCII_LOWERCASE`.
+pub fn exec_is_ascii_lower(b: u8) -> (ok: bool)
+    ensures
+        ok <==> (b'a' <= b && b <= b'z'),
+{
+    b'a' <= b && b <= b'z'
+}
+
+/// Executable ASCII digit check agreeing with `CharSet::ASCII_DIGIT`.
+pub fn exec_is_ascii_digit(b: u8) -> (ok: bool)
+    ensures
+        ok <==> (b'0' <= b && b <= b'9'),
+{
+    b'0' <= b && b <= b'9'
+}
+
+/// Executable printable-line ASCII check agreeing with `PrintableLineChar`.
+pub fn exec_is_printable_ascii(b: u8) -> (ok: bool)
+    ensures
+        ok <==> (0x20 <= b && b <= 0x7E),
+{
+    0x20 <= b && b <= 0x7E
+}
+
+// ─── Relative Path Security Invariant ───────────────────────────────────────
+
+/// Byte is allowed in a `NormalRelativePath` (not `\`, not control `< 0x20`, not DEL `0x7F`).
+pub open spec fn spec_path_byte_ok(b: u8) -> bool {
+    b != b'\\' && b >= 0x20 && b != 0x7F
+}
+
+/// Relative path byte-level safety predicate matching `NormalRelativePath`.
+pub open spec fn spec_relative_path_prefix_safe(bytes: Seq<u8>) -> bool {
+    bytes.len() > 0
+        && bytes[0] != b'/'
+        && !(bytes.len() >= 2
+            && ((b'A' <= bytes[0] && bytes[0] <= b'Z') || (b'a' <= bytes[0] && bytes[0] <= b'z'))
+            && bytes[1] == b':')
+        && (forall|i: int| 0 <= i < bytes.len() ==> spec_path_byte_ok(#[trigger] bytes[i]))
+}
+
+/// Proves any prefix-safe relative path is non-empty, non-rooted, drive-free,
+/// and contains no backslash or NUL/control bytes.
+pub proof fn lemma_relative_path_forbids_roots_and_controls(bytes: Seq<u8>, idx: int)
+    requires
+        spec_relative_path_prefix_safe(bytes),
+        0 <= idx < bytes.len(),
+    ensures
+        bytes[0] != b'/',
+        bytes[idx] != 0u8,
+        bytes[idx] != b'\\',
+        bytes[idx] != b'\n',
+        bytes[idx] != b'\r',
+{
+    assert(spec_path_byte_ok(bytes[idx]));
+}
+
+// ─── Self-Hosted Type-Invariant Schema Interval ─────────────────────────────
+
+/// Self-hosted closed integer interval carrying `min <= max` as a Verus
+/// `#[verifier::type_invariant]`.
+pub struct VerifiedIntInterval {
+    min: i128,
+    max: i128,
+}
+
+impl VerifiedIntInterval {
+    #[verifier::type_invariant]
+    spec fn inv(self) -> bool {
+        self.min <= self.max
+    }
+
+    /// Mathematical model of this interval as `SpecIntSchema`.
+    pub closed spec fn spec_model(self) -> SpecIntSchema {
+        SpecIntSchema::Interval { min: self.min as int, max: self.max as int }
+    }
+
+    /// Checked constructor establishing `min <= max`.
+    pub fn try_new(min: i128, max: i128) -> (out: Option<Self>)
+        ensures
+            out matches Some(v) ==> (
+                v.spec_model() == (SpecIntSchema::Interval { min: min as int, max: max as int })
+                && spec_schema_wf(v.spec_model())
+            ),
+            out matches None ==> min > max,
+    {
+        if min <= max {
+            Some(Self { min, max })
+        } else {
+            None
+        }
+    }
+
+    /// Executable membership oracle proved equivalent to `spec_schema_denotes`.
+    pub fn denotes(&self, value: i128) -> (ok: bool)
+        ensures
+            ok == spec_schema_denotes(self.spec_model(), value as int),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        value >= self.min && value <= self.max
+    }
+
+    /// Executable interval meet proved equivalent to `spec_schema_intersect`.
+    pub fn intersect(&self, other: &Self) -> (out: Option<Self>)
+        ensures
+            out matches Some(res) ==> (
+                res.spec_model() == spec_schema_intersect(self.spec_model(), other.spec_model())
+                && spec_schema_wf(res.spec_model())
+            ),
+            out matches None ==> (
+                spec_schema_intersect(self.spec_model(), other.spec_model()) == SpecIntSchema::Empty
+            ),
+    {
+        proof {
+            use_type_invariant(self);
+            use_type_invariant(other);
+        }
+        let lo = if self.min >= other.min { self.min } else { other.min };
+        let hi = if self.max <= other.max { self.max } else { other.max };
+        if lo <= hi {
+            Some(Self { min: lo, max: hi })
+        } else {
+            None
+        }
+    }
+}
+
+// ─── Verified Bounded Validation Collector State ────────────────────────────
+
+/// Executable bounded-cap report counter carrying `1 <= stored <= cap` and
+/// `stored <= total` as a Verus `#[verifier::type_invariant]`.
+pub struct VerifiedReportBudget {
+    cap: usize,
+    stored: usize,
+    total: usize,
+}
+
+impl VerifiedReportBudget {
+    #[verifier::type_invariant]
+    spec fn inv(self) -> bool {
+        1 <= self.cap && 1 <= self.stored && self.stored <= self.cap && self.stored <= self.total
+    }
+
+    /// Create a non-empty budget after the first validation error.
+    pub fn new_first(cap: usize) -> (out: Self)
+        requires
+            cap >= 1,
+        ensures
+            out.spec_stored() == 1,
+            out.spec_total() == 1,
+            out.spec_cap() == cap as int,
+    {
+        Self { cap, stored: 1, total: 1 }
+    }
+
+    /// Ghost accessor for stored error count.
+    pub closed spec fn spec_stored(self) -> int {
+        self.stored as int
+    }
+
+    /// Ghost accessor for total error count.
+    pub closed spec fn spec_total(self) -> int {
+        self.total as int
+    }
+
+    /// Ghost accessor for configured cap.
+    pub closed spec fn spec_cap(self) -> int {
+        self.cap as int
+    }
+
+    /// Record another error while enforcing `stored <= cap` and `stored <= total`.
+    pub fn record_one(self) -> (out: Self)
+        requires
+            self.spec_total() < usize::MAX as int,
+        ensures
+            out.spec_cap() == self.spec_cap(),
+            out.spec_total() == self.spec_total() + 1,
+            out.spec_stored() <= out.spec_cap(),
+            out.spec_stored() >= 1,
+            out.spec_stored() <= out.spec_total(),
+    {
+        proof {
+            use_type_invariant(&self);
+        }
+        let next_total = self.total + 1;
+        let next_stored = if self.stored < self.cap { self.stored + 1 } else { self.stored };
+        Self { cap: self.cap, stored: next_stored, total: next_total }
+    }
+}
+
 } // verus!

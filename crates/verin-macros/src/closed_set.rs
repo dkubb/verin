@@ -81,9 +81,51 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
     let schema_impls = emit_closed_set_json_schema(name);
     let arb_impls = emit_closed_set_arbitrary(name);
+    let verus_mod = quote::format_ident!("__verin_verus_closed_{name}");
 
     Ok(quote! {
-        #item_enum
+        ::verin::__verin_if_not_verus! {
+            #item_enum
+        }
+
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #item_enum
+            }
+
+            #[allow(non_snake_case, unused_imports)]
+            mod #verus_mod {
+                use super::#name;
+                use ::verin::__private::vstd::prelude::*;
+
+                ::verin::__private::verus! {
+                    impl View for #name {
+                        type V = int;
+
+                        open spec fn view(&self) -> int {
+                            match self {
+                                #(Self::#idents => #indices as int,)*
+                            }
+                        }
+                    }
+
+                    impl #name {
+                        /// Verified zero-based variant index in `0..COUNT`.
+                        #[inline]
+                        #[must_use]
+                        pub fn verus_index(&self) -> (out: usize)
+                            ensures
+                                (out as int) == self@,
+                                0 <= (out as int) && (out as int) < (#count as int),
+                        {
+                            match self {
+                                #(Self::#idents => #indices,)*
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         impl ::verin::Value for #name {}
 

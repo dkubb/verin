@@ -17,10 +17,30 @@ pub struct DiscountRate(u8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerBucket(usize);
 
-/// Unprivileged TCP port in `1024..=65535`.
-#[verin::domain(1024..=65535)]
+/// TCP port in `1..=65535`.
+#[verin::domain(1..=65535)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port(u16);
+
+/// Unprivileged TCP port in `1024..=65535` widening cleanly into [`Port`].
+#[verin::domain(1024..=65535, widens_to(Port))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserPort(u16);
+
+/// Closed set of airline cabin classes with verified `0..3` Verus `View`.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CabinClass {
+    /// Economy seating.
+    #[verin(wire = "economy")]
+    Economy,
+    /// Business seating.
+    #[verin(wire = "business")]
+    Business,
+    /// First-class seating.
+    #[verin(wire = "first")]
+    First,
+}
 
 /// Positive retry count `>= 1`.
 #[verin::domain(1..)]
@@ -57,6 +77,24 @@ verin::verus! {
             out == totals[bucket@],
     {
         *bucket.get_from(totals)
+    }
+
+    /// Downstream proof exercising zero-cost verified `widens_to`:
+    /// Z3 proves `UserPort::widen` preserves exact value into `Port`.
+    pub fn widen_user_port(port: UserPort) -> (out: Port)
+        ensures
+            out@ == port@,
+    {
+        port.widen()
+    }
+
+    /// Downstream proof exercising `#[verin::closed_set]` `View` and
+    /// panic-free fixed-table indexing with ZERO `requires`.
+    pub fn quote_cabin_fare(fares: &[u32; 3], cabin: CabinClass) -> (out: u32)
+        ensures
+            out == fares[cabin@],
+    {
+        fares[cabin.verus_index()]
     }
 
     /// Downstream proof exercising `Within`, `AtLeast`, signed `AtMost`,

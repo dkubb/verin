@@ -650,6 +650,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &constraint,
         is_unsigned_int_type(inner_ty),
         &try_new_map,
+        &widens_to,
     );
 
     Ok(quote! {
