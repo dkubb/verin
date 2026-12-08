@@ -42,7 +42,7 @@ jobs:
           key: hygiene-tools-rs0.36.0-mado0.3.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/verify.rs') }}
           restore-keys: |
             hygiene-tools-rs0.36.0-mado0.3.1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Install pinned rust-script 0.36.0 (SHA-256 verified)
+      - name: Install rust-script 0.36.0
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.cargo/bin/rust-script" ]; then
@@ -54,7 +54,7 @@ jobs:
             install -m 0755 "$tmp/rust-script" "$HOME/.cargo/bin/rust-script"
           fi
           rust-script --version
-      - name: Install pinned mado 0.3.1 (SHA-256 verified)
+      - name: Install mado 0.3.1
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.cargo/bin/mado" ]; then
@@ -248,12 +248,12 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
-      - name: Cache pinned Verus 0.2026.12.06.d8ac11a
+      - name: Cache Verus 0.2026.12.06.d8ac11a
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/verus-x86-linux
           key: verus-0.2026.12.06.d8ac11a-${{ runner.os }}-${{ runner.arch }}
-      - name: Install pinned Verus 0.2026.12.06.d8ac11a (SHA-256 verified)
+      - name: Install Verus 0.2026.12.06.d8ac11a
         run: |
           set -euo pipefail
           if [ ! -x .tools/verus-x86-linux/cargo-verus ]; then
@@ -289,12 +289,12 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.58.0
-      - name: Cache pinned Verus 0.2026.12.06.d8ac11a
+      - name: Cache Verus 0.2026.12.06.d8ac11a
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/verus-x86-linux
           key: verus-0.2026.12.06.d8ac11a-${{ runner.os }}-${{ runner.arch }}
-      - name: Install pinned Verus 0.2026.12.06.d8ac11a (SHA-256 verified)
+      - name: Install Verus 0.2026.12.06.d8ac11a
         run: |
           set -euo pipefail
           if [ ! -x .tools/verus-x86-linux/cargo-verus ]; then
