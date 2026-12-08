@@ -355,6 +355,27 @@ mod tests {
 
     #[test]
     fn domain_str_invalid_syntax() {
+        for ok in [
+            quote!(chars(3), each_char(ascii_hexdigit)),
+            quote!(bytes(40), each_char(ascii_hexdigit_upper)),
+            quote!(bytes(40 | 64), each_char(ascii_hexdigit_lower)),
+            quote!(non_empty, predicate(Custom), error_copy, no_proptest),
+        ] {
+            assert_domain_ok(
+                ok,
+                quote!(
+                    pub struct H(String);
+                ),
+            );
+        }
+
+        assert_domain_ok(
+            quote!(1..=10, no_proptest),
+            quote!(
+                pub struct N(u8);
+            ),
+        );
+
         for bad in [
             quote!(normalize()),
             quote!(normalize(bad_norm)),
@@ -364,16 +385,23 @@ mod tests {
             quote!(chars("a"..=8)),
             quote!(chars(1..="b")),
             quote!(chars(1..=8 9)),
+            quote!(chars("x")),
+            quote!(chars(42 extra)),
+            quote!(chars(999999999999999999999999999999999999)),
             quote!(each_char()),
             quote!(each_char(bogus)),
             quote!(predicate((u8, u8))),
             quote!(predicate(A B)),
             quote!(bytes("x")),
+            quote!(bytes(40 extra)),
+            quote!(bytes(40 | 64 extra)),
+            quote!(bytes(40 | "x")),
+            quote!(bytes(999999999999999999999999999999999999)),
+            quote!(bytes(40 | 999999999999999999999999999999999999)),
             quote!(non_empty, borrowed Foo),
             quote!(non_empty, borrowed = 123),
             quote!(normalize(123)),
             quote!(normalize(trim ascii_uppercase)),
-            quote!(chars(42)),
             quote!(each_char(123)),
             quote!(each_char(ascii_digit ascii_uppercase)),
             quote!(predicate(123)),

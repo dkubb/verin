@@ -131,6 +131,35 @@ impl<const MIN: usize, const MAX: usize> Predicate<str> for LenBytes<MIN, MAX> {
     }
 }
 
+/// Compile-time gate validating `A != B` for [`LenBytesEither`].
+pub struct LenEitherGate<const A: usize, const B: usize>;
+
+impl<const A: usize, const B: usize> Sealed for LenEitherGate<A, B> {}
+
+impl<const A: usize, const B: usize> Gate for LenEitherGate<A, B> {
+    const VALID: () = {
+        assert!(
+            A != B,
+            "discrete byte lengths A and B must be distinct (use LenBytes<A, A> for one exact length)"
+        );
+    };
+}
+
+/// Pure string predicate checking `s.len() == A || s.len() == B` in UTF-8 bytes
+/// (e.g. Git SHA-1 40-byte or SHA-256 64-byte hex object IDs).
+pub struct LenBytesEither<const A: usize, const B: usize>;
+
+impl<const A: usize, const B: usize> Predicate<str> for LenBytesEither<A, B> {
+    type Error = ByteLenError;
+
+    #[inline]
+    fn check(value: &str) -> Result<(), Self::Error> {
+        force_gate::<LenEitherGate<A, B>>();
+        let actual = value.len();
+        if actual == A || actual == B { Ok(()) } else { Err(ByteLenError { actual }) }
+    }
+}
+
 /// Atomic error returned when a string is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmptyError;
@@ -223,6 +252,33 @@ impl CharPredicate for AsciiAlphanumeric {
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_alphanumeric()
+    }
+}
+
+/// ASCII hexadecimal digits (`'0'..='9'` | `'a'..='f'` | `'A'..='F'`).
+pub struct AsciiHexDigit;
+impl CharPredicate for AsciiHexDigit {
+    #[inline]
+    fn test(ch: char) -> bool {
+        ch.is_ascii_hexdigit()
+    }
+}
+
+/// Lowercase ASCII hexadecimal digits (`'0'..='9'` | `'a'..='f'`).
+pub struct AsciiHexLower;
+impl CharPredicate for AsciiHexLower {
+    #[inline]
+    fn test(ch: char) -> bool {
+        matches!(ch, '0'..='9' | 'a'..='f')
+    }
+}
+
+/// Uppercase ASCII hexadecimal digits (`'0'..='9'` | `'A'..='F'`).
+pub struct AsciiHexUpper;
+impl CharPredicate for AsciiHexUpper {
+    #[inline]
+    fn test(ch: char) -> bool {
+        matches!(ch, '0'..='9' | 'A'..='F')
     }
 }
 

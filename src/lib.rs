@@ -38,17 +38,18 @@ pub use verin_core::TotalMap;
 #[doc(alias = "json_schema")]
 pub use verin_core::schema_to_schemars;
 pub use verin_core::{
-    AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
-    AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError,
-    CharLiteral, CharOr, CharPredicate, CharSet, CharSetOf, ClosedSet, ClosedSetError,
-    DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker,
-    DomainType, DuplicateError, DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either,
-    EmptyError, Finite, FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow,
-    IndexOutOfRange, InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems,
-    NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError,
-    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
-    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, ValidationCollector,
-    ValidationReport, Value, Within, check_distinct_by,
+    AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
+    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
+    CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError, CharLiteral, CharOr, CharPredicate, CharSet,
+    CharSetOf, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct,
+    DistinctBy, DistinctChecker, DomainType, DuplicateError, DurationAtLeast, DurationAtMost,
+    DurationInRange, EachChar, Either, EmptyError, Finite, FiniteError, FloatCarrier, FloatInRange,
+    FloatRangeError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
+    LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize,
+    Numeric, Or, ParseError, PathError, Predicate, PredicateSchema, PrintableLine,
+    PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMapError, Trim, ValidationCollector, ValidationReport, Value, Within,
+    check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
@@ -84,8 +85,9 @@ pub use verin_macros::verus;
 #[cfg(feature = "proptest")]
 pub mod testing {
     pub use verin_core::boundary::testing::{
-        BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total,
-        str_domain_strategy,
+        BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy,
+        normal_relative_path_strategy, prop_total, str_domain_strategy,
+        str_domain_strategy_with_lens,
     };
 }
 
@@ -109,8 +111,8 @@ pub mod __private {
     pub use verin_core::boundary::testing::proptest;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
-        AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenGate,
-        NonEmptyGate, WithinGate,
+        AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenEitherGate,
+        LenGate, NonEmptyGate, WithinGate,
     };
     #[cfg(feature = "schemars")]
     pub use verin_core::schema_to_schemars;
@@ -126,7 +128,10 @@ pub mod __private {
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
     #[cfg(feature = "proptest")]
-    pub use verin_core::{closed_set_strategy, int_domain_strategy, str_domain_strategy};
+    pub use verin_core::{
+        closed_set_strategy, int_domain_strategy, normal_relative_path_strategy,
+        str_domain_strategy, str_domain_strategy_with_lens,
+    };
 }
 
 /// Curated everyday imports for `verin` domain modelling.

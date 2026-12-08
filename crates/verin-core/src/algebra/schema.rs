@@ -9,11 +9,11 @@ use core::time::Duration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::composition::And;
 use crate::primitive::{
-    AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase, AtLeast,
-    AtMost, CharLiteral, CharOr, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenChars,
-    LenEntries, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule,
-    Within,
+    AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower, AsciiHexUpper,
+    AsciiLowercase, AsciiUppercase, AtLeast, AtMost, CharLiteral, CharOr, CharPredicate, ClosedSet,
+    Distinct, DistinctBy, DistinctChecker, DurationAtLeast, DurationAtMost, DurationInRange,
+    EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems, NonEmpty,
+    NormalRelativePath, Numeric, PrintableLineChar, StrRule, Within,
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
@@ -59,6 +59,17 @@ impl CharSet {
 
     /// ASCII alphanumeric `A..=Z` | `a..=z` | `0..=9`.
     pub const ASCII_ALPHANUMERIC: Self = Self::ASCII_ALPHABETIC.union(Self::ASCII_DIGIT);
+
+    /// Lowercase ASCII hexadecimal `0..=9` | `a..=f`.
+    pub const ASCII_HEX_LOWER: Self = Self::ASCII_DIGIT
+        .union(Self { ascii_mask: mask_range(b'a', b'f'), allow_non_ascii: false });
+
+    /// Uppercase ASCII hexadecimal `0..=9` | `A..=F`.
+    pub const ASCII_HEX_UPPER: Self = Self::ASCII_DIGIT
+        .union(Self { ascii_mask: mask_range(b'A', b'F'), allow_non_ascii: false });
+
+    /// ASCII hexadecimal `0..=9` | `a..=f` | `A..=F`.
+    pub const ASCII_HEX_DIGIT: Self = Self::ASCII_HEX_LOWER.union(Self::ASCII_HEX_UPPER);
 
     /// Single-line printable ASCII `0x20..=0x7E`.
     pub const PRINTABLE_LINE: Self =
@@ -382,6 +393,15 @@ impl CharSetOf for AsciiAlphabetic {
 impl CharSetOf for AsciiAlphanumeric {
     const CHAR_SET: CharSet = CharSet::ASCII_ALPHANUMERIC;
 }
+impl CharSetOf for AsciiHexDigit {
+    const CHAR_SET: CharSet = CharSet::ASCII_HEX_DIGIT;
+}
+impl CharSetOf for AsciiHexLower {
+    const CHAR_SET: CharSet = CharSet::ASCII_HEX_LOWER;
+}
+impl CharSetOf for AsciiHexUpper {
+    const CHAR_SET: CharSet = CharSet::ASCII_HEX_UPPER;
+}
 impl CharSetOf for PrintableLineChar {
     const CHAR_SET: CharSet = CharSet::PRINTABLE_LINE;
 }
@@ -420,6 +440,19 @@ impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenBytes<MIN, MAX> {
             max_bytes: Some(MAX),
             charset: CharSet::ANY,
             opaque: false,
+        }
+    }
+}
+
+impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: A.min(B),
+            max_bytes: Some(A.max(B)),
+            charset: CharSet::ANY,
+            opaque: true,
         }
     }
 }

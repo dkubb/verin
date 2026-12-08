@@ -438,3 +438,81 @@ fn boundary_probes_and_constructive_proptest_cover_all_carriers() {
     prop_total(closed_set_strategy::<Tier>(), |t| assert_ne!(t.as_str(), ""));
     prop_total(str_domain_strategy::<AnyNonEmpty>(), |s| assert_ne!(s.as_inner(), ""));
 }
+
+#[test]
+fn hex_discrete_lengths_path_proptest_and_opt_outs() {
+    #[verin::domain(normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RelPath(String);
+
+    // Constructive 0%-rejection Arbitrary for discrete lengths (`bytes(40 | 64)`)
+    // and `normal_relative_path`:
+    #[verin::domain(bytes(40 | 64), each_char(ascii_hexdigit_lower))]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct GitOid(String);
+
+    prop_total(proptest::prelude::any::<GitOid>(), |oid| {
+        let len = oid.as_ref().len();
+        assert!(len == 40 || len == 64);
+        assert!(oid.as_ref().bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    });
+    assert_eq!(GitOid::try_new("a".repeat(41)), Err(GitOidError::ByteLen { actual: 41 }));
+    let cap_err: Result<GitOid, _> = serde_json::from_str(&format!("\"{}\"", "a".repeat(65)));
+    assert!(cap_err.is_err());
+
+    prop_total(proptest::prelude::any::<RelPath>(), |path| {
+        assert_ne!(path.as_ref(), "");
+        assert!(!path.as_ref().starts_with('/'));
+    });
+
+    #[verin::domain(bytes(4), each_char(ascii_hexdigit_upper))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ExactHex4(String);
+    assert!(ExactHex4::try_new("DEAF".to_owned()).is_ok());
+    assert!(ExactHex4::try_new("deaf".to_owned()).is_err());
+    assert!(ExactHex4::try_new("DEA".to_owned()).is_err());
+
+    #[verin::domain(chars(2), each_char(ascii_hexdigit))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ExactHex2(String);
+    assert!(ExactHex2::try_new("aF".to_owned()).is_ok());
+    assert!(ExactHex2::try_new("aF0".to_owned()).is_err());
+
+    // `no_proptest` + `error_copy` allows manual `Arbitrary` and preserves Copy + Hash:
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct NotEvenLen;
+    impl core::fmt::Display for NotEvenLen {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("length must be even")
+        }
+    }
+    impl core::error::Error for NotEvenLen {}
+
+    struct EvenLen;
+    impl verin::Predicate<str> for EvenLen {
+        type Error = NotEvenLen;
+        fn check(value: &str) -> Result<(), Self::Error> {
+            if value.len().is_multiple_of(2) { Ok(()) } else { Err(NotEvenLen) }
+        }
+    }
+
+    #[verin::domain(non_empty, predicate(EvenLen), no_proptest, error_copy)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EvenNonEmpty(String);
+
+    impl proptest::arbitrary::Arbitrary for EvenNonEmpty {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+        fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            proptest::strategy::Just(EvenNonEmpty::try_new("ab".to_owned()).unwrap()).boxed()
+        }
+    }
+
+    fn assert_copy_hash<T: Copy + core::hash::Hash>(_v: T) {}
+    let err = EvenNonEmpty::try_new("abc".to_owned()).unwrap_err();
+    assert_copy_hash(err);
+    prop_total(proptest::prelude::any::<EvenNonEmpty>(), |v| {
+        assert!(v.as_ref().len().is_multiple_of(2));
+    });
+}

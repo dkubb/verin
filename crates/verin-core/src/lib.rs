@@ -83,8 +83,8 @@ pub use boundary::serde::{
 };
 #[cfg(feature = "proptest")]
 pub use boundary::testing::{
-    BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy, prop_total,
-    str_domain_strategy,
+    BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy,
+    normal_relative_path_strategy, prop_total, str_domain_strategy, str_domain_strategy_with_lens,
 };
 #[cfg(feature = "unicode")]
 pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
@@ -95,16 +95,16 @@ pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
 };
 pub use primitive::{
-    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
-    AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral,
-    CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
-    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAtLeast,
-    DurationAtMost, DurationInRange, EachChar, EmptyError, IndexBelow, IndexOutOfRange,
-    InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyGate,
-    NonEmptyVec, NormalRelativePath, Numeric, ParseError, PathError, PrintableLine,
-    PrintableLineChar, RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase,
-    TotalMap, TotalMapError, Trim, ValidationCollector, ValidationReport, Within,
-    check_distinct_by,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
+    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
+    CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral, CharOr, CharPredicate, ClosedSet,
+    ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct, DistinctBy,
+    DistinctChecker, DuplicateError, DurationAtLeast, DurationAtMost, DurationInRange, EachChar,
+    EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither, LenChars,
+    LenEitherGate, LenEntries, LenError, LenItems, NonEmpty, NonEmptyGate, NonEmptyVec,
+    NormalRelativePath, Numeric, ParseError, PathError, PrintableLine, PrintableLineChar,
+    RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
+    Trim, ValidationCollector, ValidationReport, Within, check_distinct_by,
 };
 
 #[cfg(test)]
@@ -880,5 +880,63 @@ mod tests {
     #[test]
     fn charset_mask_range_runtime_helper() {
         assert_eq!(algebra::schema::mask_range(b'0', b'9'), CharSet::ASCII_DIGIT.ascii_mask);
+    }
+
+    #[test]
+    fn hex_char_predicates_and_discrete_byte_lengths() {
+        assert!(AsciiHexDigit::test('0'));
+        assert!(AsciiHexDigit::test('a'));
+        assert!(AsciiHexDigit::test('F'));
+        assert!(!AsciiHexDigit::test('g'));
+
+        assert!(AsciiHexLower::test('9'));
+        assert!(AsciiHexLower::test('f'));
+        assert!(!AsciiHexLower::test('A'));
+        assert!(!AsciiHexLower::test('g'));
+
+        assert!(AsciiHexUpper::test('9'));
+        assert!(AsciiHexUpper::test('F'));
+        assert!(!AsciiHexUpper::test('a'));
+        assert!(!AsciiHexUpper::test('G'));
+
+        assert!(CharSet::ASCII_HEX_LOWER.contains('a'));
+        assert!(!CharSet::ASCII_HEX_LOWER.contains('A'));
+        assert!(CharSet::ASCII_HEX_UPPER.contains('F'));
+        assert!(!CharSet::ASCII_HEX_UPPER.contains('f'));
+        assert!(CharSet::ASCII_HEX_DIGIT.contains('a'));
+        assert!(CharSet::ASCII_HEX_DIGIT.contains('F'));
+        assert!(!CharSet::ASCII_HEX_DIGIT.contains('g'));
+
+        assert_eq!(<AsciiHexDigit as CharSetOf>::CHAR_SET, CharSet::ASCII_HEX_DIGIT);
+        assert_eq!(<AsciiHexLower as CharSetOf>::CHAR_SET, CharSet::ASCII_HEX_LOWER);
+        assert_eq!(<AsciiHexUpper as CharSetOf>::CHAR_SET, CharSet::ASCII_HEX_UPPER);
+
+        assert!(LenBytesEither::<4, 8>::check("abcd").is_ok());
+        assert!(LenBytesEither::<4, 8>::check("abcdefgh").is_ok());
+        assert_eq!(LenBytesEither::<4, 8>::check("abcde"), Err(ByteLenError { actual: 5 }));
+
+        let schema = <LenBytesEither<8, 4> as StrSchemaOf>::str_schema();
+        assert_eq!(
+            schema,
+            Schema::Str {
+                min_chars: 0,
+                max_chars: None,
+                min_bytes: 4,
+                max_bytes: Some(8),
+                charset: CharSet::ANY,
+                opaque: true,
+            }
+        );
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(
+                <LenBytesEither<40, 64> as StrCapPolicy>::CAP_POLICY,
+                CapPolicy::StrBytes(64)
+            );
+            assert_eq!(
+                <LenBytesEither<64, 40> as StrCapPolicy>::CAP_POLICY,
+                CapPolicy::StrBytes(64)
+            );
+        }
     }
 }

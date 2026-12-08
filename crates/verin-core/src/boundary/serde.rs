@@ -24,8 +24,8 @@ use crate::composition::{And, Or};
 use crate::kernel::{Normalize, Predicate, Refined, Value};
 use crate::primitive::{
     AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
-    DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenChars, LenEntries,
-    LenItems, NonEmpty, NormalRelativePath, Numeric, StrRule, Within,
+    DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars,
+    LenEntries, LenItems, NonEmpty, NormalRelativePath, Numeric, StrRule, Within,
 };
 
 #[cfg(feature = "chrono-serde")]
@@ -278,6 +278,10 @@ pub trait StrCapPolicy: Predicate<str> {
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenBytes<MIN, MAX> {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(MAX);
+}
+
+impl<const A: usize, const B: usize> StrCapPolicy for LenBytesEither<A, B> {
+    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(if A >= B { A } else { B });
 }
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenChars<MIN, MAX> {

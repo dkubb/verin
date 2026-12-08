@@ -58,6 +58,11 @@ pub enum FareTier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadPath(String);
 
+/// Git SHA-1 (40) or SHA-256 (64) lowercase hex object ID.
+#[verin::domain(bytes(40 | 64), each_char(ascii_hexdigit_lower))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GitOid(String);
+
 /// HTTPS webhook URL.
 #[verin::domain(http_url)]
 #[derive(Debug, Clone, PartialEq, Eq)]

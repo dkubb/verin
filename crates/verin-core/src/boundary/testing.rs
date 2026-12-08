@@ -76,6 +76,43 @@ where
         .boxed()
 }
 
+/// Constructive `proptest` strategy for string domains with discrete allowed
+/// byte lengths (e.g. `bytes(40 | 64)`), sampling uniformly across `lens` with
+/// zero length-rejection overhead.
+pub fn str_domain_strategy_with_lens<D>(lens: &'static [usize]) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    let (_, _, pool) = str_spec_from_schema(&D::schema());
+    proptest::sample::select(lens)
+        .prop_flat_map(move |len| {
+            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
+        })
+        .prop_filter_map("admissible discrete-length string", |chars| {
+            let s: String = chars.into_iter().collect();
+            D::try_new(s).ok()
+        })
+        .boxed()
+}
+
+/// Constructive `proptest` strategy for [`crate::primitive::NormalRelativePath`]
+/// domains, synthesizing 1..=4 valid relative path segments directly with zero
+/// rejections.
+pub fn normal_relative_path_strategy<D>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    let mut seg_chars: Vec<char> = ('a'..='z').collect();
+    seg_chars.extend('0'..='9');
+    seg_chars.push('_');
+    seg_chars.push('-');
+    let segment = proptest::collection::vec(proptest::sample::select(seg_chars), 1..=8)
+        .prop_map(|chars| chars.into_iter().collect::<String>());
+    proptest::collection::vec(segment, 1..=4)
+        .prop_filter_map("admissible normal relative path", |segs| D::try_new(segs.join("/")).ok())
+        .boxed()
+}
+
 /// Constructive `proptest` strategy for any [`ClosedSet`] enum.
 pub fn closed_set_strategy<C: ClosedSet + core::fmt::Debug + 'static>() -> BoxedStrategy<C> {
     proptest::sample::select(C::members().to_vec()).boxed()

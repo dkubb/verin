@@ -21,15 +21,15 @@ use crate::domain_duration::{
     DurationConstraint, expand_duration_domain, looks_like_duration_range, parse_duration_range,
 };
 use crate::domain_str::{
-    StrDomainArgs, StrPredSpec, expand_string_domain, parse_custom_predicate, parse_each_char,
-    parse_normalizers, parse_usize_range,
+    StrDomainArgs, StrPredSpec, expand_string_domain, parse_bytes_spec, parse_chars_spec,
+    parse_custom_predicate, parse_each_char, parse_normalizers, parse_usize_range,
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::emit_numeric_verus;
 
 enum DomainKind {
-    Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
+    Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
     Duration(DurationConstraint),
     String(StrDomainArgs),
     Collection(CollectionDomainArgs),
@@ -56,6 +56,8 @@ impl Parse for DomainArgs {
         let mut str_norms = Vec::new();
         let mut str_preds = Vec::new();
         let mut borrowed: Option<Ident> = None;
+        let mut no_proptest = false;
+        let mut error_copy = false;
         let mut vec_len: Option<(usize, usize)> = None;
         let mut vec_distinct: Option<VecDistinct> = None;
         let mut map_len: Option<(usize, usize)> = None;
@@ -102,12 +104,10 @@ impl Parse for DomainArgs {
                         str_norms.extend(parse_normalizers(input)?);
                     }
                     "chars" => {
-                        let (min, max) = parse_usize_range(input)?;
-                        str_preds.push(StrPredSpec::Chars(min, max));
+                        str_preds.push(parse_chars_spec(input)?);
                     }
                     "bytes" => {
-                        let (min, max) = parse_usize_range(input)?;
-                        str_preds.push(StrPredSpec::Bytes(min, max));
+                        str_preds.push(parse_bytes_spec(input)?);
                     }
                     "non_empty" => {
                         str_preds.push(StrPredSpec::NonEmpty);
@@ -128,6 +128,12 @@ impl Parse for DomainArgs {
                     "borrowed" => {
                         let _: Token![=] = input.parse()?;
                         borrowed = Some(input.parse::<Ident>()?);
+                    }
+                    "no_proptest" => {
+                        no_proptest = true;
+                    }
+                    "error_copy" => {
+                        error_copy = true;
                     }
                     "len" => {
                         if vec_len.is_some() {
@@ -247,7 +253,7 @@ impl Parse for DomainArgs {
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
         {
             (Some(constraint), None, false, None, None, None) => {
-                DomainKind::Numeric { constraint, widens_to }
+                DomainKind::Numeric { constraint, widens_to, no_proptest }
             }
             (None, Some(constraint), false, None, None, None) => DomainKind::Duration(constraint),
             (None, None, true, None, None, None) => {
@@ -261,6 +267,8 @@ impl Parse for DomainArgs {
                     normalizers: str_norms,
                     predicates: str_preds,
                     borrowed,
+                    no_proptest,
+                    error_copy,
                 })
             }
             (None, None, false, Some(kind), None, None) => {
@@ -376,7 +384,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let attrs = &item_struct.attrs;
     let inner_ty = &field.ty;
 
-    let (raw_constraint, widens_to) = match args.kind {
+    let (raw_constraint, widens_to, no_proptest) = match args.kind {
         DomainKind::String(str_args) => {
             return Ok(expand_string_domain(vis, name, attrs, &str_args));
         }
@@ -389,7 +397,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         DomainKind::Boundary(boundary) => {
             return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary);
         }
-        DomainKind::Numeric { constraint, widens_to } => (constraint, widens_to),
+        DomainKind::Numeric { constraint, widens_to, no_proptest } => {
+            (constraint, widens_to, no_proptest)
+        }
     };
 
     let err_name = format_ident!("{name}Error");
@@ -643,7 +653,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
-    let arb_impls = emit_int_arbitrary(name);
+    let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let verus_impls = emit_numeric_verus(
         vis,
         name,

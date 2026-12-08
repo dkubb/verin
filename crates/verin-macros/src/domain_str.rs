@@ -8,7 +8,10 @@ use syn::{
     Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Token, Type, Visibility, parenthesized,
 };
 
-use crate::schema_emit::{emit_domain_json_schema, emit_str_arbitrary};
+use crate::schema_emit::{
+    emit_domain_json_schema, emit_normal_relative_path_arbitrary, emit_str_arbitrary,
+    emit_str_arbitrary_with_lens,
+};
 use crate::serde_emit::emit_string_serde;
 
 pub enum StrNorm {
@@ -23,12 +26,16 @@ pub enum CharAtom {
     AsciiDigit,
     AsciiAlphabetic,
     AsciiAlphanumeric,
+    AsciiHexDigit,
+    AsciiHexLower,
+    AsciiHexUpper,
     Literal(char),
 }
 
 pub enum StrPredSpec {
     Chars(usize, usize),
     Bytes(usize, usize),
+    BytesEither(usize, usize),
     NonEmpty,
     EachChar(CharAtom, Vec<CharAtom>),
     PrintableLine,
@@ -40,6 +47,8 @@ pub struct StrDomainArgs {
     pub normalizers: Vec<StrNorm>,
     pub predicates: Vec<StrPredSpec>,
     pub borrowed: Option<Ident>,
+    pub no_proptest: bool,
+    pub error_copy: bool,
 }
 
 pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
@@ -70,9 +79,47 @@ pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
     Ok(norms)
 }
 
-pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<(usize, usize)> {
+pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
+    if !content.peek2(Token![..]) {
+        if let Ok(lit) = content.parse::<syn::LitInt>() {
+            let n: usize = lit.base10_parse()?;
+            if !content.is_empty() {
+                return Err(content.error("unexpected extra tokens inside `chars(...)`"));
+            }
+            return Ok(StrPredSpec::Chars(n, n));
+        }
+    }
+    let (min, max) = parse_inclusive_range(&content)?;
+    Ok(StrPredSpec::Chars(min, max))
+}
+
+pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
+    let content;
+    parenthesized!(content in input);
+    if !content.peek2(Token![..]) {
+        if let Ok(first) = content.parse::<syn::LitInt>() {
+            let a: usize = first.base10_parse()?;
+            if content.parse::<Token![|]>().is_ok() {
+                let second: syn::LitInt = content.parse()?;
+                let b: usize = second.base10_parse()?;
+                if !content.is_empty() {
+                    return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
+                }
+                return Ok(StrPredSpec::BytesEither(a, b));
+            }
+            if !content.is_empty() {
+                return Err(content.error("unexpected extra tokens inside `bytes(...)`"));
+            }
+            return Ok(StrPredSpec::Bytes(a, a));
+        }
+    }
+    let (min, max) = parse_inclusive_range(&content)?;
+    Ok(StrPredSpec::Bytes(min, max))
+}
+
+fn parse_inclusive_range(content: ParseStream<'_>) -> syn::Result<(usize, usize)> {
     let range: ExprRange = content.parse()?;
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside length range"));
@@ -86,6 +133,12 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<(usize, usize)> 
             "length constraints require an inclusive `MIN..=MAX` range",
         )),
     }
+}
+
+pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<(usize, usize)> {
+    let content;
+    parenthesized!(content in input);
+    parse_inclusive_range(&content)
 }
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
@@ -111,6 +164,9 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
                 "ascii_digit" => CharAtom::AsciiDigit,
                 "ascii_alphabetic" => CharAtom::AsciiAlphabetic,
                 "ascii_alphanumeric" => CharAtom::AsciiAlphanumeric,
+                "ascii_hexdigit" => CharAtom::AsciiHexDigit,
+                "ascii_hexdigit_lower" => CharAtom::AsciiHexLower,
+                "ascii_hexdigit_upper" => CharAtom::AsciiHexUpper,
                 other => {
                     return Err(syn::Error::new(
                         id.span(),
@@ -157,6 +213,9 @@ fn char_atom_tokens(atom: &CharAtom) -> TokenStream {
         CharAtom::AsciiDigit => quote!(::verin::AsciiDigit),
         CharAtom::AsciiAlphabetic => quote!(::verin::AsciiAlphabetic),
         CharAtom::AsciiAlphanumeric => quote!(::verin::AsciiAlphanumeric),
+        CharAtom::AsciiHexDigit => quote!(::verin::AsciiHexDigit),
+        CharAtom::AsciiHexLower => quote!(::verin::AsciiHexLower),
+        CharAtom::AsciiHexUpper => quote!(::verin::AsciiHexUpper),
         CharAtom::Literal(c) => quote!(::verin::CharLiteral<#c>),
     }
 }
@@ -273,6 +332,28 @@ fn compile_single_pred(
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
                 err_variants: vec![quote! {
                     /// UTF-8 byte length fell outside the allowed range.
+                    ByteLen {
+                        /// Observed UTF-8 byte length.
+                        actual: usize,
+                    },
+                }],
+                display_arms: vec![quote! {
+                    Self::ByteLen { actual } => {
+                        ::core::write!(f, "byte length {actual} is out of allowed range")
+                    }
+                }],
+                map_arms: vec![quote! {
+                    #pat => #err_name::ByteLen { actual },
+                }],
+            }
+        }
+        StrPredSpec::BytesEither(a, b) => {
+            let pat = wrapper(quote!(::verin::ByteLenError { actual }));
+            CompiledPred {
+                pred_ty: quote!(::verin::LenBytesEither<#a, #b>),
+                gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenEitherGate<#a, #b>>();),
+                err_variants: vec![quote! {
+                    /// UTF-8 byte length was not one of the allowed lengths.
                     ByteLen {
                         /// Observed UTF-8 byte length.
                         actual: usize,
@@ -441,6 +522,10 @@ pub fn expand_string_domain(
         |acc, pred| {
             let next = match pred {
                 StrPredSpec::Bytes(_, max) => quote!(::verin::__private::CapPolicy::StrBytes(#max)),
+                StrPredSpec::BytesEither(a, b) => {
+                    let max = (*a).max(*b);
+                    quote!(::verin::__private::CapPolicy::StrBytes(#max))
+                }
                 StrPredSpec::Chars(_, max) => quote!(::verin::__private::CapPolicy::StrChars(#max)),
                 _ => return acc,
             };
@@ -449,7 +534,21 @@ pub fn expand_string_domain(
     );
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
     let schema_impls = emit_domain_json_schema(name);
-    let arb_impls = emit_str_arbitrary(name);
+    let bytes_either_lens = args.predicates.iter().find_map(|p| match *p {
+        StrPredSpec::BytesEither(a, b) => Some((a, b)),
+        _ => None,
+    });
+    let is_path_domain =
+        args.predicates.iter().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
+    let arb_impls = if args.no_proptest {
+        TokenStream::new()
+    } else if let Some((a, b)) = bytes_either_lens {
+        emit_str_arbitrary_with_lens(name, a, b)
+    } else if is_path_domain {
+        emit_normal_relative_path_arbitrary(name)
+    } else {
+        emit_str_arbitrary(name)
+    };
 
     let schema_expr = args.predicates.iter().fold(
         quote!(::verin::Schema::Str {
@@ -478,6 +577,18 @@ pub fn expand_string_domain(
                     charset: ::verin::CharSet::ANY,
                     opaque: false,
                 }),
+                StrPredSpec::BytesEither(a, b) => {
+                    let min = (*a).min(*b);
+                    let max = (*a).max(*b);
+                    quote!(::verin::Schema::Str {
+                        min_chars: 0,
+                        max_chars: ::core::option::Option::None,
+                        min_bytes: #min,
+                        max_bytes: ::core::option::Option::Some(#max),
+                        charset: ::verin::CharSet::ANY,
+                        opaque: true,
+                    })
+                }
                 StrPredSpec::NonEmpty => quote!(::verin::Schema::Str {
                     min_chars: 1,
                     max_chars: ::core::option::Option::None,
@@ -585,7 +696,7 @@ pub fn expand_string_domain(
     };
 
     let has_custom = args.predicates.iter().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
-    let err_derives = if has_custom {
+    let err_derives = if has_custom && !args.error_copy {
         quote!(#[derive(Debug, Clone, PartialEq, Eq)])
     } else {
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
