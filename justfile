@@ -41,9 +41,9 @@ doc-build:
 verify:
     rust-script scripts/verify.rs
 
-# Enforce 100.00% coverage (regions, functions, lines)
+# Enforce 100.00% 4-axis coverage (regions, functions, lines, branches)
 coverage:
-    cargo llvm-cov --workspace --all-features --fail-under-regions 100 --fail-under-functions 100 --fail-under-lines 100
+    scripts/check-coverage
 
 # Run Verus formal verification on verin-core and downstream verus_consumer
 verus:

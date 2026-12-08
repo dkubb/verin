@@ -17,23 +17,24 @@ mod verus_emit;
 
 use proc_macro::TokenStream;
 
+fn finish_tokens(res: syn::Result<proc_macro2::TokenStream>) -> proc_macro2::TokenStream {
+    match res {
+        Ok(tokens) => tokens,
+        Err(err) => err.to_compile_error(),
+    }
+}
+
 /// Define a nominal, zero-cost refined domain type with a private inner field
 /// and an exact, zero-dead-variant error enum.
 #[proc_macro_attribute]
 pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match domain::expand(attr.into(), item.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
+    finish_tokens(domain::expand(attr.into(), item.into())).into()
 }
 
 /// Define a closed set of unit enum variants backed by canonical wire strings.
 #[proc_macro_attribute]
 pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match closed_set::expand(&attr.into(), item.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
+    finish_tokens(closed_set::expand(&attr.into(), item.into())).into()
 }
 
 /// Define a multi-field product model with private fields, inline field
@@ -41,20 +42,14 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// (`#[verin::check(Variant, "message", Self::method)]`).
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match model::expand(&attr.into(), item.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
+    finish_tokens(model::expand(&attr.into(), item.into())).into()
 }
 
 /// Derive `verin::Value` for an immutable struct or enum, verifying at compile
 /// time that every field implements `verin::Value` (no interior mutability).
 #[proc_macro_derive(Value)]
 pub fn derive_value(input: TokenStream) -> TokenStream {
-    match value::expand(input.into()) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
+    finish_tokens(value::expand(input.into())).into()
 }
 
 /// Declare functions with Verus specification clauses (`requires`, `ensures`,
@@ -64,10 +59,7 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn verus(input: TokenStream) -> TokenStream {
     let ts: proc_macro2::TokenStream = input.into();
-    match verus_attr::expand(&ts) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
+    finish_tokens(verus_attr::expand(&ts)).into()
 }
 
 #[cfg(test)]
@@ -1323,14 +1315,25 @@ mod tests {
 
     #[test]
     fn verus_macro_strips_specs_and_validates_errors() {
+        assert!(
+            !crate::finish_tokens(Ok(quote!(
+                fn ok() {}
+            )))
+            .is_empty()
+        );
+        assert!(
+            crate::finish_tokens(Err(syn::Error::new(proc_macro2::Span::call_site(), "boom")))
+                .to_string()
+                .contains("compile_error")
+        );
+
         let ok = crate::verus_attr::expand(&quote! {
             fn f(a: u64) -> (out: u64)
                 requires a < 100,
                 ensures out <= 100,
             {
                 proof { assert(a < 100); }
-                let proof = a;
-                proof
+                proof(a)
             }
             fn g(a: u64) -> (u64, u64)
                 ensures true,
@@ -1340,16 +1343,29 @@ mod tests {
             fn h(a: u64) -> [u64; 1] {
                 [a]
             }
+            fn plain(a: u64) -> u64 {
+                a
+            }
+            fn empty_tuple() -> () {}
+            fn with_where<T>(x: T) -> T
+                where T: core::fmt::Debug
+            {
+                x
+            }
+            fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 {
+                a
+            }
+            fn dash_not_arrow() -+ {}
             fn unit_fn(a: u64) {
                 let _ = a;
             }
         });
-        assert!(ok.is_ok_and(|ts| {
-            let rendered = ts.to_string();
-            rendered.contains("__verin_if_verus")
-                && rendered.contains("fn f (a : u64) -> u64")
-                && rendered.contains("fn g (a : u64) -> (u64 , u64)")
-        }));
+        assert!(ok.is_ok());
+        let rendered = crate::finish_tokens(ok).to_string();
+        assert!(rendered.contains("__verin_if_verus"));
+        assert!(rendered.contains("fn f (a : u64) -> u64"));
+        assert!(rendered.contains("fn g (a : u64) -> (u64 , u64)"));
+        assert!(rendered.contains("fn plain (a : u64) -> u64"));
 
         for bad in [
             quote!(),
@@ -1361,5 +1377,47 @@ mod tests {
         ] {
             assert!(crate::verus_attr::expand(&bad).is_err(), "expected error");
         }
+    }
+
+    #[test]
+    fn branch_edge_cases_across_macro_parsers() {
+        // Duplicate duration range hits `dur_constraint.is_some()` branch in `domain.rs`.
+        assert_domain_err(
+            quote!(250ms..=30s, 1s..=5s),
+            quote!(
+                pub struct DupDur(Duration);
+            ),
+        );
+        // `extract_vec_elem_type` branches: qualified `alloc::vec::Vec<u8>`, non-Path,
+        // bare `Vec`, wrong arg count `Vec<u8, u8>`, non-Type arg `Vec<'a>`.
+        assert_domain_ok(
+            quote!(len(1..=4)),
+            quote!(
+                pub struct QualVec(alloc::vec::Vec<u8>);
+            ),
+        );
+        for bad_ty in [quote!((u8,)), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)] {
+            assert_domain_err(
+                quote!(len(1..=4)),
+                quote!(
+                    pub struct BadVec(#bad_ty);
+                ),
+            );
+        }
+        // `is_verin_check_attr` branches: 2-segment non-verin (`foo::check`) and `verin::other`.
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    #[foo::check]
+                    #[verin::other]
+                    pub struct ModelWithOtherAttrs {
+                        #[verin(1..=10)]
+                        x: u8,
+                    }
+                )
+            )
+            .is_ok()
+        );
     }
 }

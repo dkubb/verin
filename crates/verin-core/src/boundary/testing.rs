@@ -99,11 +99,11 @@ fn assert_int_boundaries_impl(
             assert!(try_ok(v), "schema value {v} must be accepted");
             assert!(schema.denotes_i128(v));
         }
-        if let Some(below) = min.checked_sub(1).filter(|&v| v >= carrier_min && v <= carrier_max) {
+        if let Some(below) = min.checked_sub(1).filter(|&v| v >= carrier_min) {
             assert!(!try_ok(below), "min - 1 ({below}) must be rejected");
             assert!(!schema.denotes_i128(below));
         }
-        if let Some(above) = max.checked_add(1).filter(|&v| v >= carrier_min && v <= carrier_max) {
+        if let Some(above) = max.checked_add(1).filter(|&v| v <= carrier_max) {
             assert!(!try_ok(above), "max + 1 ({above}) must be rejected");
             assert!(!schema.denotes_i128(above));
         }

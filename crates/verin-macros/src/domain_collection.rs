@@ -24,14 +24,18 @@ pub enum VecDistinct {
 }
 
 fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
-    if let Type::Path(tp) = ty
-        && let Some(seg) = tp.path.segments.last()
-        && seg.ident == "Vec"
-        && let PathArguments::AngleBracketed(ref args) = seg.arguments
-        && args.args.len() == 1
-        && let Some(GenericArgument::Type(elem)) = args.args.first()
-    {
-        return Ok(elem);
+    if let Type::Path(tp) = ty {
+        let len = tp.path.segments.len();
+        for (idx, seg) in tp.path.segments.iter().enumerate() {
+            if idx + 1 == len
+                && seg.ident == "Vec"
+                && let PathArguments::AngleBracketed(ref args) = seg.arguments
+                && args.args.len() == 1
+                && let GenericArgument::Type(elem) = &args.args[0]
+            {
+                return Ok(elem);
+            }
+        }
     }
     Err(syn::Error::new(
         ty.span(),

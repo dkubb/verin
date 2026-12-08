@@ -105,6 +105,16 @@ impl CapPolicy {
     }
 }
 
+fn check_str_cap(policy: CapPolicy, s: &str) -> Result<(), &'static str> {
+    match policy {
+        CapPolicy::StrBytes(max) if s.len() > max => Err("string byte length exceeds ingress cap"),
+        CapPolicy::StrChars(max) if s.len() > max.saturating_mul(4) || s.chars().count() > max => {
+            Err("string character count exceeds ingress cap")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Deserialize a raw string enforcing `policy` (`StrBytes` or `StrChars`)
 /// **before** heap-allocating borrowed slices.
 ///
@@ -123,18 +133,7 @@ where
 
     impl CappedStringVisitor {
         fn check_len<E: de::Error>(&self, s: &str) -> Result<(), E> {
-            match self.0 {
-                CapPolicy::StrBytes(max) if s.len() > max => {
-                    return Err(E::custom("string byte length exceeds ingress cap"));
-                }
-                CapPolicy::StrChars(max)
-                    if s.len() > max.saturating_mul(4) || s.chars().count() > max =>
-                {
-                    return Err(E::custom("string character count exceeds ingress cap"));
-                }
-                _ => {}
-            }
-            Ok(())
+            check_str_cap(self.0, s).map_err(E::custom)
         }
     }
 

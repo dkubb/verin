@@ -92,6 +92,55 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
 #[allow(clippy::too_many_lines)]
 fn schema_algebra_charset_and_schemars_full_matrix() {
     assert_eq!(UserPort::schema().intersect(&PrivPort::schema()), Schema::Empty);
+    assert!(CharSet::ANY.union(CharSet::ASCII_DIGIT).contains('é'));
+    assert_eq!(
+        CharSet::literal('~').union(CharSet::literal('\x7f')).to_regex_pattern(),
+        Some("^[~\x7f]*$".into())
+    );
+    let s_min_chars = Schema::Str {
+        min_chars: 5,
+        max_chars: None,
+        min_bytes: 0,
+        max_bytes: None,
+        charset: CharSet::ANY,
+        opaque: false,
+    };
+    let s_max_chars = Schema::Str {
+        min_chars: 0,
+        max_chars: Some(3),
+        min_bytes: 0,
+        max_bytes: None,
+        charset: CharSet::ANY,
+        opaque: false,
+    };
+    assert_eq!(s_min_chars.intersect(&s_max_chars), Schema::Empty);
+    let s_min_bytes = Schema::Str {
+        min_chars: 0,
+        max_chars: None,
+        min_bytes: 9,
+        max_bytes: None,
+        charset: CharSet::ANY,
+        opaque: false,
+    };
+    let s_max_bytes = Schema::Str {
+        min_chars: 0,
+        max_chars: None,
+        min_bytes: 0,
+        max_bytes: Some(3),
+        charset: CharSet::ANY,
+        opaque: false,
+    };
+    assert_eq!(s_min_bytes.intersect(&s_max_bytes), Schema::Empty);
+    let s_max_two_chars = Schema::Str {
+        min_chars: 0,
+        max_chars: Some(2),
+        min_bytes: 0,
+        max_bytes: None,
+        charset: CharSet::ANY,
+        opaque: false,
+    };
+    assert_eq!(s_min_bytes.intersect(&s_max_two_chars), Schema::Empty);
+    assert!(!Schema::FloatInterval { min: 0.0, max: 1.0 }.denotes_f64(-0.5));
     assert_eq!(
         Schema::IntInterval { min: 1, max: 10 }.intersect(&Schema::IntInterval { min: 5, max: 20 }),
         Schema::IntInterval { min: 5, max: 10 }
@@ -304,6 +353,13 @@ impl DomainType for EmptyCharsetStr {
 
 #[test]
 fn boundary_probes_and_constructive_proptest_cover_all_carriers() {
+    #[verin::domain(bytes(1..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ByteBoundedStr(String);
+    prop_total(str_domain_strategy::<ByteBoundedStr>(), |s| {
+        assert!(!s.as_inner().is_empty() && s.as_inner().len() <= 8);
+    });
+
     macro_rules! check_int_width {
         ($name:ident, $ty:ty) => {{
             #[verin::domain(1..=10)]

@@ -138,11 +138,13 @@ pub fn parse_custom_predicate(input: ParseStream<'_>) -> syn::Result<StrPredSpec
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside `predicate(...)`"));
     }
-    let variant_ident = if let Type::Path(tp) = &ty
-        && let Some(seg) = tp.path.segments.last()
-    {
-        seg.ident.clone()
-    } else {
+    let mut variant_ident = None;
+    if let Type::Path(tp) = &ty {
+        for seg in &tp.path.segments {
+            variant_ident = Some(seg.ident.clone());
+        }
+    }
+    let Some(variant_ident) = variant_ident else {
         return Err(syn::Error::new(ty.span(), "expected a named predicate type"));
     };
     Ok(StrPredSpec::Custom(variant_ident, Box::new(ty)))

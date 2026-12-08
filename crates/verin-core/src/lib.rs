@@ -400,10 +400,14 @@ mod tests {
         assert_eq!(bad_char, InvalidCharError { byte_offset: 1, ch: '\n' });
         assert_eq!(format!("{bad_char}"), "invalid character '\\n' at byte offset 1");
 
-        assert!(AsciiLowercase::test('z') && !AsciiLowercase::test('Z'));
-        assert!(AsciiAlphabetic::test('A') && !AsciiAlphabetic::test('9'));
-        assert!(AsciiAlphanumeric::test('9') && !AsciiAlphanumeric::test('-'));
-        assert!(CharLiteral::<'-'>::test('-') && !CharLiteral::<'-'>::test('+'));
+        assert!(AsciiLowercase::test('z'));
+        assert!(!AsciiLowercase::test('Z'));
+        assert!(AsciiAlphabetic::test('A'));
+        assert!(!AsciiAlphabetic::test('9'));
+        assert!(AsciiAlphanumeric::test('9'));
+        assert!(!AsciiAlphanumeric::test('-'));
+        assert!(CharLiteral::<'-'>::test('-'));
+        assert!(!CharLiteral::<'-'>::test('+'));
         assert!(EachChar::<AsciiUppercase>::check("AB").is_ok());
         assert_eq!(
             EachChar::<AsciiUppercase>::check("A-"),
@@ -413,6 +417,7 @@ mod tests {
 
     #[test]
     fn normal_relative_path_checks_all_rejection_classes() {
+        assert!(NormalRelativePath::check("a").is_ok());
         assert!(NormalRelativePath::check("invoices/2026/receipt.pdf").is_ok());
         assert_eq!(NormalRelativePath::check(""), Err(PathError::Empty));
         assert_eq!(
@@ -770,7 +775,7 @@ mod tests {
         let expanding = format!("https://example.com/{}x", " ".repeat(800));
         assert!(expanding.len() <= HTTP_URL_MAX_LEN);
         let post_err = parse_http_url(&expanding).unwrap_err();
-        assert!(matches!(post_err, HttpUrlError::TooLong { actual } if actual > HTTP_URL_MAX_LEN));
+        assert_eq!(post_err, HttpUrlError::TooLong { actual: 2421 });
 
         assert_eq!(parse_http_url("not a url"), Err(HttpUrlError::InvalidUrl));
         assert_eq!(format!("{}", HttpUrlError::InvalidUrl), "input is not a valid URL");

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fail-closed 4-axis (regions, functions, lines, branches) 100.00% coverage gate.
+#
+# Uses pinned nightly-2026-09-03 with `--branch` instrumentation and mechanically
+# verifies 0 missed regions, 0 missed functions, 0 missed lines, AND 0 missed
+# branches across both `verin-core` and `verin-macros` (0 #[coverage(off)]).
+
+COVERAGE_TOOLCHAIN="${VERIN_COVERAGE_TOOLCHAIN:-nightly-2026-09-03}"
+
+output="$(
+    RUSTUP_TOOLCHAIN="$COVERAGE_TOOLCHAIN" \
+    cargo llvm-cov --workspace --all-features --branch --summary-only \
+        --fail-under-regions 100 --fail-under-functions 100 --fail-under-lines 100 \
+        -- --skip compile_fail_guards 2>&1
+)"
+
+printf '%s\n' "$output"
+
+printf '%s\n' "$output" | awk '
+    BEGIN {
+        esc = sprintf("%c", 27)
+        ansi_re = esc "\\[[0-9;]*[A-Za-z]"
+    }
+    function fail(msg) {
+        print "check-coverage: FAILED — " msg > "/dev/stderr"
+        failed = 1
+        exit 1
+    }
+    {
+        gsub(/\r/, "")
+        gsub(ansi_re, "")
+        if ($0 ~ /^[ \t]*Filename[ \t]/ && $0 ~ /Branches/ && $0 ~ /Missed[ \t]+Branches/) {
+            saw_header = 1
+        }
+        if ($1 == "TOTAL") {
+            total_count++
+            if (NF != 13) {
+                fail("expected 13 columns in --branch TOTAL row, got " NF ": " $0)
+            }
+            regions = $2; missed_regions = $3; regions_pct = $4
+            functions = $5; missed_functions = $6; functions_pct = $7
+            lines = $8; missed_lines = $9; lines_pct = $10
+            branches = $11; missed_branches = $12; branches_pct = $13
+        }
+    }
+    END {
+        if (failed) { exit 1 }
+        if (!saw_header) { fail("missing llvm-cov --branch summary table header") }
+        if (total_count != 1) { fail("expected 1 TOTAL row, found " total_count) }
+        if ((regions + 0) <= 0 || (functions + 0) <= 0 || (lines + 0) <= 0 || (branches + 0) <= 0) {
+            fail("vacuous zero-item coverage summary")
+        }
+        if (missed_regions != "0" || regions_pct != "100.00%") {
+            fail("region coverage below 100.00%: missed=" missed_regions " of " regions " (" regions_pct ")")
+        }
+        if (missed_functions != "0" || functions_pct != "100.00%") {
+            fail("function coverage below 100.00%: missed=" missed_functions " of " functions " (" functions_pct ")")
+        }
+        if (missed_lines != "0" || lines_pct != "100.00%") {
+            fail("line coverage below 100.00%: missed=" missed_lines " of " lines " (" lines_pct ")")
+        }
+        if (missed_branches != "0" || branches_pct != "100.00%") {
+            fail("branch coverage below 100.00%: missed=" missed_branches " of " branches " (" branches_pct ")")
+        }
+        print "check-coverage: PASS — 100.00% across all 4 axes (" regions " regions, " functions " functions, " lines " lines, " branches " branches; 0 missed)"
+    }
+'

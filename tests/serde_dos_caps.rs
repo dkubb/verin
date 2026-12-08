@@ -306,6 +306,10 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
         }
     }
 
+    // Symmetric StrChars / StrBytes CapPolicy combinations:
+    assert_eq!(CapPolicy::StrChars(4).tightest(CapPolicy::StrBytes(10)), CapPolicy::StrBytes(10));
+    assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)), CapPolicy::StrChars(4));
+
     // Exercise every DeserializeRule impl on Refined:
     let within_val: Refined<u8, Within<1, 10>> = serde_json::from_str("5").unwrap();
     assert_eq!(serde_json::to_string(&within_val).unwrap(), "5");
