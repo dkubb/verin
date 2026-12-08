@@ -4,6 +4,7 @@
 //! neither Layer 1–2 primitives, Layer 4 boundary adapters, nor `verin-macros`
 //! expansions can ever forge an unvalidated `Refined` value.
 
+use alloc::string::String;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
@@ -12,6 +13,7 @@ use core::marker::PhantomData;
 
 use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
+use crate::primitive::StrRule;
 
 /// Zero-cost `#[repr(transparent)]` wrapper guaranteeing `inner` satisfies
 /// pure predicate `P`.
@@ -107,6 +109,29 @@ impl<T: Value, P> Refined<T, P> {
         f: F,
     ) -> Result<Refined<U, Q>, Q::Error> {
         Refined::<U, Q>::try_new(f(self.inner))
+    }
+}
+
+impl<P: Predicate<str>> Refined<String, StrRule<P>> {
+    /// Zero-cost, zero-`unsafe` borrowed view preserving the carried predicate `P`.
+    #[inline]
+    #[must_use]
+    pub fn as_str_refined(&self) -> Refined<&str, StrRule<P>> {
+        Refined::from_proven(self.inner.as_str())
+    }
+}
+
+impl<P: Predicate<str>> AsRef<str> for Refined<String, StrRule<P>> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.inner.as_str()
+    }
+}
+
+impl<P: Predicate<str>> Borrow<str> for Refined<String, StrRule<P>> {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.inner.as_str()
     }
 }
 

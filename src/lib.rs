@@ -7,9 +7,12 @@
 #![forbid(unsafe_code)]
 
 pub use verin_core::{
-    AboveMax, And, AtLeast, AtMost, BelowMin, Chain, DomainType, Either, IndexBelow,
-    IndexOutOfRange, Normalize, Numeric, Or, ParseError, Predicate, RangeError, Refined, Value,
-    Within,
+    AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
+    AtLeast, AtMost, BelowMin, ByteLenError, Chain, CharLenError, CharLiteral, CharOr,
+    CharPredicate, DomainType, EachChar, Either, EmptyError, IndexBelow, IndexOutOfRange,
+    InvalidCharError, LenBytes, LenChars, NonEmpty, NormalRelativePath, Normalize, Numeric, Or,
+    ParseError, PathError, Predicate, PrintableLine, PrintableLineChar, RangeError, Refined,
+    StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, Trim, Value, Within,
 };
 pub use verin_macros::{Value, domain};
 
@@ -17,7 +20,7 @@ pub use verin_macros::{Value, domain};
 #[doc(hidden)]
 pub mod __private {
     pub use verin_core::kernel::{Gate, Implies, force_gate};
-    pub use verin_core::primitive::{AtLeastGate, AtMostGate, IndexGate, WithinGate};
+    pub use verin_core::primitive::{AtLeastGate, AtMostGate, IndexGate, LenGate, WithinGate};
 }
 
 /// Curated everyday imports for `verin` domain modelling.

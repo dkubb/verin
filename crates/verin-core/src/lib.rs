@@ -15,8 +15,11 @@ pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
 };
 pub use primitive::{
-    AboveMax, AtLeast, AtMost, BelowMin, IndexBelow, IndexOutOfRange, Numeric, ParseError,
-    RangeError, Within,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
+    AtLeast, AtMost, BelowMin, ByteLenError, CharLenError, CharLiteral, CharOr, CharPredicate,
+    EachChar, EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenChars,
+    NonEmpty, NormalRelativePath, Numeric, ParseError, PathError, PrintableLine, PrintableLineChar,
+    RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, Trim, Within,
 };
 
 #[cfg(test)]
@@ -306,5 +309,101 @@ mod tests {
         let le: Refined<u32, AtMost<500>> = tight.weaken();
         let le_wide: Refined<u32, AtMost<1_000>> = le.weaken();
         assert_eq!(*le_wide.as_inner(), 250);
+    }
+
+    #[test]
+    fn string_predicates_normalizers_and_str_carrier_views() {
+        type CodePred = And<LenChars<3, 8>, EachChar<CharOr<AsciiUppercase, AsciiDigit>>>;
+        type Code = Refined<String, StrRule<CodePred>>;
+
+        let code =
+            Code::try_new_normalized::<Chain<Trim, ToAsciiUppercase>>(String::from("  ba2490 \n"))
+                .unwrap();
+        assert_eq!(<Code as AsRef<str>>::as_ref(&code), "BA2490");
+        assert_eq!(<Code as Borrow<str>>::borrow(&code), "BA2490");
+        let view: Refined<&str, StrRule<CodePred>> = code.as_str_refined();
+        assert_eq!(*view.as_inner(), "BA2490");
+
+        // Trim fast path (no whitespace to trim) and ToAsciiLowercase:
+        assert_eq!(Trim::normalize(String::from("clean")), "clean");
+        assert_eq!(ToAsciiLowercase::normalize(String::from("AbC")), "abc");
+
+        // All StrCarrier impls (`&str`, `Box<str>`, `Cow<str>`):
+        assert_eq!(<&str as StrCarrier>::as_str(&"hi"), "hi");
+        assert_eq!(<Box<str> as StrCarrier>::as_str(&Box::<str>::from("hi")), "hi");
+        assert_eq!(<Cow<'_, str> as StrCarrier>::as_str(&Cow::Borrowed("hi")), "hi");
+
+        // LenChars, LenBytes, NonEmpty, PrintableLine, CharPredicate variants:
+        assert_eq!(LenChars::<3, 8>::check("ab"), Err(CharLenError { actual: 2 }));
+        assert_eq!(LenChars::<3, 8>::check("123456789"), Err(CharLenError { actual: 9 }));
+        assert_eq!(
+            format!("{}", CharLenError { actual: 2 }),
+            "character count 2 is out of allowed range"
+        );
+
+        assert!(LenBytes::<1, 4>::check("ok").is_ok());
+        assert_eq!(LenBytes::<1, 4>::check(""), Err(ByteLenError { actual: 0 }));
+        assert_eq!(LenBytes::<1, 4>::check("12345"), Err(ByteLenError { actual: 5 }));
+        assert_eq!(
+            format!("{}", ByteLenError { actual: 5 }),
+            "byte length 5 is out of allowed range"
+        );
+
+        assert!(NonEmpty::check("x").is_ok());
+        assert_eq!(NonEmpty::check(""), Err(EmptyError));
+        assert_eq!(format!("{EmptyError}"), "string must not be empty");
+
+        assert!(PrintableLine::check("Hello 123!").is_ok());
+        let bad_char = PrintableLine::check("a\nb").unwrap_err();
+        assert_eq!(bad_char, InvalidCharError { byte_offset: 1, ch: '\n' });
+        assert_eq!(format!("{bad_char}"), "invalid character '\\n' at byte offset 1");
+
+        assert!(AsciiLowercase::test('z') && !AsciiLowercase::test('Z'));
+        assert!(AsciiAlphabetic::test('A') && !AsciiAlphabetic::test('9'));
+        assert!(AsciiAlphanumeric::test('9') && !AsciiAlphanumeric::test('-'));
+        assert!(CharLiteral::<'-'>::test('-') && !CharLiteral::<'-'>::test('+'));
+        assert!(EachChar::<AsciiUppercase>::check("AB").is_ok());
+        assert_eq!(
+            EachChar::<AsciiUppercase>::check("A-"),
+            Err(InvalidCharError { byte_offset: 1, ch: '-' })
+        );
+    }
+
+    #[test]
+    fn normal_relative_path_checks_all_rejection_classes() {
+        assert!(NormalRelativePath::check("invoices/2026/receipt.pdf").is_ok());
+        assert_eq!(NormalRelativePath::check(""), Err(PathError::Empty));
+        assert_eq!(
+            NormalRelativePath::check("C:\\foo"),
+            Err(PathError::ForbiddenByte { byte_offset: 2, byte: b'\\' })
+        );
+        assert_eq!(
+            NormalRelativePath::check("a\0b"),
+            Err(PathError::ForbiddenByte { byte_offset: 1, byte: 0 })
+        );
+        assert_eq!(
+            NormalRelativePath::check("a\x7fb"),
+            Err(PathError::ForbiddenByte { byte_offset: 1, byte: 0x7f })
+        );
+        assert_eq!(NormalRelativePath::check("/etc/passwd"), Err(PathError::AbsoluteRoot));
+        assert_eq!(NormalRelativePath::check("C:foo"), Err(PathError::AbsoluteRoot));
+        assert_eq!(NormalRelativePath::check("a//b"), Err(PathError::EmptySegment));
+        assert_eq!(NormalRelativePath::check("a/"), Err(PathError::EmptySegment));
+        assert_eq!(NormalRelativePath::check("./a"), Err(PathError::CurrentSegment));
+        assert_eq!(NormalRelativePath::check("../a"), Err(PathError::ParentSegment));
+
+        for (err, expected) in [
+            (PathError::Empty, "path must not be empty"),
+            (
+                PathError::ForbiddenByte { byte_offset: 1, byte: 0 },
+                "forbidden path byte 0x00 at offset 1",
+            ),
+            (PathError::AbsoluteRoot, "path must be relative, not absolute"),
+            (PathError::EmptySegment, "path must not contain empty segments"),
+            (PathError::CurrentSegment, "normalized path must not contain `.` segments"),
+            (PathError::ParentSegment, "path must not contain `..` parent segments"),
+        ] {
+            assert_eq!(format!("{err}"), expected);
+        }
     }
 }
