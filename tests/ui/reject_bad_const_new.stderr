@@ -11,3 +11,9 @@ note: erroneous constant encountered
   | ^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+ --> tests/ui/reject_bad_const_new.rs:8:13
+  |
+8 |     let _ = BAD;
+  |             ^^^

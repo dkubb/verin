@@ -16,10 +16,12 @@ pub use kernel::{
 };
 pub use primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
-    AtLeast, AtMost, BelowMin, ByteLenError, CharLenError, CharLiteral, CharOr, CharPredicate,
-    EachChar, EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenChars,
-    NonEmpty, NormalRelativePath, Numeric, ParseError, PathError, PrintableLine, PrintableLineChar,
-    RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, Trim, Within,
+    AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral,
+    CharOr, CharPredicate, ClosedSet, ClosedSetError, DURATION_MAX_NANOS, DurationAtLeast,
+    DurationAtMost, DurationInRange, EachChar, EmptyError, IndexBelow, IndexOutOfRange,
+    InvalidCharError, LenBytes, LenChars, NonEmpty, NormalRelativePath, Numeric, ParseError,
+    PathError, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMap, TotalMapError, Trim, Within,
 };
 
 #[cfg(test)]
@@ -405,5 +407,94 @@ mod tests {
         ] {
             assert_eq!(format!("{err}"), expected);
         }
+    }
+
+    #[test]
+    fn duration_predicates_and_const_ctors() {
+        use core::time::Duration;
+
+        type Backoff = Refined<Duration, DurationInRange<250_000_000, 30_000_000_000>>;
+        type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
+        type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
+
+        let d1 = Duration::from_secs(1);
+        let d0 = Duration::from_millis(10);
+        let d60 = Duration::from_secs(60);
+
+        assert_eq!(*Backoff::try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(Backoff::try_new(d0), Err(RangeError::BelowMin { value: d0 }));
+        assert_eq!(Backoff::try_new(d60), Err(RangeError::AboveMax { value: d60 }));
+
+        assert_eq!(*Backoff::const_try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(Backoff::const_try_new(d0), Err(RangeError::BelowMin { value: d0 }));
+        assert_eq!(Backoff::const_try_new(d60), Err(RangeError::AboveMax { value: d60 }));
+
+        assert_eq!(*MinDelay::try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(MinDelay::try_new(d0), Err(BelowMin { value: d0 }));
+        assert_eq!(*MinDelay::const_try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(MinDelay::const_try_new(d0), Err(BelowMin { value: d0 }));
+
+        assert_eq!(*MaxDelay::try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(MaxDelay::try_new(d60), Err(AboveMax { value: d60 }));
+        assert_eq!(*MaxDelay::const_try_new(d1).unwrap().as_inner(), d1);
+        assert_eq!(MaxDelay::const_try_new(d60), Err(AboveMax { value: d60 }));
+    }
+
+    #[test]
+    fn closed_set_and_total_map() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Color {
+            Red,
+            Blue,
+        }
+        impl Value for Color {}
+        impl ClosedSet for Color {
+            const COUNT: usize = 2;
+            fn index(self) -> usize {
+                match self {
+                    Self::Red => 0,
+                    Self::Blue => 1,
+                }
+            }
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::Red => "red",
+                    Self::Blue => "blue",
+                }
+            }
+            fn members() -> &'static [Self] {
+                &[Self::Red, Self::Blue]
+            }
+        }
+
+        assert_eq!(Color::parse("red"), Ok(Color::Red));
+        let long_bad = "x".repeat(100);
+        let err = Color::parse(&long_bad).unwrap_err();
+        assert_eq!(err.received().len(), CLOSED_SET_ERROR_MAX_CHARS);
+        assert!(format!("{err}").contains("unrecognized closed-set wire value"));
+
+        let map = TotalMap::try_new([(Color::Blue, 20), (Color::Red, 10)]).unwrap();
+        assert_eq!(map[Color::Red], 10);
+        assert_eq!(map[Color::Blue], 20);
+        let doubled = map.map(|v| v * 2);
+        assert_eq!(doubled[Color::Red], 20);
+        assert_eq!(doubled[Color::Blue], 40);
+
+        let from_fn = TotalMap::from_fn(|c: Color| c.index() + 1);
+        assert_eq!(from_fn[Color::Red], 1);
+        assert_eq!(from_fn[Color::Blue], 2);
+
+        let dup = TotalMap::try_new([(Color::Red, 1), (Color::Red, 2)]).unwrap_err();
+        assert_eq!(dup, TotalMapError::DuplicateKey(Color::Red));
+        assert_eq!(format!("{dup}"), "duplicate closed-set key Red");
+
+        let miss = TotalMap::try_new([(Color::Red, 1)]).unwrap_err();
+        assert_eq!(miss, TotalMapError::MissingKey(Color::Blue));
+        assert_eq!(format!("{miss}"), "missing closed-set key Blue");
+        assert_ne!(dup, miss);
+
+        // Also cover the empty-iterator path through TotalMap::try_new:
+        let empty = TotalMap::<Color, i32>::try_new([]).unwrap_err();
+        assert_eq!(empty, TotalMapError::MissingKey(Color::Red));
     }
 }

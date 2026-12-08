@@ -5,12 +5,71 @@
 //! inside the kernel boundary without exposing `from_proven` to Layer 1–4 or
 //! proc-macros.
 
+use core::time::Duration;
+
 use super::carrier::Refined;
 use super::traits::force_gate;
 use crate::primitive::{
-    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, IndexBelow, IndexGate,
-    IndexOutOfRange, RangeError, Within, WithinGate,
+    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, DurationAtLeast, DurationAtMost,
+    DurationBoundGate, DurationInRange, DurationRangeGate, IndexBelow, IndexGate, IndexOutOfRange,
+    RangeError, Within, WithinGate,
 };
+
+impl<const MIN_NANOS: u128, const MAX_NANOS: u128>
+    Refined<Duration, DurationInRange<MIN_NANOS, MAX_NANOS>>
+{
+    /// Const-compatible checked constructor for `DurationInRange`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RangeError::BelowMin`] or [`RangeError::AboveMax`] when out of range.
+    #[inline]
+    pub const fn const_try_new(raw: Duration) -> Result<Self, RangeError<Duration>> {
+        force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
+        let nanos = raw.as_nanos();
+        if nanos < MIN_NANOS {
+            Err(RangeError::BelowMin { value: raw })
+        } else if nanos > MAX_NANOS {
+            Err(RangeError::AboveMax { value: raw })
+        } else {
+            Ok(Self::from_proven(raw))
+        }
+    }
+}
+
+impl<const MIN_NANOS: u128> Refined<Duration, DurationAtLeast<MIN_NANOS>> {
+    /// Const-compatible checked constructor for `DurationAtLeast`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BelowMin`] when `raw < MIN_NANOS`.
+    #[inline]
+    pub const fn const_try_new(raw: Duration) -> Result<Self, BelowMin<Duration>> {
+        force_gate::<DurationBoundGate<MIN_NANOS>>();
+        if raw.as_nanos() < MIN_NANOS {
+            Err(BelowMin { value: raw })
+        } else {
+            Ok(Self::from_proven(raw))
+        }
+    }
+}
+
+impl<const MAX_NANOS: u128> Refined<Duration, DurationAtMost<MAX_NANOS>> {
+    /// Const-compatible checked constructor for `DurationAtMost`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AboveMax`] when `raw > MAX_NANOS`.
+    #[inline]
+    pub const fn const_try_new(raw: Duration) -> Result<Self, AboveMax<Duration>> {
+        force_gate::<DurationBoundGate<MAX_NANOS>>();
+        if raw.as_nanos() > MAX_NANOS {
+            Err(AboveMax { value: raw })
+        } else {
+            Ok(Self::from_proven(raw))
+        }
+    }
+}
 
 impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Const-compatible checked constructor for `IndexBelow<N>`.

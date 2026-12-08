@@ -10,6 +10,9 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
+use crate::domain_duration::{
+    DurationConstraint, expand_duration_domain, looks_like_duration_range, parse_duration_range,
+};
 use crate::domain_str::{
     StrDomainArgs, StrPredSpec, expand_string_domain, parse_custom_predicate, parse_each_char,
     parse_normalizers, parse_usize_range,
@@ -17,6 +20,7 @@ use crate::domain_str::{
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
+    Duration(DurationConstraint),
     String(StrDomainArgs),
 }
 
@@ -35,6 +39,7 @@ impl Parse for DomainArgs {
     #[allow(clippy::too_many_lines)]
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut num_constraint: Option<NumericConstraint> = None;
+        let mut dur_constraint: Option<DurationConstraint> = None;
         let mut widens_to: Vec<Type> = Vec::new();
         let mut str_norms = Vec::new();
         let mut str_preds = Vec::new();
@@ -113,11 +118,15 @@ impl Parse for DomainArgs {
                     }
                 }
             } else {
-                if num_constraint.is_some() {
+                if num_constraint.is_some() || dur_constraint.is_some() {
                     return Err(input.error("duplicate range constraint in `#[verin::domain]`"));
                 }
                 let range_expr: ExprRange = input.parse()?;
-                num_constraint = Some(parse_numeric_range(&range_expr)?);
+                if looks_like_duration_range(&range_expr) {
+                    dur_constraint = Some(parse_duration_range(&range_expr)?);
+                } else {
+                    num_constraint = Some(parse_numeric_range(&range_expr)?);
+                }
             }
 
             if !input.is_empty() {
@@ -126,9 +135,10 @@ impl Parse for DomainArgs {
         }
 
         let has_str = !str_norms.is_empty() || !str_preds.is_empty() || borrowed.is_some();
-        let kind = match (num_constraint, has_str) {
-            (Some(constraint), false) => DomainKind::Numeric { constraint, widens_to },
-            (None, true) => {
+        let kind = match (num_constraint, dur_constraint, has_str) {
+            (Some(constraint), None, false) => DomainKind::Numeric { constraint, widens_to },
+            (None, Some(constraint), false) => DomainKind::Duration(constraint),
+            (None, None, true) => {
                 if str_preds.is_empty() {
                     return Err(syn::Error::new(
                         Span::call_site(),
@@ -141,16 +151,16 @@ impl Parse for DomainArgs {
                     borrowed,
                 })
             }
-            (Some(_), true) => {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    "cannot mix numeric and string constraints in one `#[verin::domain]`",
-                ));
-            }
-            (None, false) => {
+            (None, None, false) => {
                 return Err(syn::Error::new(
                     Span::call_site(),
                     "`#[verin::domain(...)]` requires at least one constraint",
+                ));
+            }
+            _ => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "cannot mix incompatible constraint families in one `#[verin::domain]`",
                 ));
             }
         };
@@ -248,6 +258,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let (raw_constraint, widens_to) = match args.kind {
         DomainKind::String(str_args) => {
             return Ok(expand_string_domain(vis, name, attrs, &str_args));
+        }
+        DomainKind::Duration(dur) => {
+            return Ok(expand_duration_domain(vis, name, attrs, &dur));
         }
         DomainKind::Numeric { constraint, widens_to } => (constraint, widens_to),
     };

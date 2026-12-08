@@ -1,0 +1,13 @@
+error: duration range minimum must be <= maximum
+ --> tests/ui/reject_inverted_duration.rs:3:17
+  |
+3 | #[verin::domain(30s..=250ms)]
+  |                 ^^^
+
+warning: unused import: `core::time::Duration`
+ --> tests/ui/reject_inverted_duration.rs:1:5
+  |
+1 | use core::time::Duration;
+  |     ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

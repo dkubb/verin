@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+mod closed_set;
 mod domain;
+mod domain_duration;
 mod domain_str;
 mod value;
 
@@ -13,6 +15,15 @@ use proc_macro::TokenStream;
 #[proc_macro_attribute]
 pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
     match domain::expand(attr.into(), item.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// Define a closed set of unit enum variants backed by canonical wire strings.
+#[proc_macro_attribute]
+pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closed_set::expand(&attr.into(), item.into()) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }
@@ -29,11 +40,12 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use proc_macro2::TokenStream;
     use quote::quote;
 
-    use crate::{domain, value};
+    use crate::{closed_set, domain, value};
 
     fn assert_domain_ok(attr: TokenStream, item: TokenStream) {
         assert!(domain::expand(attr, item).is_ok());
@@ -343,6 +355,173 @@ mod tests {
                     pub struct S(String);
                 ),
             );
+        }
+    }
+
+    #[test]
+    fn domain_duration_forms() {
+        for ok in
+            [quote!(1ns..=2us), quote!(250ms..=30s), quote!(1m..=2h), quote!(..=1d), quote!(10ms..)]
+        {
+            assert_domain_ok(
+                ok,
+                quote!(
+                    pub struct D(Duration);
+                ),
+            );
+        }
+
+        for bad in [
+            quote!(30s..=250ms),
+            quote!(1s..10s),
+            quote!(1foo..=2s),
+            quote!(..=1foo),
+            quote!(1s..="bad"),
+            quote!(99999999999999999999999999999999999999999s..=1d),
+            quote!(18446744073709551616s..),
+            quote!(1s..=2s, non_empty),
+        ] {
+            assert_domain_err(
+                bad,
+                quote!(
+                    pub struct D(Duration);
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn closed_set_forms() {
+        assert!(
+            closed_set::expand(
+                &quote!(),
+                quote!(
+                    #[derive(Clone, Copy)]
+                    pub enum C {
+                        /// Documented variant exercising retained attributes.
+                        #[verin(wire = "a")]
+                        A,
+                        B,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+
+        for (attr, item) in [
+            (
+                quote!(extra),
+                quote!(
+                    pub enum E {
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    fn not_enum() {}
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum G<T> {
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum Empty {}
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum NonUnit {
+                        A(u8),
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum Dup {
+                        #[verin(wire = "x")]
+                        A,
+                        #[verin(wire = "x")]
+                        B,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum DupAttr {
+                        #[verin(wire = "x")]
+                        #[verin(wire = "y")]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum BadAttr {
+                        #[verin]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum BadKey {
+                        #[verin(other = "x")]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum BadVal {
+                        #[verin(wire = 123)]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum EmptyList {
+                        #[verin()]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum NoEq {
+                        #[verin(wire)]
+                        A,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub enum BadExpr {
+                        #[verin(wire = )]
+                        A,
+                    }
+                ),
+            ),
+        ] {
+            assert!(closed_set::expand(&attr, item).is_err());
         }
     }
 }

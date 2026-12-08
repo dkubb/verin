@@ -93,6 +93,27 @@ fn signed_range_at_least_and_multi_widens_to() {
     assert_eq!(<WideBand as DomainType>::try_new(15), Ok(wide));
 }
 
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestTier {
+    /// Basic tier.
+    #[verin(wire = "basic")]
+    Basic,
+    /// Pro tier.
+    #[verin(wire = "pro")]
+    Pro,
+}
+
+#[test]
+fn closed_set_macro_roundtrip() {
+    assert_eq!(TestTier::parse("basic"), Ok(TestTier::Basic));
+    assert_eq!(TestTier::Pro.to_string(), "pro");
+    assert_eq!(TestTier::Pro.as_ref(), "pro");
+    assert_eq!(TestTier::try_from("pro"), Ok(TestTier::Pro));
+    assert_eq!(TestTier::from_str("basic"), Ok(TestTier::Basic));
+    assert_eq!(TestTier::members().len(), 2);
+}
+
 #[test]
 fn index_below_domain_and_derive_value() {
     fn assert_value<T: Value>() {}

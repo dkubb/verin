@@ -22,15 +22,18 @@ pub struct RequestTimeout(Duration);
 impl RetryBackoff {
     /// Checked at compile time: changing `1s` to `10ms` fails to compile.
     pub const DEFAULT: Self = Self::const_new(Duration::from_secs(1));
+
+    /// Maximum allowed backoff delay checked at compile time.
+    pub const MAX: Self = Self::const_new(Duration::from_secs(30));
 }
 
 /// Compute the next backoff step capped at 30 seconds.
 fn next_backoff(current: RetryBackoff) -> RetryBackoff {
     let doubled = current.as_inner().saturating_mul(2);
-    RetryBackoff::try_new(doubled).unwrap_or(RetryBackoff::const_new(Duration::from_secs(30)))
+    RetryBackoff::try_new(doubled).unwrap_or(RetryBackoff::MAX)
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = RetryBackoff::DEFAULT;
     assert_eq!(first.as_inner().as_secs(), 1);
 
@@ -39,10 +42,11 @@ fn main() {
 
     let too_short = Duration::from_millis(50);
     assert_eq!(
-        RetryBackoff::try_new(too_short).unwrap_err(),
-        RetryBackoffError::BelowMin { value: too_short }
+        RetryBackoff::try_new(too_short),
+        Err(RetryBackoffError::BelowMin { value: too_short })
     );
 
-    let timeout = RequestTimeout::try_new(Duration::from_secs(120)).unwrap();
+    let timeout = RequestTimeout::try_new(Duration::from_secs(120))?;
     assert_eq!(timeout.as_inner().as_secs(), 120);
+    Ok(())
 }

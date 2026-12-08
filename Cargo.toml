@@ -57,8 +57,16 @@ name = "02_flight_code"
 path = "examples/02_flight_code.rs"
 
 [[example]]
+name = "03_retry_backoff"
+path = "examples/03_retry_backoff.rs"
+
+[[example]]
 name = "06_upload_path"
 path = "examples/06_upload_path.rs"
+
+[[example]]
+name = "08_cabin_class_fares"
+path = "examples/08_cabin_class_fares.rs"
 
 [[example]]
 name = "11_rate_limit_widening"

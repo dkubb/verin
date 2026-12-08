@@ -15,10 +15,13 @@ use verin::TotalMap;
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CabinClass {
+    /// Standard economy seating.
     #[verin(wire = "economy")]
     Economy,
+    /// Business class cabin.
     #[verin(wire = "business")]
     Business,
+    /// First class cabin.
     #[verin(wire = "first")]
     First,
 }
@@ -28,8 +31,8 @@ fn quote_fare_cents(fares: &TotalMap<CabinClass, u32>, cabin: CabinClass) -> u32
     fares[cabin]
 }
 
-fn main() {
-    let cabin: CabinClass = "business".parse().unwrap();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cabin: CabinClass = "business".parse()?;
     assert_eq!(cabin, CabinClass::Business);
     assert_eq!(cabin.as_str(), "business");
 
@@ -37,8 +40,7 @@ fn main() {
         (CabinClass::Economy, 19_900),
         (CabinClass::Business, 89_900),
         (CabinClass::First, 189_900),
-    ])
-    .unwrap();
+    ])?;
 
     assert_eq!(quote_fare_cents(&fares, cabin), 89_900);
 
@@ -47,6 +49,9 @@ fn main() {
     assert!(incomplete.is_err());
 
     // Unknown wire values return a bounded diagnostic snippet (<= 64 chars):
-    let err = "steerage".parse::<CabinClass>().unwrap_err();
+    let Err(err) = "steerage".parse::<CabinClass>() else {
+        return Err("expected invalid wire string to fail".into());
+    };
     assert_eq!(err.received(), "steerage");
+    Ok(())
 }
