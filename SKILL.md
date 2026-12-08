@@ -25,10 +25,13 @@ verified functions with `verin`.
     total, panic-free indexed tables over every variant.
 1. **Strings & relative paths:** Put ingress canonicalizers inside
     `normalize(...)` (`trim`, `ascii_uppercase`, `ascii_lowercase`) and pure
-    checks after (`chars(min..=max)`, `bytes(min..=max)`, `non_empty`,
-    `each_char(...)`, `printable_line`, `normal_relative_path`,
-    `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
-    view (`as_domain_ref()`).
+    checks after (`chars(N)` / `chars(min..=max)`, `bytes(N)` / `bytes(A | B)` /
+    `bytes(min..=max)`, `non_empty`, `each_char(...)` including `ascii_hexdigit`,
+    `ascii_hexdigit_lower`, `ascii_hexdigit_upper`, `printable_line`,
+    `normal_relative_path`, `predicate(Custom)`). Add `borrowed = NameRef` for a
+    zero-`unsafe` borrowed view (`as_domain_ref()`), `no_proptest` when writing
+    a custom `Arbitrary` impl, and `error_copy` when a custom predicate error
+    implements `Copy + Hash`.
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`) such as
     `#[verin::domain(250ms..=30s)]`.
 1. **Collections:** Use `len(min..=max)` + optional `distinct` /
@@ -37,10 +40,12 @@ verified functions with `verin`.
     without `Option`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints, and struct-level cross-field checks
-    `#[verin::check(Variant, "message", Self::predicate_fn)]`.
+    `#[verin::check(Variant, "message", Self::predicate_fn)]` (or
+    `#[verin::check(Variant, "message", exec = Self::check_fn, spec = Self::spec_fn)]`
+    for Z3-verified `#[verifier::type_invariant]` models).
     - Call `try_new(...)` for fail-fast construction.
-    - Call `try_new_all(...)` or `try_new_all_capped::<CAP>(...)` to collect a
-        non-empty, bounded `ValidationReport<ModelError>`.
+    - Call `try_new_all(...)` or `try_new_all_capped(max_errors, ...)` to
+        collect a non-empty, bounded `ValidationReport<ModelError>`.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
     `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`), and
     `DateInRange` / `DateAtLeast` / `DateAtMost` (`chrono::NaiveDate`).
@@ -49,20 +54,26 @@ verified functions with `verin`.
 
 - **DoS-capped `serde`:** Enable `features = ["serde"]`. Built-in string,
     collection, and `#[verin::model]` deserializers abort streaming at
-    `MAX + 1` bytes or items and reject unknown or duplicate keys. Custom
-    `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
+    `MAX + 1` bytes or items and reject unknown or duplicate keys. Note that
+    `MAX + 1` wire payloads return the ingress cap error (e.g.
+    `"string byte length exceeds ingress cap"`) before domain `try_new` runs.
+    Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Every numeric,
     string, and closed-set domain type implements `schemars::JsonSchema`
     directly from `DomainType::schema()`.
 - **Constructive property testing:** Enable `features = ["proptest"]`. Use
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to sample directly from `Schema` with
-    zero rejection loops.
-- **Optional Verus formal verification:** Wrap functions with
+    zero rejection loops (`bytes(A | B)` and `normal_relative_path` use
+    dedicated 0%-rejection strategies; use `no_proptest` when supplying a
+    custom `Arbitrary`).
+- **Optional Verus formal verification:** Wrap functions or `impl` blocks with
     `verin::verus! { ... }`. Under plain `cargo`, specs and `proof { ... }`
     blocks are stripped with zero `vstd` dependency. Under `cargo verus verify`
-    (with `features = ["verus"]`), `#[verin::domain]` types automatically carry
-    `#[verifier::type_invariant]` and `View` (`@`) into caller proofs.
+    (with `features = ["verus"]`), `#[verin::domain]`, `#[verin::closed_set]`,
+    and `#[verin::model]` (`exec = ..., spec = ...`) types automatically carry
+    `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
+    caller proofs.
 
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 

@@ -66,18 +66,27 @@ Reach for the smallest tool that expresses your invariant:
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
-    `bytes(...)` / `each_char(...)` / `printable_line` / `normal_relative_path`,
-    with optional `borrowed = FooRef`.
+    `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)` / `each_char(...)`
+    (including `ascii_hexdigit`, `ascii_hexdigit_lower`, `ascii_hexdigit_upper`)
+    / `printable_line` / `normal_relative_path`, with optional `borrowed = FooRef`,
+    `no_proptest`, and `error_copy`.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku))]`,
     `#[verin::domain(len_entries(1..=16))]`.
 1. **Multi-field models:** `#[verin::model]` with inline `#[verin(...)]`
-    constraints, `#[verin::check(Variant, "msg", Self::method)]` cross-field
-    invariants, fail-fast `try_new`, and bounded `try_new_all`.
+    constraints, `#[verin::check(Variant, "msg", Self::method)]` (or
+    `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
+    models), fail-fast `try_new`, and bounded `try_new_all`.
 1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
     `max_scale = N`, `http_url`, `chrono` date ranges, `regex`, `unicode` NFC.
-1. **Formal proofs:** `verin::verus! { ... }` with carried
-    `#[verifier::type_invariant]` bounds and zero `vstd` in plain Cargo builds.
+1. **Formal proofs:** `verin::verus! { ... }` (supporting both `fn` and `impl`
+    items) with carried `#[verifier::type_invariant]` bounds and zero `vstd` in
+    plain Cargo builds.
+
+> **Serde DoS Cap Note:** Bounded string, collection, and model deserializers
+> intentionally reject `MAX + 1` wire payloads at ingress (for example
+> `"string byte length exceeds ingress cap"`) before heap allocation or domain
+> `try_new` runs.
 
 ## Cargo Features
 
@@ -121,9 +130,9 @@ Every feature in `verin` is backed by a runnable example executed in CI:
 
 ```bash
 just ci         # fmt, clippy (--all-features & --no-default-features), verify, test, 16 examples, rustdoc, docs
-just coverage   # 100.00% regions, functions, and lines (0 #[coverage(off)])
+just coverage   # 100.00% regions, functions, lines, and branches (0 #[coverage(off)])
 just verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
-just consumers  # standalone plain-Rust consumer (zero vstd) + Verus consumer
+just consumers  # standalone plain-Rust consumer (strict clippy::restriction + zero vstd) + Verus consumer
 ```
 
 ## License
