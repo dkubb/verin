@@ -5,6 +5,8 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Visibility};
 
+use crate::serde_emit::emit_refined_serde;
+
 const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000 + 999_999_999;
 
 pub enum DurationConstraint {
@@ -211,6 +213,9 @@ pub fn expand_duration_domain(
         ),
     };
 
+    let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
+    let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
+
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
@@ -317,5 +322,7 @@ pub fn expand_duration_domain(
                 Self::try_new(raw)
             }
         }
+
+        #serde_impls
     }
 }

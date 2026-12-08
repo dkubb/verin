@@ -19,6 +19,8 @@ pub use verin_core::{
     ToAsciiUppercase, TotalMap, TotalMapError, Trim, ValidationCollector, ValidationReport, Value,
     Within, check_distinct_by,
 };
+#[cfg(feature = "serde")]
+pub use verin_core::{CapPolicy, DeserializeRule, StrCapPolicy, deserialize_normalized_str};
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
@@ -40,10 +42,17 @@ pub mod __private {
     #[cfg(feature = "chrono")]
     pub use verin_core::DateRangeGate;
     pub use verin_core::FloatRangeGate;
+    #[cfg(feature = "serde")]
+    pub use verin_core::boundary::serde::serde;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenGate,
         NonEmptyGate, WithinGate,
+    };
+    #[cfg(feature = "serde")]
+    pub use verin_core::{
+        CapPolicy, RefinedFieldSeed, deserialize_capped_map, deserialize_capped_string,
+        deserialize_capped_vec, deserialize_normalized_str,
     };
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalScaleGate};

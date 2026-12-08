@@ -11,6 +11,13 @@ repository.workspace   = true
 [lib]
 proc-macro = true
 
+[features]
+default       = []
+serde         = []
+chrono-serde  = ["serde"]
+decimal-serde = ["serde"]
+url-serde     = ["serde"]
+
 [dependencies]
 proc-macro2 = "1.0"
 quote       = "1.0"

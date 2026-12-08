@@ -10,6 +10,8 @@ pub mod decimal;
 pub mod float;
 #[cfg(feature = "regex")]
 pub mod pattern;
+#[cfg(feature = "serde")]
+pub mod serde;
 #[cfg(feature = "unicode")]
 pub mod unicode;
 #[cfg(feature = "url")]

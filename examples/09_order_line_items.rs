@@ -13,6 +13,7 @@ pub struct Sku(String);
 
 /// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
 #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LineItem {
     /// Product SKU identifier.
     pub sku: Sku,

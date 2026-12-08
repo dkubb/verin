@@ -5,6 +5,8 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
+use crate::serde_emit::emit_refined_serde;
+
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
     pub kind: CollectionKind,
@@ -50,6 +52,7 @@ pub fn expand_collection_domain(
     match &args.kind {
         CollectionKind::Map { len_entries: (min, max) } => {
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
+            let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
             Ok(quote! {
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
 
@@ -170,6 +173,8 @@ pub fn expand_collection_domain(
                         Self::try_new(raw)
                     }
                 }
+
+                #serde_impls
             })
         }
         CollectionKind::VecLen { min, max, distinct } => expand_vec_domain(
@@ -352,6 +357,8 @@ fn expand_vec_domain(
         quote! {}
     };
 
+    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+
     Ok(quote! {
         #(#gates)*
         #(#helper_items)*
@@ -488,5 +495,7 @@ fn expand_vec_domain(
                 Self::try_new(raw)
             }
         }
+
+        #serde_impls
     })
 }

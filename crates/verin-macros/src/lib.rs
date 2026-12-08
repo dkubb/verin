@@ -9,6 +9,7 @@ mod domain_collection;
 mod domain_duration;
 mod domain_str;
 mod model;
+mod serde_emit;
 mod value;
 
 use proc_macro::TokenStream;

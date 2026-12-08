@@ -24,6 +24,7 @@ use crate::domain_str::{
     StrDomainArgs, StrPredSpec, expand_string_domain, parse_custom_predicate, parse_each_char,
     parse_normalizers, parse_usize_range,
 };
+use crate::serde_emit::emit_refined_serde;
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
@@ -634,6 +635,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
+    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
 
     Ok(quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -767,5 +769,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
 
         #(#widen_impls)*
+        #serde_impls
     })
 }

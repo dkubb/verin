@@ -7,6 +7,8 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
+use crate::serde_emit::emit_closed_set_serde;
+
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     if !attr.is_empty() {
@@ -74,6 +76,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let idents: Vec<_> = entries.iter().map(|(id, _)| id).collect();
     let wires: Vec<_> = entries.iter().map(|(_, w)| w).collect();
     let indices: Vec<usize> = (0..count).collect();
+    let max_wire_bytes = wires.iter().map(|w| w.len()).max().unwrap_or(0);
+    let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
 
     Ok(quote! {
         #item_enum
@@ -168,6 +172,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 Self::parse(raw)
             }
         }
+
+        #serde_impls
     })
 }
 

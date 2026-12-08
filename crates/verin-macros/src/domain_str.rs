@@ -8,6 +8,8 @@ use syn::{
     Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Token, Type, Visibility, parenthesized,
 };
 
+use crate::serde_emit::emit_string_serde;
+
 pub enum StrNorm {
     Trim,
     AsciiUppercase,
@@ -431,6 +433,19 @@ pub fn expand_string_domain(
         }
     };
 
+    let cap_expr = args.predicates.iter().fold(
+        quote!(::verin::__private::CapPolicy::Uncapped),
+        |acc, pred| {
+            let next = match pred {
+                StrPredSpec::Bytes(_, max) => quote!(::verin::__private::CapPolicy::StrBytes(#max)),
+                StrPredSpec::Chars(_, max) => quote!(::verin::__private::CapPolicy::StrChars(#max)),
+                _ => return acc,
+            };
+            quote!((#acc).tightest(#next))
+        },
+    );
+    let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
+
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
         quote! {
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
@@ -637,5 +652,6 @@ pub fn expand_string_domain(
         }
 
         #borrowed_block
+        #serde_impls
     }
 }

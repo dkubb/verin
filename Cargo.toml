@@ -42,12 +42,16 @@ repository.workspace   = true
 autoexamples  = false
 
 [features]
-default = []
-chrono  = ["verin-core/chrono"]
-decimal = ["verin-core/decimal"]
-regex   = ["verin-core/regex"]
-unicode = ["verin-core/unicode"]
-url     = ["verin-core/url"]
+default       = []
+chrono        = ["verin-core/chrono"]
+chrono-serde  = ["chrono", "serde", "verin-core/chrono-serde", "verin-macros/chrono-serde"]
+decimal       = ["verin-core/decimal"]
+decimal-serde = ["decimal", "serde", "verin-core/decimal-serde", "verin-macros/decimal-serde"]
+regex         = ["verin-core/regex"]
+serde         = ["verin-core/serde", "verin-macros/serde"]
+unicode       = ["verin-core/unicode"]
+url           = ["verin-core/url"]
+url-serde     = ["url", "serde", "verin-core/url-serde", "verin-macros/url-serde"]
 
 [dependencies]
 verin-core   = { path = "crates/verin-core" }
@@ -57,6 +61,8 @@ verin-macros = { path = "crates/verin-macros" }
 chrono       = { version = "0.4", default-features = false }
 regex        = { version = "1.11", default-features = false, features = ["std", "unicode-perl"] }
 rust_decimal = { version = "1.37", default-features = false }
+serde        = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
+serde_json   = "1.0"
 trybuild     = "1.0"
 url          = { version = "2.5", default-features = false }
 
@@ -106,6 +112,11 @@ required-features = ["chrono"]
 [[example]]
 name = "11_rate_limit_widening"
 path = "examples/11_rate_limit_widening.rs"
+
+[[example]]
+name = "12_api_payload_dos_caps"
+path = "examples/12_api_payload_dos_caps.rs"
+required-features = ["serde"]
 
 [[example]]
 name = "15_custom_iban_check"

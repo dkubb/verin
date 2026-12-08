@@ -23,6 +23,11 @@ pub use boundary::float::{
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+#[cfg(feature = "serde")]
+pub use boundary::serde::{
+    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCapPolicy, deserialize_capped_map,
+    deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
+};
 #[cfg(feature = "unicode")]
 pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "url")]

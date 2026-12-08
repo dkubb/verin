@@ -1,4 +1,4 @@
-//! DoS-capped HTTP JSON ingress (`CreateDeploymentRequest`).
+//! `DoS`-capped HTTP JSON ingress (`CreateDeploymentRequest`).
 //!
 //! Least-power choice: bound every string, sequence, and map at the type level
 //! so `serde` enforces pre-allocation and streaming wire caps BEFORE buffering
@@ -38,13 +38,13 @@ pub struct CreateDeploymentRequest {
     env: BTreeMap<EnvKey, EnvValue>,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let valid = r#"{
         "tag": "v2-4-0",
         "regions": ["us-east-1", "eu-west-1"],
         "env": { "LOG_LEVEL": "info" }
     }"#;
-    let req: CreateDeploymentRequest = serde_json::from_str(valid).unwrap();
+    let req: CreateDeploymentRequest = serde_json::from_str(valid)?;
     assert_eq!(req.tag().as_ref(), "v2-4-0");
     assert_eq!(req.regions().len(), 2);
 
@@ -53,11 +53,11 @@ fn main() {
     assert!(serde_json::from_str::<CreateDeploymentRequest>(huge_tag).is_err());
 
     // Oversized array aborts immediately on the 4th item without decoding tail items:
-    let too_many_regions =
-        r#"{"tag":"v1","regions":["a","b","c","d","e","f"],"env":{}}"#;
+    let too_many_regions = r#"{"tag":"v1","regions":["a","b","c","d","e","f"],"env":{}}"#;
     assert!(serde_json::from_str::<CreateDeploymentRequest>(too_many_regions).is_err());
 
     // Unknown fields are rejected strictly by default:
     let unknown_field = r#"{"tag":"v1","regions":["us-east-1"],"env":{},"admin":true}"#;
     assert!(serde_json::from_str::<CreateDeploymentRequest>(unknown_field).is_err());
+    Ok(())
 }

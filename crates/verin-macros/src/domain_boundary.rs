@@ -9,6 +9,8 @@ use syn::{
     Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, RangeLimits, Type, UnOp, Visibility,
 };
 
+use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde};
+
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
 /// integer literal token.
 #[derive(Clone, Copy)]
@@ -196,6 +198,7 @@ fn expand_float_range(
     let pred_ty = quote! { ::verin::FloatInRange<#min_num, #min_den, #max_num, #max_den> };
     let gate_ty =
         quote! { ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den> };
+    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
@@ -346,6 +349,8 @@ fn expand_float_range(
                 Self::try_new(raw)
             }
         }
+
+        #serde_impls
     }
 }
 
@@ -357,6 +362,7 @@ fn expand_float_finite(
     err_name: &Ident,
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::Finite };
+    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -453,6 +459,8 @@ fn expand_float_finite(
                 Self(refined)
             }
         }
+
+        #serde_impls
     }
 }
 
@@ -576,6 +584,8 @@ fn expand_decimal(
         }
     };
 
+    let serde_impls = emit_decimal_serde(name, inner_ty, &pred_ty);
+
     quote! {
         #(#gates)*
 
@@ -695,6 +705,8 @@ fn expand_decimal(
                 Self::try_new(raw)
             }
         }
+
+        #serde_impls
     }
 }
 
@@ -707,6 +719,7 @@ fn expand_http_url(
     err_name: &Ident,
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::HttpUrl };
+    let serde_impls = emit_url_serde(name);
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -877,5 +890,7 @@ fn expand_http_url(
                 ::verin::parse_http_url(s).map(Self).map_err(#err_name::from_core)
             }
         }
+
+        #serde_impls
     }
 }

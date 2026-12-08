@@ -8,6 +8,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
 use crate::domain_str::parse_usize_range;
+use crate::serde_emit::{ModelSerdeField, emit_model_serde};
 
 struct CheckSpec {
     variant: Ident,
@@ -309,6 +310,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut clean_fields = Vec::new();
     let mut field_idents = Vec::new();
     let mut field_tys = Vec::new();
+    let mut field_preds: Vec<Option<TokenStream>> = Vec::new();
+    let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
@@ -360,7 +363,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         });
 
         if let Some(ref constraint) = field_constraint {
+            if matches!(
+                constraint,
+                FieldConstraint::DateRange(..)
+                    | FieldConstraint::DateAtLeast(_)
+                    | FieldConstraint::DateAtMost(_)
+            ) {
+                has_date_fields = true;
+            }
             let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, ty);
+            field_preds.push(Some(pred_ty.clone()));
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
             }
@@ -384,6 +396,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     __collector.push(#err_name::#variant(err));
                 }
             });
+        } else {
+            field_preds.push(None);
         }
     }
 
@@ -442,6 +456,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         }
     };
+
+    let serde_fields: Vec<ModelSerdeField<'_>> = field_idents
+        .iter()
+        .zip(field_tys.iter())
+        .zip(field_preds)
+        .map(|((ident, ty), pred_ty)| ModelSerdeField { ident, ty, pred_ty })
+        .collect();
+    let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
 
     Ok(quote! {
         #(#gates)*
@@ -536,5 +558,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #into_parts_body
             }
         }
+
+        #serde_impls
     })
 }
