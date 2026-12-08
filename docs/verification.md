@@ -16,6 +16,15 @@ mechanically audited by `scripts/verify.rs`.
 - **Zero `vstd` in plain builds:** Verified by `just consumers` checking
     `cargo tree` on `tests/plain_consumer`.
 
+## Downstream Verus Setup
+
+Downstream crates that run `cargo-verus verify` must enable the `verus` feature
+on `verin` (`verin = { ..., features = ["verus"] }`) and pin a `vstd` release
+matching their `verus` toolchain (`verin-core` accepts `vstd >= 0.0.0-2026-11-01-0000`
+so downstream crates control the exact `vstd` pin). If a downstream crate runs
+`cargo-verus` without `verin/verus`, `verin-core` emits an explicit
+`compile_error!` directing the user to enable the `verus` feature.
+
 ## Audited TCB Site Manifest
 
 Only the files below may contain Verus TCB bridge attributes (enforced by

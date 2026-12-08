@@ -44,9 +44,6 @@ authors.workspace      = true
 repository.workspace   = true
 autoexamples  = false
 
-[package.metadata.verus]
-verify = true
-
 [features]
 default       = []
 chrono        = ["verin-core/chrono"]

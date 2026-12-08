@@ -89,43 +89,8 @@ pub mod testing {
     };
 }
 
-/// Internal macro-level `cfg(verus_keep_ghost)` dispatcher evaluated when
-/// compiling `verin` itself, so downstream crates never see `#[cfg(verus_keep_ghost)]`
-/// or trigger `unexpected_cfgs` warnings.
-#[cfg(verus_keep_ghost)]
 #[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_verus {
-    ($($tt:tt)*) => {
-        $($tt)*
-    };
-}
-
-/// Internal macro-level `cfg(verus_keep_ghost)` dispatcher (no-op under plain `cargo`).
-#[cfg(not(verus_keep_ghost))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_verus {
-    ($($tt:tt)*) => {};
-}
-
-/// Internal macro-level `cfg(not(verus_keep_ghost))` dispatcher (active under plain `cargo`).
-#[cfg(not(verus_keep_ghost))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_not_verus {
-    ($($tt:tt)*) => {
-        $($tt)*
-    };
-}
-
-/// Internal macro-level `cfg(not(verus_keep_ghost))` dispatcher (no-op under Verus).
-#[cfg(verus_keep_ghost)]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_not_verus {
-    ($($tt:tt)*) => {};
-}
+pub use verin_core::{__verin_if_not_verus, __verin_if_verus};
 
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
 #[doc(hidden)]

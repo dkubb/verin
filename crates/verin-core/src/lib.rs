@@ -15,8 +15,51 @@ pub mod primitive;
 #[allow(missing_docs)]
 pub mod verus_proofs;
 
+#[cfg(all(verus_keep_ghost, not(feature = "verus")))]
+compile_error!(
+    "verin-core is being compiled under `cargo-verus`, which requires enabling the `verus` feature on `verin` (e.g. `verin = { ..., features = [\"verus\"] }`)."
+);
+
 #[cfg(feature = "verus")]
 pub use vstd;
+
+/// Internal macro-level Verus dispatcher evaluated when compiling `verin-core`,
+/// so downstream crates never see `#[cfg(verus_keep_ghost)]` or trigger
+/// `unexpected_cfgs` warnings.
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_verus {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Internal macro-level Verus dispatcher (no-op under plain `cargo`).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_verus {
+    ($($tt:tt)*) => {};
+}
+
+/// Internal macro-level plain-Rust dispatcher (active under plain `cargo`).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_not_verus {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Internal macro-level plain-Rust dispatcher (no-op under Verus).
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_not_verus {
+    ($($tt:tt)*) => {};
+}
 
 pub use algebra::{CharSet, CharSetOf, PredicateSchema, Schema, StrSchemaOf};
 #[cfg(feature = "chrono")]
