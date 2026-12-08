@@ -1,0 +1,37 @@
+error[E0277]: `Cell<u8>` is not a `verin::Value` (immutable carrier)
+  --> tests/ui/reject_cell_carrier.rs:13:13
+   |
+13 |     let _ = Refined::<Cell<u8>, Any>::try_new(Cell::new(1));
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^ carriers inside `Refined` must have no interior mutability
+   |
+   = help: the trait `Value` is not implemented for `Cell<u8>`
+   = note: add `#[derive(verin::Value)]` to immutable structs; never wrap `Cell`, `RefCell`, `Mutex`, or `Atomic*`
+   = help: the following other types implement trait `Value`:
+             &T
+             ()
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             (A, B, C, D, E)
+             (A, B, C, D, E, F)
+             (A, B, C, D, E, F, G)
+           and $N others
+note: required by a bound in `Refined`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | pub struct Refined<T: Value, P> {
+   |                       ^^^^^ required by this bound in `Refined`
+
+error[E0599]: the associated function or constant `try_new` exists for struct `Refined<Cell<u8>, Any>`, but its trait bounds were not satisfied
+  --> tests/ui/reject_cell_carrier.rs:13:39
+   |
+13 |     let _ = Refined::<Cell<u8>, Any>::try_new(Cell::new(1));
+   |                                       ^^^^^^^ associated function or constant cannot be called on `Refined<Cell<u8>, Any>` due to unsatisfied trait bounds
+   |
+  ::: $RUST/core/src/cell.rs
+   |
+   | pub struct Cell<T: ?Sized> {
+   | -------------------------- doesn't satisfy `Cell<u8>: Value`
+   |
+   = note: the following trait bounds were not satisfied:
+           `Cell<u8>: Value`

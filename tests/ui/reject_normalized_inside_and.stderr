@@ -1,0 +1,18 @@
+error[E0277]: `Abs` is not a pure `verin::Predicate<i32>`
+  --> tests/ui/reject_normalized_inside_and.rs:20:13
+   |
+20 |     let _ = Refined::<i32, And<Positive, Abs>>::try_new(-1);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a pure predicate over `&i32`
+   |
+help: the trait `Predicate<i32>` is not implemented for `Abs`
+  --> tests/ui/reject_normalized_inside_and.rs:11:1
+   |
+11 | struct Abs;
+   | ^^^^^^^^^^
+   = note: implement `verin::Predicate<i32>` for pure checks; put ingress normalizers inside `normalize(...)` or `try_new_normalized`
+help: the trait `Predicate<i32>` is implemented for `Positive`
+  --> tests/ui/reject_normalized_inside_and.rs:4:1
+   |
+ 4 | impl Predicate<i32> for Positive {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `And<Positive, Abs>` to implement `Predicate<i32>`
