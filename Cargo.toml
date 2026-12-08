@@ -41,11 +41,16 @@ authors.workspace      = true
 repository.workspace   = true
 autoexamples  = false
 
+[features]
+default = []
+chrono  = ["verin-core/chrono"]
+
 [dependencies]
 verin-core   = { path = "crates/verin-core" }
 verin-macros = { path = "crates/verin-macros" }
 
 [dev-dependencies]
+chrono   = { version = "0.4", default-features = false }
 trybuild = "1.0"
 
 [[example]]
@@ -67,6 +72,15 @@ path = "examples/06_upload_path.rs"
 [[example]]
 name = "08_cabin_class_fares"
 path = "examples/08_cabin_class_fares.rs"
+
+[[example]]
+name = "09_order_line_items"
+path = "examples/09_order_line_items.rs"
+
+[[example]]
+name = "10_booking_window"
+path = "examples/10_booking_window.rs"
+required-features = ["chrono"]
 
 [[example]]
 name = "11_rate_limit_widening"

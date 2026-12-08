@@ -14,7 +14,9 @@ pub struct Sku(String);
 /// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
 #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
 pub struct LineItem {
+    /// Product SKU identifier.
     pub sku: Sku,
+    /// Ordered item count (at least 1).
     pub quantity: NonZeroU16,
 }
 
@@ -35,30 +37,30 @@ fn primary_sku(lines: &OrderLines) -> &Sku {
     &lines.first().sku
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hat = LineItem {
-        sku: Sku::try_from("HAT-01").unwrap(),
-        quantity: NonZeroU16::new(1).unwrap(),
+        sku: Sku::try_from("HAT-01")?,
+        quantity: NonZeroU16::new(1).ok_or("non-zero quantity")?,
     };
     let coat = LineItem {
-        sku: Sku::try_from("COAT-09").unwrap(),
-        quantity: NonZeroU16::new(2).unwrap(),
+        sku: Sku::try_from("COAT-09")?,
+        quantity: NonZeroU16::new(2).ok_or("non-zero quantity")?,
     };
 
-    let mut lines = OrderLines::try_new(vec![hat.clone()]).unwrap();
+    let mut lines = OrderLines::try_new(vec![hat.clone()])?;
     assert_eq!(primary_sku(&lines).as_ref(), "HAT-01");
+    assert_eq!(lines.last().sku.as_ref(), "HAT-01");
 
     // Checked mutation preserves both length and uniqueness invariants:
-    lines.try_push(coat).unwrap();
+    lines.try_push(coat)?;
     assert_eq!(lines.as_inner().len(), 2);
+    assert_eq!(lines.last().sku.as_ref(), "COAT-09");
 
     // Pushing a duplicate SKU fails and leaves `lines` unchanged:
-    assert!(lines.try_push(hat).is_err());
+    assert_eq!(lines.try_push(hat), Err(OrderLinesError::Duplicate { index: 2 }));
     assert_eq!(lines.as_inner().len(), 2);
 
     // Empty orders are rejected at construction:
-    assert_eq!(
-        OrderLines::try_new(vec![]).unwrap_err(),
-        OrderLinesError::Len { actual: 0 }
-    );
+    assert_eq!(OrderLines::try_new(vec![]), Err(OrderLinesError::Len { actual: 0 }));
+    Ok(())
 }

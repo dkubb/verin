@@ -1,0 +1,5 @@
+error: date range minimum must be less than or equal to maximum
+ --> tests/ui/reject_inverted_date.rs:3:13
+  |
+3 |     #[verin(2030-01-01..=2025-01-01)]
+  |             ^^^^

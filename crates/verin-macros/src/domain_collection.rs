@@ -1,0 +1,492 @@
+//! Collection (`Vec<T>` and `BTreeMap<K, V>`) clause parsing and codegen for `#[verin::domain]`.
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::spanned::Spanned;
+use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
+
+/// Collection-domain specification parsed from `#[verin::domain(...)]`.
+pub struct CollectionDomainArgs {
+    pub kind: CollectionKind,
+}
+
+pub enum CollectionKind {
+    VecLen { min: usize, max: usize, distinct: Option<VecDistinct> },
+    VecDistinctOnly(VecDistinct),
+    Map { len_entries: (usize, usize) },
+}
+
+pub enum VecDistinct {
+    Ord,
+    By(ExprPath),
+}
+
+fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
+    if let Type::Path(tp) = ty
+        && let Some(seg) = tp.path.segments.last()
+        && seg.ident == "Vec"
+        && let PathArguments::AngleBracketed(ref args) = seg.arguments
+        && args.args.len() == 1
+        && let Some(GenericArgument::Type(elem)) = args.args.first()
+    {
+        return Ok(elem);
+    }
+    Err(syn::Error::new(
+        ty.span(),
+        "`len(...)` / `distinct` / `distinct_by(...)` require a `Vec<T>` inner field",
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn expand_collection_domain(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    args: &CollectionDomainArgs,
+) -> syn::Result<TokenStream> {
+    let err_name = format_ident!("{name}Error");
+
+    match &args.kind {
+        CollectionKind::Map { len_entries: (min, max) } => {
+            let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
+            Ok(quote! {
+                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+
+                #(#attrs)*
+                #[repr(transparent)]
+                #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+
+                /// Domain validation error returned when constructing this map.
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #vis enum #err_name {
+                    /// Map entry count fell outside the allowed range.
+                    Len {
+                        /// Observed entry count.
+                        actual: usize,
+                    },
+                }
+
+                impl ::core::fmt::Display for #err_name {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        match self {
+                            Self::Len { actual } => {
+                                ::core::write!(f, "collection length {actual} is out of allowed range")
+                            }
+                        }
+                    }
+                }
+
+                impl ::core::error::Error for #err_name {}
+
+                impl #name {
+                    /// Validate `raw` against the map invariant and construct `Self`.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns an error variant when `raw` violates the entry count bound.
+                    #[inline]
+                    pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
+                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                            ::core::result::Result::Err(::verin::LenError { actual }) => {
+                                ::core::result::Result::Err(#err_name::Len { actual })
+                            }
+                        }
+                    }
+
+                    /// Zero-cost shared borrow of the underlying map.
+                    #[inline]
+                    #[must_use]
+                    pub const fn as_inner(&self) -> &#inner_ty {
+                        self.0.as_inner()
+                    }
+
+                    /// Consume this domain value and return the underlying map.
+                    #[inline]
+                    #[must_use]
+                    pub fn into_inner(self) -> #inner_ty {
+                        self.0.into_inner()
+                    }
+                }
+
+                impl ::verin::Value for #name {}
+
+                impl ::verin::DomainType for #name {
+                    type Raw = #inner_ty;
+                    type Predicate = #pred_ty;
+                    type Error = #err_name;
+
+                    #[inline]
+                    fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(raw)
+                    }
+
+                    #[inline]
+                    fn as_inner(&self) -> &Self::Raw {
+                        Self::as_inner(self)
+                    }
+
+                    #[inline]
+                    fn into_inner(self) -> Self::Raw {
+                        Self::into_inner(self)
+                    }
+
+                    #[inline]
+                    fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                        &self.0
+                    }
+
+                    #[inline]
+                    fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                        self.0
+                    }
+
+                    #[inline]
+                    fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                        Self(refined)
+                    }
+                }
+
+                impl ::core::convert::AsRef<#inner_ty> for #name {
+                    #[inline]
+                    fn as_ref(&self) -> &#inner_ty {
+                        self.0.as_inner()
+                    }
+                }
+
+                impl ::core::borrow::Borrow<#inner_ty> for #name {
+                    #[inline]
+                    fn borrow(&self) -> &#inner_ty {
+                        self.0.as_inner()
+                    }
+                }
+
+                impl ::core::convert::TryFrom<#inner_ty> for #name {
+                    type Error = #err_name;
+
+                    #[inline]
+                    fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(raw)
+                    }
+                }
+            })
+        }
+        CollectionKind::VecLen { min, max, distinct } => expand_vec_domain(
+            vis,
+            name,
+            attrs,
+            inner_ty,
+            &err_name,
+            VecSpec::Len(*min, *max, distinct.as_ref()),
+        ),
+        CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
+            vis,
+            name,
+            attrs,
+            inner_ty,
+            &err_name,
+            VecSpec::DistinctOnly(distinct),
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum VecSpec<'a> {
+    Len(usize, usize, Option<&'a VecDistinct>),
+    DistinctOnly(&'a VecDistinct),
+}
+
+fn build_distinct_tokens(
+    vis: &Visibility,
+    name: &Ident,
+    elem_ty: &Type,
+    distinct: &VecDistinct,
+    helper_items: &mut Vec<TokenStream>,
+    err_variants: &mut Vec<TokenStream>,
+    display_arms: &mut Vec<TokenStream>,
+) -> TokenStream {
+    err_variants.push(quote! {
+        /// A duplicate entry was detected.
+        Duplicate {
+            /// Zero-based index of the duplicate item.
+            index: usize,
+        },
+    });
+    display_arms.push(quote! {
+        Self::Duplicate { index } => {
+            ::core::write!(f, "duplicate entry at index {index}")
+        }
+    });
+    match distinct {
+        VecDistinct::Ord => quote! { ::verin::Distinct },
+        VecDistinct::By(key_fn) => {
+            let checker_ident = format_ident!("__VerinDistinct{name}");
+            helper_items.push(quote! {
+                #[doc(hidden)]
+                #vis struct #checker_ident;
+
+                impl ::verin::DistinctChecker<#elem_ty> for #checker_ident {
+                    #[inline]
+                    fn check_distinct(
+                        items: &[#elem_ty],
+                    ) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                        ::verin::check_distinct_by(items, #key_fn)
+                    }
+                }
+            });
+            quote! { ::verin::DistinctBy<#checker_ident> }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn expand_vec_domain(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    err_name: &Ident,
+    spec: VecSpec<'_>,
+) -> syn::Result<TokenStream> {
+    let elem_ty = extract_vec_elem_type(inner_ty)?;
+    let mut gates = Vec::new();
+    let mut helper_items = Vec::new();
+    let mut err_variants = Vec::new();
+    let mut display_arms = Vec::new();
+
+    let (pred_ty, map_err_expr, is_non_empty) = match spec {
+        VecSpec::Len(min, max, distinct) => {
+            gates.push(quote! {
+                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+            });
+            err_variants.push(quote! {
+                /// Collection length fell outside the allowed range.
+                Len {
+                    /// Observed item count.
+                    actual: usize,
+                },
+            });
+            display_arms.push(quote! {
+                Self::Len { actual } => {
+                    ::core::write!(f, "collection length {actual} is out of allowed range")
+                }
+            });
+            let lp = quote! { ::verin::LenItems<#min, #max> };
+            match distinct {
+                Some(d) => {
+                    let dp = build_distinct_tokens(
+                        vis,
+                        name,
+                        elem_ty,
+                        d,
+                        &mut helper_items,
+                        &mut err_variants,
+                        &mut display_arms,
+                    );
+                    (
+                        quote! { ::verin::And<#lp, #dp> },
+                        quote! {
+                            match err {
+                                ::verin::Either::Left(::verin::LenError { actual }) => {
+                                    #err_name::Len { actual }
+                                }
+                                ::verin::Either::Right(::verin::DuplicateError { index }) => {
+                                    #err_name::Duplicate { index }
+                                }
+                            }
+                        },
+                        min >= 1,
+                    )
+                }
+                None => (
+                    lp,
+                    quote! {
+                        match err {
+                            ::verin::LenError { actual } => #err_name::Len { actual },
+                        }
+                    },
+                    min >= 1,
+                ),
+            }
+        }
+        VecSpec::DistinctOnly(d) => {
+            let dp = build_distinct_tokens(
+                vis,
+                name,
+                elem_ty,
+                d,
+                &mut helper_items,
+                &mut err_variants,
+                &mut display_arms,
+            );
+            (
+                dp,
+                quote! {
+                    match err {
+                        ::verin::DuplicateError { index } => #err_name::Duplicate { index },
+                    }
+                },
+                false,
+            )
+        }
+    };
+
+    let non_empty_methods = if is_non_empty {
+        quote! {
+            /// Panic-free borrow of the first item (`len >= 1` is guaranteed).
+            #[inline]
+            #[must_use]
+            pub fn first(&self) -> &#elem_ty {
+                self.0.first()
+            }
+
+            /// Panic-free borrow of the last item (`len >= 1` is guaranteed).
+            #[inline]
+            #[must_use]
+            pub fn last(&self) -> &#elem_ty {
+                self.0.last()
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    Ok(quote! {
+        #(#gates)*
+        #(#helper_items)*
+
+        #(#attrs)*
+        #[repr(transparent)]
+        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+
+        /// Domain validation error returned when constructing or mutating this collection.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #vis enum #err_name {
+            #(#err_variants)*
+        }
+
+        impl ::core::fmt::Display for #err_name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                match self {
+                    #(#display_arms)*
+                }
+            }
+        }
+
+        impl ::core::error::Error for #err_name {}
+
+        impl #name {
+            /// Validate `raw` against the collection invariant and construct `Self`.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error variant when `raw` violates any collection constraint.
+            #[inline]
+            pub fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
+                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                }
+            }
+
+            /// Push `item` while preserving all collection invariants atomically.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error variant and leaves `self` unchanged if pushing
+            /// `item` would violate any collection constraint.
+            #[inline]
+            pub fn try_push(&mut self, item: #elem_ty) -> ::core::result::Result<(), #err_name> {
+                match self.0.try_push(item) {
+                    ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
+                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                }
+            }
+
+            /// Zero-cost shared borrow of the underlying vector.
+            #[inline]
+            #[must_use]
+            pub const fn as_inner(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+
+            /// Consume this domain value and return the underlying vector.
+            #[inline]
+            #[must_use]
+            pub fn into_inner(self) -> #inner_ty {
+                self.0.into_inner()
+            }
+
+            #non_empty_methods
+        }
+
+        impl ::verin::Value for #name {}
+
+        impl ::verin::DomainType for #name {
+            type Raw = #inner_ty;
+            type Predicate = #pred_ty;
+            type Error = #err_name;
+
+            #[inline]
+            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+
+            #[inline]
+            fn as_inner(&self) -> &Self::Raw {
+                Self::as_inner(self)
+            }
+
+            #[inline]
+            fn into_inner(self) -> Self::Raw {
+                Self::into_inner(self)
+            }
+
+            #[inline]
+            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                &self.0
+            }
+
+            #[inline]
+            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                self.0
+            }
+
+            #[inline]
+            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                Self(refined)
+            }
+        }
+
+        impl ::core::convert::AsRef<[#elem_ty]> for #name {
+            #[inline]
+            fn as_ref(&self) -> &[#elem_ty] {
+                self.0.as_inner().as_slice()
+            }
+        }
+
+        impl ::core::convert::AsRef<#inner_ty> for #name {
+            #[inline]
+            fn as_ref(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::borrow::Borrow<#inner_ty> for #name {
+            #[inline]
+            fn borrow(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::convert::TryFrom<#inner_ty> for #name {
+            type Error = #err_name;
+
+            #[inline]
+            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+        }
+    })
+}

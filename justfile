@@ -5,7 +5,7 @@ default:
 
 # Fast type-check across workspace
 check:
-    cargo check --workspace --all-targets
+    cargo check --workspace --all-targets --all-features
 
 # Format check
 fmt-check:
@@ -13,7 +13,8 @@ fmt-check:
 
 # Clippy lint gate across workspace
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --no-default-features -- -D warnings
 
 # Run unit, integration, and doc tests
 test:

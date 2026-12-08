@@ -9,24 +9,31 @@
 pub use verin_core::{
     AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
     AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError,
-    CharLiteral, CharOr, CharPredicate, ClosedSet, ClosedSetError, DURATION_MAX_NANOS, DomainType,
+    CharLiteral, CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
+    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
     DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, IndexBelow,
-    IndexOutOfRange, InvalidCharError, LenBytes, LenChars, NonEmpty, NormalRelativePath, Normalize,
-    Numeric, Or, ParseError, PathError, Predicate, PrintableLine, PrintableLineChar, RangeError,
-    Refined, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
-    Trim, Value, Within,
+    IndexOutOfRange, InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems,
+    NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError,
+    Predicate, PrintableLine, PrintableLineChar, RangeError, Refined, StrCarrier, StrRule,
+    ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError, Trim, ValidationCollector,
+    ValidationReport, Value, Within, check_distinct_by,
 };
-pub use verin_macros::{Value, closed_set, domain};
+#[cfg(feature = "chrono")]
+pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
+pub use verin_macros::{Value, closed_set, domain, model};
 
 /// Hidden plumbing used by `verin-macros` expansions; not part of the public API.
 #[doc(hidden)]
 pub mod __private {
     extern crate alloc;
     pub use alloc::string::String;
+    pub use alloc::vec::Vec;
+    #[cfg(feature = "chrono")]
+    pub use verin_core::DateRangeGate;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenGate,
-        WithinGate,
+        NonEmptyGate, WithinGate,
     };
 }
 
@@ -34,6 +41,6 @@ pub mod __private {
 pub mod prelude {
     pub use crate::{
         And, AtLeast, AtMost, Chain, ClosedSet, DomainType, Either, IndexBelow, Normalize, Or,
-        Predicate, Refined, TotalMap, Value, Within, closed_set, domain,
+        Predicate, Refined, TotalMap, ValidationReport, Value, Within, closed_set, domain, model,
     };
 }

@@ -1,0 +1,77 @@
+//! Integration tests for S5 collection domains and `#[verin::model]`.
+
+use std::collections::BTreeMap;
+
+/// Non-empty unique list of integers.
+#[verin::domain(len(1..=3), distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueIds(Vec<u16>);
+
+/// Bounded key-value map.
+#[verin::domain(len_entries(1..=2))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmallMap(BTreeMap<u8, String>);
+
+/// Product model exercising multi-field validation and capped reports.
+#[verin::model]
+#[verin::check(EndBeforeStart, "end must be >= start", Self::ordered)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedWindow {
+    #[verin(1..=100)]
+    start: u16,
+    #[verin(1..=100)]
+    end: u16,
+    #[verin(len(1..=2))]
+    tags: Vec<u8>,
+}
+
+impl BoundedWindow {
+    fn ordered(&self) -> bool {
+        self.end >= self.start
+    }
+}
+
+#[test]
+fn vec_and_map_domain_types() {
+    let mut ids = UniqueIds::try_new(vec![10]).unwrap();
+    assert_eq!(*ids.first(), 10);
+    assert_eq!(*ids.last(), 10);
+    assert_eq!(<UniqueIds as AsRef<[u16]>>::as_ref(&ids), &[10]);
+    ids.try_push(20).unwrap();
+    assert_eq!(ids.try_push(10), Err(UniqueIdsError::Duplicate { index: 2 }));
+    ids.try_push(30).unwrap();
+    assert_eq!(ids.try_push(40), Err(UniqueIdsError::Len { actual: 4 }));
+    assert_eq!(ids.into_inner(), vec![10, 20, 30]);
+
+    let mut m = BTreeMap::new();
+    assert_eq!(SmallMap::try_new(m.clone()), Err(SmallMapError::Len { actual: 0 }));
+    m.insert(1, String::from("a"));
+    let sm = SmallMap::try_new(m).unwrap();
+    assert_eq!(sm.as_inner().len(), 1);
+    assert_eq!(sm.into_inner().len(), 1);
+}
+
+#[test]
+fn model_try_new_try_new_all_and_cap_truncation() {
+    let w = BoundedWindow::try_new(5, 10, vec![1]).unwrap();
+    assert_eq!(*w.start(), 5);
+    assert_eq!(*w.end(), 10);
+    assert_eq!(w.tags(), &vec![1]);
+    let (s, e, t) = w.into_parts();
+    assert_eq!((s, e, t), (5, 10, vec![1]));
+
+    // Cross-field invariant failure in both try_new and try_new_all:
+    assert_eq!(BoundedWindow::try_new(20, 10, vec![1]), Err(BoundedWindowError::EndBeforeStart));
+    let inv_report = BoundedWindow::try_new_all(20, 10, vec![1]).unwrap_err();
+    assert_eq!(inv_report.errors(), &[BoundedWindowError::EndBeforeStart]);
+    assert!(!inv_report.is_truncated());
+
+    // All three fields failing: uncapped collects 3, capped at 2 truncates:
+    let all3 = BoundedWindow::try_new_all(0, 200, vec![]).unwrap_err();
+    assert_eq!(all3.errors().len(), 3);
+    assert!(!all3.is_truncated());
+
+    let capped = BoundedWindow::try_new_all_capped(2, 0, 200, vec![]).unwrap_err();
+    assert_eq!(capped.errors().len(), 2);
+    assert!(capped.is_truncated());
+}

@@ -4,8 +4,10 @@
 
 mod closed_set;
 mod domain;
+mod domain_collection;
 mod domain_duration;
 mod domain_str;
+mod model;
 mod value;
 
 use proc_macro::TokenStream;
@@ -29,6 +31,17 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+/// Define a multi-field product model with private fields, inline field
+/// constraints (`#[verin(...)]`), and cross-field invariants
+/// (`#[verin::check(Variant, "message", Self::method)]`).
+#[proc_macro_attribute]
+pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match model::expand(&attr.into(), item.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
 /// Derive `verin::Value` for an immutable struct or enum, verifying at compile
 /// time that every field implements `verin::Value` (no interior mutability).
 #[proc_macro_derive(Value)]
@@ -45,7 +58,7 @@ mod tests {
     use proc_macro2::TokenStream;
     use quote::quote;
 
-    use crate::{closed_set, domain, value};
+    use crate::{closed_set, domain, model, value};
 
     fn assert_domain_ok(attr: TokenStream, item: TokenStream) {
         assert!(domain::expand(attr, item).is_ok());
@@ -522,6 +535,578 @@ mod tests {
             ),
         ] {
             assert!(closed_set::expand(&attr, item).is_err());
+        }
+    }
+
+    #[test]
+    fn domain_collection_forms() {
+        for (attr, item) in [
+            (
+                quote!(len(1..=64), distinct_by(Item::id)),
+                quote!(
+                    pub struct Items(Vec<Item>);
+                ),
+            ),
+            (
+                quote!(len(0..=10)),
+                quote!(
+                    pub struct MaybeEmpty(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len(1..=5), distinct),
+                quote!(
+                    pub struct UniqueVec(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(distinct),
+                quote!(
+                    pub struct JustDistinct(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(distinct_by(Item::id)),
+                quote!(
+                    pub struct JustDistinctBy(Vec<Item>);
+                ),
+            ),
+            (
+                quote!(len_entries(0..=8)),
+                quote!(
+                    pub struct EnvMap(BTreeMap<String, String>);
+                ),
+            ),
+        ] {
+            assert_domain_ok(attr, item);
+        }
+
+        for (attr, item) in [
+            (
+                quote!(len(1..=2), len(2..=4)),
+                quote!(
+                    pub struct DupLen(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len_entries(0..=2), len_entries(1..=3)),
+                quote!(
+                    pub struct DupMap(BTreeMap<u8, u8>);
+                ),
+            ),
+            (
+                quote!(distinct, distinct),
+                quote!(
+                    pub struct DupDist(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(distinct, distinct_by(Item::id)),
+                quote!(
+                    pub struct DupDistBy(Vec<Item>);
+                ),
+            ),
+            (
+                quote!(distinct_by(Item::id extra)),
+                quote!(
+                    pub struct BadDistBy(Vec<Item>);
+                ),
+            ),
+            (
+                quote!(len(1..=4)),
+                quote!(
+                    pub struct NotAVec(String);
+                ),
+            ),
+            (
+                quote!(len(1..=4), len_entries(0..=2)),
+                quote!(
+                    pub struct Mixed(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len("bad")),
+                quote!(
+                    pub struct BadLen(Vec<u8>);
+                ),
+            ),
+            (
+                quote!(len_entries("bad")),
+                quote!(
+                    pub struct BadMapLen(BTreeMap<u8, u8>);
+                ),
+            ),
+            (
+                quote!(distinct_by(123)),
+                quote!(
+                    pub struct BadDistKey(Vec<u8>);
+                ),
+            ),
+        ] {
+            assert_domain_err(attr, item);
+        }
+    }
+
+    #[test]
+    fn model_forms() {
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    /// Doc comment kept on model.
+                    #[verin::check(BadOrder, "end before start", Self::valid)]
+                    pub struct Multi {
+                        #[verin(2024-02-29..=2035-04-30)]
+                        a: NaiveDate,
+                        #[verin(2025-01-01..)]
+                        b: NaiveDate,
+                        #[verin(..=2035-12-31)]
+                        c: NaiveDate,
+                        #[verin(len(1..=3))]
+                        d: Vec<u8>,
+                        #[verin(len_entries(0..=8))]
+                        e: BTreeMap<u8, u8>,
+                        #[verin(bytes(1..=16))]
+                        f: String,
+                        #[verin(chars(1..=16))]
+                        g: String,
+                        #[verin(non_empty)]
+                        h: String,
+                        #[verin(-5..=5)]
+                        i: i8,
+                        #[verin(1..)]
+                        j: u8,
+                        #[verin(..=10)]
+                        k: u8,
+                        /// Plain domain field without inline attr.
+                        plain: u8,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    pub struct Single {
+                        #[verin(0000-01-01..=2026-01-01)]
+                        only: NaiveDate,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+
+        for (attr, item) in [
+            (
+                quote!(extra),
+                quote!(
+                    pub struct A {
+                        #[verin(1..=2)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    fn not_struct() {}
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct Gen<T> {
+                        #[verin(1..=2)]
+                        x: T,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct Tuple(u8);
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct Empty {}
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct PubField {
+                        #[verin(1..=2)]
+                        pub x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct NoChecks {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct DupFieldAttr {
+                        #[verin(1..=2)]
+                        #[verin(1..=3)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadFieldClause {
+                        #[verin(bogus)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateDayZero {
+                        #[verin(2025-01-00..=2025-01-02)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateMonth {
+                        #[verin(2025-13-01..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateLeap {
+                        #[verin(2025-02-29..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateOverflow {
+                        #[verin(999999999-01-01..=999999999-01-02)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct InvertedDate {
+                        #[verin(2026-01-01..=2025-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct HalfOpenDate {
+                        #[verin(2025-01-01..2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BareDate {
+                        #[verin(2025-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct HalfOpenNum {
+                        #[verin(1..10)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BareNum {
+                        #[verin(1)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadNeg {
+                        #[verin(-999999999999999999999999999999999999999999..=0)]
+                        x: i128,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct TrailingTokens {
+                        #[verin(non_empty extra)]
+                        x: String,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(V, "msg", Self::ok extra)]
+                    pub struct BadCheck {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateYear {
+                        #[verin(2025-01-01..=2025-01-99)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateAtMost {
+                        #[verin(..=2025-02-29)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadNumRange {
+                        #[verin("x"..=1)]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadNeg2 {
+                        #[verin(-"x"..=1)]
+                        x: i8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadEndDate {
+                        #[verin(2025-01-01..=2025-99-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadEndNum {
+                        #[verin(1..="x")]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadAtMostNum {
+                        #[verin(..="x")]
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateAtLeast {
+                        #[verin(2025-02-29..)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse1 {
+                        #[verin(2025-01-01..="x")]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse2 {
+                        #[verin(9999999999999999999999999999999-01-01..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse3 {
+                        #[verin(2025-01-01..=2026+01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse4 {
+                        #[verin(2025-01-01..=2026-x-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse5 {
+                        #[verin(2025-9999999999999999999999999-01..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse6 {
+                        #[verin(2025-01+01..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse7 {
+                        #[verin(2025-01-x..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadDateParse8 {
+                        #[verin(2025-01-9999999999999999999999999..=2026-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadLenInModel {
+                        #[verin(len("x"))]
+                        v: Vec<u8>,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadMapInModel {
+                        #[verin(len_entries("x"))]
+                        v: BTreeMap<u8, u8>,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadBytesInModel {
+                        #[verin(bytes("x"))]
+                        v: String,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct BadCharsInModel {
+                        #[verin(chars("x"))]
+                        v: String,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(123, "msg", Self::ok)]
+                    pub struct BadCheck1 {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(V "msg", Self::ok)]
+                    pub struct BadCheck2 {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(V, 123, Self::ok)]
+                    pub struct BadCheck3 {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(V, "msg" Self::ok)]
+                    pub struct BadCheck4 {
+                        x: u8,
+                    }
+                ),
+            ),
+            (
+                quote!(),
+                quote!(
+                    #[verin::check(V, "msg", @)]
+                    pub struct BadCheck5 {
+                        x: u8,
+                    }
+                ),
+            ),
+        ] {
+            assert!(model::expand(&attr, item).is_err());
         }
     }
 }

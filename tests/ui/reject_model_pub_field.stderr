@@ -1,0 +1,5 @@
+error: fields of `#[verin::model]` must be private to protect the construction boundary
+ --> tests/ui/reject_model_pub_field.rs:4:5
+  |
+4 |     pub x: u8,
+  |     ^^^

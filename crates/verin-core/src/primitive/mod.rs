@@ -1,15 +1,21 @@
 //! Built-in verified Layer 1 primitives with atomic per-rule error types.
 
 pub mod closed_set;
+pub mod collection;
 pub mod duration;
 pub mod index;
 pub mod normalize;
 pub mod numeric;
 pub mod path;
+pub mod report;
 pub mod string;
 pub mod total_map;
 
 pub use closed_set::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSet, ClosedSetError};
+pub use collection::{
+    Distinct, DistinctBy, DistinctChecker, DuplicateError, LenEntries, LenError, LenItems,
+    NonEmptyGate, NonEmptyVec, check_distinct_by,
+};
 pub use duration::{
     DURATION_MAX_NANOS, DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange,
     DurationRangeGate,
@@ -21,6 +27,7 @@ pub use numeric::{
     Within, WithinGate,
 };
 pub use path::{NormalRelativePath, PathError};
+pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};
 pub use string::{
     AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase, ByteLenError,
     CharLenError, CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError,

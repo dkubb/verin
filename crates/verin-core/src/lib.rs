@@ -5,11 +5,14 @@
 
 extern crate alloc;
 
+pub mod boundary;
 pub mod composition;
 pub mod implies;
 pub mod kernel;
 pub mod primitive;
 
+#[cfg(feature = "chrono")]
+pub use boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate, ymd_to_ce_days};
 pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
@@ -17,11 +20,14 @@ pub use kernel::{
 pub use primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiLowercase, AsciiUppercase,
     AtLeast, AtMost, BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral,
-    CharOr, CharPredicate, ClosedSet, ClosedSetError, DURATION_MAX_NANOS, DurationAtLeast,
+    CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
+    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAtLeast,
     DurationAtMost, DurationInRange, EachChar, EmptyError, IndexBelow, IndexOutOfRange,
-    InvalidCharError, LenBytes, LenChars, NonEmpty, NormalRelativePath, Numeric, ParseError,
-    PathError, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule, ToAsciiLowercase,
-    ToAsciiUppercase, TotalMap, TotalMapError, Trim, Within,
+    InvalidCharError, LenBytes, LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyGate,
+    NonEmptyVec, NormalRelativePath, Numeric, ParseError, PathError, PrintableLine,
+    PrintableLineChar, RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase,
+    TotalMap, TotalMapError, Trim, ValidationCollector, ValidationReport, Within,
+    check_distinct_by,
 };
 
 #[cfg(test)]
@@ -496,5 +502,159 @@ mod tests {
         // Also cover the empty-iterator path through TotalMap::try_new:
         let empty = TotalMap::<Color, i32>::try_new([]).unwrap_err();
         assert_eq!(empty, TotalMapError::MissingKey(Color::Red));
+    }
+
+    #[test]
+    fn collection_predicates_non_empty_and_try_push() {
+        use alloc::vec;
+
+        struct IdKey;
+        impl DistinctChecker<(u8, u8)> for IdKey {
+            fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+                check_distinct_by(items, |pair| &pair.0)
+            }
+        }
+
+        type Items = Refined<Vec<(u8, u8)>, And<LenItems<1, 2>, DistinctBy<IdKey>>>;
+
+        let mut items = Items::try_new(vec![(1, 10)]).unwrap();
+        assert_eq!(*items.first(), (1, 10));
+        assert_eq!(*items.last(), (1, 10));
+        assert_eq!(<Items as AsRef<[(u8, u8)]>>::as_ref(&items), &[(1, 10)]);
+
+        items.try_push((2, 20)).unwrap();
+        assert_eq!(*items.last(), (2, 20));
+
+        // Length overflow rolls back:
+        assert_eq!(items.try_push((3, 30)), Err(Either::Left(LenError { actual: 3 })));
+        assert_eq!(items.as_inner().len(), 2);
+
+        // Duplicate key rolls back:
+        let mut one = Items::try_new(vec![(1, 10)]).unwrap();
+        assert_eq!(one.try_push((1, 99)), Err(Either::Right(DuplicateError { index: 1 })));
+        assert_eq!(one.as_inner().len(), 1);
+
+        // Empty rejected:
+        let empty_err = Items::try_new(vec![]).unwrap_err();
+        assert_eq!(empty_err, Either::Left(LenError { actual: 0 }));
+        assert_eq!(
+            format!("{}", LenError { actual: 0 }),
+            "collection length 0 is out of allowed range"
+        );
+        assert_eq!(format!("{}", DuplicateError { index: 1 }), "duplicate entry at index 1");
+
+        // Distinct on Ord items:
+        assert!(Distinct::check(&vec![1_u8, 2, 3]).is_ok());
+        assert_eq!(Distinct::check(&vec![1_u8, 2, 1]), Err(DuplicateError { index: 2 }));
+
+        // LenEntries on BTreeMap:
+        let mut map = BTreeMap::new();
+        assert_eq!(LenEntries::<1, 2>::check(&map), Err(LenError { actual: 0 }));
+        map.insert(1_u8, 10_u8);
+        assert!(LenEntries::<1, 2>::check(&map).is_ok());
+        map.insert(2, 20);
+        map.insert(3, 30);
+        assert_eq!(LenEntries::<1, 2>::check(&map), Err(LenError { actual: 3 }));
+    }
+
+    #[test]
+    fn validation_report_and_collector_bounds() {
+        struct FailAt(usize);
+        impl fmt::Write for FailAt {
+            fn write_str(&mut self, _s: &str) -> fmt::Result {
+                if self.0 == 0 {
+                    Err(fmt::Error)
+                } else {
+                    self.0 -= 1;
+                    Ok(())
+                }
+            }
+        }
+
+        let empty = ValidationCollector::<OddError>::with_limit(2);
+        assert!(empty.is_empty());
+        assert!(empty.into_report().is_none());
+
+        let mut col = ValidationCollector::<OddError>::with_limit(2);
+        col.push(OddError);
+        assert!(!col.is_empty());
+        col.push(OddError);
+        let non_trunc = col.into_report().unwrap();
+        assert!(!non_trunc.is_truncated());
+        assert_eq!(non_trunc.errors().len(), 2);
+        assert_eq!(
+            format!("{non_trunc}"),
+            "validation failed with 2 error(s): value must be even; value must be even"
+        );
+        assert_eq!(non_trunc.into_errors().len(), 2);
+
+        let mut trunc_col = ValidationCollector::<OddError>::with_limit(1);
+        trunc_col.push(OddError);
+        trunc_col.push(OddError);
+        let trunc = trunc_col.into_report().unwrap();
+        assert!(trunc.is_truncated());
+        assert_eq!(trunc.errors().len(), 1);
+        assert_eq!(
+            format!("{trunc}"),
+            "validation failed with 1 error(s): value must be even (truncated)"
+        );
+
+        // Exercise Display write-error propagation at every write boundary:
+        let mut two_trunc = ValidationCollector::<OddError>::with_limit(2);
+        two_trunc.push(OddError);
+        two_trunc.push(OddError);
+        two_trunc.push(OddError);
+        let rep = two_trunc.into_report().unwrap();
+        for fail_step in 0..8 {
+            let mut writer = FailAt(fail_step);
+            let _ = fmt::Write::write_fmt(&mut writer, format_args!("{rep}"));
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    #[test]
+    fn chrono_date_predicates_and_ymd_conversion() {
+        use chrono::{Datelike, NaiveDate};
+
+        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+        for (y, m, d) in [
+            (1, 1, 1),
+            (1970, 1, 1),
+            (2000, 2, 29),
+            (2024, 2, 29),
+            (2025, 1, 1),
+            (2025, 4, 30),
+            (2035, 12, 31),
+            (-100, 3, 15),
+        ] {
+            let expected = NaiveDate::from_ymd_opt(y, m, d).unwrap().num_days_from_ce();
+            assert_eq!(ymd_to_ce_days(y, m, d), Some(expected));
+        }
+        assert_eq!(ymd_to_ce_days(2025, 0, 1), None);
+        assert_eq!(ymd_to_ce_days(2025, 13, 1), None);
+        assert_eq!(ymd_to_ce_days(2025, 1, 0), None);
+        assert_eq!(ymd_to_ce_days(2025, 2, 29), None);
+        assert_eq!(ymd_to_ce_days(1900, 2, 29), None);
+        assert_eq!(ymd_to_ce_days(i32::MAX, 1, 1), None);
+        assert_eq!(ymd_to_ce_days(i32::MIN, 1, 1), None);
+
+        let ok = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
+        let low = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+        let high = NaiveDate::from_ymd_opt(2036, 1, 1).unwrap();
+
+        assert!(DateInRange::<MIN, MAX>::check(&ok).is_ok());
+        assert_eq!(DateInRange::<MIN, MAX>::check(&low), Err(RangeError::BelowMin { value: low }));
+        assert_eq!(
+            DateInRange::<MIN, MAX>::check(&high),
+            Err(RangeError::AboveMax { value: high })
+        );
+
+        assert!(DateAtLeast::<MIN>::check(&ok).is_ok());
+        assert_eq!(DateAtLeast::<MIN>::check(&low), Err(BelowMin { value: low }));
+
+        assert!(DateAtMost::<MAX>::check(&ok).is_ok());
+        assert_eq!(DateAtMost::<MAX>::check(&high), Err(AboveMax { value: high }));
     }
 }

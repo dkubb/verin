@@ -10,6 +10,9 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
+use crate::domain_collection::{
+    CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
+};
 use crate::domain_duration::{
     DurationConstraint, expand_duration_domain, looks_like_duration_range, parse_duration_range,
 };
@@ -22,6 +25,7 @@ enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
     Duration(DurationConstraint),
     String(StrDomainArgs),
+    Collection(CollectionDomainArgs),
 }
 
 enum NumericConstraint {
@@ -44,6 +48,9 @@ impl Parse for DomainArgs {
         let mut str_norms = Vec::new();
         let mut str_preds = Vec::new();
         let mut borrowed: Option<Ident> = None;
+        let mut vec_len: Option<(usize, usize)> = None;
+        let mut vec_distinct: Option<VecDistinct> = None;
+        let mut map_len: Option<(usize, usize)> = None;
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
@@ -110,6 +117,50 @@ impl Parse for DomainArgs {
                         let _: Token![=] = input.parse()?;
                         borrowed = Some(input.parse::<Ident>()?);
                     }
+                    "len" => {
+                        if vec_len.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `len(...)` clause in `#[verin::domain]`",
+                            ));
+                        }
+                        vec_len = Some(parse_usize_range(input)?);
+                    }
+                    "len_entries" => {
+                        if map_len.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `len_entries(...)` clause in `#[verin::domain]`",
+                            ));
+                        }
+                        map_len = Some(parse_usize_range(input)?);
+                    }
+                    "distinct" => {
+                        if vec_distinct.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `distinct` clause in `#[verin::domain]`",
+                            ));
+                        }
+                        vec_distinct = Some(VecDistinct::Ord);
+                    }
+                    "distinct_by" => {
+                        if vec_distinct.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `distinct` / `distinct_by` clause in `#[verin::domain]`",
+                            ));
+                        }
+                        let content;
+                        parenthesized!(content in input);
+                        let key_fn: syn::ExprPath = content.parse()?;
+                        if !content.is_empty() {
+                            return Err(
+                                content.error("unexpected extra tokens inside `distinct_by(...)`")
+                            );
+                        }
+                        vec_distinct = Some(VecDistinct::By(key_fn));
+                    }
                     _ => {
                         return Err(syn::Error::new(
                             ident.span(),
@@ -135,10 +186,17 @@ impl Parse for DomainArgs {
         }
 
         let has_str = !str_norms.is_empty() || !str_preds.is_empty() || borrowed.is_some();
-        let kind = match (num_constraint, dur_constraint, has_str) {
-            (Some(constraint), None, false) => DomainKind::Numeric { constraint, widens_to },
-            (None, Some(constraint), false) => DomainKind::Duration(constraint),
-            (None, None, true) => {
+        let vec_kind = match (vec_len, vec_distinct) {
+            (Some((min, max)), distinct) => Some(CollectionKind::VecLen { min, max, distinct }),
+            (None, Some(distinct)) => Some(CollectionKind::VecDistinctOnly(distinct)),
+            (None, None) => None,
+        };
+        let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len) {
+            (Some(constraint), None, false, None, None) => {
+                DomainKind::Numeric { constraint, widens_to }
+            }
+            (None, Some(constraint), false, None, None) => DomainKind::Duration(constraint),
+            (None, None, true, None, None) => {
                 if str_preds.is_empty() {
                     return Err(syn::Error::new(
                         Span::call_site(),
@@ -151,7 +209,15 @@ impl Parse for DomainArgs {
                     borrowed,
                 })
             }
-            (None, None, false) => {
+            (None, None, false, Some(kind), None) => {
+                DomainKind::Collection(CollectionDomainArgs { kind })
+            }
+            (None, None, false, None, Some(len_entries)) => {
+                DomainKind::Collection(CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries },
+                })
+            }
+            (None, None, false, None, None) => {
                 return Err(syn::Error::new(
                     Span::call_site(),
                     "`#[verin::domain(...)]` requires at least one constraint",
@@ -261,6 +327,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
         DomainKind::Duration(dur) => {
             return Ok(expand_duration_domain(vis, name, attrs, &dur));
+        }
+        DomainKind::Collection(coll) => {
+            return expand_collection_domain(vis, name, attrs, inner_ty, &coll);
         }
         DomainKind::Numeric { constraint, widens_to } => (constraint, widens_to),
     };

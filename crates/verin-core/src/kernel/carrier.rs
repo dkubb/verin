@@ -5,6 +5,7 @@
 //! expansions can ever forge an unvalidated `Refined` value.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
@@ -13,7 +14,7 @@ use core::marker::PhantomData;
 
 use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
-use crate::primitive::StrRule;
+use crate::primitive::{NonEmptyVec, StrRule};
 
 /// Zero-cost `#[repr(transparent)]` wrapper guaranteeing `inner` satisfies
 /// pure predicate `P`.
@@ -132,6 +133,56 @@ impl<P: Predicate<str>> Borrow<str> for Refined<String, StrRule<P>> {
     #[inline]
     fn borrow(&self) -> &str {
         self.inner.as_str()
+    }
+}
+
+impl<T: Value, P: NonEmptyVec> Refined<Vec<T>, P> {
+    /// Return a shared reference to the first item without `Option` or `.unwrap()`.
+    ///
+    /// Statically guaranteed non-empty by `P::NonEmptyGate`.
+    #[inline]
+    #[must_use]
+    pub fn first(&self) -> &T {
+        force_gate::<P::NonEmptyGate>();
+        &self.inner[0]
+    }
+
+    /// Return a shared reference to the last item without `Option` or `.unwrap()`.
+    ///
+    /// Statically guaranteed non-empty by `P::NonEmptyGate`.
+    #[inline]
+    #[must_use]
+    pub fn last(&self) -> &T {
+        force_gate::<P::NonEmptyGate>();
+        &self.inner[self.inner.len() - 1]
+    }
+}
+
+impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
+    /// Push `item` onto the underlying `Vec`, rolling back atomically if `P`
+    /// fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns `P::Error` and leaves `self` unchanged if pushing `item` would
+    /// violate `P`.
+    #[inline]
+    pub fn try_push(&mut self, item: T) -> Result<(), P::Error> {
+        self.inner.push(item);
+        match P::check(&self.inner) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                drop(self.inner.pop());
+                Err(err)
+            }
+        }
+    }
+}
+
+impl<T: Value, P> AsRef<[T]> for Refined<Vec<T>, P> {
+    #[inline]
+    fn as_ref(&self) -> &[T] {
+        self.inner.as_slice()
     }
 }
 
