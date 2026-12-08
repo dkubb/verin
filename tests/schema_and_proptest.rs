@@ -249,6 +249,149 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
 
     assert_eq!(schema_to_schemars(&Schema::Empty), schemars::schema::Schema::Bool(false));
     assert_eq!(schema_to_schemars(&Schema::Opaque), schemars::schema::Schema::Bool(true));
+
+    // Exact boundary and mutation-killing tests for CharSet and Schema::intersect/denotes.
+    let non_ascii_boundary = CharSet::literal('\u{80}');
+    assert!(non_ascii_boundary.allow_non_ascii);
+    assert_eq!(non_ascii_boundary.ascii_mask, 0);
+    assert!(CharSet::ANY.contains('\u{80}'));
+    assert!(!CharSet::ASCII_DIGIT.contains('\u{80}'));
+    assert!(CharSet::ASCII_HEX_LOWER.union(CharSet::ASCII_HEX_UPPER).contains('0'));
+    assert!(CharSet::ASCII_HEX_LOWER.union(CharSet::ASCII_HEX_UPPER).contains('9'));
+    assert_eq!(CharSet::literal('a').ascii_chars(), vec!['a']);
+
+    assert_eq!(
+        Schema::IntInterval { min: 0, max: 5 }.intersect(&Schema::IntInterval { min: 5, max: 10 }),
+        Schema::IntInterval { min: 5, max: 5 }
+    );
+    assert_eq!(
+        Schema::FloatInterval { min: 0.0, max: 5.0 }
+            .intersect(&Schema::FloatInterval { min: 5.0, max: 10.0 }),
+        Schema::FloatInterval { min: 5.0, max: 5.0 }
+    );
+    let exact_str = |min_chars, max_chars, min_bytes, max_bytes, charset| Schema::Str {
+        min_chars,
+        max_chars,
+        min_bytes,
+        max_bytes,
+        charset,
+        opaque: false,
+    };
+    assert_ne!(
+        exact_str(3, Some(3), 3, Some(3), CharSet::ANY).intersect(&exact_str(
+            3,
+            Some(3),
+            3,
+            Some(3),
+            CharSet::ANY
+        )),
+        Schema::Empty
+    );
+    // Empty alphabet still admits "" when min_chars == 0 && min_bytes == 0,
+    // and becomes Empty when either min_chars > 0 or min_bytes > 0.
+    assert_ne!(
+        exact_str(0, Some(2), 0, Some(2), CharSet::ASCII_DIGIT).intersect(&exact_str(
+            0,
+            Some(2),
+            0,
+            Some(2),
+            CharSet::ASCII_UPPERCASE
+        )),
+        Schema::Empty
+    );
+    assert_eq!(
+        exact_str(1, Some(2), 0, None, CharSet::ASCII_DIGIT).intersect(&exact_str(
+            0,
+            Some(2),
+            0,
+            None,
+            CharSet::ASCII_UPPERCASE
+        )),
+        Schema::Empty
+    );
+    assert_eq!(
+        exact_str(0, Some(2), 1, None, CharSet::ASCII_DIGIT).intersect(&exact_str(
+            0,
+            Some(2),
+            0,
+            None,
+            CharSet::ASCII_UPPERCASE
+        )),
+        Schema::Empty
+    );
+    // UTF-8 byte/char exact boundary: 2 chars can take up to 8 bytes, not 9.
+    assert_ne!(
+        exact_str(0, Some(2), 8, None, CharSet::ANY).intersect(&exact_str(
+            0,
+            Some(2),
+            8,
+            None,
+            CharSet::ANY
+        )),
+        Schema::Empty
+    );
+    assert_eq!(
+        exact_str(0, Some(2), 9, None, CharSet::ANY).intersect(&exact_str(
+            0,
+            Some(2),
+            9,
+            None,
+            CharSet::ANY
+        )),
+        Schema::Empty
+    );
+    assert_ne!(
+        exact_str(3, None, 0, Some(3), CharSet::ANY).intersect(&exact_str(
+            3,
+            None,
+            0,
+            Some(3),
+            CharSet::ANY
+        )),
+        Schema::Empty
+    );
+    assert_eq!(
+        exact_str(4, None, 0, Some(3), CharSet::ANY).intersect(&exact_str(
+            4,
+            None,
+            0,
+            Some(3),
+            CharSet::ANY
+        )),
+        Schema::Empty
+    );
+    assert_eq!(
+        Schema::Seq { min_items: 3, max_items: Some(3) }
+            .intersect(&Schema::Seq { min_items: 3, max_items: Some(3) }),
+        Schema::Seq { min_items: 3, max_items: Some(3) }
+    );
+    assert_eq!(
+        Schema::Map { min_entries: 3, max_entries: Some(3) }
+            .intersect(&Schema::Map { min_entries: 3, max_entries: Some(3) }),
+        Schema::Map { min_entries: 3, max_entries: Some(3) }
+    );
+    let exact_i = Schema::IntInterval { min: 5, max: 5 };
+    assert!(exact_i.denotes_i128(5));
+    assert!(!exact_i.denotes_i128(4));
+    assert!(!exact_i.denotes_i128(6));
+    let exact_f = Schema::FloatInterval { min: 0.25, max: 0.75 };
+    assert!(exact_f.denotes_f64(0.25));
+    assert!(exact_f.denotes_f64(0.75));
+    assert!(!exact_f.denotes_f64(0.24));
+    assert!(!exact_f.denotes_f64(0.76));
+    assert!(!exact_f.denotes_f64(f64::NAN));
+    assert_eq!(
+        <IndexBelow<4> as PredicateSchema<usize>>::schema(),
+        Schema::IntInterval { min: 0, max: 3 }
+    );
+    assert_eq!(
+        <FloatInRange<1, 4, 3, 4> as PredicateSchema<f64>>::schema(),
+        Schema::FloatInterval { min: 0.25, max: 0.75 }
+    );
+    let exact_s = exact_str(2, Some(2), 2, Some(2), CharSet::ASCII_DIGIT);
+    assert!(exact_s.denotes_str("12"));
+    assert!(!exact_s.denotes_str("1"));
+    assert!(!exact_s.denotes_str("123"));
     for extra in [
         str_c,
         str_b,

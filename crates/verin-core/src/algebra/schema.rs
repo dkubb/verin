@@ -242,7 +242,6 @@ impl Schema {
     #[must_use]
     pub fn intersect(&self, other: &Self) -> Self {
         match (self, other) {
-            (Self::Empty, _) | (_, Self::Empty) => Self::Empty,
             (Self::Opaque, x) | (x, Self::Opaque) => x.clone(),
             (Self::IntInterval { min: a1, max: b1 }, Self::IntInterval { min: a2, max: b2 }) => {
                 let min = (*a1).max(*a2);
