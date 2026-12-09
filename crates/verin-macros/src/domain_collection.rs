@@ -5,11 +5,13 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
+use crate::schema_emit::{emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
     pub kind: CollectionKind,
+    pub no_proptest: bool,
 }
 
 pub enum CollectionKind {
@@ -23,7 +25,7 @@ pub enum VecDistinct {
     By(ExprPath),
 }
 
-fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
+pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
     if let Type::Path(tp) = ty {
         let len = tp.path.segments.len();
         for (idx, seg) in tp.path.segments.iter().enumerate() {
@@ -31,17 +33,43 @@ fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
                 if let PathArguments::AngleBracketed(ref args) = seg.arguments {
                     if args.args.len() == 1 {
                         if let GenericArgument::Type(elem) = &args.args[0] {
-                            return Ok(elem);
+                            return Some(elem);
                         }
                     }
                 }
             }
         }
     }
-    Err(syn::Error::new(
-        ty.span(),
-        "`len(...)` / `distinct` / `distinct_by(...)` require a `Vec<T>` inner field",
-    ))
+    None
+}
+
+pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
+    if let Type::Path(tp) = ty {
+        let len = tp.path.segments.len();
+        for (idx, seg) in tp.path.segments.iter().enumerate() {
+            if idx + 1 == len && seg.ident == "BTreeMap" {
+                if let PathArguments::AngleBracketed(ref args) = seg.arguments {
+                    if args.args.len() == 2 {
+                        if let (GenericArgument::Type(k), GenericArgument::Type(v)) =
+                            (&args.args[0], &args.args[1])
+                        {
+                            return Some((k, v));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
+    extract_vec_elem_type_opt(ty).ok_or_else(|| {
+        syn::Error::new(
+            ty.span(),
+            "`len(...)` / `distinct` / `distinct_by(...)` require a `Vec<T>` inner field",
+        )
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -58,6 +86,13 @@ pub fn expand_collection_domain(
         CollectionKind::Map { len_entries: (min, max) } => {
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+            let arb_impl = if args.no_proptest {
+                TokenStream::new()
+            } else if let Some((k, v)) = extract_map_kv_types_opt(inner_ty) {
+                emit_map_arbitrary(name, k, v, *min, *max)
+            } else {
+                TokenStream::new()
+            };
             Ok(quote! {
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
 
@@ -182,6 +217,7 @@ pub fn expand_collection_domain(
                 }
 
                 #serde_impls
+                #arb_impl
             })
         }
         CollectionKind::VecLen { min, max, distinct } => expand_vec_domain(
@@ -191,6 +227,7 @@ pub fn expand_collection_domain(
             inner_ty,
             &err_name,
             VecSpec::Len(*min, *max, distinct.as_ref()),
+            args.no_proptest,
         ),
         CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
             vis,
@@ -199,6 +236,7 @@ pub fn expand_collection_domain(
             inner_ty,
             &err_name,
             VecSpec::DistinctOnly(distinct),
+            args.no_proptest,
         ),
     }
 }
@@ -262,6 +300,7 @@ fn expand_vec_domain(
     inner_ty: &Type,
     err_name: &Ident,
     spec: VecSpec<'_>,
+    no_proptest: bool,
 ) -> syn::Result<TokenStream> {
     let elem_ty = extract_vec_elem_type(inner_ty)?;
     let mut gates = Vec::new();
@@ -367,6 +406,17 @@ fn expand_vec_domain(
     };
 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let arb_impl = if no_proptest {
+        TokenStream::new()
+    } else {
+        let (arb_min, arb_max, distinct_ord) = match spec {
+            VecSpec::Len(min, max, distinct) => {
+                (min, max, matches!(distinct, Some(VecDistinct::Ord)))
+            }
+            VecSpec::DistinctOnly(d) => (0, 16, matches!(d, VecDistinct::Ord)),
+        };
+        emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_ord)
+    };
 
     Ok(quote! {
         #(#gates)*
@@ -508,12 +558,54 @@ fn expand_vec_domain(
         }
 
         #serde_impls
+        #arb_impl
     })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod extract_vec_elem_type_opt {
+        use quote::quote;
+
+        use super::super::extract_vec_elem_type_opt;
+
+        #[test]
+        fn extracts_vec_element_and_rejects_non_vec_shapes() {
+            let ok: syn::Type = syn::parse_quote!(alloc::vec::Vec<u16>);
+            assert!(extract_vec_elem_type_opt(&ok).is_some());
+            for bad in
+                [quote!((u8,)), quote!(String), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)]
+            {
+                let ty: syn::Type = syn::parse2(bad).unwrap();
+                assert!(extract_vec_elem_type_opt(&ty).is_none());
+            }
+        }
+    }
+
+    mod extract_map_kv_types_opt {
+        use quote::quote;
+
+        use super::super::extract_map_kv_types_opt;
+
+        #[test]
+        fn extracts_btree_map_kv_and_rejects_non_map_shapes() {
+            let ok: syn::Type = syn::parse_quote!(alloc::collections::BTreeMap<u8, String>);
+            assert!(extract_map_kv_types_opt(&ok).is_some());
+            for bad in [
+                quote!((u8,)),
+                quote!(String),
+                quote!(BTreeMap),
+                quote!(BTreeMap<u8>),
+                quote!(BTreeMap<'a, u8>),
+                quote!(BTreeMap<u8, 'a>),
+            ] {
+                let ty: syn::Type = syn::parse2(bad).unwrap();
+                assert!(extract_map_kv_types_opt(&ty).is_none());
+            }
+        }
+    }
+
     mod expand_collection_domain {
         use quote::{format_ident, quote};
 
@@ -522,6 +614,7 @@ mod tests {
         };
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn expands_map_and_all_vec_collection_combinations() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Items");
@@ -529,6 +622,7 @@ mod tests {
             let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
             let qual_vec_ty: syn::Type = syn::parse_quote!(alloc::vec::Vec<Item>);
             let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, String>);
+            let alias_map_ty: syn::Type = syn::parse_quote!(MyMapAlias);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
             let map_out = expand_collection_domain(
@@ -536,11 +630,42 @@ mod tests {
                 &name,
                 &attrs,
                 &map_ty,
-                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: (0, 8) } },
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    no_proptest: false,
+                },
             )
             .unwrap()
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
+
+            let map_no_prop = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &map_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    no_proptest: true,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!map_no_prop.contains("Arbitrary"));
+
+            let map_alias = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &alias_map_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    no_proptest: false,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!map_alias.contains("Arbitrary"));
 
             let len_empty_ok = expand_collection_domain(
                 &vis,
@@ -549,12 +674,14 @@ mod tests {
                 &vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { min: 0, max: 10, distinct: None },
+                    no_proptest: true,
                 },
             )
             .unwrap()
             .to_string();
             assert!(len_empty_ok.contains("LenItems < 0usize , 10usize >"));
             assert!(!len_empty_ok.contains("pub fn first"));
+            assert!(!len_empty_ok.contains("Arbitrary"));
 
             let len_distinct_ord = expand_collection_domain(
                 &vis,
@@ -567,6 +694,7 @@ mod tests {
                         max: 5,
                         distinct: Some(VecDistinct::Ord),
                     },
+                    no_proptest: false,
                 },
             )
             .unwrap()
@@ -586,6 +714,7 @@ mod tests {
                         max: 64,
                         distinct: Some(VecDistinct::By(key_fn.clone())),
                     },
+                    no_proptest: false,
                 },
             )
             .unwrap()
@@ -598,7 +727,10 @@ mod tests {
                 &name,
                 &attrs,
                 &vec_ty,
-                &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
+                    no_proptest: false,
+                },
             )
             .unwrap()
             .to_string();
@@ -612,6 +744,7 @@ mod tests {
                 &qual_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                    no_proptest: false,
                 },
             )
             .unwrap()
@@ -625,6 +758,7 @@ mod tests {
             let name = format_ident!("BadVec");
             let args = CollectionDomainArgs {
                 kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                no_proptest: false,
             };
             for bad_ts in
                 [quote!(String), quote!((u8,)), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)]
@@ -639,6 +773,72 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod extract_vec_elem_type_opt {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::extract_vec_elem_type_opt;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_vec_and_rejects_other_types(suffix in 1u32..500u32) {
+                let elem = format_ident!("Item{suffix}");
+                let ok: syn::Type = syn::parse_quote!(alloc::vec::Vec<#elem>);
+                prop_assert!(extract_vec_elem_type_opt(&ok).is_some());
+                for bad in [
+                    quote!((#elem,)),
+                    quote!(#elem),
+                    quote!(Vec),
+                    quote!(Vec<#elem, #elem>),
+                    quote!(Vec<'a>),
+                ] {
+                    let ty: syn::Type = syn::parse2(bad).unwrap();
+                    prop_assert!(extract_vec_elem_type_opt(&ty).is_none());
+                }
+            }
+        }
+    }
+
+    mod extract_map_kv_types_opt {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::extract_map_kv_types_opt;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_btree_map_and_rejects_other_types(suffix in 1u32..500u32) {
+                let k = format_ident!("Key{suffix}");
+                let v = format_ident!("Val{suffix}");
+                let ok: syn::Type = syn::parse_quote!(alloc::collections::BTreeMap<#k, #v>);
+                prop_assert!(extract_map_kv_types_opt(&ok).is_some());
+                for bad in [
+                    quote!((#k,)),
+                    quote!(#k),
+                    quote!(BTreeMap),
+                    quote!(BTreeMap<#k>),
+                    quote!(BTreeMap<'a, #v>),
+                    quote!(BTreeMap<#k, 'a>),
+                ] {
+                    let ty: syn::Type = syn::parse2(bad).unwrap();
+                    prop_assert!(extract_map_kv_types_opt(&ty).is_none());
+                }
+            }
+        }
+    }
+
     mod expand_collection_domain {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -666,6 +866,7 @@ mod proptests {
                 let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
                 let qual_ty: syn::Type = syn::parse_quote!(alloc::vec::Vec<Item>);
                 let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
+                let alias_ty: syn::Type = syn::parse_quote!(CustomMap);
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
                 let m = expand_collection_domain(
@@ -673,11 +874,42 @@ mod proptests {
                     &name,
                     &[],
                     &map_ty,
-                    &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: (min, max) } },
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        no_proptest: false,
+                    },
                 )
                 .unwrap()
                 .to_string();
                 prop_assert!(m.contains("LenEntries"));
+
+                let m_no_prop = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &map_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        no_proptest: true,
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!m_no_prop.contains("Arbitrary"));
+
+                let m_alias = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &alias_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        no_proptest: false,
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!m_alias.contains("Arbitrary"));
 
                 let v_plain = expand_collection_domain(
                     &vis,
@@ -686,11 +918,13 @@ mod proptests {
                     &vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen { min, max, distinct: None },
+                        no_proptest: true,
                     },
                 )
                 .unwrap()
                 .to_string();
                 prop_assert_eq!(v_plain.contains("pub fn first"), min >= 1);
+                prop_assert!(!v_plain.contains("Arbitrary"));
 
                 let v_ord = expand_collection_domain(
                     &vis,
@@ -703,6 +937,7 @@ mod proptests {
                             max: max.max(1),
                             distinct: Some(VecDistinct::Ord),
                         },
+                        no_proptest: false,
                     },
                 )
                 .unwrap()
@@ -720,6 +955,7 @@ mod proptests {
                             max,
                             distinct: Some(VecDistinct::By(key_fn.clone())),
                         },
+                        no_proptest: false,
                     },
                 )
                 .unwrap()
@@ -734,6 +970,7 @@ mod proptests {
                     &vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
+                        no_proptest: false,
                     },
                 )
                 .unwrap()
@@ -747,6 +984,7 @@ mod proptests {
                     &qual_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                        no_proptest: false,
                     },
                 )
                 .unwrap()
@@ -755,6 +993,7 @@ mod proptests {
 
                 let bad_args = CollectionDomainArgs {
                     kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                    no_proptest: false,
                 };
                 for bad_ts in [
                     quote!(String),

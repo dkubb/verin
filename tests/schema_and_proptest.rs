@@ -706,6 +706,123 @@ fn int_and_discrete_str_strategies_honor_schema_bounds() {
 }
 
 #[test]
+fn all_domain_kinds_and_models_generate_arbitrary_values() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(100ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RetryWindow(core::time::Duration);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct AnyFinite(f64);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitScore(f64);
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueIds(Vec<u16>);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct HeaderMap(BTreeMap<u8, u16>);
+
+    #[verin::model]
+    #[verin::check(EndBeforeStart, "end >= start", Self::ordered)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SpanModel {
+        #[verin(1..=100)]
+        start: u16,
+        #[verin(1..=100)]
+        end: u16,
+        #[verin(non_empty)]
+        label: String,
+    }
+
+    impl SpanModel {
+        fn ordered(&self) -> bool {
+            self.end >= self.start
+        }
+    }
+
+    prop_total(proptest::prelude::any::<RetryWindow>(), |d| {
+        assert!((100_000_000..=5_000_000_000).contains(&d.as_inner().as_nanos()));
+    });
+    prop_total(proptest::prelude::any::<AnyFinite>(), |v| {
+        assert!(v.as_inner().is_finite());
+    });
+    prop_total(proptest::prelude::any::<UnitScore>(), |v| {
+        assert!((0.0..=1.0).contains(v.as_inner()));
+    });
+    prop_total(proptest::prelude::any::<UniqueIds>(), |v| {
+        assert!((1..=4).contains(&v.as_inner().len()));
+    });
+    prop_total(proptest::prelude::any::<HeaderMap>(), |m| {
+        assert!((1..=3).contains(&m.as_inner().len()));
+    });
+    prop_total(proptest::prelude::any::<SpanModel>(), |w| {
+        assert!(w.end() >= w.start());
+        assert_ne!(w.label(), "");
+    });
+
+    #[cfg(feature = "decimal")]
+    {
+        use rust_decimal::Decimal;
+
+        #[verin::domain(0.01..=100.00, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct InvoicePrice(Decimal);
+
+        prop_total(proptest::prelude::any::<InvoicePrice>(), |p| {
+            let v = *p.as_inner();
+            assert!((Decimal::new(1, 2)..=Decimal::new(10_000, 2)).contains(&v));
+            assert!(v.scale() <= 2);
+        });
+    }
+
+    #[cfg(feature = "url")]
+    {
+        use url::Url;
+
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Endpoint(Url);
+
+        prop_total(proptest::prelude::any::<Endpoint>(), |u| {
+            assert!(matches!(u.as_inner().scheme(), "http" | "https"));
+        });
+    }
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::NaiveDate;
+
+        #[verin::model]
+        #[verin::check(Inverted, "end >= start", Self::ordered)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct DateRangeModel {
+            #[verin(2025-01-01..=2035-12-31)]
+            start: NaiveDate,
+            #[verin(2025-01-01..=2035-12-31)]
+            end: NaiveDate,
+        }
+
+        impl DateRangeModel {
+            #[allow(clippy::trivially_copy_pass_by_ref)]
+            fn ordered(&self) -> bool {
+                self.end >= self.start
+            }
+        }
+
+        prop_total(proptest::prelude::any::<DateRangeModel>(), |r| {
+            assert!(r.end() >= r.start());
+        });
+    }
+}
+
+#[test]
 #[should_panic(expected = "schema value 0 must be accepted")]
 fn assert_boundaries_panics_when_domain_contradicts_schema() {
     #[derive(Debug, Clone, Copy, verin::Value)]

@@ -5,6 +5,7 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Visibility};
 
+use crate::schema_emit::emit_duration_arbitrary;
 use crate::serde_emit::emit_refined_serde;
 
 const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000 + 999_999_999;
@@ -90,6 +91,7 @@ pub fn expand_duration_domain(
     name: &Ident,
     attrs: &[syn::Attribute],
     constraint: &DurationConstraint,
+    no_proptest: bool,
 ) -> TokenStream {
     let err_name = format_ident!("{name}Error");
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
@@ -218,6 +220,16 @@ pub fn expand_duration_domain(
 
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
+    let (arb_min, arb_max) = match *constraint {
+        DurationConstraint::InRange(min, max) => (min, max),
+        DurationConstraint::AtLeast(min) => (min, DURATION_MAX_NANOS),
+        DurationConstraint::AtMost(max) => (0, max),
+    };
+    let arb_impl = if no_proptest {
+        TokenStream::new()
+    } else {
+        emit_duration_arbitrary(name, arb_min, arb_max)
+    };
 
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -328,6 +340,7 @@ pub fn expand_duration_domain(
         }
 
         #serde_impls
+        #arb_impl
     }
 }
 
@@ -428,26 +441,37 @@ mod tests {
             let name = format_ident!("RetryBackoff");
             let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
 
-            let in_range =
-                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::InRange(1, 1000))
-                    .to_string();
+            let in_range = expand_duration_domain(
+                &vis,
+                &name,
+                &attrs,
+                &DurationConstraint::InRange(1, 1000),
+                false,
+            )
+            .to_string();
             assert!(in_range.contains("DurationInRange"));
             assert!(in_range.contains("BelowMin"));
             assert!(in_range.contains("AboveMax"));
 
-            let at_least =
-                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::AtLeast(10))
-                    .to_string();
+            let at_least = expand_duration_domain(
+                &vis,
+                &name,
+                &attrs,
+                &DurationConstraint::AtLeast(10),
+                false,
+            )
+            .to_string();
             assert!(at_least.contains("DurationAtLeast"));
             assert!(at_least.contains("BelowMin"));
             assert!(!at_least.contains("AboveMax"));
 
             let at_most =
-                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::AtMost(100))
+                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::AtMost(100), true)
                     .to_string();
             assert!(at_most.contains("DurationAtMost"));
             assert!(at_most.contains("AboveMax"));
             assert!(!at_most.contains("BelowMin"));
+            assert!(!at_most.contains("Arbitrary"));
         }
     }
 }
@@ -580,17 +604,18 @@ mod proptests {
                 let name = format_ident!("Dur{suffix}");
                 let hi = a + span;
 
-                let r = expand_duration_domain(&vis, &name, &[], &DurationConstraint::InRange(a, hi))
+                let r = expand_duration_domain(&vis, &name, &[], &DurationConstraint::InRange(a, hi), false)
                     .to_string();
                 prop_assert!(r.contains("DurationInRange"));
 
-                let al = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtLeast(a))
+                let al = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtLeast(a), false)
                     .to_string();
                 prop_assert!(al.contains("DurationAtLeast"));
 
-                let am = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtMost(hi))
+                let am = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtMost(hi), true)
                     .to_string();
                 prop_assert!(am.contains("DurationAtMost"));
+                prop_assert!(!am.contains("Arbitrary"));
             }
         }
     }

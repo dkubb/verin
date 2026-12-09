@@ -9,6 +9,10 @@ use syn::{
     Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, RangeLimits, Type, UnOp, Visibility,
 };
 
+use crate::schema_emit::{
+    emit_decimal_arbitrary, emit_float_finite_arbitrary, emit_float_range_arbitrary,
+    emit_http_url_arbitrary,
+};
 use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde};
 
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
@@ -135,14 +139,18 @@ pub fn expand_boundary_domain(
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &BoundaryDomainArgs,
+    no_proptest: bool,
 ) -> syn::Result<TokenStream> {
     let err_name = format_ident!("{name}Error");
 
-    match args {
-        BoundaryDomainArgs::Finite => {
-            Ok(expand_float_finite(vis, name, attrs, inner_ty, &err_name))
+    let (body, arb_impl) = match args {
+        BoundaryDomainArgs::Finite => (
+            expand_float_finite(vis, name, attrs, inner_ty, &err_name),
+            emit_float_finite_arbitrary(name),
+        ),
+        BoundaryDomainArgs::HttpUrl => {
+            (expand_http_url(vis, name, attrs, inner_ty, &err_name), emit_http_url_arbitrary(name))
         }
-        BoundaryDomainArgs::HttpUrl => Ok(expand_http_url(vis, name, attrs, inner_ty, &err_name)),
         BoundaryDomainArgs::DecimalScaleOnly(ms) => {
             if is_binary_float_type(inner_ty) {
                 return Err(syn::Error::new(
@@ -150,7 +158,10 @@ pub fn expand_boundary_domain(
                     "`max_scale` is only valid for `Decimal` domain types, not binary floats",
                 ));
             }
-            Ok(expand_decimal(vis, name, attrs, inner_ty, &err_name, DecimalSpec::ScaleOnly(*ms)))
+            (
+                expand_decimal(vis, name, attrs, inner_ty, &err_name, DecimalSpec::ScaleOnly(*ms)),
+                emit_decimal_arbitrary(name, -1_000_000, 0, 1_000_000, 0, *ms),
+            )
         }
         BoundaryDomainArgs::DecimalRange { min, max, max_scale } => {
             if is_binary_float_type(inner_ty) {
@@ -162,17 +173,39 @@ pub fn expand_boundary_domain(
                 }
                 let (min_num, min_den) = decimal_to_rational(*min, name.span())?;
                 let (max_num, max_den) = decimal_to_rational(*max, name.span())?;
-                Ok(expand_float_range(
-                    vis, name, attrs, inner_ty, &err_name, min_num, min_den, max_num, max_den,
-                ))
+                (
+                    expand_float_range(
+                        vis, name, attrs, inner_ty, &err_name, min_num, min_den, max_num, max_den,
+                    ),
+                    emit_float_range_arbitrary(name, min_num, min_den, max_num, max_den),
+                )
             } else {
-                let spec = match max_scale {
-                    Some(ms) => DecimalSpec::RangeAndScale(*min, *max, *ms),
-                    None => DecimalSpec::RangeOnly(*min, *max),
+                let (spec, allowed_scale) = match max_scale {
+                    Some(ms) => (DecimalSpec::RangeAndScale(*min, *max, *ms), *ms),
+                    None => (DecimalSpec::RangeOnly(*min, *max), 28),
                 };
-                Ok(expand_decimal(vis, name, attrs, inner_ty, &err_name, spec))
+                (
+                    expand_decimal(vis, name, attrs, inner_ty, &err_name, spec),
+                    emit_decimal_arbitrary(
+                        name,
+                        min.mantissa,
+                        min.scale,
+                        max.mantissa,
+                        max.scale,
+                        allowed_scale,
+                    ),
+                )
             }
         }
+    };
+
+    if no_proptest {
+        Ok(body)
+    } else {
+        Ok(quote! {
+            #body
+            #arb_impl
+        })
     }
 }
 
@@ -989,18 +1022,31 @@ mod tests {
             let tuple_ty: syn::Type = syn::parse_quote!((f64,));
             let url_ty: syn::Type = syn::parse_quote!(Url);
 
-            let finite =
-                expand_boundary_domain(&vis, &name, &[], &f64_ty, &BoundaryDomainArgs::Finite)
-                    .unwrap()
-                    .to_string();
+            let finite = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::Finite,
+                false,
+            )
+            .unwrap()
+            .to_string();
             assert!(finite.contains(":: verin :: Finite"));
 
-            let url =
-                expand_boundary_domain(&vis, &name, &[], &url_ty, &BoundaryDomainArgs::HttpUrl)
-                    .unwrap()
-                    .to_string();
+            let url = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &url_ty,
+                &BoundaryDomainArgs::HttpUrl,
+                true,
+            )
+            .unwrap()
+            .to_string();
             assert!(url.contains(":: verin :: HttpUrl"));
             assert!(url.contains("parse_http_url"));
+            assert!(!url.contains("Arbitrary"));
 
             let float_range = expand_boundary_domain(
                 &vis,
@@ -1012,6 +1058,7 @@ mod tests {
                     max: DecimalLit { mantissa: 150, scale: 2 },
                     max_scale: None,
                 },
+                false,
             )
             .unwrap()
             .to_string();
@@ -1023,6 +1070,7 @@ mod tests {
                 &[],
                 &dec_ty,
                 &BoundaryDomainArgs::DecimalScaleOnly(4),
+                false,
             )
             .unwrap()
             .to_string();
@@ -1038,6 +1086,7 @@ mod tests {
                     max: DecimalLit { mantissa: 1000, scale: 1 },
                     max_scale: None,
                 },
+                false,
             )
             .unwrap()
             .to_string();
@@ -1053,6 +1102,7 @@ mod tests {
                     max: DecimalLit { mantissa: 99_999_999, scale: 2 },
                     max_scale: Some(2),
                 },
+                false,
             )
             .unwrap()
             .to_string();
@@ -1074,6 +1124,7 @@ mod tests {
                     &[],
                     &f32_ty,
                     &BoundaryDomainArgs::DecimalScaleOnly(2),
+                    false,
                 )
                 .is_err()
             );
@@ -1088,6 +1139,7 @@ mod tests {
                         max: DecimalLit { mantissa: 10, scale: 1 },
                         max_scale: Some(2),
                     },
+                    false,
                 )
                 .is_err()
             );
@@ -1102,6 +1154,7 @@ mod tests {
                         max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err()
             );
@@ -1116,6 +1169,7 @@ mod tests {
                         max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err()
             );
@@ -1130,6 +1184,7 @@ mod tests {
                         max: DecimalLit { mantissa: 10, scale: 1 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err()
             );
@@ -1260,13 +1315,27 @@ mod proptests {
                 let url_ty: syn::Type = syn::parse_quote!(Url);
 
                 prop_assert!(
-                    expand_boundary_domain(&vis, &name, &[], &f64_ty, &BoundaryDomainArgs::Finite)
-                        .is_ok()
+                    expand_boundary_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &f64_ty,
+                        &BoundaryDomainArgs::Finite,
+                        false,
+                    )
+                    .is_ok()
                 );
-                prop_assert!(
-                    expand_boundary_domain(&vis, &name, &[], &url_ty, &BoundaryDomainArgs::HttpUrl)
-                        .is_ok()
-                );
+                let url_no_prop = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &url_ty,
+                    &BoundaryDomainArgs::HttpUrl,
+                    true,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!url_no_prop.contains("Arbitrary"));
                 let ok_float = expand_boundary_domain(
                     &vis,
                     &name,
@@ -1277,6 +1346,7 @@ mod proptests {
                         max: DecimalLit { mantissa: hi * 10 + 5, scale: 1 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_ok();
                 prop_assert!(ok_float);
@@ -1287,6 +1357,7 @@ mod proptests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalScaleOnly(scale),
+                    false,
                 )
                 .is_ok();
                 prop_assert!(ok_dec_scale);
@@ -1301,6 +1372,7 @@ mod proptests {
                         max: DecimalLit { mantissa: hi, scale: 0 },
                         max_scale: Some(scale),
                     },
+                    false,
                 )
                 .is_ok();
                 prop_assert!(ok_dec_both);
@@ -1315,6 +1387,7 @@ mod proptests {
                         max: DecimalLit { mantissa: hi, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_ok();
                 prop_assert!(ok_tuple);
@@ -1325,6 +1398,7 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalScaleOnly(scale),
+                    false,
                 )
                 .is_err();
                 prop_assert!(err_float_scale_only);
@@ -1339,6 +1413,7 @@ mod proptests {
                         max: DecimalLit { mantissa: hi, scale: 0 },
                         max_scale: Some(scale),
                     },
+                    false,
                 )
                 .is_err();
                 prop_assert!(err_float_with_scale);
@@ -1353,6 +1428,7 @@ mod proptests {
                         max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err();
                 prop_assert!(err_min_overflow);
@@ -1367,6 +1443,7 @@ mod proptests {
                         max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err();
                 prop_assert!(err_max_overflow);
@@ -1381,6 +1458,7 @@ mod proptests {
                         max: DecimalLit { mantissa: 1, scale: 0 },
                         max_scale: None,
                     },
+                    false,
                 )
                 .is_err();
                 prop_assert!(err_den_overflow);

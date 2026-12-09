@@ -7,7 +7,9 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
+use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
+use crate::schema_emit::{ModelArbField, emit_model_arbitrary};
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
 use crate::verus_emit::{ModelVerusCheck, emit_model_verus};
 
@@ -297,15 +299,108 @@ fn constraint_tokens(
     }
 }
 
+fn field_arb_spec<'a>(
+    ident: &'a Ident,
+    field_ty: &Type,
+    constraint: Option<&FieldConstraint>,
+) -> ModelArbField<'a> {
+    let fallback_any = || ModelArbField {
+        ident,
+        strat_expr: quote! { ::verin::__private::proptest::arbitrary::any::<#field_ty>() },
+    };
+    let Some(c) = constraint else {
+        return fallback_any();
+    };
+    let strat_expr = match c {
+        FieldConstraint::DateRange(min, max) => {
+            quote! { ::verin::__private::date_range_strategy(#min, #max) }
+        }
+        FieldConstraint::DateAtLeast(min) => {
+            let max = min.saturating_add(36_500);
+            quote! { ::verin::__private::date_range_strategy(#min, #max) }
+        }
+        FieldConstraint::DateAtMost(max) => {
+            let min = max.saturating_sub(36_500);
+            quote! { ::verin::__private::date_range_strategy(#min, #max) }
+        }
+        FieldConstraint::LenItems(min, max) => {
+            if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
+                quote! { ::verin::__private::bounded_vec_strategy::<#elem_ty>(#min, #max) }
+            } else {
+                return fallback_any();
+            }
+        }
+        FieldConstraint::LenEntries(min, max) => {
+            if let Some((k, v)) = extract_map_kv_types_opt(field_ty) {
+                quote! { ::verin::__private::bounded_map_strategy::<#k, #v>(#min, #max) }
+            } else {
+                return fallback_any();
+            }
+        }
+        FieldConstraint::Bytes(min, max) => quote! {
+            ::verin::__private::bounded_str_strategy(
+                0,
+                ::core::option::Option::None,
+                #min,
+                ::core::option::Option::Some(#max),
+            )
+        },
+        FieldConstraint::Chars(min, max) => quote! {
+            ::verin::__private::bounded_str_strategy(
+                #min,
+                ::core::option::Option::Some(#max),
+                0,
+                ::core::option::Option::None,
+            )
+        },
+        FieldConstraint::NonEmpty => quote! {
+            ::verin::__private::bounded_str_strategy(
+                1,
+                ::core::option::Option::None,
+                1,
+                ::core::option::Option::None,
+            )
+        },
+        FieldConstraint::NumWithin(min, max) => {
+            quote! { ::verin::__private::bounded_int_strategy::<#field_ty>(#min, #max) }
+        }
+        FieldConstraint::NumAtLeast(min) => quote! {
+            ::verin::__private::bounded_int_strategy::<#field_ty>(
+                #min,
+                <#field_ty as ::verin::Numeric>::MAX_I128,
+            )
+        },
+        FieldConstraint::NumAtMost(max) => quote! {
+            ::verin::__private::bounded_int_strategy::<#field_ty>(
+                <#field_ty as ::verin::Numeric>::MIN_I128,
+                #max,
+            )
+        },
+    };
+    ModelArbField { ident, strat_expr }
+}
+
+fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
+    if attr.is_empty() {
+        return Ok(false);
+    }
+    let ident: Ident = syn::parse2(attr.clone()).map_err(|_| {
+        syn::Error::new(Span::call_site(), "`#[verin::model]` only accepts optional `no_proptest`")
+    })?;
+    if ident == "no_proptest" {
+        Ok(true)
+    } else {
+        Err(syn::Error::new(
+            ident.span(),
+            format!("unrecognized `#[verin::model]` argument `{ident}`; expected `no_proptest`"),
+        ))
+    }
+}
+
 /// Expand `#[verin::model]` on a named-field struct.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    if !attr.is_empty() {
-        return Err(syn::Error::new(
-            Span::call_site(),
-            "`#[verin::model]` does not take attribute arguments",
-        ));
-    }
+    let no_proptest = parse_model_attr(attr)?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -344,6 +439,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut field_idents = Vec::new();
     let mut field_tys = Vec::new();
     let mut field_preds: Vec<Option<TokenStream>> = Vec::new();
+    let mut field_constraints: Vec<Option<FieldConstraint>> = Vec::new();
     let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
@@ -432,6 +528,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         } else {
             field_preds.push(None);
         }
+        field_constraints.push(field_constraint);
     }
 
     let has_field_constraints = field_preds.iter().any(Option::is_some);
@@ -519,6 +616,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .map(|((ident, ty), pred_ty)| ModelSerdeField { ident, ty, pred_ty })
         .collect();
     let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
+    let arb_impls = if no_proptest {
+        TokenStream::new()
+    } else {
+        let arb_fields: Vec<ModelArbField<'_>> = field_idents
+            .iter()
+            .zip(field_tys.iter())
+            .zip(field_constraints.iter())
+            .map(|((ident, ty), constraint)| field_arb_spec(ident, ty, constraint.as_ref()))
+            .collect();
+        emit_model_arbitrary(name, &arb_fields)
+    };
 
     let (struct_and_core_impl, try_new_all_body) = if any_verus_spec {
         let verus_impl = emit_model_verus(
@@ -693,6 +801,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         #serde_impls
+        #arb_impls
     })
 }
 
@@ -873,11 +982,26 @@ mod tests {
 
             assert!(
                 expand(
-                    &quote!(),
+                    &quote!(no_proptest),
                     quote!(
                         pub struct Single {
                             #[verin(0000-01-01..=2026-01-01)]
                             only: NaiveDate,
+                        }
+                    ),
+                )
+                .is_ok()
+            );
+
+            assert!(
+                expand(
+                    &quote!(),
+                    quote!(
+                        pub struct AliasFields {
+                            #[verin(len(1..=3))]
+                            v: MyVecAlias,
+                            #[verin(len_entries(0..=4))]
+                            m: MyMapAlias,
                         }
                     ),
                 )
@@ -913,6 +1037,15 @@ mod tests {
                     quote!(extra),
                     quote!(
                         pub struct A {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(123),
+                    quote!(
+                        pub struct A2 {
                             #[verin(1..=2)]
                             x: u8,
                         }
@@ -1225,7 +1358,7 @@ mod proptests {
                 prop_assert!(ok_multi);
 
                 let ok_single = expand(
-                    &quote!(),
+                    &quote!(no_proptest),
                     quote!(
                         pub struct #name {
                             #[verin(1..=10)]
@@ -1233,8 +1366,23 @@ mod proptests {
                         }
                     ),
                 )
+                .unwrap()
+                .to_string();
+                prop_assert!(!ok_single.contains("Arbitrary"));
+
+                let ok_aliases = expand(
+                    &quote!(),
+                    quote!(
+                        pub struct #name {
+                            #[verin(len(1..=3))]
+                            v: MyVecAlias,
+                            #[verin(len_entries(0..=4))]
+                            m: MyMapAlias,
+                        }
+                    ),
+                )
                 .is_ok();
-                prop_assert!(ok_single);
+                prop_assert!(ok_aliases);
 
                 let ok_verus_one = expand(
                     &quote!(),
@@ -1265,6 +1413,7 @@ mod proptests {
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
+                    (quote!(123), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
                     (quote!(), quote!(fn #name() {})),
                     (quote!(), quote!(pub struct #name<T> { #[verin(1..=2)] x: T })),
                     (quote!(), quote!(pub struct #name(u8);)),

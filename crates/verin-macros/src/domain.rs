@@ -30,10 +30,10 @@ use crate::verus_emit::emit_numeric_verus;
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
-    Duration(DurationConstraint),
+    Duration { constraint: DurationConstraint, no_proptest: bool },
     String(StrDomainArgs),
     Collection(CollectionDomainArgs),
-    Boundary(BoundaryDomainArgs),
+    Boundary { args: BoundaryDomainArgs, no_proptest: bool },
 }
 
 pub(crate) enum NumericConstraint {
@@ -262,13 +262,13 @@ impl Parse for DomainArgs {
                 DomainKind::Numeric { constraint, widens_to, no_proptest }
             }
             (None, Some(constraint), false, None, None, None) => {
-                if !widens_to.is_empty() || no_proptest || error_copy {
+                if !widens_to.is_empty() || error_copy {
                     return Err(syn::Error::new(
                         Span::call_site(),
                         "unsupported modifier clause on duration `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Duration(constraint)
+                DomainKind::Duration { constraint, no_proptest }
             }
             (None, None, true, None, None, None) => {
                 if !widens_to.is_empty() {
@@ -292,16 +292,16 @@ impl Parse for DomainArgs {
                 })
             }
             (None, None, false, Some(kind), None, None) => {
-                if !widens_to.is_empty() || no_proptest || error_copy {
+                if !widens_to.is_empty() || error_copy {
                     return Err(syn::Error::new(
                         Span::call_site(),
                         "unsupported modifier clause on collection `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Collection(CollectionDomainArgs { kind })
+                DomainKind::Collection(CollectionDomainArgs { kind, no_proptest })
             }
             (None, None, false, None, Some(len_entries), None) => {
-                if !widens_to.is_empty() || no_proptest || error_copy {
+                if !widens_to.is_empty() || error_copy {
                     return Err(syn::Error::new(
                         Span::call_site(),
                         "unsupported modifier clause on map `#[verin::domain]`",
@@ -309,16 +309,17 @@ impl Parse for DomainArgs {
                 }
                 DomainKind::Collection(CollectionDomainArgs {
                     kind: CollectionKind::Map { len_entries },
+                    no_proptest,
                 })
             }
             (None, None, false, None, None, Some(boundary)) => {
-                if !widens_to.is_empty() || no_proptest || error_copy {
+                if !widens_to.is_empty() || error_copy {
                     return Err(syn::Error::new(
                         Span::call_site(),
                         "unsupported modifier clause on boundary `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Boundary(boundary)
+                DomainKind::Boundary { args: boundary, no_proptest }
             }
             (None, None, false, None, None, None) => {
                 return Err(syn::Error::new(
@@ -428,14 +429,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         DomainKind::String(str_args) => {
             return Ok(expand_string_domain(vis, name, attrs, &str_args));
         }
-        DomainKind::Duration(dur) => {
-            return Ok(expand_duration_domain(vis, name, attrs, &dur));
+        DomainKind::Duration { constraint: dur, no_proptest } => {
+            return Ok(expand_duration_domain(vis, name, attrs, &dur, no_proptest));
         }
         DomainKind::Collection(coll) => {
             return expand_collection_domain(vis, name, attrs, inner_ty, &coll);
         }
-        DomainKind::Boundary(boundary) => {
-            return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary);
+        DomainKind::Boundary { args: boundary, no_proptest } => {
+            return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary, no_proptest);
         }
         DomainKind::Numeric { constraint, widens_to, no_proptest } => {
             (constraint, widens_to, no_proptest)
@@ -961,20 +962,24 @@ mod tests {
                     quote!(0.0..=1.0, non_empty),
                     quote!(1..=10, error_copy),
                     quote!(1s..=5s, widens_to(X)),
-                    quote!(1s..=5s, no_proptest),
                     quote!(1s..=5s, error_copy),
                     quote!(non_empty, widens_to(X)),
                     quote!(len(1..=4), widens_to(X)),
-                    quote!(len(1..=4), no_proptest),
                     quote!(len(1..=4), error_copy),
                     quote!(len_entries(1..=4), widens_to(X)),
-                    quote!(len_entries(1..=4), no_proptest),
                     quote!(len_entries(1..=4), error_copy),
                     quote!(finite, widens_to(X)),
-                    quote!(finite, no_proptest),
                     quote!(finite, error_copy),
                 ] {
                     assert!(syn::parse2::<DomainArgs>(bad).is_err());
+                }
+                for ok_no_prop in [
+                    quote!(1s..=5s, no_proptest),
+                    quote!(len(1..=4), no_proptest),
+                    quote!(len_entries(1..=4), no_proptest),
+                    quote!(finite, no_proptest),
+                ] {
+                    assert!(syn::parse2::<DomainArgs>(ok_no_prop).is_ok());
                 }
             }
         }
@@ -1299,20 +1304,24 @@ mod proptests {
                         quote!(0.0..=1.0, non_empty),
                         quote!(1..=10, error_copy),
                         quote!(1s..=5s, widens_to(X)),
-                        quote!(1s..=5s, no_proptest),
                         quote!(1s..=5s, error_copy),
                         quote!(non_empty, widens_to(X)),
                         quote!(len(1..=4), widens_to(X)),
-                        quote!(len(1..=4), no_proptest),
                         quote!(len(1..=4), error_copy),
                         quote!(len_entries(1..=4), widens_to(X)),
-                        quote!(len_entries(1..=4), no_proptest),
                         quote!(len_entries(1..=4), error_copy),
                         quote!(finite, widens_to(X)),
-                        quote!(finite, no_proptest),
                         quote!(finite, error_copy),
                     ] {
                         prop_assert!(syn::parse2::<DomainArgs>(bad).is_err());
+                    }
+                    for ok_no_prop in [
+                        quote!(1s..=5s, no_proptest),
+                        quote!(len(1..=4), no_proptest),
+                        quote!(len_entries(1..=4), no_proptest),
+                        quote!(finite, no_proptest),
+                    ] {
+                        prop_assert!(syn::parse2::<DomainArgs>(ok_no_prop).is_ok());
                     }
                 }
             }
