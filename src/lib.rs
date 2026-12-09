@@ -49,7 +49,7 @@ pub use verin_core::{
     Numeric, Or, ParseError, PathError, Predicate, PredicateSchema, PrintableLine,
     PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase,
     ToAsciiUppercase, TotalMapError, Trim, ValidationCollector, ValidationReport, Value, Within,
-    check_distinct_by,
+    bytes_eq, check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};

@@ -104,7 +104,7 @@ pub use primitive::{
     LenEitherGate, LenEntries, LenError, LenItems, NonEmpty, NonEmptyGate, NonEmptyVec,
     NormalRelativePath, Numeric, ParseError, PathError, PrintableLine, PrintableLineChar,
     RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
-    Trim, ValidationCollector, ValidationReport, Within, check_distinct_by,
+    Trim, ValidationCollector, ValidationReport, Within, bytes_eq, check_distinct_by,
 };
 
 #[cfg(test)]

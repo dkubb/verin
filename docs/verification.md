@@ -41,10 +41,11 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 
 ## Verified Proof Inventory
 
-1. **Kernel & Constructors (`verin-core`):** `Refined::from_proven`, `as_inner`,
-    `into_inner`, `weaken`, `const_try_new` for `IndexBelow<N>`, `Within`,
-    `AtLeast`, `AtMost` across all 11 integer widths, `IndexBelow::get_from`,
-    `checked_add`, `checked_sub`.
+1. **Kernel, Constructors & Helpers (`verin-core`):** `Refined::from_proven`,
+    `as_inner`, `into_inner`, `weaken`, `const_try_new` for `IndexBelow<N>`,
+    `Within`, `AtLeast`, `AtMost` across all 11 integer widths,
+    `IndexBelow::get_from`, `checked_add`, `checked_sub`, and zero-TCB
+    `bytes_eq` (`out == (lhs@ == rhs@)`).
 1. **Algebraic & Widening Soundness (`verin-core/src/verus_proofs.rs`):**
     Soundness of all numeric, index, and duration widening edges;
     `Schema::intersect` soundness, commutativity, and idempotence; `CharSet`
@@ -54,11 +55,12 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
     `VerifiedIntInterval` (`min <= max` type invariant); and
     `VerifiedReportBudget` (`1 <= stored <= cap` type invariant).
 1. **Downstream Consumer (`tests/verus_consumer`):** Automatic
-    `#[verifier::type_invariant]` and `View` (`@`) propagation for
-    `#[verin::domain]` (`..=100`, `1024..=65535`, `1..`, `..=0`,
-    `index_below(4)`, `widens_to(Port)`), `#[verin::closed_set]`, and
-    `#[verin::model]` (`exec = ..., spec = ...` pre-construction verified
-    invariants on `EditSpan`), proving `apply_discount`, `bucket_total`,
-    `widen_user_port`, `quote_cabin_fare`, `verified_domain_arithmetic`,
-    `EditSpan::width`, and `EditSpan::shift` with zero extra `requires`
+    `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
+    and `View` (`@`) propagation for `#[verin::domain]` (`..=100`,
+    `1024..=65535`, `1..`, `..=0`, `index_below(4)`, `widens_to(Port)`),
+    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`
+    pre-construction verified invariants on `EditSpan`, `BoundedSpan`, and
+    `BytePatch`), proving `apply_discount`, `bucket_total`, `widen_user_port`,
+    `quote_cabin_fare`, `verified_domain_arithmetic`, `EditSpan::width`,
+    `EditSpan::shift`, and `BytePatch::differs` with zero extra `requires`
     clauses.

@@ -1,5 +1,6 @@
 //! Built-in verified Layer 1 primitives with atomic per-rule error types.
 
+pub mod bytes;
 pub mod closed_set;
 pub mod collection;
 pub mod duration;
@@ -11,6 +12,7 @@ pub mod report;
 pub mod string;
 pub mod total_map;
 
+pub use bytes::bytes_eq;
 pub use closed_set::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSet, ClosedSetError};
 pub use collection::{
     Distinct, DistinctBy, DistinctChecker, DuplicateError, LenEntries, LenError, LenItems,

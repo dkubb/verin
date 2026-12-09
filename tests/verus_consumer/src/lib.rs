@@ -7,6 +7,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +86,28 @@ pub(crate) struct BoundedSpan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NonPositive(i32);
 
+/// Non-`Copy` `Clone` numeric domain exercising verified `Clone` emission.
+#[verin::domain(..=100)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonCopyRate(u8);
+
+/// Non-trivial byte patch exercising `verin::bytes_eq` inside a Verus-verified
+/// `#[verin::model]` invariant over `Vec<u8>` fields.
+#[verin::model]
+#[verin::check(
+    Unchanged,
+    "patch replacement must differ from original",
+    exec = Self::check_changed,
+    spec = Self::spec_changed
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BytePatch {
+    /// Original bytes.
+    original: Vec<u8>,
+    /// Replacement bytes.
+    replacement: Vec<u8>,
+}
+
 /// Half-open byte span with Verus-verified `start < end` type invariant.
 #[verin::model]
 #[verin::check(
@@ -99,6 +125,33 @@ pub struct EditSpan {
 }
 
 verin::verus! {
+    impl BytePatch {
+        /// Specification predicate enforcing `original@ != replacement@`.
+        pub open spec fn spec_changed(original: Vec<u8>, replacement: Vec<u8>) -> bool {
+            original@ != replacement@
+        }
+
+        /// Executable predicate matching [`Self::spec_changed`] via [`verin::bytes_eq`].
+        #[inline]
+        fn check_changed(original: &[u8], replacement: &[u8]) -> (out: bool)
+            ensures
+                out == (original@ != replacement@),
+        {
+            !verin::bytes_eq(original, replacement)
+        }
+
+        /// Prove downstream callers observe `original@ != replacement@` with ZERO `requires`.
+        #[inline]
+        #[must_use]
+        pub fn differs(&self) -> (out: bool)
+            ensures
+                out,
+                self.spec_original()@ != self.spec_replacement()@,
+        {
+            !verin::bytes_eq(self.original().as_slice(), self.replacement().as_slice())
+        }
+    }
+
     impl EditSpan {
         /// Specification predicate enforcing `start < end`.
         pub open spec fn spec_nonempty(start: usize, end: usize) -> bool {

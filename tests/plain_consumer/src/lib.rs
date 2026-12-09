@@ -146,6 +146,40 @@ impl InternalPair {
     }
 }
 
+/// Verified byte patch exercising `verin::bytes_eq` under `clippy::restriction = "deny"`.
+#[verin::model]
+#[verin::check(
+    Unchanged,
+    "patch replacement must differ from original",
+    exec = Self::check_changed,
+    spec = Self::spec_changed
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BytePatch {
+    /// Original bytes.
+    original: Vec<u8>,
+    /// Replacement bytes.
+    replacement: Vec<u8>,
+}
+
+verin::verus! {
+    impl BytePatch {
+        /// Spec predicate stripped cleanly under plain Cargo.
+        pub open spec fn spec_changed(original: Vec<u8>, replacement: Vec<u8>) -> bool {
+            original@ != replacement@
+        }
+
+        /// Exec predicate enforcing `original != replacement` via [`verin::bytes_eq`].
+        #[inline]
+        fn check_changed(original: &[u8], replacement: &[u8]) -> (out: bool)
+            ensures
+                out == (original@ != replacement@),
+        {
+            !verin::bytes_eq(original, replacement)
+        }
+    }
+}
+
 /// Verified half-open span exercising `exec = ..., spec = ...` under plain Cargo (zero `vstd`).
 #[verin::model]
 #[verin::check(
@@ -261,6 +295,10 @@ mod tests {
         assert_eq!(span.into_parts(), (2, 5));
         assert!(VerifiedSpan::try_new(5, 2).is_err());
         assert!(VerifiedSpan::try_new_all(5, 2).is_err());
+        let patch = BytePatch::try_new(b"old".to_vec(), b"new".to_vec()).expect("valid patch");
+        assert_eq!(patch.original().as_slice(), b"old");
+        assert_eq!(patch.replacement().as_slice(), b"new");
+        assert!(BytePatch::try_new(b"same".to_vec(), b"same".to_vec()).is_err());
         assert!(exercise_private_fixtures());
     }
 }
