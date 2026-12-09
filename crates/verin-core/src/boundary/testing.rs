@@ -23,10 +23,6 @@ use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
 
 const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
 
-fn midpoint_i128(lo: i128, hi: i128) -> i128 {
-    (lo / 2) + (hi / 2) + ((lo % 2 + hi % 2) / 2)
-}
-
 fn sample_collection_bounds(min_len: usize, max_len: usize) -> (usize, usize) {
     let hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN)).max(min_len);
     (min_len, hi)
@@ -81,9 +77,8 @@ where
 {
     let lo = min.max(T::MIN_I128);
     let hi = max.min(T::MAX_I128).max(lo);
-    let mid = midpoint_i128(lo, hi);
     proptest::prop_oneof![
-        1 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        1 => proptest::sample::select(alloc::vec![lo, hi]),
         3 => lo..=hi,
     ]
     .prop_filter_map("admissible bounded integer", T::from_i128)
@@ -114,7 +109,7 @@ pub fn bounded_str_strategy(
     let lo = min_chars.max(min_bytes);
     let hi =
         effective_str_max(max_chars, max_bytes).unwrap_or_else(|| lo.saturating_add(16)).max(lo);
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let pool: Vec<char> = ('a'..='z').collect();
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
@@ -135,7 +130,7 @@ where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
     let (lo, hi, pool) = str_spec_from_schema(&D::schema());
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
         6 => lo..=hi,
@@ -216,7 +211,7 @@ where
 {
     let lo = min_nanos.min(DURATION_MAX_NANOS);
     let hi = max_nanos.min(DURATION_MAX_NANOS).max(lo);
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
     let local_hi = lo.saturating_add(86_400_000_000_000).min(hi);
@@ -270,7 +265,7 @@ impl FloatSample for f32 {
         if hi <= lo {
             return proptest::strategy::Just(lo).boxed();
         }
-        let mid = lo * 0.5 + hi * 0.5;
+        let mid = lo.midpoint(hi);
         proptest::prop_oneof![
             2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
             6 => lo..=hi,
@@ -307,7 +302,7 @@ impl FloatSample for f64 {
         if hi <= min {
             return proptest::strategy::Just(min).boxed();
         }
-        let mid = min * 0.5 + hi * 0.5;
+        let mid = min.midpoint(hi);
         proptest::prop_oneof![
             2 => proptest::sample::select(alloc::vec![min, hi, mid]),
             6 => min..=hi,
@@ -369,15 +364,14 @@ where
     let min = Decimal::from_i128_with_scale(min_mant, min_scale);
     let max = Decimal::from_i128_with_scale(max_mant, max_scale);
     let target_scale = min_scale.max(max_scale).min(max_allowed_scale);
-    let two = Decimal::from(2);
-    let half_span = (max / two) - (min / two);
+    let span = max.saturating_sub(min);
     let interpolated = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![0_u32, 1, 5_000, 9_999, 10_000]),
         6 => 0_u32..=10_000_u32,
     ]
     .prop_map(move |t| {
-        let factor = Decimal::new(i64::from(t) * 2, 4);
-        (min + half_span * factor).round_dp(target_scale)
+        let factor = Decimal::new(i64::from(t), 4);
+        min.saturating_add(span.saturating_mul(factor)).round_dp(target_scale)
     });
     proptest::prop_oneof![
         1 => proptest::sample::select(alloc::vec![min, max]),
@@ -395,11 +389,10 @@ pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono
 
     let lo = min_days.max(NaiveDate::MIN.num_days_from_ce());
     let hi = max_days.min(NaiveDate::MAX.num_days_from_ce()).max(lo);
-    let mid = lo + (hi - lo) / 2;
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
     proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+        2 => proptest::sample::select(alloc::vec![lo, hi, near_lo, near_hi]),
         6 => lo..=hi,
     ]
     .prop_filter_map("admissible NaiveDate", NaiveDate::from_num_days_from_ce_opt)
@@ -445,7 +438,7 @@ where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
         6 => lo..=hi,
@@ -475,7 +468,7 @@ where
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
         6 => lo..=hi,
@@ -498,7 +491,7 @@ where
     V: Arbitrary + core::fmt::Debug + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo + (hi - lo) / 2;
+    let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
         6 => lo..=hi,
@@ -577,9 +570,9 @@ impl Arbitrary for Schema {
             .prop_map(
                 |(min_chars, extra_chars, min_bytes, extra_bytes, charset, opaque)| Self::Str {
                     min_chars,
-                    max_chars: extra_chars.map(|d| min_chars + d),
+                    max_chars: extra_chars.map(|d| min_chars.saturating_add(d)),
                     min_bytes,
-                    max_bytes: extra_bytes.map(|d| min_bytes + d),
+                    max_bytes: extra_bytes.map(|d| min_bytes.saturating_add(d)),
                     charset,
                     opaque,
                 },
@@ -590,12 +583,15 @@ impl Arbitrary for Schema {
         )
         .prop_map(|variants| Self::ClosedSet { variants });
         let seq = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
-            |(min_items, extra)| Self::Seq { min_items, max_items: extra.map(|d| min_items + d) },
+            |(min_items, extra)| Self::Seq {
+                min_items,
+                max_items: extra.map(|d| min_items.saturating_add(d)),
+            },
         );
         let map = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
             |(min_entries, extra)| Self::Map {
                 min_entries,
-                max_entries: extra.map(|d| min_entries + d),
+                max_entries: extra.map(|d| min_entries.saturating_add(d)),
             },
         );
         let opaque = proptest::strategy::Just(Self::Opaque);
@@ -920,10 +916,11 @@ mod test_support {
     pub type RelPathStr = TestDom<String, StrRule<NormalRelativePath>, PredSchema>;
     pub type OpaqueSchemaStr = TestDom<String, StrRule<NonEmpty>, OpaqueSchema>;
     pub type DurDom = TestDom<Duration, DurationInRange<1_000_000, 5_000_000_000>, PredSchema>;
+    pub type SubsecDurDom = TestDom<Duration, DurationInRange<1_000_000, 999_999_999>, PredSchema>;
     pub type FloatFiniteF32Dom = TestDom<f32, Finite, PredSchema>;
     pub type FloatFiniteF64Dom = TestDom<f64, Finite, PredSchema>;
     pub type FloatRangeF32Dom = TestDom<f32, FloatInRange<0, 1, 1, 1>, PredSchema>;
-    pub type FloatRangeF64Dom = TestDom<f64, FloatInRange<1, 2, 5, 2>, PredSchema>;
+    pub type FloatRangeF64Dom = TestDom<f64, FloatInRange<1, 4, 3, 4>, PredSchema>;
     #[cfg(feature = "decimal")]
     pub type DecDom = TestDom<
         rust_decimal::Decimal,
@@ -1439,16 +1436,29 @@ mod tests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::duration_domain_strategy;
-        use super::super::test_support::DurDom;
+        use super::super::test_support::{DurDom, SubsecDurDom};
         use crate::kernel::DomainType;
 
         #[test]
         fn generates_admissible_durations_within_nanos_range() {
-            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
+            let cfg = || Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            TestRunner::new(cfg())
                 .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
                     let ns = d.as_inner().as_nanos();
                     assert!((1_000_000..=5_000_000_000).contains(&ns));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999), |d| {
+                    let ns = d.as_inner().as_nanos();
+                    assert!((1_000_000..=999_999_999).contains(&ns));
                     Ok(())
                 })
                 .unwrap();
@@ -1581,7 +1591,13 @@ mod tests {
 
         #[test]
         fn generates_ranged_f32_and_f64_domains() {
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            let cfg = || Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
             TestRunner::new(cfg())
                 .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
                     assert!((0.0..=1.0).contains(v.as_inner()));
@@ -1589,8 +1605,8 @@ mod tests {
                 })
                 .unwrap();
             TestRunner::new(cfg())
-                .run(&float_range_strategy::<FloatRangeF64Dom>(1, 2, 5, 2), |v| {
-                    assert!((0.5..=2.5).contains(v.as_inner()));
+                .run(&float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4), |v| {
+                    assert!((0.25..=0.75).contains(v.as_inner()));
                     Ok(())
                 })
                 .unwrap();
@@ -1608,7 +1624,13 @@ mod tests {
 
         #[test]
         fn generates_admissible_decimals_within_range_and_scale() {
-            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            let cfg = Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
             let min = Decimal::new(1, 2);
             let max = Decimal::new(10_000, 2);
             TestRunner::new(cfg)
@@ -2379,7 +2401,7 @@ mod proptests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::duration_domain_strategy;
-        use super::super::test_support::DurDom;
+        use super::super::test_support::{DurDom, SubsecDurDom};
         use crate::kernel::DomainType;
 
         proptest! {
@@ -2391,11 +2413,24 @@ mod proptests {
 
             #[test]
             fn samples_satisfy_duration_bounds(cases in 2_u32..=6_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
+                let cfg = || Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg())
                     .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
                         let ns = d.as_inner().as_nanos();
                         prop_assert!((1_000_000..=5_000_000_000).contains(&ns));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999), |d| {
+                        let ns = d.as_inner().as_nanos();
+                        prop_assert!((1_000_000..=999_999_999).contains(&ns));
                         Ok(())
                     })
                     .unwrap();
@@ -2586,7 +2621,13 @@ mod proptests {
 
             #[test]
             fn produces_admissible_ranged_domains(cases in 2_u32..=4_u32) {
-                let cfg = || Config { cases, failure_persistence: None, ..Config::default() };
+                let cfg = || Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
                 TestRunner::new(cfg())
                     .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
                         prop_assert!((0.0..=1.0).contains(v.as_inner()));
@@ -2594,8 +2635,8 @@ mod proptests {
                     })
                     .unwrap();
                 TestRunner::new(cfg())
-                    .run(&float_range_strategy::<FloatRangeF64Dom>(1, 2, 5, 2), |v| {
-                        prop_assert!((0.5..=2.5).contains(v.as_inner()));
+                    .run(&float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4), |v| {
+                        prop_assert!((0.25..=0.75).contains(v.as_inner()));
                         Ok(())
                     })
                     .unwrap();
@@ -2622,7 +2663,13 @@ mod proptests {
 
             #[test]
             fn produces_admissible_decimals(cases in 2_u32..=6_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                let cfg = Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
                 let min = Decimal::new(1, 2);
                 let max = Decimal::new(10_000, 2);
                 TestRunner::new(cfg)
