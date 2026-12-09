@@ -9,6 +9,13 @@ exclude_globs = [
     "crates/verin-core/src/verus_proofs.rs",
 ]
 
+# `force_gate` is a compile-time `const { G::VALID }` assertion proved by
+# `tests/compile_fail.rs` (`compile_fail_guards`), which is skipped below so
+# per-mutant runtime test loops stay fast.
+exclude_re = [
+    "replace force_gate with \\(\\)",
+]
+
 test_workspace = true
 additional_cargo_test_args = ["--all-features", "--", "--skip", "compile_fail_guards"]
 timeout_multiplier = 3.0
