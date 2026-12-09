@@ -14,12 +14,14 @@ use crate::schema_emit::{
 };
 use crate::serde_emit::emit_string_serde;
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum StrNorm {
     Trim,
     AsciiUppercase,
     AsciiLowercase,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum CharAtom {
     AsciiUppercase,
     AsciiLowercase,
@@ -32,6 +34,7 @@ pub enum CharAtom {
     Literal(char),
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum StrPredSpec {
     Chars(usize, usize),
     Bytes(usize, usize),
@@ -853,5 +856,670 @@ pub fn expand_string_domain(
         #serde_impls
         #schema_impls
         #arb_impls
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod parse_normalizers {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrNorm, parse_normalizers};
+
+        #[test]
+        fn parses_valid_normalizers_and_rejects_malformed_inputs() {
+            let expected = [StrNorm::Trim, StrNorm::AsciiUppercase, StrNorm::AsciiLowercase];
+            let trailing = parse_normalizers
+                .parse2(quote!((trim, ascii_uppercase, ascii_lowercase,)))
+                .unwrap();
+            assert_eq!(trailing, expected);
+
+            let no_trailing =
+                parse_normalizers.parse2(quote!((trim, ascii_uppercase, ascii_lowercase))).unwrap();
+            assert_eq!(no_trailing, expected);
+
+            for bad in [
+                quote!(trim),
+                quote!(()),
+                quote!((bad_norm)),
+                quote!((123)),
+                quote!((trim ascii_uppercase)),
+            ] {
+                assert!(parse_normalizers.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod parse_chars_spec {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_chars_spec};
+
+        #[test]
+        fn parses_exact_and_range_chars_and_rejects_invalid_inputs() {
+            assert_eq!(parse_chars_spec.parse2(quote!((3))).unwrap(), StrPredSpec::Chars(3, 3));
+            assert_eq!(parse_chars_spec.parse2(quote!((3..=8))).unwrap(), StrPredSpec::Chars(3, 8));
+
+            for bad in [
+                quote!(3),
+                quote!((999999999999999999999999999999999999)),
+                quote!((42 extra)),
+                quote!((1..8)),
+                quote!(("a"..=8)),
+                quote!((1..="b")),
+                quote!((1..=8 9)),
+                quote!(("x")),
+            ] {
+                assert!(parse_chars_spec.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod parse_bytes_spec {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_bytes_spec};
+
+        #[test]
+        fn parses_exact_either_and_range_bytes_and_rejects_invalid_inputs() {
+            assert_eq!(parse_bytes_spec.parse2(quote!((40))).unwrap(), StrPredSpec::Bytes(40, 40));
+            assert_eq!(
+                parse_bytes_spec.parse2(quote!((40 | 64))).unwrap(),
+                StrPredSpec::BytesEither(40, 64)
+            );
+            assert_eq!(
+                parse_bytes_spec.parse2(quote!((1..=16))).unwrap(),
+                StrPredSpec::Bytes(1, 16)
+            );
+
+            for bad in [
+                quote!(40),
+                quote!(("x")),
+                quote!((40 extra)),
+                quote!((40 | 64 extra)),
+                quote!((40 | "x")),
+                quote!((999999999999999999999999999999999999)),
+                quote!((40 | 999999999999999999999999999999999999)),
+                quote!((1..16)),
+                quote!((1..=16 extra)),
+            ] {
+                assert!(parse_bytes_spec.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod parse_usize_range {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::parse_usize_range;
+
+        #[test]
+        fn parses_inclusive_usize_ranges_and_rejects_invalid_ranges() {
+            assert_eq!(parse_usize_range.parse2(quote!((0..=10))).unwrap(), (0, 10));
+            assert_eq!(parse_usize_range.parse2(quote!((1..=64))).unwrap(), (1, 64));
+
+            for bad in [
+                quote!(1..=10),
+                quote!((1..10)),
+                quote!((..)),
+                quote!(("a"..=10)),
+                quote!((1..="b")),
+                quote!((999999999999999999999999999999999999..=1)),
+                quote!((1..=10 extra)),
+                quote!(("bad")),
+            ] {
+                assert!(parse_usize_range.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod parse_each_char {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{CharAtom, parse_each_char};
+
+        #[test]
+        fn parses_all_char_classes_and_literals_and_rejects_invalid_inputs() {
+            let (first, rest) = parse_each_char
+                .parse2(quote!(
+                    (ascii_uppercase
+                        | ascii_lowercase
+                        | ascii_digit
+                        | ascii_alphabetic
+                        | ascii_alphanumeric
+                        | ascii_hexdigit
+                        | ascii_hexdigit_lower
+                        | ascii_hexdigit_upper
+                        | '-')
+                ))
+                .unwrap();
+            assert_eq!(first, CharAtom::AsciiUppercase);
+            assert_eq!(
+                rest,
+                [
+                    CharAtom::AsciiLowercase,
+                    CharAtom::AsciiDigit,
+                    CharAtom::AsciiAlphabetic,
+                    CharAtom::AsciiAlphanumeric,
+                    CharAtom::AsciiHexDigit,
+                    CharAtom::AsciiHexLower,
+                    CharAtom::AsciiHexUpper,
+                    CharAtom::Literal('-'),
+                ]
+            );
+
+            let (lit_first, lit_rest) = parse_each_char.parse2(quote!(('_'|))).unwrap();
+            assert_eq!(lit_first, CharAtom::Literal('_'));
+            assert_eq!(lit_rest, []);
+
+            for bad in [
+                quote!(ascii_digit),
+                quote!(()),
+                quote!((bogus)),
+                quote!((123)),
+                quote!((ascii_digit ascii_uppercase)),
+            ] {
+                assert!(parse_each_char.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod parse_custom_predicate {
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_custom_predicate};
+
+        #[test]
+        fn parses_named_and_qualified_predicate_types_and_rejects_invalid_inputs() {
+            let expected_simple = StrPredSpec::Custom(
+                quote::format_ident!("MyCheck"),
+                Box::new(syn::parse_quote!(MyCheck)),
+            );
+            assert_eq!(parse_custom_predicate.parse2(quote!((MyCheck))).unwrap(), expected_simple);
+
+            let expected_qual = StrPredSpec::Custom(
+                quote::format_ident!("IbanCheck"),
+                Box::new(syn::parse_quote!(crate::checks::IbanCheck)),
+            );
+            assert_eq!(
+                parse_custom_predicate.parse2(quote!((crate::checks::IbanCheck))).unwrap(),
+                expected_qual
+            );
+
+            for bad in [quote!(MyCheck), quote!((123)), quote!((A B)), quote!(((u8, u8)))] {
+                assert!(parse_custom_predicate.parse2(bad).is_err());
+            }
+        }
+    }
+
+    mod expand_string_domain {
+        use quote::format_ident;
+
+        use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn expands_all_string_predicates_normalizers_borrowed_and_flags() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Code");
+            let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
+
+            let full = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![
+                        StrNorm::Trim,
+                        StrNorm::AsciiUppercase,
+                        StrNorm::AsciiLowercase,
+                    ],
+                    predicates: vec![
+                        StrPredSpec::Chars(3, 8),
+                        StrPredSpec::Bytes(1, 16),
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::EachChar(
+                            CharAtom::AsciiUppercase,
+                            vec![
+                                CharAtom::AsciiLowercase,
+                                CharAtom::AsciiDigit,
+                                CharAtom::AsciiAlphabetic,
+                                CharAtom::AsciiAlphanumeric,
+                                CharAtom::AsciiHexDigit,
+                                CharAtom::AsciiHexLower,
+                                CharAtom::AsciiHexUpper,
+                                CharAtom::Literal('-'),
+                            ],
+                        ),
+                        StrPredSpec::PrintableLine,
+                        StrPredSpec::NormalRelativePath,
+                        StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty.clone())),
+                    ],
+                    borrowed: Some(format_ident!("CodeRef")),
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(full.contains("try_new_normalized"));
+            assert!(full.contains("pub struct CodeRef"));
+            assert!(full.contains("NormalRelativePath"));
+            assert!(full.contains("# [derive (Debug , Clone , PartialEq , Eq)]"));
+
+            let either = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::BytesEither(40, 64)],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(either.contains("LenBytesEither"));
+            assert!(either.contains("# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)]"));
+
+            let no_prop = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
+                    ],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: true,
+                },
+            )
+            .to_string();
+            assert!(!no_prop.contains("Arbitrary for Code"));
+            assert!(no_prop.contains("# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)]"));
+
+            let plain_arb = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::NonEmpty],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(plain_arb.contains("StrRule < :: verin :: NonEmpty >"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod parse_normalizers {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+        use syn::parse::Parser;
+
+        use super::super::parse_normalizers;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn accepts_valid_normalizers_and_rejects_unknown_ones(suffix in 1u32..500u32) {
+                let bad_id = format_ident!("norm_{suffix}");
+                let parsed = parse_normalizers
+                    .parse2(quote!((trim, ascii_uppercase, ascii_lowercase)))
+                    .unwrap();
+                prop_assert_eq!(parsed.len(), 3);
+                for bad in [
+                    quote!(trim),
+                    quote!(()),
+                    quote!((#bad_id)),
+                    quote!((123)),
+                    quote!((trim ascii_uppercase)),
+                ] {
+                    prop_assert!(parse_normalizers.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod parse_chars_spec {
+        use proptest::prelude::*;
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_chars_spec};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_exact_and_inclusive_char_bounds(a in 0usize..200usize, span in 0usize..200usize) {
+                let b = a + span;
+                let exact = parse_chars_spec.parse2(quote!((#a))).unwrap();
+                prop_assert_eq!(exact, StrPredSpec::Chars(a, a));
+
+                let range = parse_chars_spec.parse2(quote!((#a..=#b))).unwrap();
+                prop_assert_eq!(range, StrPredSpec::Chars(a, b));
+
+                for bad in [
+                    quote!(#a),
+                    quote!((999999999999999999999999999999999999)),
+                    quote!((#a extra)),
+                    quote!((#a..#b)),
+                    quote!(("a"..=#b)),
+                    quote!((#a..="b")),
+                    quote!((#a..=#b extra)),
+                    quote!(("x")),
+                ] {
+                    prop_assert!(parse_chars_spec.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod parse_bytes_spec {
+        use proptest::prelude::*;
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_bytes_spec};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_exact_either_and_range_byte_bounds(
+                a in 0usize..200usize,
+                span in 0usize..200usize,
+            ) {
+                let b = a + span;
+                let exact = parse_bytes_spec.parse2(quote!((#a))).unwrap();
+                prop_assert_eq!(exact, StrPredSpec::Bytes(a, a));
+
+                let either = parse_bytes_spec.parse2(quote!((#a | #b))).unwrap();
+                prop_assert_eq!(either, StrPredSpec::BytesEither(a, b));
+
+                let range = parse_bytes_spec.parse2(quote!((#a..=#b))).unwrap();
+                prop_assert_eq!(range, StrPredSpec::Bytes(a, b));
+
+                for bad in [
+                    quote!(#a),
+                    quote!(("x")),
+                    quote!((#a extra)),
+                    quote!((#a | #b extra)),
+                    quote!((#a | "x")),
+                    quote!((999999999999999999999999999999999999)),
+                    quote!((#a | 999999999999999999999999999999999999)),
+                    quote!((#a..#b)),
+                    quote!((#a..=#b extra)),
+                ] {
+                    prop_assert!(parse_bytes_spec.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod parse_usize_range {
+        use proptest::prelude::*;
+        use quote::quote;
+        use syn::parse::Parser;
+
+        use super::super::parse_usize_range;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_inclusive_usize_bounds_and_rejects_bad_ranges(
+                a in 0usize..200usize,
+                span in 0usize..200usize,
+            ) {
+                let b = a + span;
+                prop_assert_eq!(parse_usize_range.parse2(quote!((#a..=#b))).unwrap(), (a, b));
+                for bad in [
+                    quote!(#a..=#b),
+                    quote!((#a..#b)),
+                    quote!((..)),
+                    quote!(("a"..=#b)),
+                    quote!((#a..="b")),
+                    quote!((999999999999999999999999999999999999..=#b)),
+                    quote!((#a..=#b extra)),
+                    quote!(("bad")),
+                ] {
+                    prop_assert!(parse_usize_range.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod parse_each_char {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+        use syn::parse::Parser;
+
+        use super::super::parse_each_char;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_all_classes_plus_arbitrary_char_literal(
+                ch in proptest::char::range('a', 'z'),
+                suffix in 1u32..500u32,
+            ) {
+                let (_, rest) = parse_each_char
+                    .parse2(quote!((
+                        ascii_uppercase
+                            | ascii_lowercase
+                            | ascii_digit
+                            | ascii_alphabetic
+                            | ascii_alphanumeric
+                            | ascii_hexdigit
+                            | ascii_hexdigit_lower
+                            | ascii_hexdigit_upper
+                            | #ch
+                    )))
+                    .unwrap();
+                prop_assert_eq!(rest.len(), 8);
+
+                let bad_id = format_ident!("class_{suffix}");
+                for bad in [
+                    quote!(ascii_digit),
+                    quote!(()),
+                    quote!((#bad_id)),
+                    quote!((123)),
+                    quote!((ascii_digit ascii_uppercase)),
+                ] {
+                    prop_assert!(parse_each_char.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod parse_custom_predicate {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+        use syn::parse::Parser;
+
+        use super::super::{StrPredSpec, parse_custom_predicate};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn extracts_final_segment_ident_and_rejects_non_paths(suffix in 1u32..500u32) {
+                let pred = format_ident!("Pred{suffix}");
+                let expected = StrPredSpec::Custom(
+                    pred.clone(),
+                    Box::new(syn::parse_quote!(mod_a::#pred)),
+                );
+                prop_assert_eq!(
+                    parse_custom_predicate.parse2(quote!((mod_a::#pred))).unwrap(),
+                    expected
+                );
+
+                for bad in [quote!(#pred), quote!((123)), quote!((#pred Extra)), quote!(((u8, u8)))] {
+                    prop_assert!(parse_custom_predicate.parse2(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod expand_string_domain {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn expands_all_predicate_and_flag_combinations_for_arbitrary_names(
+                suffix in 1u32..500u32,
+                min in 1usize..=8usize,
+                extra in 0usize..=16usize,
+            ) {
+                let max = min + extra;
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("StrDom{suffix}");
+                let ref_name = format_ident!("StrDom{suffix}Ref");
+                let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
+
+                let full = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![
+                            StrNorm::Trim,
+                            StrNorm::AsciiUppercase,
+                            StrNorm::AsciiLowercase,
+                        ],
+                        predicates: vec![
+                            StrPredSpec::Chars(min, max),
+                            StrPredSpec::Bytes(min, max),
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::EachChar(
+                                CharAtom::AsciiUppercase,
+                                vec![
+                                    CharAtom::AsciiLowercase,
+                                    CharAtom::AsciiDigit,
+                                    CharAtom::AsciiAlphabetic,
+                                    CharAtom::AsciiAlphanumeric,
+                                    CharAtom::AsciiHexDigit,
+                                    CharAtom::AsciiHexLower,
+                                    CharAtom::AsciiHexUpper,
+                                    CharAtom::Literal('-'),
+                                ],
+                            ),
+                            StrPredSpec::PrintableLine,
+                            StrPredSpec::NormalRelativePath,
+                            StrPredSpec::Custom(
+                                format_ident!("MyCheck"),
+                                Box::new(custom_ty.clone()),
+                            ),
+                        ],
+                        borrowed: Some(ref_name),
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(full.contains("try_new_normalized"));
+
+                let either = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::BytesEither(min, max)],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(either.contains("LenBytesEither"));
+
+                let no_prop = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
+                        ],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: true,
+                    },
+                )
+                .to_string();
+                prop_assert!(!no_prop.contains("Arbitrary for"));
+
+                let plain = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::NonEmpty],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(plain.contains("NonEmpty"));
+            }
+        }
     }
 }

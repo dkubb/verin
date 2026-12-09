@@ -543,3 +543,502 @@ pub fn emit_model_verus(
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod child_mod_vis {
+        use quote::quote;
+
+        use super::super::child_mod_vis;
+
+        #[test]
+        fn maps_all_visibility_variants_for_child_module() {
+            let cases = [
+                (quote!(pub), "pub"),
+                (quote!(), "pub (super)"),
+                (quote!(pub(crate)), "pub (crate)"),
+                (quote!(pub(self)), "pub (super)"),
+                (quote!(pub(super)), "pub (in super :: super)"),
+                (quote!(pub(in crate::foo)), "pub (crate)"),
+            ];
+            for (vis_ts, expected) in cases {
+                let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
+                assert_eq!(child_mod_vis(&vis).to_string(), expected);
+            }
+        }
+    }
+
+    mod emit_numeric_verus {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_numeric_verus;
+        use crate::domain::NumericConstraint;
+
+        #[test]
+        fn emits_verus_modules_for_all_numeric_constraints_widens_and_derives() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Rate");
+            let err_name = format_ident!("RateError");
+            let u8_ty: syn::Type = syn::parse_quote!(u8);
+            let i8_ty: syn::Type = syn::parse_quote!(i8);
+            let usize_ty: syn::Type = syn::parse_quote!(usize);
+            let target_a: syn::Type = syn::parse_quote!(WideA);
+            let target_b: syn::Type = syn::parse_quote!(WideB);
+            let try_new = quote!(Ok(Self(refined)));
+
+            let attrs_debug_clone: Vec<syn::Attribute> = vec![
+                syn::parse_quote!(#[doc = "doc comment"]),
+                syn::parse_quote!(#[derive(Debug, Clone)]),
+            ];
+            let attrs_clone_only: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Clone)])];
+            let attrs_copy_clone: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+            let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
+
+            let within_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &attrs_debug_clone,
+                &u8_ty,
+                &quote!(::verin::Within<1, 100>),
+                &err_name,
+                &NumericConstraint::Within(1, 100),
+                true,
+                &try_new,
+                std::slice::from_ref(&target_a),
+            )
+            .to_string();
+            assert!(within_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(within_out.contains("pub fn widen"));
+            assert!(within_out.contains("derive (Debug)"));
+
+            let at_least_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &attrs_clone_only,
+                &i8_ty,
+                &quote!(::verin::AtLeast<-5>),
+                &err_name,
+                &NumericConstraint::AtLeast(-5),
+                false,
+                &try_new,
+                &[target_a, target_b],
+            )
+            .to_string();
+            assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(!at_least_out.contains("pub fn widen"));
+
+            let at_most_unsigned_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &u8_ty,
+                &quote!(::verin::AtMost<100>),
+                &err_name,
+                &NumericConstraint::AtMost(100),
+                true,
+                &try_new,
+                &[],
+            )
+            .to_string();
+            assert!(!at_most_unsigned_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(at_most_unsigned_out.contains("0 <="));
+
+            let at_most_signed_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &attrs_non_path,
+                &i8_ty,
+                &quote!(::verin::AtMost<0>),
+                &err_name,
+                &NumericConstraint::AtMost(0),
+                false,
+                &try_new,
+                &[],
+            )
+            .to_string();
+            assert!(at_most_signed_out.contains("as int) <= (0i128 as int)"));
+
+            let idx_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &[],
+                &usize_ty,
+                &quote!(::verin::IndexBelow<4>),
+                &err_name,
+                &NumericConstraint::IndexBelow(4),
+                true,
+                &try_new,
+                &[],
+            )
+            .to_string();
+            assert!(idx_out.contains("pub fn get_from"));
+            assert!(idx_out.contains("pub fn checked_add"));
+            assert!(idx_out.contains("pub fn checked_sub"));
+        }
+    }
+
+    mod emit_model_verus {
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelVerusCheck, emit_model_verus};
+
+        #[test]
+        fn emits_model_verus_for_single_and_multi_field_and_clone_derives() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Span");
+            let err_name = format_ident!("SpanError");
+            let variant = format_ident!("Empty");
+            let exec_expr: syn::Expr = syn::parse_quote!(Self::check_span);
+            let spec_expr: syn::Expr = syn::parse_quote!(Self::spec_span);
+            let checks = [ModelVerusCheck {
+                variant: &variant,
+                exec_expr: &exec_expr,
+                spec_expr: &spec_expr,
+            }];
+            let usize_ty: syn::Type = syn::parse_quote!(usize);
+
+            let f1 = format_ident!("start");
+            let f2 = format_ident!("end");
+            let clean1 = [quote!(start: usize)];
+            let clean2 = [quote!(start: usize), quote!(end: usize)];
+            let attrs_clone: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[doc = "doc"]), syn::parse_quote!(#[derive(Clone)])];
+            let attrs_debug_clone: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+            let attrs_copy_clone: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+            let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
+
+            let single_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_clone,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &err_name,
+                &checks,
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(single_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(single_out.contains("out == self . spec_start ()"));
+
+            let multi_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_debug_clone,
+                &clean2,
+                &[f1.clone(), f2],
+                &[usize_ty.clone(), usize_ty.clone()],
+                &err_name,
+                &checks,
+                &quote!((usize, usize)),
+                &quote!((self.start, self.end)),
+            )
+            .to_string();
+            assert!(multi_out.contains("derive (Debug)"));
+            assert!(multi_out.contains("out == (self . spec_start () , self . spec_end ())"));
+
+            let copy_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &err_name,
+                &checks,
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
+
+            let non_path_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_non_path,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &err_name,
+                &checks,
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(!non_path_out.contains("impl :: core :: clone :: Clone for Span"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod child_mod_vis {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::child_mod_vis;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_produces_nonempty_child_visibility(suffix in 1u32..500u32) {
+                let sub = format_ident!("m_{suffix}");
+                let cases = [
+                    (quote!(pub), "pub"),
+                    (quote!(), "pub (super)"),
+                    (quote!(pub(crate)), "pub (crate)"),
+                    (quote!(pub(self)), "pub (super)"),
+                    (quote!(pub(super)), "pub (in super :: super)"),
+                    (quote!(pub(in crate::#sub)), "pub (crate)"),
+                ];
+                for (vis_ts, expected) in cases {
+                    let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
+                    prop_assert_eq!(child_mod_vis(&vis).to_string(), expected);
+                }
+            }
+        }
+    }
+
+    mod emit_numeric_verus {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_numeric_verus;
+        use crate::domain::NumericConstraint;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_all_numeric_verus_variants_for_any_bounds(
+                suffix in 1u32..500u32,
+                lo in -50i128..=50i128,
+                span in 0i128..=50i128,
+                idx_bound in 1usize..=64usize,
+            ) {
+                let hi = lo + span;
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Num{suffix}");
+                let err_name = format_ident!("Num{suffix}Error");
+                let u8_ty: syn::Type = syn::parse_quote!(u8);
+                let i8_ty: syn::Type = syn::parse_quote!(i8);
+                let usize_ty: syn::Type = syn::parse_quote!(usize);
+                let target_a: syn::Type = syn::parse_quote!(WideA);
+                let target_b: syn::Type = syn::parse_quote!(WideB);
+                let try_new = quote!(Ok(Self(refined)));
+
+                let attrs_debug_clone: Vec<syn::Attribute> = vec![
+                    syn::parse_quote!(#[doc = "doc"]),
+                    syn::parse_quote!(#[derive(Debug, Clone)]),
+                ];
+                let attrs_clone_only: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Clone)])];
+                let attrs_copy_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
+
+                let w = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &attrs_debug_clone,
+                    &i8_ty,
+                    &quote!(::verin::Within<#lo, #hi>),
+                    &err_name,
+                    &NumericConstraint::Within(lo, hi),
+                    false,
+                    &try_new,
+                    std::slice::from_ref(&target_a),
+                )
+                .to_string();
+                let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                prop_assert!(w.contains("pub fn widen"));
+                prop_assert!(w.contains(&expected_clone));
+
+                let al = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone_only,
+                    &i8_ty,
+                    &quote!(::verin::AtLeast<#lo>),
+                    &err_name,
+                    &NumericConstraint::AtLeast(lo),
+                    false,
+                    &try_new,
+                    &[target_a, target_b],
+                )
+                .to_string();
+                prop_assert!(!al.contains("pub fn widen"));
+
+                let am_u = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &attrs_copy_clone,
+                    &u8_ty,
+                    &quote!(::verin::AtMost<#hi>),
+                    &err_name,
+                    &NumericConstraint::AtMost(hi),
+                    true,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                prop_assert!(am_u.contains("0 <="));
+
+                let am_i = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &attrs_non_path,
+                    &i8_ty,
+                    &quote!(::verin::AtMost<#hi>),
+                    &err_name,
+                    &NumericConstraint::AtMost(hi),
+                    false,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                prop_assert!(am_i.contains("verin_type_invariant"));
+
+                let idx = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &usize_ty,
+                    &quote!(::verin::IndexBelow<#idx_bound>),
+                    &err_name,
+                    &NumericConstraint::IndexBelow(idx_bound),
+                    true,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                prop_assert!(idx.contains("pub fn get_from"));
+                prop_assert!(idx.contains("pub fn checked_add"));
+                prop_assert!(idx.contains("pub fn checked_sub"));
+            }
+        }
+    }
+
+    mod emit_model_verus {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelVerusCheck, emit_model_verus};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_model_verus_for_single_and_multi_field_models(suffix in 1u32..500u32) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Model{suffix}");
+                let err_name = format_ident!("Model{suffix}Error");
+                let variant = format_ident!("Bad{suffix}");
+                let exec_expr: syn::Expr = syn::parse_quote!(Self::check_ok);
+                let spec_expr: syn::Expr = syn::parse_quote!(Self::spec_ok);
+                let checks = [ModelVerusCheck {
+                    variant: &variant,
+                    exec_expr: &exec_expr,
+                    spec_expr: &spec_expr,
+                }];
+                let usize_ty: syn::Type = syn::parse_quote!(usize);
+                let f1 = format_ident!("a_{suffix}");
+                let f2 = format_ident!("b_{suffix}");
+                let clean1 = [quote!(#f1: usize)];
+                let clean2 = [quote!(#f1: usize), quote!(#f2: usize)];
+
+                let attrs_clone: Vec<syn::Attribute> = vec![
+                    syn::parse_quote!(#[doc = "doc"]),
+                    syn::parse_quote!(#[derive(Clone)]),
+                ];
+                let attrs_debug_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+                let attrs_copy_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
+
+                let s_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &err_name,
+                    &checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                prop_assert!(s_out.contains(&expected_clone));
+
+                let m_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_debug_clone,
+                    &clean2,
+                    &[f1.clone(), f2.clone()],
+                    &[usize_ty.clone(), usize_ty.clone()],
+                    &err_name,
+                    &checks,
+                    &quote!((usize, usize)),
+                    &quote!((self.#f1, self.#f2)),
+                )
+                .to_string();
+                let expected_mod = format!("__verin_verus_model_{name}");
+                prop_assert!(m_out.contains(&expected_mod));
+
+                let c_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_copy_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &err_name,
+                    &checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
+
+                let n_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_non_path,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &err_name,
+                    &checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(!n_out.contains("impl :: core :: clone :: Clone"));
+            }
+        }
+    }
+}

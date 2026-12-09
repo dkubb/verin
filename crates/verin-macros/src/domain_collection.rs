@@ -510,3 +510,263 @@ fn expand_vec_domain(
         #serde_impls
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod expand_collection_domain {
+        use quote::{format_ident, quote};
+
+        use super::super::{
+            CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
+        };
+
+        #[test]
+        fn expands_map_and_all_vec_collection_combinations() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Items");
+            let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
+            let qual_vec_ty: syn::Type = syn::parse_quote!(alloc::vec::Vec<Item>);
+            let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, String>);
+            let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
+
+            let map_out = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: (0, 8) } },
+            )
+            .unwrap()
+            .to_string();
+            assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
+
+            let len_empty_ok = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { min: 0, max: 10, distinct: None },
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(len_empty_ok.contains("LenItems < 0usize , 10usize >"));
+            assert!(!len_empty_ok.contains("pub fn first"));
+
+            let len_distinct_ord = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        min: 1,
+                        max: 5,
+                        distinct: Some(VecDistinct::Ord),
+                    },
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(len_distinct_ord.contains("Distinct"));
+            assert!(len_distinct_ord.contains("pub fn first"));
+            assert!(len_distinct_ord.contains("pub fn last"));
+
+            let len_distinct_by = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &qual_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        min: 1,
+                        max: 64,
+                        distinct: Some(VecDistinct::By(key_fn.clone())),
+                    },
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(len_distinct_by.contains("DistinctBy"));
+            assert!(len_distinct_by.contains("check_distinct_by"));
+
+            let distinct_only_ord = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
+            )
+            .unwrap()
+            .to_string();
+            assert!(distinct_only_ord.contains(":: verin :: Distinct"));
+            assert!(!distinct_only_ord.contains("pub fn first"));
+
+            let distinct_only_by = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &qual_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(distinct_only_by.contains("DistinctBy"));
+        }
+
+        #[test]
+        fn rejects_non_vec_inner_types_for_vec_domains() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("BadVec");
+            let args = CollectionDomainArgs {
+                kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+            };
+            for bad_ts in
+                [quote!(String), quote!((u8,)), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)]
+            {
+                let ty: syn::Type = syn::parse2(bad_ts).unwrap();
+                assert!(expand_collection_domain(&vis, &name, &[], &ty, &args).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod expand_collection_domain {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{
+            CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
+        };
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn expands_all_collection_kinds_and_rejects_bad_vec_types(
+                suffix in 1u32..500u32,
+                min in 0usize..=4usize,
+                extra in 0usize..=16usize,
+            ) {
+                let max = min + extra;
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Coll{suffix}");
+                let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
+                let qual_ty: syn::Type = syn::parse_quote!(alloc::vec::Vec<Item>);
+                let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
+                let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
+
+                let m = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &map_ty,
+                    &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: (min, max) } },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(m.contains("LenEntries"));
+
+                let v_plain = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen { min, max, distinct: None },
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert_eq!(v_plain.contains("pub fn first"), min >= 1);
+
+                let v_ord = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen {
+                            min: min.max(1),
+                            max: max.max(1),
+                            distinct: Some(VecDistinct::Ord),
+                        },
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(v_ord.contains("pub fn first"));
+
+                let v_by = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &qual_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen {
+                            min: 0,
+                            max,
+                            distinct: Some(VecDistinct::By(key_fn.clone())),
+                        },
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!v_by.contains("pub fn first"));
+                prop_assert!(v_by.contains("DistinctBy"));
+
+                let d_ord = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(d_ord.contains("Distinct"));
+
+                let d_by = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &qual_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                    },
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(d_by.contains("DistinctBy"));
+
+                let bad_args = CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                };
+                for bad_ts in [
+                    quote!(String),
+                    quote!((u8,)),
+                    quote!(Vec),
+                    quote!(Vec<u8, u8>),
+                    quote!(Vec<'a>),
+                ] {
+                    let ty: syn::Type = syn::parse2(bad_ts).unwrap();
+                    prop_assert!(expand_collection_domain(&vis, &name, &[], &ty, &bad_args).is_err());
+                }
+            }
+        }
+    }
+}

@@ -695,3 +695,607 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         #serde_impls
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod check_spec {
+        mod parse {
+            use quote::quote;
+
+            use super::super::super::{CheckMode, CheckSpec};
+
+            #[test]
+            fn parses_self_ref_and_fields_with_spec_checks() {
+                let is_verus_mode = |mode: &CheckMode| match mode {
+                    CheckMode::SelfRef(_) => false,
+                    CheckMode::FieldsWithSpec { .. } => true,
+                };
+
+                let self_ref: CheckSpec =
+                    syn::parse2(quote!(BadOrder, "end before start", Self::valid)).unwrap();
+                assert_eq!(self_ref.variant, "BadOrder");
+                assert!(!is_verus_mode(&self_ref.mode));
+
+                let verus_spec: CheckSpec = syn::parse2(quote!(
+                    Empty,
+                    "start < end",
+                    exec = Self::check_span,
+                    spec = Self::spec_span
+                ))
+                .unwrap();
+                assert_eq!(verus_spec.variant, "Empty");
+                assert!(is_verus_mode(&verus_spec.mode));
+            }
+
+            #[test]
+            fn rejects_malformed_check_specs() {
+                for bad in [
+                    quote!(123, "msg", Self::ok),
+                    quote!(V "msg", Self::ok),
+                    quote!(V, 123, Self::ok),
+                    quote!(V, "msg" Self::ok),
+                    quote!(V, "msg", @),
+                    quote!(V, "msg", Self::ok extra),
+                    quote!(Bad, "bad", wrong = Self::a, spec = Self::b),
+                    quote!(Bad, "bad", exec = Self::a, wrong = Self::b),
+                    quote!(Bad, "bad", 123 = Self::a, spec = Self::b),
+                    quote!(Bad, "bad", exec = , spec = Self::b),
+                    quote!(Bad, "bad", exec = Self::a spec = Self::b),
+                    quote!(Bad, "bad", exec = Self::a, 123 = Self::b),
+                    quote!(Bad, "bad", exec = Self::a, spec Self::b),
+                    quote!(Bad, "bad", exec = Self::a, spec = ),
+                    quote!(Bad, "bad", exec = Self::a, spec = Self::b extra),
+                ] {
+                    assert!(syn::parse2::<CheckSpec>(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod field_constraint {
+        mod parse {
+            use quote::quote;
+
+            use super::super::super::FieldConstraint;
+
+            #[test]
+            fn parses_all_valid_field_constraints() {
+                for ok in [
+                    quote!(2024 - 02 - 29..=2035 - 04 - 30),
+                    quote!(0000 - 01 - 01..=2026 - 01 - 01),
+                    quote!(2000 - 02 - 29..=2025 - 11 - 30),
+                    quote!(2025 - 02 - 28..=2025 - 03 - 31),
+                    quote!(2025 - 01 - 01..),
+                    quote!(..=2035 - 12 - 31),
+                    quote!(len(1..=3)),
+                    quote!(len_entries(0..=8)),
+                    quote!(bytes(1..=16)),
+                    quote!(chars(1..=16)),
+                    quote!(non_empty),
+                    quote!(-5..=5),
+                    quote!(1..),
+                    quote!(..=10),
+                    quote!(..=-5),
+                ] {
+                    assert!(syn::parse2::<FieldConstraint>(ok).is_ok());
+                }
+            }
+
+            #[test]
+            fn rejects_all_invalid_field_constraints() {
+                for bad in [
+                    quote!(bogus),
+                    quote!(len("x")),
+                    quote!(len_entries("x")),
+                    quote!(bytes("x")),
+                    quote!(chars("x")),
+                    quote!(non_empty extra),
+                    quote!(2025 - 01 - 00..=2025 - 01 - 02),
+                    quote!(2025 - 13 - 01..=2026 - 01 - 01),
+                    quote!(2025 - 02 - 29..=2026 - 01 - 01),
+                    quote!(2025 - 01 - 01..=2025 - 01 - 99),
+                    quote!(999999999 - 01 - 01..=999999999 - 01 - 02),
+                    quote!(2026 - 01 - 01..=2025 - 01 - 01),
+                    quote!(2025 - 01 - 01..2026 - 01 - 01),
+                    quote!(2025 - 01 - 01),
+                    quote!(..=2025 - 02 - 29),
+                    quote!(2025 - 02 - 29..),
+                    quote!(2025 - 01 - 01..="x"),
+                    quote!(2025 - 01 - 01..=2025 - 99 - 01),
+                    quote!(9999999999999999999999999999999 - 01 - 01..=2026 - 01 - 01),
+                    quote!(2025 - 01 - 01..=2026 + 01 - 01),
+                    quote!(2025 - 01 - 01..=2026 - x - 01),
+                    quote!(2025 - 9999999999999999999999999 - 01..=2026 - 01 - 01),
+                    quote!(2025 - 01 + 01..=2026 - 01 - 01),
+                    quote!(2025 - 01 - x..=2026 - 01 - 01),
+                    quote!(2025 - 01 - 9999999999999999999999999..=2026 - 01 - 01),
+                    quote!(1..10),
+                    quote!(1),
+                    quote!(-999999999999999999999999999999999999999999..=0),
+                    quote!("x"..=1),
+                    quote!(-"x"..=1),
+                    quote!(1..="x"),
+                    quote!(..="x"),
+                ] {
+                    assert!(syn::parse2::<FieldConstraint>(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod expand {
+        use quote::quote;
+
+        use super::super::expand;
+
+        #[test]
+        fn expands_plain_single_multi_and_verus_verified_models() {
+            let multi = expand(
+                &quote!(),
+                quote!(
+                    /// Doc comment kept on model.
+                    #[foo::check]
+                    #[verin::other]
+                    #[verin::check(BadOrder, "end before start", Self::valid)]
+                    pub struct Multi {
+                        #[verin(2024-02-29..=2035-04-30)]
+                        start_date: NaiveDate,
+                        #[verin(2025-01-01..)]
+                        b: NaiveDate,
+                        #[verin(..=2035-12-31)]
+                        c: NaiveDate,
+                        #[verin(len(1..=3))]
+                        d: Vec<u8>,
+                        #[verin(len_entries(0..=8))]
+                        e: BTreeMap<u8, u8>,
+                        #[verin(bytes(1..=16))]
+                        f: String,
+                        #[verin(chars(1..=16))]
+                        g: String,
+                        #[verin(non_empty)]
+                        h: String,
+                        #[verin(-5..=5)]
+                        i: i8,
+                        #[verin(1..)]
+                        j: u8,
+                        #[verin(..=10)]
+                        k: u8,
+                        /// Plain field without inline attr.
+                        plain: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(multi.contains("StartDate"));
+            assert!(multi.contains("BadOrder"));
+
+            assert!(
+                expand(
+                    &quote!(),
+                    quote!(
+                        pub struct Single {
+                            #[verin(0000-01-01..=2026-01-01)]
+                            only: NaiveDate,
+                        }
+                    ),
+                )
+                .is_ok()
+            );
+
+            for ok in [
+                quote!(
+                    #[derive(Clone)]
+                    #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                    pub struct VerifiedOne {
+                        value: usize,
+                    }
+                ),
+                quote!(
+                    #[derive(Debug, Clone)]
+                    #[verin::check(Empty, "start < end", exec = Self::check_span, spec = Self::spec_span)]
+                    pub struct VerifiedTwo {
+                        start: usize,
+                        end: usize,
+                    }
+                ),
+            ] {
+                assert!(expand(&quote!(), ok).is_ok());
+            }
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn rejects_invalid_model_definitions_and_mixed_verus_checks() {
+            for (attr, item) in [
+                (
+                    quote!(extra),
+                    quote!(
+                        pub struct A {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        fn not_struct() {}
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct Gen<T> {
+                            #[verin(1..=2)]
+                            x: T,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct Tuple(u8);
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct Empty {}
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct PubField {
+                            #[verin(1..=2)]
+                            pub x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct NoChecks {
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct DupFieldAttr {
+                            #[verin(1..=2)]
+                            #[verin(1..=3)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct BadFieldClause {
+                            #[verin(bogus)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[verin::check(V, "msg", Self::ok extra)]
+                        pub struct BadCheck {
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                        #[verin::check(B, "b", Self::b)]
+                        pub struct MixedCheckModes {
+                            a: usize,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                        pub struct MixedFieldConstraint {
+                            #[verin(1..=10)]
+                            a: u8,
+                        }
+                    ),
+                ),
+            ] {
+                assert!(expand(&attr, item).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod check_spec {
+        mod parse {
+            use proptest::prelude::*;
+            use quote::{format_ident, quote};
+
+            use super::super::super::{CheckMode, CheckSpec};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn parses_both_modes_and_rejects_malformed_specs(
+                    suffix in 1u32..500u32,
+                    msg in "[a-z ]{1,16}",
+                ) {
+                    let is_verus_mode = |mode: &CheckMode| match mode {
+                        CheckMode::SelfRef(_) => false,
+                        CheckMode::FieldsWithSpec { .. } => true,
+                    };
+                    let var = format_ident!("Err{suffix}");
+                    let s: CheckSpec = syn::parse2(quote!(#var, #msg, Self::valid)).unwrap();
+                    prop_assert!(!is_verus_mode(&s.mode));
+
+                    let v: CheckSpec = syn::parse2(quote!(
+                        #var,
+                        #msg,
+                        exec = Self::exec_fn,
+                        spec = Self::spec_fn
+                    ))
+                    .unwrap();
+                    prop_assert!(is_verus_mode(&v.mode));
+
+                    for bad in [
+                        quote!(123, #msg, Self::ok),
+                        quote!(#var #msg, Self::ok),
+                        quote!(#var, 123, Self::ok),
+                        quote!(#var, #msg Self::ok),
+                        quote!(#var, #msg, @),
+                        quote!(#var, #msg, Self::ok extra),
+                        quote!(#var, #msg, wrong = Self::a, spec = Self::b),
+                        quote!(#var, #msg, exec = Self::a, wrong = Self::b),
+                        quote!(#var, #msg, 123 = Self::a, spec = Self::b),
+                        quote!(#var, #msg, exec = , spec = Self::b),
+                        quote!(#var, #msg, exec = Self::a spec = Self::b),
+                        quote!(#var, #msg, exec = Self::a, 123 = Self::b),
+                        quote!(#var, #msg, exec = Self::a, spec Self::b),
+                        quote!(#var, #msg, exec = Self::a, spec = ),
+                        quote!(#var, #msg, exec = Self::a, spec = Self::b extra),
+                    ] {
+                        prop_assert!(syn::parse2::<CheckSpec>(bad).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    mod field_constraint {
+        mod parse {
+            use proptest::prelude::*;
+            use quote::{format_ident, quote};
+
+            use super::super::super::FieldConstraint;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn parses_valid_constraints_and_rejects_invalid_ones(
+                    lo in -50i128..=50i128,
+                    span in 0i128..=50i128,
+                    min_len in 0usize..=10usize,
+                    extra_len in 0usize..=10usize,
+                    suffix in 1u32..500u32,
+                ) {
+                    let hi = lo + span;
+                    let max_len = min_len + extra_len;
+                    let unknown = format_ident!("bad_{suffix}");
+
+                    for ok in [
+                        quote!(2024-02-29..=2035-04-30),
+                        quote!(0000-01-01..=2026-01-01),
+                        quote!(2000-02-29..=2025-11-30),
+                        quote!(2025-02-28..=2025-03-31),
+                        quote!(2025-01-01..),
+                        quote!(..=2035-12-31),
+                        quote!(len(#min_len..=#max_len)),
+                        quote!(len_entries(#min_len..=#max_len)),
+                        quote!(bytes(#min_len..=#max_len)),
+                        quote!(chars(#min_len..=#max_len)),
+                        quote!(non_empty),
+                        quote!(#lo..=#hi),
+                        quote!(#lo..),
+                        quote!(..=#hi),
+                    ] {
+                        prop_assert!(syn::parse2::<FieldConstraint>(ok).is_ok());
+                    }
+
+                    for bad in [
+                        quote!(#unknown),
+                        quote!(len("x")),
+                        quote!(len_entries("x")),
+                        quote!(bytes("x")),
+                        quote!(chars("x")),
+                        quote!(non_empty extra),
+                        quote!(2025-01-00..=2025-01-02),
+                        quote!(2025-13-01..=2026-01-01),
+                        quote!(2025-02-29..=2026-01-01),
+                        quote!(2025-01-01..=2025-01-99),
+                        quote!(999999999-01-01..=999999999-01-02),
+                        quote!(2026-01-01..=2025-01-01),
+                        quote!(2025-01-01..2026-01-01),
+                        quote!(2025-01-01),
+                        quote!(..=2025-02-29),
+                        quote!(2025-02-29..),
+                        quote!(2025-01-01..="x"),
+                        quote!(2025-01-01..=2025-99-01),
+                        quote!(9999999999999999999999999999999-01-01..=2026-01-01),
+                        quote!(2025-01-01..=2026+01-01),
+                        quote!(2025-01-01..=2026-x-01),
+                        quote!(2025-9999999999999999999999999-01..=2026-01-01),
+                        quote!(2025-01+01..=2026-01-01),
+                        quote!(2025-01-x..=2026-01-01),
+                        quote!(2025-01-9999999999999999999999999..=2026-01-01),
+                        quote!(1..10),
+                        quote!(1),
+                        quote!(-999999999999999999999999999999999999999999..=0),
+                        quote!("x"..=1),
+                        quote!(-"x"..=1),
+                        quote!(1..="x"),
+                        quote!(..="x"),
+                    ] {
+                        prop_assert!(syn::parse2::<FieldConstraint>(bad).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    mod expand {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::expand;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn expands_valid_models_and_rejects_invalid_ones_for_any_name(
+                suffix in 1u32..500u32,
+            ) {
+                let name = format_ident!("Model{suffix}");
+                let field_a = format_ident!("first_field_{suffix}");
+
+                let ok_multi = expand(
+                    &quote!(),
+                    quote!(
+                        /// Doc comment.
+                        #[foo::check]
+                        #[verin::other]
+                        #[verin::check(BadOrder, "end before start", Self::valid)]
+                        pub struct #name {
+                            #[verin(2024-02-29..=2035-04-30)]
+                            #field_a: NaiveDate,
+                            #[verin(2025-01-01..)]
+                            b: NaiveDate,
+                            #[verin(..=2035-12-31)]
+                            c: NaiveDate,
+                            #[verin(len(1..=3))]
+                            d: Vec<u8>,
+                            #[verin(len_entries(0..=8))]
+                            e: BTreeMap<u8, u8>,
+                            #[verin(bytes(1..=16))]
+                            f: String,
+                            #[verin(chars(1..=16))]
+                            g: String,
+                            #[verin(non_empty)]
+                            h: String,
+                            #[verin(-5..=5)]
+                            i: i8,
+                            #[verin(1..)]
+                            j: u8,
+                            #[verin(..=10)]
+                            k: u8,
+                            /// Plain field.
+                            plain: u8,
+                        }
+                    ),
+                )
+                .is_ok();
+                prop_assert!(ok_multi);
+
+                let ok_single = expand(
+                    &quote!(),
+                    quote!(
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            only: u8,
+                        }
+                    ),
+                )
+                .is_ok();
+                prop_assert!(ok_single);
+
+                let ok_verus_one = expand(
+                    &quote!(),
+                    quote!(
+                        #[derive(Clone)]
+                        #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                        pub struct #name {
+                            value: usize,
+                        }
+                    ),
+                )
+                .is_ok();
+                prop_assert!(ok_verus_one);
+
+                let ok_verus_two = expand(
+                    &quote!(),
+                    quote!(
+                        #[derive(Debug, Clone)]
+                        #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                        pub struct #name {
+                            start: usize,
+                            end: usize,
+                        }
+                    ),
+                )
+                .is_ok();
+                prop_assert!(ok_verus_two);
+
+                for (attr, item) in [
+                    (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
+                    (quote!(), quote!(fn #name() {})),
+                    (quote!(), quote!(pub struct #name<T> { #[verin(1..=2)] x: T })),
+                    (quote!(), quote!(pub struct #name(u8);)),
+                    (quote!(), quote!(pub struct #name {})),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] pub x: u8 })),
+                    (quote!(), quote!(pub struct #name { x: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] #[verin(1..=3)] x: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(bogus)] x: u8 })),
+                    (
+                        quote!(),
+                        quote!(#[verin::check(V, "msg", Self::ok extra)] pub struct #name { x: u8 }),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                            #[verin::check(B, "b", Self::b)]
+                            pub struct #name { a: usize }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                            pub struct #name { #[verin(1..=10)] a: u8 }
+                        ),
+                    ),
+                ] {
+                    prop_assert!(expand(&attr, item).is_err());
+                }
+            }
+        }
+    }
+}

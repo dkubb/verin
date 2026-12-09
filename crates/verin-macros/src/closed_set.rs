@@ -252,3 +252,239 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
     })?;
     wire.ok_or_else(|| syn::Error::new(attr.span(), "expected `#[verin(wire = \"...\")]`"))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod expand {
+        use quote::quote;
+
+        use super::super::expand;
+
+        #[test]
+        fn expands_public_and_private_closed_sets() {
+            let pub_out = expand(
+                &quote!(),
+                quote!(
+                    #[derive(Clone, Copy)]
+                    pub enum Color {
+                        /// Documented variant exercising retained attributes.
+                        #[verin(wire = "red")]
+                        Red,
+                        Blue,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(pub_out.contains("impl :: verin :: ClosedSet for Color"));
+            assert!(pub_out.contains("const COUNT : usize = 2usize"));
+            assert!(pub_out.contains("\"red\""));
+            assert!(pub_out.contains("\"Blue\""));
+            assert!(pub_out.contains("open spec fn view"));
+
+            let priv_out = expand(
+                &quote!(),
+                quote!(
+                    enum PrivSet {
+                        #[verin(wire = "a")]
+                        A,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(priv_out.contains("impl :: verin :: ClosedSet for PrivSet"));
+            assert!(priv_out.contains("closed spec fn view"));
+        }
+
+        #[test]
+        fn rejects_invalid_enum_shapes() {
+            for (attr, item) in [
+                (
+                    quote!(extra),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        fn not_enum() {}
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum G<T> {
+                            A,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum Empty {}
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum NonUnit {
+                            A(u8),
+                        }
+                    ),
+                ),
+            ] {
+                assert!(expand(&attr, item).is_err());
+            }
+        }
+
+        #[test]
+        fn rejects_invalid_and_duplicate_wire_attributes() {
+            for item in [
+                quote!(
+                    pub enum Dup {
+                        #[verin(wire = "x")]
+                        A,
+                        #[verin(wire = "x")]
+                        B,
+                    }
+                ),
+                quote!(
+                    pub enum DupAttr {
+                        #[verin(wire = "x")]
+                        #[verin(wire = "y")]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum BadAttr {
+                        #[verin]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum BadKey {
+                        #[verin(other = "x")]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum BadVal {
+                        #[verin(wire = 123)]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum EmptyList {
+                        #[verin()]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum NoEq {
+                        #[verin(wire)]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum BadExpr {
+                        #[verin(wire = )]
+                        A,
+                    }
+                ),
+            ] {
+                assert!(expand(&quote!(), item).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod expand {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::expand;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn valid_sets_emit_closed_set_and_duplicate_wires_fail(
+                suffix in 1u32..500u32,
+                is_pub in any::<bool>(),
+                wire_a in "[a-z]{1,6}",
+                wire_b in "[a-z]{1,6}",
+            ) {
+                let name = format_ident!("Set{suffix}");
+                let vis = if is_pub { quote!(pub) } else { quote!() };
+
+                let distinct_out = expand(
+                    &quote!(),
+                    quote!(
+                        #vis enum #name {
+                            /// Retained doc attr.
+                            #[verin(wire = #wire_a)]
+                            First,
+                            Second,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let expected_impl = format!("impl :: verin :: ClosedSet for {name}");
+                prop_assert!(distinct_out.contains(&expected_impl));
+                if is_pub {
+                    prop_assert!(distinct_out.contains("open spec fn view"));
+                } else {
+                    prop_assert!(distinct_out.contains("closed spec fn view"));
+                }
+
+                let pair_res = expand(
+                    &quote!(),
+                    quote!(
+                        #vis enum #name {
+                            #[verin(wire = #wire_a)]
+                            First,
+                            #[verin(wire = #wire_b)]
+                            Second,
+                        }
+                    ),
+                );
+                prop_assert_eq!(pair_res.is_ok(), wire_a != wire_b);
+            }
+
+            #[test]
+            fn rejects_every_malformed_closed_set_shape(suffix in 1u32..500u32) {
+                let name = format_ident!("Bad{suffix}");
+                for (attr, item) in [
+                    (quote!(extra), quote!(pub enum #name { A })),
+                    (quote!(), quote!(fn #name() {})),
+                    (quote!(), quote!(pub enum #name<T> { A })),
+                    (quote!(), quote!(pub enum #name {})),
+                    (quote!(), quote!(pub enum #name { A(u8) })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "x")] A, #[verin(wire = "x")] B })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "x")] #[verin(wire = "y")] A })),
+                    (quote!(), quote!(pub enum #name { #[verin] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(other = "x")] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = 123)] A })),
+                    (quote!(), quote!(pub enum #name { #[verin()] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire)] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = )] A })),
+                ] {
+                    prop_assert!(expand(&attr, item).is_err());
+                }
+            }
+        }
+    }
+}

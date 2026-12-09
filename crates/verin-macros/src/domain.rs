@@ -856,3 +856,532 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #arb_impls
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod domain_args {
+        mod parse {
+            use quote::quote;
+
+            use super::super::super::DomainArgs;
+
+            #[test]
+            fn parses_all_valid_domain_argument_families() {
+                for ok in [
+                    quote!(..=100),
+                    quote!(0..=100),
+                    quote!(-10..=10),
+                    quote!(5..),
+                    quote!(index_below(4)),
+                    quote!(1..=5, widens_to(A, B), no_proptest),
+                    quote!(250ms..=30s),
+                    quote!(..=1d),
+                    quote!(10ms..),
+                    quote!(
+                        normalize(trim, ascii_uppercase, ascii_lowercase),
+                        chars(3..=8),
+                        bytes(1..=16),
+                        non_empty,
+                        each_char(ascii_digit | '-'),
+                        printable_line,
+                        normal_relative_path,
+                        predicate(MyCheck),
+                        borrowed = CodeRef,
+                        error_copy,
+                        no_proptest,
+                    ),
+                    quote!(len(1..=64), distinct_by(Item::id)),
+                    quote!(len(0..=10)),
+                    quote!(len(1..=5), distinct),
+                    quote!(distinct),
+                    quote!(distinct_by(Item::id)),
+                    quote!(len_entries(0..=8)),
+                    quote!(0.01..=999_999.99, max_scale = 2),
+                    quote!(0.0..=1.0),
+                    quote!(max_scale = 4),
+                    quote!(finite),
+                    quote!(http_url),
+                ] {
+                    assert!(syn::parse2::<DomainArgs>(ok).is_ok());
+                }
+            }
+
+            #[test]
+            fn rejects_all_invalid_and_conflicting_domain_arguments() {
+                for bad in [
+                    quote!(),
+                    quote!(unknown_clause),
+                    quote!(0..10),
+                    quote!(..),
+                    quote!(42),
+                    quote!(0..=10, 1..=5),
+                    quote!(0..=10 1..=5),
+                    quote!(index_below(0)),
+                    quote!(index_below(4), index_below(8)),
+                    quote!(index_below(4 5)),
+                    quote!(index_below("x")),
+                    quote!(index_below(999999999999999999999999999999)),
+                    quote!(1..=5, widens_to()),
+                    quote!("bad"..=10),
+                    quote!(-"bad"..=10),
+                    quote!(-9999999999999999999999999999999999999999999..=0),
+                    quote!(0..="bad"),
+                    quote!(..="bad"),
+                    quote!("bad"..),
+                    quote!(normalize()),
+                    quote!(normalize(trim)),
+                    quote!(chars(1..8)),
+                    quote!(bytes("x")),
+                    quote!(each_char()),
+                    quote!(predicate(123)),
+                    quote!(non_empty, borrowed Foo),
+                    quote!(non_empty, borrowed = 123),
+                    quote!(len(1..=2), len(2..=4)),
+                    quote!(len("bad")),
+                    quote!(len_entries(0..=2), len_entries(1..=3)),
+                    quote!(len_entries("bad")),
+                    quote!(distinct, distinct),
+                    quote!(distinct, distinct_by(Item::id)),
+                    quote!(distinct_by(Item::id extra)),
+                    quote!(distinct_by(123)),
+                    quote!(max_scale = 29),
+                    quote!(max_scale = 2, max_scale = 3),
+                    quote!(max_scale 2),
+                    quote!(max_scale = "x"),
+                    quote!(max_scale = 99999999999999999),
+                    quote!(finite, http_url),
+                    quote!(0.0..=1.0, 0.5..=2.0),
+                    quote!(250ms..=30s, 1s..=5s),
+                    quote!(1s..10s),
+                    quote!(0.0..1.0),
+                    quote!(0..=10, non_empty),
+                    quote!(1s..=2s, non_empty),
+                    quote!(len(1..=4), len_entries(0..=2)),
+                    quote!(0.0..=1.0, non_empty),
+                    quote!(1..=10, error_copy),
+                    quote!(1s..=5s, widens_to(X)),
+                    quote!(1s..=5s, no_proptest),
+                    quote!(1s..=5s, error_copy),
+                    quote!(non_empty, widens_to(X)),
+                    quote!(len(1..=4), widens_to(X)),
+                    quote!(len(1..=4), no_proptest),
+                    quote!(len(1..=4), error_copy),
+                    quote!(len_entries(1..=4), widens_to(X)),
+                    quote!(len_entries(1..=4), no_proptest),
+                    quote!(len_entries(1..=4), error_copy),
+                    quote!(finite, widens_to(X)),
+                    quote!(finite, no_proptest),
+                    quote!(finite, error_copy),
+                ] {
+                    assert!(syn::parse2::<DomainArgs>(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod expand {
+        use quote::quote;
+
+        use super::super::expand;
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn expands_numeric_duration_string_collection_and_boundary_domains() {
+            for (attr, item) in [
+                (
+                    quote!(..=100),
+                    quote!(
+                        pub struct Pct(u8);
+                    ),
+                ),
+                (
+                    quote!(..=0),
+                    quote!(
+                        pub struct NonPos(i32);
+                    ),
+                ),
+                (
+                    quote!(0..=100),
+                    quote!(
+                        pub struct AutoAtMost(u8);
+                    ),
+                ),
+                (
+                    quote!(0..=100),
+                    quote!(
+                        pub struct SignedZero(i32);
+                    ),
+                ),
+                (
+                    quote!(1..=100),
+                    quote!(
+                        pub struct PosU8(u8);
+                    ),
+                ),
+                (
+                    quote!(-10..=10),
+                    quote!(
+                        pub struct Off(i8);
+                    ),
+                ),
+                (
+                    quote!(5..),
+                    quote!(
+                        pub struct Min(u16);
+                    ),
+                ),
+                (
+                    quote!(index_below(4)),
+                    quote!(
+                        pub struct Idx(usize);
+                    ),
+                ),
+                (
+                    quote!(1..=5, widens_to(A)),
+                    quote!(
+                        pub struct One(u16);
+                    ),
+                ),
+                (
+                    quote!(1..=5, widens_to(A, B)),
+                    quote!(
+                        pub struct Two(u16);
+                    ),
+                ),
+                (
+                    quote!(1..=10, no_proptest),
+                    quote!(
+                        pub struct NoProp(u8);
+                    ),
+                ),
+                (
+                    quote!(0..=10),
+                    quote!(
+                        pub struct NonPath((u8, u8));
+                    ),
+                ),
+                (
+                    quote!(250ms..=30s),
+                    quote!(
+                        pub struct Dur(Duration);
+                    ),
+                ),
+                (
+                    quote!(non_empty),
+                    quote!(
+                        pub struct Str(String);
+                    ),
+                ),
+                (
+                    quote!(len(1..=4)),
+                    quote!(
+                        pub struct VecDom(Vec<u8>);
+                    ),
+                ),
+                (
+                    quote!(len_entries(0..=8)),
+                    quote!(
+                        pub struct MapDom(BTreeMap<u8, u8>);
+                    ),
+                ),
+                (
+                    quote!(0.0..=1.0),
+                    quote!(
+                        pub struct Prob(f64);
+                    ),
+                ),
+                (
+                    quote!(finite),
+                    quote!(
+                        pub struct Fin(f64);
+                    ),
+                ),
+                (
+                    quote!(http_url),
+                    quote!(
+                        pub struct Hook(Url);
+                    ),
+                ),
+            ] {
+                assert!(expand(attr, item).is_ok());
+            }
+        }
+
+        #[test]
+        fn rejects_invalid_struct_shapes_and_invalid_args() {
+            for (attr, item) in [
+                (
+                    quote!(),
+                    quote!(
+                        pub struct Empty(u8);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        fn not_a_struct() {}
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct Generic<T>(T);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct Named {
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct Unit;
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct Zero();
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct Pair(u8, u8);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct PubField(pub u8);
+                    ),
+                ),
+                (
+                    quote!(len(1..=4)),
+                    quote!(
+                        pub struct NotVec(String);
+                    ),
+                ),
+                (
+                    quote!(max_scale = 2),
+                    quote!(
+                        pub struct BadFloat(f64);
+                    ),
+                ),
+            ] {
+                assert!(expand(attr, item).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod domain_args {
+        mod parse {
+            use proptest::prelude::*;
+            use quote::{format_ident, quote};
+
+            use super::super::super::DomainArgs;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn parses_valid_clauses_and_rejects_conflicts_for_arbitrary_bounds(
+                    lo in -50i128..=50i128,
+                    span in 0i128..=50i128,
+                    idx in 1usize..=64usize,
+                    scale in 0u32..=28u32,
+                    suffix in 1u32..500u32,
+                ) {
+                    let hi = lo + span;
+                    let lo_lit = proc_macro2::Literal::i128_unsuffixed(lo);
+                    let hi_lit = proc_macro2::Literal::i128_unsuffixed(hi);
+                    let target_a = format_ident!("WideA{suffix}");
+                    let target_b = format_ident!("WideB{suffix}");
+                    let ref_ty = format_ident!("Ref{suffix}");
+                    let unknown = format_ident!("bad_clause_{suffix}");
+
+                    for ok in [
+                        quote!(#lo_lit..=#hi_lit),
+                        quote!(..=#hi_lit),
+                        quote!(#lo_lit..),
+                        quote!(index_below(#idx)),
+                        quote!(#lo_lit..=#hi_lit, widens_to(#target_a, #target_b), no_proptest),
+                        quote!(250ms..=30s),
+                        quote!(
+                            normalize(trim, ascii_uppercase, ascii_lowercase),
+                            chars(1..=8),
+                            bytes(1..=16),
+                            non_empty,
+                            each_char(ascii_digit | '-'),
+                            printable_line,
+                            normal_relative_path,
+                            predicate(MyCheck),
+                            borrowed = #ref_ty,
+                            error_copy,
+                            no_proptest,
+                        ),
+                        quote!(len(1..=64), distinct_by(Item::id)),
+                        quote!(len(0..=10)),
+                        quote!(len(1..=5), distinct),
+                        quote!(distinct),
+                        quote!(len_entries(0..=8)),
+                        quote!(0.01..=99.99, max_scale = #scale),
+                        quote!(0.0..=1.0),
+                        quote!(max_scale = #scale),
+                        quote!(finite),
+                        quote!(http_url),
+                    ] {
+                        prop_assert!(syn::parse2::<DomainArgs>(ok).is_ok());
+                    }
+
+                    for bad in [
+                        quote!(),
+                        quote!(#unknown),
+                        quote!(0..10),
+                        quote!(..),
+                        quote!(42),
+                        quote!(0..=10, 1..=5),
+                        quote!(0..=10 1..=5),
+                        quote!(index_below(0)),
+                        quote!(index_below(4), index_below(8)),
+                        quote!(index_below(4 5)),
+                        quote!(index_below("x")),
+                        quote!(index_below(999999999999999999999999999999)),
+                        quote!(1..=5, widens_to()),
+                        quote!("bad"..=10),
+                        quote!(-"bad"..=10),
+                        quote!(-9999999999999999999999999999999999999999999..=0),
+                        quote!(0..="bad"),
+                        quote!(..="bad"),
+                        quote!("bad"..),
+                        quote!(normalize()),
+                        quote!(normalize(trim)),
+                        quote!(chars(1..8)),
+                        quote!(bytes("x")),
+                        quote!(each_char()),
+                        quote!(predicate(123)),
+                        quote!(non_empty, borrowed Foo),
+                        quote!(non_empty, borrowed = 123),
+                        quote!(len(1..=2), len(2..=4)),
+                        quote!(len("bad")),
+                        quote!(len_entries(0..=2), len_entries(1..=3)),
+                        quote!(len_entries("bad")),
+                        quote!(distinct, distinct),
+                        quote!(distinct, distinct_by(Item::id)),
+                        quote!(distinct_by(Item::id extra)),
+                        quote!(distinct_by(123)),
+                        quote!(max_scale = 29),
+                        quote!(max_scale = 2, max_scale = 3),
+                        quote!(max_scale 2),
+                        quote!(max_scale = "x"),
+                        quote!(max_scale = 99999999999999999),
+                        quote!(finite, http_url),
+                        quote!(0.0..=1.0, 0.5..=2.0),
+                        quote!(250ms..=30s, 1s..=5s),
+                        quote!(1s..10s),
+                        quote!(0.0..1.0),
+                        quote!(0..=10, non_empty),
+                        quote!(1s..=2s, non_empty),
+                        quote!(len(1..=4), len_entries(0..=2)),
+                        quote!(0.0..=1.0, non_empty),
+                        quote!(1..=10, error_copy),
+                        quote!(1s..=5s, widens_to(X)),
+                        quote!(1s..=5s, no_proptest),
+                        quote!(1s..=5s, error_copy),
+                        quote!(non_empty, widens_to(X)),
+                        quote!(len(1..=4), widens_to(X)),
+                        quote!(len(1..=4), no_proptest),
+                        quote!(len(1..=4), error_copy),
+                        quote!(len_entries(1..=4), widens_to(X)),
+                        quote!(len_entries(1..=4), no_proptest),
+                        quote!(len_entries(1..=4), error_copy),
+                        quote!(finite, widens_to(X)),
+                        quote!(finite, no_proptest),
+                        quote!(finite, error_copy),
+                    ] {
+                        prop_assert!(syn::parse2::<DomainArgs>(bad).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    mod expand {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::expand;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn expands_all_domain_kinds_and_rejects_malformed_structs(
+                suffix in 1u32..500u32,
+                hi in 1u8..=100u8,
+                idx in 1usize..=32usize,
+            ) {
+                let name = format_ident!("Dom{suffix}");
+                let hi_lit = proc_macro2::Literal::u8_unsuffixed(hi);
+
+                let auto_at_most =
+                    expand(quote!(0..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();
+                prop_assert!(auto_at_most.contains("AtMost"));
+
+                let signed_within = expand(quote!(-5..=#hi_lit), quote!(pub struct #name(i16);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(signed_within.contains("Within"));
+
+                let non_path = expand(quote!(0..=#hi_lit), quote!(pub struct #name((u8, u8));))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(non_path.contains("Within"));
+
+                for (attr, item) in [
+                    (quote!(..=#hi_lit), quote!(pub struct #name(u8);)),
+                    (quote!(1..), quote!(pub struct #name(u16);)),
+                    (quote!(index_below(#idx)), quote!(pub struct #name(usize);)),
+                    (quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);)),
+                    (quote!(1..=5, widens_to(A, B), no_proptest), quote!(pub struct #name(u16);)),
+                    (quote!(250ms..=30s), quote!(pub struct #name(Duration);)),
+                    (quote!(non_empty), quote!(pub struct #name(String);)),
+                    (quote!(len(1..=4)), quote!(pub struct #name(Vec<u8>);)),
+                    (quote!(0.0..=1.0), quote!(pub struct #name(f64);)),
+                ] {
+                    prop_assert!(expand(attr, item).is_ok());
+                }
+
+                for (attr, item) in [
+                    (quote!(), quote!(pub struct #name(u8);)),
+                    (quote!(..=10), quote!(fn #name() {})),
+                    (quote!(..=10), quote!(pub struct #name<T>(T);)),
+                    (quote!(..=10), quote!(pub struct #name { x: u8 })),
+                    (quote!(..=10), quote!(pub struct #name(u8, u8);)),
+                    (quote!(..=10), quote!(pub struct #name(pub u8);)),
+                    (quote!(len(1..=4)), quote!(pub struct #name(String);)),
+                    (quote!(max_scale = 2), quote!(pub struct #name(f64);)),
+                ] {
+                    prop_assert!(expand(attr, item).is_err());
+                }
+            }
+        }
+    }
+}

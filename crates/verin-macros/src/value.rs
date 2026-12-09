@@ -45,3 +45,122 @@ fn add_field_bounds(
         predicates.push(parse_quote!(#ty: ::verin::Value));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod expand {
+        use quote::quote;
+
+        use super::super::expand;
+
+        #[test]
+        fn expands_named_tuple_and_unit_structs() {
+            let named = expand(quote!(
+                struct S<T> {
+                    a: u8,
+                    b: T,
+                }
+            ))
+            .unwrap()
+            .to_string();
+            assert!(named.contains("impl < T > :: verin :: Value for S < T >"));
+            assert!(named.contains("u8 : :: verin :: Value"));
+            assert!(named.contains("T : :: verin :: Value"));
+
+            let tuple = expand(quote!(
+                struct Pair(u8, u16);
+            ))
+            .unwrap()
+            .to_string();
+            assert!(tuple.contains(":: verin :: Value for Pair"));
+            assert!(tuple.contains("u16 : :: verin :: Value"));
+
+            let unit = expand(quote!(
+                struct Unit;
+            ))
+            .unwrap()
+            .to_string();
+            assert!(unit.contains(":: verin :: Value for Unit"));
+        }
+
+        #[test]
+        fn expands_enum_with_unit_tuple_and_struct_variants() {
+            let rendered = expand(quote!(
+                enum E<T> {
+                    A,
+                    B(u8),
+                    C { x: T },
+                }
+            ))
+            .unwrap()
+            .to_string();
+            assert!(rendered.contains("impl < T > :: verin :: Value for E < T >"));
+            assert!(rendered.contains("u8 : :: verin :: Value"));
+            assert!(rendered.contains("T : :: verin :: Value"));
+        }
+
+        #[test]
+        fn rejects_unions_and_non_type_items() {
+            assert!(expand(quote!(union U { a: u8, b: i8 })).is_err());
+            assert!(
+                expand(quote!(
+                    fn not_a_type() {}
+                ))
+                .is_err()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod expand {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::expand;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn derives_value_for_structs_and_enums_and_rejects_unions(
+                suffix in 1u32..1000u32,
+                field_count in 0usize..=3usize,
+            ) {
+                let s_name = format_ident!("Struct{suffix}");
+                let field_names: Vec<_> = (0..field_count).map(|i| format_ident!("f{i}")).collect();
+                let s_out = expand(quote!(struct #s_name { #(#field_names: u8),* })).unwrap().to_string();
+                let expected_s = format!(":: verin :: Value for {s_name}");
+                prop_assert!(s_out.contains(&expected_s));
+
+                let e_name = format_ident!("Enum{suffix}");
+                let e_out = expand(quote!(
+                    enum #e_name {
+                        Unit,
+                        Tuple(u8),
+                        Struct { #(#field_names: u16),* },
+                    }
+                ))
+                .unwrap()
+                .to_string();
+                let expected_e = format!(":: verin :: Value for {e_name}");
+                prop_assert!(e_out.contains(&expected_e));
+
+                let u_name = format_ident!("Union{suffix}");
+                let union_err = expand(quote!(union #u_name { a: u8, b: i8 })).is_err();
+                prop_assert!(union_err);
+
+                let fn_name = format_ident!("not_a_type_{suffix}");
+                let fn_err = expand(quote!(fn #fn_name() {})).is_err();
+                prop_assert!(fn_err);
+            }
+        }
+    }
+}

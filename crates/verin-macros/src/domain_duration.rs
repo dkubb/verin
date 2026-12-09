@@ -330,3 +330,268 @@ pub fn expand_duration_domain(
         #serde_impls
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod looks_like_duration_range {
+        use quote::quote;
+        use syn::ExprRange;
+
+        use super::super::looks_like_duration_range;
+
+        #[test]
+        fn detects_duration_suffixed_endpoints_and_rejects_plain_ranges() {
+            for yes in [quote!(1s..=2s), quote!(10ms..), quote!(..=1d), quote!(0..=5s)] {
+                let range: ExprRange = syn::parse2(yes).unwrap();
+                assert!(looks_like_duration_range(&range));
+            }
+            for no in [quote!(0..=10), quote!(..=10), quote!(5..), quote!(..), quote!("a"..="b")] {
+                let range: ExprRange = syn::parse2(no).unwrap();
+                assert!(!looks_like_duration_range(&range));
+            }
+        }
+    }
+
+    mod parse_duration_range {
+        use quote::quote;
+        use syn::ExprRange;
+
+        use super::super::{DurationConstraint, parse_duration_range};
+
+        #[test]
+        fn parses_all_duration_units_and_range_forms() {
+            let unwrap_constraint = |c: DurationConstraint| match c {
+                DurationConstraint::InRange(lo, hi) => ("in_range", lo, hi),
+                DurationConstraint::AtLeast(lo) => ("at_least", lo, 0),
+                DurationConstraint::AtMost(hi) => ("at_most", 0, hi),
+            };
+
+            let r1: ExprRange = syn::parse2(quote!(1ns..=2us)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r1).unwrap()),
+                ("in_range", 1, 2_000)
+            );
+
+            let r2: ExprRange = syn::parse2(quote!(250ms..=30s)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r2).unwrap()),
+                ("in_range", 250_000_000, 30_000_000_000)
+            );
+
+            let r3: ExprRange = syn::parse2(quote!(1m..=2h)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r3).unwrap()),
+                ("in_range", 60_000_000_000, 7_200_000_000_000)
+            );
+
+            let r4: ExprRange = syn::parse2(quote!(..=1d)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r4).unwrap()),
+                ("at_most", 0, 86_400_000_000_000)
+            );
+
+            let r5: ExprRange = syn::parse2(quote!(10ms..)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r5).unwrap()),
+                ("at_least", 10_000_000, 0)
+            );
+        }
+
+        #[test]
+        fn rejects_inverted_half_open_unknown_unit_and_overflowing_durations() {
+            for bad in [
+                quote!(30s..=250ms),
+                quote!(1s..10s),
+                quote!(..),
+                quote!(1foo..=2s),
+                quote!(..=1foo),
+                quote!(1s..="bad"),
+                quote!("bad"..=1s),
+                quote!(99999999999999999999999999999999999999999s..=1d),
+                quote!(18446744073709551616s..),
+            ] {
+                let range: ExprRange = syn::parse2(bad).unwrap();
+                assert!(parse_duration_range(&range).is_err());
+            }
+        }
+    }
+
+    mod expand_duration_domain {
+        use quote::format_ident;
+
+        use super::super::{DurationConstraint, expand_duration_domain};
+
+        #[test]
+        fn expands_in_range_at_least_and_at_most_duration_domains() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("RetryBackoff");
+            let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
+
+            let in_range =
+                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::InRange(1, 1000))
+                    .to_string();
+            assert!(in_range.contains("DurationInRange"));
+            assert!(in_range.contains("BelowMin"));
+            assert!(in_range.contains("AboveMax"));
+
+            let at_least =
+                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::AtLeast(10))
+                    .to_string();
+            assert!(at_least.contains("DurationAtLeast"));
+            assert!(at_least.contains("BelowMin"));
+            assert!(!at_least.contains("AboveMax"));
+
+            let at_most =
+                expand_duration_domain(&vis, &name, &attrs, &DurationConstraint::AtMost(100))
+                    .to_string();
+            assert!(at_most.contains("DurationAtMost"));
+            assert!(at_most.contains("AboveMax"));
+            assert!(!at_most.contains("BelowMin"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod looks_like_duration_range {
+        use proptest::prelude::*;
+        use quote::quote;
+        use syn::ExprRange;
+
+        use super::super::looks_like_duration_range;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn suffixed_bounds_are_detected_and_unsuffixed_are_not(
+                a in 0u64..1000u64,
+                b in 0u64..1000u64,
+            ) {
+                let dur_lo = syn::LitInt::new(&format!("{a}ms"), proc_macro2::Span::call_site());
+                let dur_hi = syn::LitInt::new(&format!("{b}s"), proc_macro2::Span::call_site());
+                let r_both: ExprRange = syn::parse2(quote!(#dur_lo..=#dur_hi)).unwrap();
+                let r_start: ExprRange = syn::parse2(quote!(#dur_lo..)).unwrap();
+                let r_end: ExprRange = syn::parse2(quote!(..=#dur_hi)).unwrap();
+                let plain_a = proc_macro2::Literal::u64_unsuffixed(a);
+                let plain_b = proc_macro2::Literal::u64_unsuffixed(b);
+                let r_plain: ExprRange = syn::parse2(quote!(#plain_a..=#plain_b)).unwrap();
+                let r_unbounded: ExprRange = syn::parse2(quote!(..)).unwrap();
+
+                prop_assert!(looks_like_duration_range(&r_both));
+                prop_assert!(looks_like_duration_range(&r_start));
+                prop_assert!(looks_like_duration_range(&r_end));
+                prop_assert!(!looks_like_duration_range(&r_plain));
+                prop_assert!(!looks_like_duration_range(&r_unbounded));
+            }
+        }
+    }
+
+    mod parse_duration_range {
+        use proptest::prelude::*;
+        use quote::quote;
+        use syn::ExprRange;
+
+        use super::super::{DurationConstraint, parse_duration_range};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_valid_units_and_rejects_invalid_ranges(
+                a in 0u64..100u64,
+                b in 0u64..100u64,
+            ) {
+                let lo = a.min(b);
+                let hi = a.max(b);
+                let ns_lo = syn::LitInt::new(&format!("{lo}ns"), proc_macro2::Span::call_site());
+                let us_hi = syn::LitInt::new(&format!("{}us", hi + 1), proc_macro2::Span::call_site());
+                let ms_lo = syn::LitInt::new(&format!("{lo}ms"), proc_macro2::Span::call_site());
+                let s_hi = syn::LitInt::new(&format!("{}s", hi + 1), proc_macro2::Span::call_site());
+                let m_lo = syn::LitInt::new(&format!("{lo}m"), proc_macro2::Span::call_site());
+                let h_hi = syn::LitInt::new(&format!("{}h", hi + 1), proc_macro2::Span::call_site());
+                let d_hi = syn::LitInt::new(&format!("{}d", hi + 1), proc_macro2::Span::call_site());
+
+                let kind_of = |c: DurationConstraint| match c {
+                    DurationConstraint::InRange(..) => 0u8,
+                    DurationConstraint::AtMost(_) => 1u8,
+                    DurationConstraint::AtLeast(_) => 2u8,
+                };
+
+                let r1: ExprRange = syn::parse2(quote!(#ns_lo..=#us_hi)).unwrap();
+                prop_assert_eq!(kind_of(parse_duration_range(&r1).unwrap()), 0);
+                let r2: ExprRange = syn::parse2(quote!(#ms_lo..=#s_hi)).unwrap();
+                prop_assert_eq!(kind_of(parse_duration_range(&r2).unwrap()), 0);
+                let r3: ExprRange = syn::parse2(quote!(#m_lo..=#h_hi)).unwrap();
+                prop_assert_eq!(kind_of(parse_duration_range(&r3).unwrap()), 0);
+                let r4: ExprRange = syn::parse2(quote!(..=#d_hi)).unwrap();
+                prop_assert_eq!(kind_of(parse_duration_range(&r4).unwrap()), 1);
+                let r5: ExprRange = syn::parse2(quote!(#ms_lo..)).unwrap();
+                prop_assert_eq!(kind_of(parse_duration_range(&r5).unwrap()), 2);
+
+                for bad in [
+                    quote!(30s..=250ms),
+                    quote!(1s..10s),
+                    quote!(..),
+                    quote!(1foo..=2s),
+                    quote!(..=1foo),
+                    quote!(1s..="bad"),
+                    quote!("bad"..=1s),
+                    quote!(99999999999999999999999999999999999999999s..=1d),
+                    quote!(18446744073709551616s..),
+                ] {
+                    let r: ExprRange = syn::parse2(bad).unwrap();
+                    prop_assert!(parse_duration_range(&r).is_err());
+                }
+            }
+        }
+    }
+
+    mod expand_duration_domain {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::{DurationConstraint, expand_duration_domain};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_exact_error_variants_for_all_duration_constraints(
+                suffix in 1u32..500u32,
+                a in 0u128..1_000_000u128,
+                span in 0u128..1_000_000u128,
+            ) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Dur{suffix}");
+                let hi = a + span;
+
+                let r = expand_duration_domain(&vis, &name, &[], &DurationConstraint::InRange(a, hi))
+                    .to_string();
+                prop_assert!(r.contains("DurationInRange"));
+
+                let al = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtLeast(a))
+                    .to_string();
+                prop_assert!(al.contains("DurationAtLeast"));
+
+                let am = expand_duration_domain(&vis, &name, &[], &DurationConstraint::AtMost(hi))
+                    .to_string();
+                prop_assert!(am.contains("DurationAtMost"));
+            }
+        }
+    }
+}

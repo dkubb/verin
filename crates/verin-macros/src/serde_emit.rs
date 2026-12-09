@@ -356,3 +356,372 @@ pub fn emit_model_serde(
 ) -> TokenStream {
     TokenStream::new()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod emit_refined_serde {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_refined_serde;
+
+        #[test]
+        fn emits_refined_serde_according_to_feature() {
+            let name = format_ident!("Percent");
+            let ty: syn::Type = syn::parse_quote!(u8);
+            let pred = quote!(::verin::AtMost<100>);
+            let rendered = emit_refined_serde(&name, &ty, &pred).to_string();
+            #[cfg(feature = "serde")]
+            {
+                assert!(rendered.contains("Serialize for Percent"));
+                assert!(rendered.contains("Deserialize < 'de > for Percent"));
+            }
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_string_serde {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_string_serde;
+
+        #[test]
+        fn emits_string_serde_with_and_without_normalizers() {
+            let name = format_ident!("FlightCode");
+            let cap = quote!(::verin::__private::CapPolicy::StrBytes(16));
+            let without_norm = emit_string_serde(&name, &cap, false).to_string();
+            let with_norm = emit_string_serde(&name, &cap, true).to_string();
+            #[cfg(feature = "serde")]
+            {
+                assert!(without_norm.contains("Serialize for FlightCode"));
+                assert!(!without_norm.contains("with_normalization_slack"));
+                assert!(with_norm.contains("with_normalization_slack"));
+            }
+            #[cfg(not(feature = "serde"))]
+            {
+                assert_eq!(without_norm, "");
+                assert_eq!(with_norm, "");
+            }
+        }
+    }
+
+    mod emit_decimal_serde {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_decimal_serde;
+
+        #[test]
+        fn emits_decimal_serde_according_to_feature() {
+            let name = format_ident!("Price");
+            let ty: syn::Type = syn::parse_quote!(Decimal);
+            let pred = quote!(::verin::DecimalMaxScale<2>);
+            let rendered = emit_decimal_serde(&name, &ty, &pred).to_string();
+            #[cfg(feature = "decimal-serde")]
+            {
+                assert!(rendered.contains("Serialize for Price"));
+                assert!(rendered.contains("Deserialize < 'de > for Price"));
+            }
+            #[cfg(not(feature = "decimal-serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_url_serde {
+        use quote::format_ident;
+
+        use super::super::emit_url_serde;
+
+        #[test]
+        fn emits_url_serde_according_to_feature() {
+            let name = format_ident!("WebhookUrl");
+            let rendered = emit_url_serde(&name).to_string();
+            #[cfg(feature = "url-serde")]
+            {
+                assert!(rendered.contains("Serialize for WebhookUrl"));
+                assert!(rendered.contains("HTTP_URL_MAX_LEN"));
+            }
+            #[cfg(not(feature = "url-serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_closed_set_serde {
+        use quote::format_ident;
+
+        use super::super::emit_closed_set_serde;
+
+        #[test]
+        fn emits_closed_set_serde_according_to_feature() {
+            let name = format_ident!("CabinClass");
+            let rendered = emit_closed_set_serde(&name, 12).to_string();
+            #[cfg(feature = "serde")]
+            {
+                assert!(rendered.contains("Serialize for CabinClass"));
+                assert!(rendered.contains("12usize"));
+            }
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_model_serde {
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelSerdeField, emit_model_serde};
+
+        #[test]
+        fn emits_model_serde_for_predicated_plain_empty_and_date_models() {
+            let name = format_ident!("Booking");
+            let f1 = format_ident!("start");
+            let f2 = format_ident!("end");
+            let ty: syn::Type = syn::parse_quote!(u8);
+            let fields = [
+                ModelSerdeField { ident: &f1, ty: &ty, pred_ty: Some(quote!(::verin::AtMost<10>)) },
+                ModelSerdeField { ident: &f2, ty: &ty, pred_ty: None },
+            ];
+            let plain_out = emit_model_serde(&name, &fields, false).to_string();
+            let date_out = emit_model_serde(&name, &fields, true).to_string();
+            let empty_out = emit_model_serde(&name, &[], false).to_string();
+
+            #[cfg(feature = "serde")]
+            {
+                assert!(plain_out.contains("Serialize for Booking"));
+                assert!(plain_out.contains("next_value_seed"));
+                assert!(plain_out.contains("next_value ::"));
+                assert!(empty_out.contains("Serialize for Booking"));
+                #[cfg(feature = "chrono-serde")]
+                assert!(date_out.contains("Serialize for Booking"));
+                #[cfg(not(feature = "chrono-serde"))]
+                assert_eq!(date_out, "");
+            }
+            #[cfg(not(feature = "serde"))]
+            {
+                assert_eq!(plain_out, "");
+                assert_eq!(date_out, "");
+                assert_eq!(empty_out, "");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod emit_refined_serde {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_refined_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_serde_for_any_type_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("Ref{suffix}");
+                let ty: syn::Type = syn::parse_quote!(u16);
+                let pred = quote!(::verin::AtLeast<1>);
+                let rendered = emit_refined_serde(&name, &ty, &pred).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_string_serde {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_string_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn slack_matches_has_normalizers_flag(
+                suffix in 1u32..1000u32,
+                has_norm in any::<bool>(),
+            ) {
+                let name = format_ident!("Str{suffix}");
+                let cap = quote!(::verin::__private::CapPolicy::Uncapped);
+                let rendered = emit_string_serde(&name, &cap, has_norm).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                    prop_assert_eq!(rendered.contains("with_normalization_slack"), has_norm);
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_decimal_serde {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_decimal_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_decimal_serde_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("Dec{suffix}");
+                let ty: syn::Type = syn::parse_quote!(Decimal);
+                let pred = quote!(::verin::DecimalMaxScale<4>);
+                let rendered = emit_decimal_serde(&name, &ty, &pred).to_string();
+                #[cfg(feature = "decimal-serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                }
+                #[cfg(not(feature = "decimal-serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_url_serde {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_url_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_url_serde_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("UrlDom{suffix}");
+                let rendered = emit_url_serde(&name).to_string();
+                #[cfg(feature = "url-serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                }
+                #[cfg(not(feature = "url-serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_closed_set_serde {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_closed_set_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_closed_set_serde_for_any_max_bytes(
+                suffix in 1u32..1000u32,
+                max_bytes in 0usize..256usize,
+            ) {
+                let name = format_ident!("Closed{suffix}");
+                let rendered = emit_closed_set_serde(&name, max_bytes).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                    let expected_bytes = format!("{max_bytes}usize");
+                    prop_assert!(rendered.contains(&expected_bytes));
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_model_serde {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelSerdeField, emit_model_serde};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_model_serde_for_any_field_shape(
+                suffix in 1u32..500u32,
+                has_dates in any::<bool>(),
+            ) {
+                let name = format_ident!("Model{suffix}");
+                let f_pred = format_ident!("pred_{suffix}");
+                let f_plain = format_ident!("plain_{suffix}");
+                let ty: syn::Type = syn::parse_quote!(u8);
+                let fields = [
+                    ModelSerdeField {
+                        ident: &f_pred,
+                        ty: &ty,
+                        pred_ty: Some(quote!(::verin::AtMost<10>)),
+                    },
+                    ModelSerdeField { ident: &f_plain, ty: &ty, pred_ty: None },
+                ];
+                let rendered = emit_model_serde(&name, &fields, has_dates).to_string();
+                let empty_rendered = emit_model_serde(&name, &[], has_dates).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    #[cfg(not(feature = "chrono-serde"))]
+                    if has_dates {
+                        prop_assert!(rendered.is_empty());
+                        prop_assert!(empty_rendered.is_empty());
+                    } else {
+                        let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                        let expected_empty = format!("Serialize for {name}");
+                        prop_assert!(empty_rendered.contains(&expected_empty));
+                    }
+                    #[cfg(feature = "chrono-serde")]
+                    {
+                        let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                        prop_assert!(rendered.contains("next_value_seed"));
+                        prop_assert!(rendered.contains("next_value ::"));
+                        let expected_empty = format!("Serialize for {name}");
+                        prop_assert!(empty_rendered.contains(&expected_empty));
+                    }
+                }
+                #[cfg(not(feature = "serde"))]
+                {
+                    prop_assert!(rendered.is_empty());
+                    prop_assert!(empty_rendered.is_empty());
+                }
+            }
+        }
+    }
+}

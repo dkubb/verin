@@ -220,3 +220,223 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
         }
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod expand {
+        use quote::quote;
+
+        use super::super::expand;
+
+        #[test]
+        fn strips_verus_specs_proof_blocks_and_ghost_items() {
+            let rendered = expand(&quote! {
+                fn f(a: u64) -> (out: u64)
+                    requires a < 100,
+                    ensures out <= 100,
+                {
+                    proof { assert(a < 100); }
+                    let _ = other_fn(a);
+                    proof(a)
+                }
+                fn g(a: u64) -> (u64, u64)
+                    ensures true,
+                {
+                    (a, a)
+                }
+                fn h(a: u64) -> [u64; 1] {
+                    [a]
+                }
+                fn plain(a: u64) -> u64 {
+                    a
+                }
+                fn empty_tuple() -> () {}
+                fn with_where<T>(x: T) -> T
+                    where T: core::fmt::Debug
+                {
+                    x
+                }
+                fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 {
+                    a
+                }
+                fn dash_not_arrow() -+ {}
+                fn unit_fn(a: u64) {
+                    let _ = a;
+                }
+                impl Foo {
+                    pub open spec fn s(a: u64) -> bool { a > 0 }
+                    proof fn p(a: u64) {}
+                    pub fn with_match_comma(a: u64) -> (out: u64)
+                        ensures
+                            match out { 0 => true, _ => true },
+                    {
+                        a
+                    }
+                    pub fn with_match_brace(a: u64) -> (out: u64)
+                        ensures match out { 0 => true, _ => true }
+                    {
+                        a
+                    }
+                    pub fn with_match_clause(a: u64) -> (out: u64)
+                        ensures match out { 0 => true, _ => true }
+                        decreases a
+                    {
+                        a
+                    }
+                    pub fn with_if_else_clause(a: u64) -> (out: u64)
+                        recommends a < 50,
+                        opens_invariants none,
+                        no_unwind,
+                        ensures if a > 0 { out > 0 } else { out == 0 } == true
+                    {
+                        if a > 0 {
+                            proof { assert(a > 0); }
+                            a
+                        } else {
+                            0
+                        }
+                    }
+                    #[inline]
+                    pub fn with_path_tuple() -> (core::option::Option<u8>, bool) {
+                        (None, true)
+                    }
+                    pub fn with_impl_ret() -> impl Copy {
+                        0u8
+                    }
+                    pub fn with_ensures_eof(a: u64) -> (out: u64)
+                        ensures true
+                    {
+                        a
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+
+            assert!(rendered.contains("__verin_if_verus"));
+            assert!(rendered.contains("fn f (a : u64) -> u64"));
+            assert!(rendered.contains("fn g (a : u64) -> (u64 , u64)"));
+            assert!(rendered.contains("fn plain (a : u64) -> u64"));
+            assert!(rendered.contains("impl Foo"));
+            assert!(rendered.contains("core :: option :: Option < u8 >"));
+            let plain_part = rendered.split("__verin_if_verus").next().unwrap();
+            assert!(!plain_part.contains("assert (a > 0)"));
+            assert!(!plain_part.contains("spec fn s"));
+            assert!(!plain_part.contains("proof fn p"));
+        }
+
+        #[test]
+        fn rejects_empty_unsupported_and_incomplete_items() {
+            for bad in [
+                quote!(),
+                quote!(
+                    struct NotAFn {}
+                ),
+                quote!(
+                    impl Foo {
+                        struct BadInsideImpl {}
+                    }
+                ),
+                quote!(fn missing_params {}),
+                quote!(fn trailing_no_body(x: u64)),
+            ] {
+                assert!(expand(&bad).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod expand {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::expand;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn strips_specs_and_validates_errors_for_arbitrary_names(
+                suffix in 1u32..500u32,
+                bound in 1u64..1000u64,
+            ) {
+                let fn_name = format_ident!("fn_{suffix}");
+                let ty_name = format_ident!("Ty{suffix}");
+                let rendered = expand(&quote! {
+                    fn #fn_name(a: u64) -> (out: u64)
+                        requires a < #bound,
+                        ensures out <= #bound,
+                    {
+                        proof { assert(a < #bound); }
+                        let _ = other_fn(a);
+                        proof(a)
+                    }
+                    fn tup(a: u64) -> (u64, u64)
+                        ensures true,
+                    { (a, a) }
+                    fn arr(a: u64) -> [u64; 1] { [a] }
+                    fn plain(a: u64) -> u64 { a }
+                    fn empty_ret() -> () {}
+                    fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
+                    fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
+                    fn dash_non_arrow() -+ {}
+                    fn unit_fn(a: u64) { let _ = a; }
+                    impl #ty_name {
+                        pub open spec fn s(a: u64) -> bool { a > 0 }
+                        proof fn p(a: u64) {}
+                        pub fn m_comma(a: u64) -> (out: u64)
+                            ensures match out { 0 => true, _ => true },
+                        { a }
+                        pub fn m_brace(a: u64) -> (out: u64)
+                            ensures match out { 0 => true, _ => true }
+                        { a }
+                        pub fn m_clause(a: u64) -> (out: u64)
+                            ensures match out { 0 => true, _ => true }
+                            decreases a
+                        { a }
+                        pub fn if_else(a: u64) -> (out: u64)
+                            recommends a < #bound,
+                            opens_invariants none,
+                            no_unwind,
+                            ensures if a > 0 { out > 0 } else { out == 0 } == true
+                        {
+                            if a > 0 { proof { assert(a > 0); } a } else { 0 }
+                        }
+                        #[inline]
+                        pub fn path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
+                        pub fn impl_ret() -> impl Copy { 0u8 }
+                        pub fn ensures_eof(a: u64) -> (out: u64) ensures true { a }
+                    }
+                })
+                .unwrap()
+                .to_string();
+
+                let plain_part = rendered.split("__verin_if_verus").next().unwrap();
+                let expected_fn = format!("fn {fn_name} (a : u64) -> u64");
+                prop_assert!(plain_part.contains(&expected_fn));
+                prop_assert!(!plain_part.contains("requires"));
+                prop_assert!(!plain_part.contains("spec fn s"));
+                let expected_impl = format!("impl {ty_name}");
+                prop_assert!(rendered.contains(&expected_impl));
+
+                for bad in [
+                    quote!(),
+                    quote!(struct #ty_name {}),
+                    quote!(impl #ty_name { struct Bad {} }),
+                    quote!(fn #fn_name {}),
+                    quote!(fn #fn_name(x: u64)),
+                ] {
+                    prop_assert!(expand(&bad).is_err());
+                }
+            }
+        }
+    }
+}
