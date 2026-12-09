@@ -179,10 +179,30 @@ pub fn emit_numeric_verus(
         | NumericConstraint::AtMost(_) => quote! {},
     };
 
+    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let verified_clone_impl = if emit_verified_clone {
+        quote! {
+            impl ::core::clone::Clone for #name {
+                #[inline]
+                fn clone(&self) -> (out: Self)
+                    ensures
+                        out@ == self@,
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    Self(self.0)
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
-                #(#attrs)*
+                #(#verus_attrs)*
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
             }
@@ -196,6 +216,8 @@ pub fn emit_numeric_verus(
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExDomainErr(#err_name);
+
+                    #verified_clone_impl
 
                     impl View for #name {
                         type V = int;
@@ -274,6 +296,55 @@ pub fn emit_numeric_verus(
             }
         }
     }
+}
+
+fn derive_ends_with(path: &syn::Path, target: &str) -> bool {
+    path.segments.last().is_some_and(|seg| seg.ident == target)
+}
+
+fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
+    if !attr.path().is_ident("derive") {
+        return None;
+    }
+    attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
+        .ok()
+        .map(|paths| paths.into_iter().collect())
+}
+
+/// For Verus structs with `#[verifier::type_invariant]` that derive `Clone`
+/// without `Copy`, strip `Clone` from `#[derive(...)]` so Verus emitters can
+/// emit a Z3-verified `Clone` implementation invoking `use_type_invariant(self)`.
+fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
+    let mut has_copy = false;
+    let mut has_clone = false;
+    for attr in attrs {
+        if let Some(paths) = derive_paths(attr) {
+            for path in paths {
+                if derive_ends_with(&path, "Copy") {
+                    has_copy = true;
+                } else if derive_ends_with(&path, "Clone") {
+                    has_clone = true;
+                }
+            }
+        }
+    }
+    if has_copy || !has_clone {
+        return (attrs.to_vec(), false);
+    }
+
+    let mut out = Vec::with_capacity(attrs.len());
+    for attr in attrs {
+        if let Some(paths) = derive_paths(attr) {
+            let kept: Vec<syn::Path> =
+                paths.into_iter().filter(|p| !derive_ends_with(p, "Clone")).collect();
+            if !kept.is_empty() {
+                out.push(syn::parse_quote!(#[derive(#(#kept),*)]));
+            }
+        } else {
+            out.push(attr.clone());
+        }
+    }
+    (out, true)
 }
 
 /// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
@@ -387,10 +458,29 @@ pub fn emit_model_verus(
         quote! { out == (#(self.#spec_getters()),*) }
     };
 
+    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let verified_clone_impl = if emit_verified_clone {
+        quote! {
+            impl ::core::clone::Clone for #name {
+                #[inline]
+                fn clone(&self) -> (out: Self) {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    Self {
+                        #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
-                #(#struct_attrs)*
+                #(#verus_struct_attrs)*
                 #vis struct #name {
                     #(#clean_fields,)*
                 }
@@ -405,6 +495,8 @@ pub fn emit_model_verus(
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExModelErr(#err_name);
+
+                    #verified_clone_impl
 
                     impl #name {
                         #(#spec_getter_fns)*

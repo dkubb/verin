@@ -848,6 +848,76 @@ mod tests {
             assert!(model::expand(&quote!(), bad).is_err());
         }
 
+        // Non-Copy `Clone` models & numeric domains emit verified `Clone` impls
+        // while preserving other derives, doc attrs, Copy+Clone, and non-path derives:
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    /// Non-Copy clone-only model.
+                    #[derive(Clone)]
+                    #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                    pub struct CloneOnlyModel {
+                        a: Vec<u8>,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    /// Non-Copy debug+clone model.
+                    #[derive(Debug, Clone)]
+                    #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                    pub struct DebugCloneModel {
+                        a: Vec<u8>,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    /// Copy+Clone model keeps derive unchanged.
+                    #[derive(Copy, Clone)]
+                    #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                    pub struct CopyCloneModel {
+                        a: usize,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+        assert!(
+            model::expand(
+                &quote!(),
+                quote!(
+                    /// Non-path derive arg falls through unchanged.
+                    #[derive(123)]
+                    #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
+                    pub struct NonPathDeriveModel {
+                        a: usize,
+                    }
+                ),
+            )
+            .is_ok()
+        );
+        assert!(
+            domain::expand(
+                quote!(..=100),
+                quote!(
+                    /// Non-Copy clone numeric domain.
+                    #[derive(Debug, Clone)]
+                    pub struct CloneOnlyRate(u8);
+                ),
+            )
+            .is_ok()
+        );
+
         for (attr, item) in [
             (
                 quote!(extra),
