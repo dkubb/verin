@@ -25,5 +25,8 @@ proc-macro2 = "1.0"
 quote       = "1.0"
 syn         = { version = "2.0", features = ["full", "extra-traits"] }
 
+[dev-dependencies]
+proptest    = { version = "1.6", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

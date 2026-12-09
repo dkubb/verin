@@ -38,5 +38,8 @@ unicode-normalization = { version = "0.1", default-features = false, optional = 
 url                   = { version = "2.5", default-features = false, optional = true }
 vstd                  = { version = ">=0.0.0-2026-11-01-0000", default-features = false, features = ["alloc"], optional = true }
 
+[dev-dependencies]
+proptest              = { version = "1.6", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true
