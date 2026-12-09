@@ -1768,16 +1768,21 @@ mod proptests {
                 })]
                 #[test]
                 fn is_bitwise_or_and_commutative_across_all_flag_pairs(
-                    m1 in proptest::prelude::any::<u128>(),
-                    m2 in proptest::prelude::any::<u128>(),
+                    a in proptest::prelude::any::<CharSet>(),
+                    b in proptest::prelude::any::<CharSet>(),
                 ) {
+                    let u_any = a.union(b);
+                    proptest::prop_assert_eq!(u_any.ascii_mask, a.ascii_mask | b.ascii_mask);
+                    proptest::prop_assert_eq!(u_any.allow_non_ascii, a.allow_non_ascii || b.allow_non_ascii);
+                    proptest::prop_assert_eq!(u_any, b.union(a));
+
                     for (n1, n2) in [(false, false), (false, true), (true, false), (true, true)] {
-                        let a = CharSet { ascii_mask: m1, allow_non_ascii: n1 };
-                        let b = CharSet { ascii_mask: m2, allow_non_ascii: n2 };
-                        let u = a.union(b);
-                        proptest::prop_assert_eq!(u.ascii_mask, m1 | m2);
+                        let x = CharSet { ascii_mask: a.ascii_mask, allow_non_ascii: n1 };
+                        let y = CharSet { ascii_mask: b.ascii_mask, allow_non_ascii: n2 };
+                        let u = x.union(y);
+                        proptest::prop_assert_eq!(u.ascii_mask, x.ascii_mask | y.ascii_mask);
                         proptest::prop_assert_eq!(u.allow_non_ascii, n1 || n2);
-                        proptest::prop_assert_eq!(u, b.union(a));
+                        proptest::prop_assert_eq!(u, y.union(x));
                     }
                 }
             }
@@ -1794,16 +1799,24 @@ mod proptests {
                 })]
                 #[test]
                 fn is_bitwise_and_and_commutative_across_all_flag_pairs(
-                    m1 in proptest::prelude::any::<u128>(),
-                    m2 in proptest::prelude::any::<u128>(),
+                    a in proptest::prelude::any::<CharSet>(),
+                    b in proptest::prelude::any::<CharSet>(),
                 ) {
+                    let inter_any = a.intersect(b);
+                    proptest::prop_assert_eq!(inter_any.ascii_mask, a.ascii_mask & b.ascii_mask);
+                    proptest::prop_assert_eq!(
+                        inter_any.allow_non_ascii,
+                        a.allow_non_ascii && b.allow_non_ascii
+                    );
+                    proptest::prop_assert_eq!(inter_any, b.intersect(a));
+
                     for (n1, n2) in [(false, false), (false, true), (true, false), (true, true)] {
-                        let a = CharSet { ascii_mask: m1, allow_non_ascii: n1 };
-                        let b = CharSet { ascii_mask: m2, allow_non_ascii: n2 };
-                        let inter = a.intersect(b);
-                        proptest::prop_assert_eq!(inter.ascii_mask, m1 & m2);
+                        let x = CharSet { ascii_mask: a.ascii_mask, allow_non_ascii: n1 };
+                        let y = CharSet { ascii_mask: b.ascii_mask, allow_non_ascii: n2 };
+                        let inter = x.intersect(y);
+                        proptest::prop_assert_eq!(inter.ascii_mask, x.ascii_mask & y.ascii_mask);
                         proptest::prop_assert_eq!(inter.allow_non_ascii, n1 && n2);
-                        proptest::prop_assert_eq!(inter, b.intersect(a));
+                        proptest::prop_assert_eq!(inter, y.intersect(x));
                     }
                 }
             }
@@ -1820,14 +1833,16 @@ mod proptests {
                 })]
                 #[test]
                 fn agrees_with_zero_mask_and_no_non_ascii(
-                    mask in proptest::prelude::any::<u128>(),
-                    allow_non_ascii in proptest::prelude::any::<bool>(),
+                    cs in proptest::prelude::any::<CharSet>(),
                 ) {
-                    let cs = CharSet { ascii_mask: mask, allow_non_ascii };
                     let empty_cs = CharSet { ascii_mask: 0, allow_non_ascii: false };
                     let non_ascii_only = CharSet { ascii_mask: 0, allow_non_ascii: true };
-                    let non_empty_ascii = CharSet { ascii_mask: mask | 1, allow_non_ascii: false };
-                    proptest::prop_assert_eq!(cs.is_empty(), mask == 0 && !allow_non_ascii);
+                    let non_empty_ascii =
+                        CharSet { ascii_mask: cs.ascii_mask | 1, allow_non_ascii: false };
+                    proptest::prop_assert_eq!(
+                        cs.is_empty(),
+                        cs.ascii_mask == 0 && !cs.allow_non_ascii
+                    );
                     proptest::prop_assert!(empty_cs.is_empty());
                     proptest::prop_assert!(!non_ascii_only.is_empty());
                     proptest::prop_assert!(!non_empty_ascii.is_empty());
@@ -1846,13 +1861,14 @@ mod proptests {
                 })]
                 #[test]
                 fn matches_bitmap_for_ascii_and_flag_for_non_ascii(
-                    mask in proptest::prelude::any::<u128>(),
+                    cs in proptest::prelude::any::<CharSet>(),
                     ascii in 0u8..128u8,
                     any_ch in proptest::prelude::any::<char>(),
                 ) {
                     let bit = 1u128 << ascii;
-                    let with_bit = CharSet { ascii_mask: mask | bit, allow_non_ascii: true };
-                    let without_bit = CharSet { ascii_mask: mask & !bit, allow_non_ascii: false };
+                    let with_bit = CharSet { ascii_mask: cs.ascii_mask | bit, allow_non_ascii: true };
+                    let without_bit =
+                        CharSet { ascii_mask: cs.ascii_mask & !bit, allow_non_ascii: false };
 
                     let non_ascii_first = '\u{80}';
                     proptest::prop_assert!(with_bit.contains(char::from(ascii)));
@@ -1862,11 +1878,11 @@ mod proptests {
 
                     let code = any_ch as u32;
                     let expected = if code < 128 {
-                        (with_bit.ascii_mask & (1u128 << code)) != 0
+                        (cs.ascii_mask & (1u128 << code)) != 0
                     } else {
-                        true
+                        cs.allow_non_ascii
                     };
-                    proptest::prop_assert_eq!(with_bit.contains(any_ch), expected);
+                    proptest::prop_assert_eq!(cs.contains(any_ch), expected);
                 }
             }
         }
@@ -1882,16 +1898,15 @@ mod proptests {
                 })]
                 #[test]
                 fn returns_sorted_chars_matching_popcount_and_bits(
-                    mask in proptest::prelude::any::<u128>(),
-                    allow_non_ascii in proptest::prelude::any::<bool>(),
+                    cs in proptest::prelude::any::<CharSet>(),
                 ) {
-                    let chars = CharSet { ascii_mask: mask, allow_non_ascii }.ascii_chars();
-                    proptest::prop_assert_eq!(chars.len(), mask.count_ones() as usize);
+                    let chars = cs.ascii_chars();
+                    proptest::prop_assert_eq!(chars.len(), cs.ascii_mask.count_ones() as usize);
                     for pair in chars.windows(2) {
                         proptest::prop_assert!(pair[0] < pair[1]);
                     }
                     for ch in chars {
-                        proptest::prop_assert_ne!(mask & (1u128 << (ch as u32)), 0);
+                        proptest::prop_assert_ne!(cs.ascii_mask & (1u128 << (ch as u32)), 0);
                     }
                     proptest::prop_assert!(CharSet::EMPTY.ascii_chars().is_empty());
                     proptest::prop_assert_eq!(CharSet::ANY.ascii_chars().len(), 128);
@@ -1912,15 +1927,22 @@ mod proptests {
                 })]
                 #[test]
                 fn returns_none_for_non_ascii_or_empty_and_valid_anchored_class_for_ascii(
-                    mask in proptest::prelude::any::<u128>(),
+                    cs in proptest::prelude::any::<CharSet>(),
                 ) {
+                    let pat_any = cs.to_regex_pattern();
                     proptest::prop_assert_eq!(
-                        CharSet { ascii_mask: mask, allow_non_ascii: true }.to_regex_pattern(),
+                        pat_any.is_some(),
+                        !cs.allow_non_ascii && cs.ascii_mask != 0
+                    );
+                    proptest::prop_assert_eq!(
+                        CharSet { ascii_mask: cs.ascii_mask, allow_non_ascii: true }
+                            .to_regex_pattern(),
                         None
                     );
                     proptest::prop_assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
 
-                    let non_empty = CharSet { ascii_mask: mask | 1, allow_non_ascii: false };
+                    let non_empty =
+                        CharSet { ascii_mask: cs.ascii_mask | 1, allow_non_ascii: false };
                     let pat = non_empty.to_regex_pattern().unwrap();
                     proptest::prop_assert!(pat.starts_with("^["));
                     proptest::prop_assert!(pat.ends_with("]*$"));
@@ -1973,12 +1995,17 @@ mod proptests {
                 })]
                 #[test]
                 fn int_float_and_opaque_intersection_preserves_denotation(
+                    any_schema in proptest::prelude::any::<Schema>(),
                     a1 in -50i128..=50,
                     b1 in -50i128..=50,
                     a2 in -50i128..=50,
                     b2 in -50i128..=50,
                     probe in -60i128..=60,
                 ) {
+                    proptest::prop_assert_eq!(Schema::Opaque.intersect(&any_schema), any_schema.clone());
+                    proptest::prop_assert_eq!(any_schema.intersect(&Schema::Opaque), any_schema.clone());
+                    proptest::prop_assert_eq!(Schema::Empty.intersect(&any_schema), Schema::Empty);
+                    proptest::prop_assert_eq!(any_schema.intersect(&Schema::Empty), Schema::Empty);
                     let s1 = Schema::IntInterval { min: a1.min(b1), max: a1.max(b1) };
                     let s2 = Schema::IntInterval { min: a2.min(b2), max: a2.max(b2) };
                     let inter = s1.intersect(&s2);

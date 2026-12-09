@@ -609,8 +609,8 @@ mod proptests {
 
                         #[test]
                         fn classifies_finite_nan_and_infinities_for_f32_and_f64(
-                            x32 in -1_000.0_f32..=1_000.0_f32,
-                            x64 in -1_000.0_f64..=1_000.0_f64,
+                            x32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
+                            x64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::finite_strategy(),
                         ) {
                             prop_assert!(Finite::check(&x32).is_ok());
                             prop_assert!(Finite::check(&x64).is_ok());
@@ -701,12 +701,12 @@ mod proptests {
 
                         #[test]
                         fn classifies_nan_inf_below_inside_and_above_for_f32_and_f64(
-                            low64 in -1_000.0_f64..=-0.000_1_f64,
-                            in64 in 0.0_f64..=1.0_f64,
-                            high64 in 1.000_1_f64..=1_000.0_f64,
-                            low32 in -1_000.0_f32..=-0.001_f32,
-                            in32 in 0.0_f32..=1.0_f32,
-                            high32 in 1.001_f32..=1_000.0_f32,
+                            low64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, -0.000_1),
+                            in64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(0.0, 1.0),
+                            high64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(1.000_1, 1_000.0),
+                            low32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, -0.001),
+                            in32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(0.0, 1.0),
+                            high32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(1.001, 1_000.0),
                         ) {
                             prop_assert!(UnitInterval::check(&0.0_f64).is_ok());
                             prop_assert!(UnitInterval::check(&1.0_f64).is_ok());

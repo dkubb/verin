@@ -476,7 +476,10 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn matches_lower_bound(below in -1000_i32..10, above in 10_i32..=1000) {
+                        fn matches_lower_bound(
+                            below in crate::boundary::testing::bounded_int_strategy::<i32>(-1000, 9),
+                            above in crate::boundary::testing::bounded_int_strategy::<i32>(10, 1000),
+                        ) {
                             prop_assert_eq!(AtLeast::<10>::check(&10), Ok(()));
                             prop_assert_eq!(
                                 AtLeast::<10>::check(&below),
@@ -506,7 +509,10 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn matches_upper_bound(within in -1000_i32..=50, above in 51_i32..=1000) {
+                        fn matches_upper_bound(
+                            within in crate::boundary::testing::bounded_int_strategy::<i32>(-1000, 50),
+                            above in crate::boundary::testing::bounded_int_strategy::<i32>(51, 1000),
+                        ) {
                             prop_assert_eq!(AtMost::<50>::check(&50), Ok(()));
                             prop_assert_eq!(AtMost::<50>::check(&within), Ok(()));
                             prop_assert_eq!(
@@ -656,9 +662,9 @@ mod proptests {
 
                         #[test]
                         fn matches_inclusive_range(
-                            below in -1000_i32..5,
-                            within in 5_i32..=10,
-                            above in 11_i32..=1000,
+                            below in crate::boundary::testing::bounded_int_strategy::<i32>(-1000, 4),
+                            within in crate::boundary::testing::bounded_int_strategy::<i32>(5, 10),
+                            above in crate::boundary::testing::bounded_int_strategy::<i32>(11, 1000),
                         ) {
                             prop_assert_eq!(Within::<5, 10>::check(&5), Ok(()));
                             prop_assert_eq!(Within::<5, 10>::check(&10), Ok(()));

@@ -356,8 +356,7 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn agrees_with_get_for_all_keys(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
-                        let map = TotalMap::try_new([(Axis::X, x), (Axis::Y, y), (Axis::Z, z)]).unwrap();
+                    fn agrees_with_get_for_all_keys(map in any::<TotalMap<Axis, i32>>()) {
                         prop_assert_eq!(map[Axis::X], *map.get(Axis::X));
                         prop_assert_eq!(map[Axis::Y], *map.get(Axis::Y));
                         prop_assert_eq!(map[Axis::Z], *map.get(Axis::Z));
@@ -380,12 +379,12 @@ mod proptests {
 
                 #[test]
                 fn commutes_with_lookup(
-                    x in any::<i32>(),
-                    y in any::<i32>(),
-                    z in any::<i32>(),
+                    map in any::<TotalMap<Axis, i32>>(),
                     delta in any::<i32>(),
                 ) {
-                    let map = TotalMap::try_new([(Axis::X, x), (Axis::Y, y), (Axis::Z, z)]).unwrap();
+                    let x = map[Axis::X];
+                    let y = map[Axis::Y];
+                    let z = map[Axis::Z];
                     let shifted = map.map(|v| v.wrapping_add(delta));
                     prop_assert_eq!(shifted[Axis::X], x.wrapping_add(delta));
                     prop_assert_eq!(shifted[Axis::Y], y.wrapping_add(delta));
@@ -449,8 +448,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn formats_both_error_variants(key_idx in 0_usize..3) {
-                        let key = [Axis::X, Axis::Y, Axis::Z][key_idx];
+                    fn formats_both_error_variants(
+                        key in crate::boundary::testing::closed_set_strategy::<Axis>(),
+                    ) {
                         let dup = TotalMapError::DuplicateKey(key);
                         let miss = TotalMapError::MissingKey(key);
                         prop_assert_eq!(format!("{dup}"), format!("duplicate closed-set key {key:?}"));

@@ -344,13 +344,10 @@ mod proptests {
 
                         #[test]
                         fn classifies_below_inside_and_above_bounds(
-                            delta in 1_i32..=3_650_i32,
-                            inside in MIN..=MAX,
+                            low in crate::boundary::testing::date_range_strategy(MIN - 3_650, MIN - 1),
+                            ok in crate::boundary::testing::date_range_strategy(MIN, MAX),
+                            high in crate::boundary::testing::date_range_strategy(MAX + 1, MAX + 3_650),
                         ) {
-                            let low = NaiveDate::from_num_days_from_ce_opt(MIN - delta).unwrap();
-                            let ok = NaiveDate::from_num_days_from_ce_opt(inside).unwrap();
-                            let high = NaiveDate::from_num_days_from_ce_opt(MAX + delta).unwrap();
-
                             let min_date = NaiveDate::from_num_days_from_ce_opt(MIN).unwrap();
                             let max_date = NaiveDate::from_num_days_from_ce_opt(MAX).unwrap();
                             prop_assert!(DateInRange::<MIN, MAX>::check(&min_date).is_ok());
@@ -393,12 +390,9 @@ mod proptests {
 
                         #[test]
                         fn partitions_dates_at_min_boundary(
-                            below_delta in 1_i32..=3_650_i32,
-                            above_delta in 0_i32..=3_650_i32,
+                            low in crate::boundary::testing::date_range_strategy(MIN - 3_650, MIN - 1),
+                            ok in crate::boundary::testing::date_range_strategy(MIN, MIN + 3_650),
                         ) {
-                            let low = NaiveDate::from_num_days_from_ce_opt(MIN - below_delta).unwrap();
-                            let ok = NaiveDate::from_num_days_from_ce_opt(MIN + above_delta).unwrap();
-
                             let min_date = NaiveDate::from_num_days_from_ce_opt(MIN).unwrap();
                             prop_assert!(DateAtLeast::<MIN>::check(&min_date).is_ok());
                             prop_assert_eq!(
@@ -435,12 +429,9 @@ mod proptests {
 
                         #[test]
                         fn partitions_dates_at_max_boundary(
-                            below_delta in 0_i32..=3_650_i32,
-                            above_delta in 1_i32..=3_650_i32,
+                            ok in crate::boundary::testing::date_range_strategy(MAX - 3_650, MAX),
+                            high in crate::boundary::testing::date_range_strategy(MAX + 1, MAX + 3_650),
                         ) {
-                            let ok = NaiveDate::from_num_days_from_ce_opt(MAX - below_delta).unwrap();
-                            let high = NaiveDate::from_num_days_from_ce_opt(MAX + above_delta).unwrap();
-
                             let max_date = NaiveDate::from_num_days_from_ce_opt(MAX).unwrap();
                             prop_assert!(DateAtMost::<MAX>::check(&max_date).is_ok());
                             prop_assert!(DateAtMost::<MAX>::check(&ok).is_ok());

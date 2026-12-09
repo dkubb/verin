@@ -10,10 +10,29 @@ use crate::serde_emit::emit_refined_serde;
 
 const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000 + 999_999_999;
 
+#[cfg_attr(test, derive(Debug, Clone, Copy))]
 pub enum DurationConstraint {
     InRange(u128, u128),
     AtLeast(u128),
     AtMost(u128),
+}
+
+#[cfg(test)]
+impl proptest::arbitrary::Arbitrary for DurationConstraint {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
+        proptest::prop_oneof![
+            (0_u128..1_000_000_u128, 0_u128..1_000_000_u128)
+                .prop_map(|(a, span)| Self::InRange(a, a + span)),
+            (0_u128..1_000_000_u128).prop_map(Self::AtLeast),
+            (0_u128..1_000_000_u128).prop_map(Self::AtMost),
+        ]
+        .boxed()
+    }
 }
 
 pub fn looks_like_duration_range(range: &ExprRange) -> bool {
@@ -597,12 +616,17 @@ mod proptests {
             #[test]
             fn emits_exact_error_variants_for_all_duration_constraints(
                 suffix in 1u32..500u32,
+                any_constraint in any::<DurationConstraint>(),
                 a in 0u128..1_000_000u128,
                 span in 0u128..1_000_000u128,
             ) {
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Dur{suffix}");
                 let hi = a + span;
+
+                let rendered_any = expand_duration_domain(&vis, &name, &[], &any_constraint, false)
+                    .to_string();
+                prop_assert!(rendered_any.contains("DomainType"));
 
                 let r = expand_duration_domain(&vis, &name, &[], &DurationConstraint::InRange(a, hi), false)
                     .to_string();

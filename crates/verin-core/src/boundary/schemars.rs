@@ -259,6 +259,7 @@ mod proptests {
 
             #[test]
             fn preserves_bounds_across_all_schema_variants(
+                any_schema in any::<Schema>(),
                 min_i in -10_000_i128..=0_i128,
                 span_i in 0_i128..=10_000_i128,
                 min_f in -1000.0_f64..=0.0_f64,
@@ -266,6 +267,11 @@ mod proptests {
                 a in 0_usize..=100_usize,
                 b in 0_usize..=100_usize,
             ) {
+                let rendered_any = schema_to_schemars(&any_schema);
+                prop_assert_eq!(
+                    matches!(rendered_any, JsonSchemaVal::Bool(true)),
+                    matches!(any_schema, Schema::Opaque)
+                );
                 prop_assert_eq!(schema_to_schemars(&Schema::Empty), JsonSchemaVal::Bool(false));
                 prop_assert_eq!(schema_to_schemars(&Schema::Opaque), JsonSchemaVal::Bool(true));
 

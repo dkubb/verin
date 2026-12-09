@@ -543,7 +543,7 @@ mod proptests {
 
                         #[test]
                         fn enforces_inclusive_entry_bounds(
-                            map in proptest::collection::btree_map(any::<u8>(), any::<u8>(), 0..8),
+                            map in crate::boundary::testing::bounded_map_strategy::<u8, u8>(0, 7),
                             base in 0_u8..200,
                         ) {
                             let expected = if (2..=4).contains(&map.len()) {
@@ -621,7 +621,7 @@ mod proptests {
 
                         #[test]
                         fn enforces_inclusive_item_bounds(
-                            items in proptest::collection::vec(any::<u8>(), 0..8),
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 7),
                             elem in any::<u8>(),
                         ) {
                             let expected = if (2..=4).contains(&items.len()) {
