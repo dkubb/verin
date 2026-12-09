@@ -107,3 +107,338 @@ impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod ymd_to_ce_days {
+        use chrono::{Datelike, NaiveDate};
+
+        use crate::boundary::date::ymd_to_ce_days;
+
+        #[test]
+        fn valid_gregorian_and_leap_dates_match_chrono() {
+            for (y, m, d) in [
+                (1, 1, 1),
+                (1970, 1, 1),
+                (2000, 2, 29),
+                (2024, 2, 29),
+                (2025, 1, 1),
+                (2025, 2, 28),
+                (2025, 4, 30),
+                (2035, 12, 31),
+                (-100, 3, 15),
+                (-100, 1, 1),
+                (0, 2, 29),
+            ] {
+                let expected = NaiveDate::from_ymd_opt(y, m, d).unwrap().num_days_from_ce();
+                assert_eq!(ymd_to_ce_days(y, m, d), Some(expected));
+            }
+            assert_eq!(ymd_to_ce_days(-5_879_610, 6, 22), Some(i32::MIN));
+            assert_eq!(ymd_to_ce_days(5_879_611, 7, 11), Some(i32::MAX));
+        }
+
+        #[test]
+        fn invalid_calendar_dates_and_i32_overflow_return_none() {
+            assert_eq!(ymd_to_ce_days(2025, 1, 0), None);
+            assert_eq!(ymd_to_ce_days(2025, 0, 1), None);
+            assert_eq!(ymd_to_ce_days(2025, 13, 1), None);
+            assert_eq!(ymd_to_ce_days(2025, 2, 29), None);
+            assert_eq!(ymd_to_ce_days(1900, 2, 29), None);
+            assert_eq!(ymd_to_ce_days(2025, 4, 31), None);
+            assert_eq!(ymd_to_ce_days(2025, 1, 32), None);
+            assert_eq!(ymd_to_ce_days(-5_879_610, 6, 21), None);
+            assert_eq!(ymd_to_ce_days(5_879_611, 7, 12), None);
+            assert_eq!(ymd_to_ce_days(i32::MIN, 1, 1), None);
+            assert_eq!(ymd_to_ce_days(i32::MAX, 1, 1), None);
+        }
+    }
+
+    mod date_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::RangeError;
+
+                    const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+                    const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                    #[test]
+                    fn accepts_bounds_and_interior_and_rejects_outside() {
+                        let lower = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+                        let interior = NaiveDate::from_ymd_opt(2028, 6, 15).unwrap();
+                        let upper = NaiveDate::from_ymd_opt(2035, 12, 31).unwrap();
+                        let below = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+                        let above = NaiveDate::from_ymd_opt(2036, 1, 1).unwrap();
+
+                        assert!(DateInRange::<MIN, MAX>::check(&lower).is_ok());
+                        assert!(DateInRange::<MIN, MAX>::check(&interior).is_ok());
+                        assert!(DateInRange::<MIN, MAX>::check(&upper).is_ok());
+                        assert_eq!(
+                            DateInRange::<MIN, MAX>::check(&below),
+                            Err(RangeError::BelowMin { value: below })
+                        );
+                        assert_eq!(
+                            DateInRange::<MIN, MAX>::check(&above),
+                            Err(RangeError::AboveMax { value: above })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod date_at_least {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use crate::boundary::date::{DateAtLeast, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::BelowMin;
+
+                    const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+
+                    #[test]
+                    fn accepts_at_or_above_min_and_rejects_below() {
+                        let low = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+                        let exact = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+                        let above = NaiveDate::from_ymd_opt(2026, 7, 4).unwrap();
+
+                        assert_eq!(DateAtLeast::<MIN>::check(&low), Err(BelowMin { value: low }));
+                        assert!(DateAtLeast::<MIN>::check(&exact).is_ok());
+                        assert!(DateAtLeast::<MIN>::check(&above).is_ok());
+                    }
+                }
+            }
+        }
+    }
+
+    mod date_at_most {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use crate::boundary::date::{DateAtMost, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::AboveMax;
+
+                    const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                    #[test]
+                    fn accepts_at_or_below_max_and_rejects_above() {
+                        let below = NaiveDate::from_ymd_opt(2030, 5, 1).unwrap();
+                        let exact = NaiveDate::from_ymd_opt(2035, 12, 31).unwrap();
+                        let high = NaiveDate::from_ymd_opt(2036, 1, 1).unwrap();
+
+                        assert!(DateAtMost::<MAX>::check(&below).is_ok());
+                        assert!(DateAtMost::<MAX>::check(&exact).is_ok());
+                        assert_eq!(DateAtMost::<MAX>::check(&high), Err(AboveMax { value: high }));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod ymd_to_ce_days {
+        use chrono::{Datelike, NaiveDate};
+        use proptest::prelude::*;
+
+        use crate::boundary::date::ymd_to_ce_days;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn agrees_with_chrono_across_leap_classes_months_and_signs(
+                era in -50_i32..=50_i32,
+                month in 1_u32..=12_u32,
+                day in 1_u32..=31_u32,
+            ) {
+                let years = [
+                    era * 400,       // divisible by 400 (leap)
+                    era * 400 + 100, // divisible by 100, not 400 (non-leap)
+                    era * 400 + 4,   // divisible by 4, not 100 (leap)
+                    era * 400 + 1,   // not divisible by 4 (non-leap)
+                    -(era.abs() * 4 + 1), // negative year
+                ];
+                for year in years {
+                    let expected = NaiveDate::from_ymd_opt(year, month, day)
+                        .map(|d| d.num_days_from_ce());
+                    prop_assert_eq!(ymd_to_ce_days(year, month, day), expected);
+                }
+                // Ensure both leap and non-leap Feb 29, 30-day, and 31-day months are covered.
+                let y400 = era.abs() * 400 + 400;
+                for (y, m, d) in [
+                    (y400, 2, 29),
+                    (y400 + 100, 2, 29),
+                    (y400 + 4, 2, 29),
+                    (y400 + 1, 2, 28),
+                    (y400 + 1, 4, 30),
+                    (y400 + 1, 4, 31),
+                    (y400 + 1, 1, 31),
+                    (-y400 - 1, 1, 15),
+                ] {
+                    let expected = NaiveDate::from_ymd_opt(y, m, d)
+                        .map(|dt| dt.num_days_from_ce());
+                    prop_assert_eq!(ymd_to_ce_days(y, m, d), expected);
+                }
+            }
+
+            #[test]
+            fn rejects_zero_day_invalid_months_and_i32_overflow(
+                year in -10_000_i32..=10_000_i32,
+                bad_month in 13_u32..=100_u32,
+                day in 1_u32..=28_u32,
+                under_year in i32::MIN..=-5_879_611_i32,
+                over_year in 5_879_612_i32..=i32::MAX,
+            ) {
+                prop_assert_eq!(ymd_to_ce_days(year, 1, 0), None);
+                prop_assert_eq!(ymd_to_ce_days(year, 0, day), None);
+                prop_assert_eq!(ymd_to_ce_days(year, bad_month, day), None);
+                prop_assert_eq!(ymd_to_ce_days(under_year, 1, day), None);
+                prop_assert_eq!(ymd_to_ce_days(over_year, 1, day), None);
+            }
+        }
+    }
+
+    mod date_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+                    use proptest::prelude::*;
+
+                    use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::RangeError;
+
+                    const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+                    const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn classifies_below_inside_and_above_bounds(
+                            delta in 1_i32..=3_650_i32,
+                            inside in MIN..=MAX,
+                        ) {
+                            let low = NaiveDate::from_num_days_from_ce_opt(MIN - delta).unwrap();
+                            let ok = NaiveDate::from_num_days_from_ce_opt(inside).unwrap();
+                            let high = NaiveDate::from_num_days_from_ce_opt(MAX + delta).unwrap();
+
+                            prop_assert_eq!(
+                                DateInRange::<MIN, MAX>::check(&low),
+                                Err(RangeError::BelowMin { value: low })
+                            );
+                            prop_assert!(DateInRange::<MIN, MAX>::check(&ok).is_ok());
+                            prop_assert_eq!(
+                                DateInRange::<MIN, MAX>::check(&high),
+                                Err(RangeError::AboveMax { value: high })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod date_at_least {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+                    use proptest::prelude::*;
+
+                    use crate::boundary::date::{DateAtLeast, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::BelowMin;
+
+                    const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn partitions_dates_at_min_boundary(
+                            below_delta in 1_i32..=3_650_i32,
+                            above_delta in 0_i32..=3_650_i32,
+                        ) {
+                            let low = NaiveDate::from_num_days_from_ce_opt(MIN - below_delta).unwrap();
+                            let ok = NaiveDate::from_num_days_from_ce_opt(MIN + above_delta).unwrap();
+
+                            prop_assert_eq!(
+                                DateAtLeast::<MIN>::check(&low),
+                                Err(BelowMin { value: low })
+                            );
+                            prop_assert!(DateAtLeast::<MIN>::check(&ok).is_ok());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod date_at_most {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod naive_date {
+                    use chrono::NaiveDate;
+                    use proptest::prelude::*;
+
+                    use crate::boundary::date::{DateAtMost, ymd_to_ce_days};
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::AboveMax;
+
+                    const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn partitions_dates_at_max_boundary(
+                            below_delta in 0_i32..=3_650_i32,
+                            above_delta in 1_i32..=3_650_i32,
+                        ) {
+                            let ok = NaiveDate::from_num_days_from_ce_opt(MAX - below_delta).unwrap();
+                            let high = NaiveDate::from_num_days_from_ce_opt(MAX + above_delta).unwrap();
+
+                            prop_assert!(DateAtMost::<MAX>::check(&ok).is_ok());
+                            prop_assert_eq!(
+                                DateAtMost::<MAX>::check(&high),
+                                Err(AboveMax { value: high })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

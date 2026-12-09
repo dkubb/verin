@@ -85,3 +85,406 @@ impl<T, A: Normalize<T>, B: Normalize<T>> Normalize<T> for Chain<A, B> {
         B::normalize(A::normalize(raw))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use alloc::format;
+    use core::error::Error;
+    use core::fmt::{self, Display, Formatter};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LeftErr(i32);
+
+    impl Display for LeftErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "left:{0}", self.0)
+        }
+    }
+
+    impl Error for LeftErr {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RightErr(i32);
+
+    impl Display for RightErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "right:{0}", self.0)
+        }
+    }
+
+    impl Error for RightErr {}
+
+    struct IsEven;
+    impl Predicate<i32> for IsEven {
+        type Error = LeftErr;
+
+        fn check(value: &i32) -> Result<(), Self::Error> {
+            if value % 2 == 0 { Ok(()) } else { Err(LeftErr(*value)) }
+        }
+    }
+
+    struct NonNegative;
+    impl Predicate<i32> for NonNegative {
+        type Error = RightErr;
+
+        fn check(value: &i32) -> Result<(), Self::Error> {
+            if *value >= 0 { Ok(()) } else { Err(RightErr(*value)) }
+        }
+    }
+
+    struct AddOne;
+    impl Normalize<i32> for AddOne {
+        fn normalize(raw: i32) -> i32 {
+            raw.wrapping_add(1)
+        }
+    }
+
+    struct Double;
+    impl Normalize<i32> for Double {
+        fn normalize(raw: i32) -> i32 {
+            raw.wrapping_mul(2)
+        }
+    }
+
+    mod and {
+        mod predicate {
+            mod check {
+                mod t {
+                    use super::super::super::super::{
+                        And, Either, IsEven, LeftErr, NonNegative, Predicate, RightErr,
+                    };
+
+                    #[test]
+                    fn passes_when_both_predicates_hold() {
+                        assert_eq!(And::<IsEven, NonNegative>::check(&0), Ok(()));
+                        assert_eq!(And::<IsEven, NonNegative>::check(&4), Ok(()));
+                    }
+
+                    #[test]
+                    fn returns_left_error_when_first_fails() {
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::check(&3),
+                            Err(Either::Left(LeftErr(3)))
+                        );
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::check(&-3),
+                            Err(Either::Left(LeftErr(-3)))
+                        );
+                    }
+
+                    #[test]
+                    fn returns_right_error_when_only_second_fails() {
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::check(&-4),
+                            Err(Either::Right(RightErr(-4)))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod chain {
+        mod normalize {
+            mod t {
+                use super::super::super::{AddOne, Chain, Double, Normalize};
+
+                #[test]
+                fn applies_first_stage_then_second_stage() {
+                    assert_eq!(Chain::<AddOne, Double>::normalize(3), 8);
+                    assert_eq!(Chain::<Double, AddOne>::normalize(3), 7);
+                }
+            }
+        }
+    }
+
+    mod either {
+        mod display {
+            mod fmt {
+                use super::super::super::{Either, LeftErr, RightErr, format};
+
+                #[test]
+                fn formats_left_and_right_variants() {
+                    let left: Either<LeftErr, RightErr> = Either::Left(LeftErr(7));
+                    let right: Either<LeftErr, RightErr> = Either::Right(RightErr(9));
+                    assert_eq!(format!("{left}"), "left:7");
+                    assert_eq!(format!("{right}"), "right:9");
+                }
+            }
+        }
+
+        mod error {
+            mod source {
+                use super::super::super::{Either, Error, LeftErr, RightErr, format};
+
+                #[test]
+                fn exposes_inner_error_for_both_variants() {
+                    let left: Either<LeftErr, RightErr> = Either::Left(LeftErr(1));
+                    let right: Either<LeftErr, RightErr> = Either::Right(RightErr(2));
+                    assert_eq!(format!("{}", left.source().unwrap()), "left:1");
+                    assert_eq!(format!("{}", right.source().unwrap()), "right:2");
+                }
+            }
+        }
+    }
+
+    mod or {
+        mod predicate {
+            mod check {
+                mod t {
+                    use super::super::super::super::{
+                        IsEven, LeftErr, NonNegative, Or, Predicate, RightErr,
+                    };
+
+                    #[test]
+                    fn passes_when_first_holds() {
+                        assert_eq!(Or::<IsEven, NonNegative>::check(&-2), Ok(()));
+                        assert_eq!(Or::<IsEven, NonNegative>::check(&4), Ok(()));
+                    }
+
+                    #[test]
+                    fn passes_when_only_second_holds() {
+                        assert_eq!(Or::<IsEven, NonNegative>::check(&5), Ok(()));
+                    }
+
+                    #[test]
+                    fn returns_both_errors_when_both_fail() {
+                        assert_eq!(
+                            Or::<IsEven, NonNegative>::check(&-5),
+                            Err((LeftErr(-5), RightErr(-5)))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use alloc::format;
+    use core::error::Error;
+    use core::fmt::{self, Display, Formatter};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LeftErr(i32);
+
+    impl Display for LeftErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "left:{0}", self.0)
+        }
+    }
+
+    impl Error for LeftErr {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RightErr(i32);
+
+    impl Display for RightErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "right:{0}", self.0)
+        }
+    }
+
+    impl Error for RightErr {}
+
+    struct IsEven;
+    impl Predicate<i32> for IsEven {
+        type Error = LeftErr;
+
+        fn check(value: &i32) -> Result<(), Self::Error> {
+            if value % 2 == 0 { Ok(()) } else { Err(LeftErr(*value)) }
+        }
+    }
+
+    struct NonNegative;
+    impl Predicate<i32> for NonNegative {
+        type Error = RightErr;
+
+        fn check(value: &i32) -> Result<(), Self::Error> {
+            if *value >= 0 { Ok(()) } else { Err(RightErr(*value)) }
+        }
+    }
+
+    struct AddOne;
+    impl Normalize<i32> for AddOne {
+        fn normalize(raw: i32) -> i32 {
+            raw.wrapping_add(1)
+        }
+    }
+
+    struct Double;
+    impl Normalize<i32> for Double {
+        fn normalize(raw: i32) -> i32 {
+            raw.wrapping_mul(2)
+        }
+    }
+
+    mod and {
+        mod predicate {
+            mod check {
+                mod t {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        And, Either, IsEven, LeftErr, NonNegative, Predicate, RightErr,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_conjunction_across_all_partitions(k in 0_i32..100_000) {
+                            let both_ok = k * 2;
+                            let left_fail = k * 2 + 1;
+                            let right_fail = -(k * 2 + 2);
+                            prop_assert_eq!(And::<IsEven, NonNegative>::check(&both_ok), Ok(()));
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::check(&left_fail),
+                                Err(Either::Left(LeftErr(left_fail)))
+                            );
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::check(&right_fail),
+                                Err(Either::Right(RightErr(right_fail)))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod chain {
+        mod normalize {
+            mod t {
+                use proptest::prelude::*;
+
+                use super::super::super::{AddOne, Chain, Double, Normalize};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn equals_sequential_application(x in any::<i32>()) {
+                        prop_assert_eq!(
+                            Chain::<AddOne, Double>::normalize(x),
+                            Double::normalize(AddOne::normalize(x))
+                        );
+                        prop_assert_eq!(
+                            Chain::<Double, AddOne>::normalize(x),
+                            AddOne::normalize(Double::normalize(x))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod either {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{Either, LeftErr, RightErr, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn delegates_display_to_inner_variant(l in any::<i32>(), r in any::<i32>()) {
+                        let left: Either<LeftErr, RightErr> = Either::Left(LeftErr(l));
+                        let right: Either<LeftErr, RightErr> = Either::Right(RightErr(r));
+                        prop_assert_eq!(format!("{left}"), format!("{}", LeftErr(l)));
+                        prop_assert_eq!(format!("{right}"), format!("{}", RightErr(r)));
+                    }
+                }
+            }
+        }
+
+        mod error {
+            mod source {
+                use proptest::prelude::*;
+
+                use super::super::super::{Either, Error, LeftErr, RightErr, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn returns_some_inner_error_for_both_variants(
+                        l in any::<i32>(),
+                        r in any::<i32>(),
+                    ) {
+                        let left: Either<LeftErr, RightErr> = Either::Left(LeftErr(l));
+                        let right: Either<LeftErr, RightErr> = Either::Right(RightErr(r));
+                        prop_assert_eq!(
+                            format!("{}", left.source().unwrap()),
+                            format!("{}", LeftErr(l))
+                        );
+                        prop_assert_eq!(
+                            format!("{}", right.source().unwrap()),
+                            format!("{}", RightErr(r))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod or {
+        mod predicate {
+            mod check {
+                mod t {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        IsEven, LeftErr, NonNegative, Or, Predicate, RightErr,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_disjunction_across_all_partitions(k in 0_i32..100_000) {
+                            let first_ok = -(k * 2 + 2);
+                            let second_ok = k * 2 + 1;
+                            let both_fail = -(k * 2 + 1);
+                            prop_assert_eq!(Or::<IsEven, NonNegative>::check(&first_ok), Ok(()));
+                            prop_assert_eq!(Or::<IsEven, NonNegative>::check(&second_ok), Ok(()));
+                            prop_assert_eq!(
+                                Or::<IsEven, NonNegative>::check(&both_fail),
+                                Err((LeftErr(both_fail), RightErr(both_fail)))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

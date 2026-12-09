@@ -132,3 +132,291 @@ impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod pow10 {
+        use crate::boundary::decimal::pow10;
+
+        #[test]
+        fn computes_exact_powers_of_ten_from_zero_to_max_scale() {
+            assert_eq!(pow10(0), 1);
+            assert_eq!(pow10(1), 10);
+            assert_eq!(pow10(2), 100);
+            assert_eq!(pow10(9), 1_000_000_000);
+            assert_eq!(pow10(28), 10_i128.pow(28));
+        }
+    }
+
+    mod decimal_le {
+        use crate::boundary::decimal::decimal_le;
+
+        #[test]
+        fn compares_same_and_cross_scale_decimals_across_all_ordering_branches() {
+            // a_int < b_int
+            assert!(decimal_le(1, 0, 2, 0));
+            assert!(decimal_le(99, 2, 1, 0));
+            // a_int > b_int
+            assert!(!decimal_le(2, 0, 1, 0));
+            assert!(!decimal_le(1, 0, 99, 2));
+            // a_int == b_int && a_frac <= b_frac (equal and strictly less, cross-scale)
+            assert!(decimal_le(1, 2, 10, 2));
+            assert!(decimal_le(15, 1, 150, 2));
+            assert!(decimal_le(150, 2, 15, 1));
+            assert!(decimal_le(100, 2, 1, 0));
+            // a_int == b_int && a_frac > b_frac
+            assert!(!decimal_le(151, 2, 15, 1));
+            assert!(!decimal_le(15, 1, 149, 2));
+            assert!(!decimal_le(101, 2, 1, 0));
+            assert!(!decimal_le(5, 1, 1, 1));
+        }
+    }
+
+    mod decimal_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use crate::boundary::decimal::DecimalInRange;
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::RangeError;
+
+                    type PriceRange = DecimalInRange<1, 2, 99_999_999, 2>;
+
+                    #[test]
+                    fn accepts_bounds_and_interior_and_rejects_outside() {
+                        assert!(PriceRange::check(&Decimal::new(1, 2)).is_ok());
+                        assert!(PriceRange::check(&Decimal::new(1_999, 2)).is_ok());
+                        assert!(PriceRange::check(&Decimal::new(99_999_999, 2)).is_ok());
+                        assert_eq!(
+                            PriceRange::check(&Decimal::ZERO),
+                            Err(RangeError::BelowMin { value: Decimal::ZERO })
+                        );
+                        let too_big = Decimal::new(100_000_000, 2);
+                        assert_eq!(
+                            PriceRange::check(&too_big),
+                            Err(RangeError::AboveMax { value: too_big })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod decimal_scale_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::boundary::decimal::DecimalScaleError;
+
+                #[test]
+                fn formats_actual_scale_message() {
+                    let err = DecimalScaleError { actual: 3 };
+                    assert_eq!(format!("{err}"), "decimal scale 3 exceeds allowed maximum");
+                }
+            }
+        }
+    }
+
+    mod decimal_max_scale {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use crate::boundary::decimal::{DecimalMaxScale, DecimalScaleError};
+                    use crate::kernel::Predicate;
+
+                    #[test]
+                    fn accepts_scale_within_limit_and_rejects_excess() {
+                        assert!(DecimalMaxScale::<2>::check(&Decimal::new(19, 0)).is_ok());
+                        assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_999, 2)).is_ok());
+                        assert_eq!(
+                            DecimalMaxScale::<2>::check(&Decimal::new(19_995, 3)),
+                            Err(DecimalScaleError { actual: 3 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod pow10 {
+        use proptest::prelude::*;
+
+        use crate::boundary::decimal::{DECIMAL_MAX_SCALE, pow10};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_checked_i128_pow_including_zero(exp in 1_u32..=DECIMAL_MAX_SCALE) {
+                prop_assert_eq!(pow10(0), 1);
+                prop_assert_eq!(pow10(exp), 10_i128.pow(exp));
+            }
+        }
+    }
+
+    mod decimal_le {
+        use proptest::prelude::*;
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::{DECIMAL_MAX_SCALE, decimal_le};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn agrees_with_rust_decimal_ordering_across_all_branches(
+                a_mant in -1_000_000_i64..=1_000_000_i64,
+                b_mant in -1_000_000_i64..=1_000_000_i64,
+                a_scale in 0_u32..=6_u32,
+                b_scale in 0_u32..=6_u32,
+                base in 0_i64..=10_000_i64,
+            ) {
+                let da = Decimal::new(a_mant, a_scale);
+                let db = Decimal::new(b_mant, b_scale);
+                prop_assert_eq!(
+                    decimal_le(i128::from(a_mant), a_scale, i128::from(b_mant), b_scale),
+                    da <= db
+                );
+                // Deterministically hit all four comparison branches every case:
+                let base128 = i128::from(base);
+                prop_assert!(decimal_le(base128, 0, base128 + 1, 0));
+                prop_assert!(!decimal_le(base128 + 1, 0, base128, 0));
+                prop_assert!(decimal_le(base128 * 10 + 5, 1, base128 * 100 + 50, 2));
+                prop_assert!(!decimal_le(base128 * 100 + 51, 2, base128 * 10 + 5, 1));
+                prop_assert!(decimal_le(0, DECIMAL_MAX_SCALE, 0, 0));
+            }
+        }
+    }
+
+    mod decimal_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod decimal {
+                    use proptest::prelude::*;
+                    use rust_decimal::Decimal;
+
+                    use crate::boundary::decimal::DecimalInRange;
+                    use crate::kernel::Predicate;
+                    use crate::primitive::numeric::RangeError;
+
+                    type PriceRange = DecimalInRange<100, 2, 10_000, 2>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn classifies_below_inside_and_above_fixed_point_bounds(
+                            below_cents in -10_000_i64..=99_i64,
+                            in_cents in 100_i64..=10_000_i64,
+                            above_cents in 10_001_i64..=100_000_i64,
+                        ) {
+                            let low = Decimal::new(below_cents, 2);
+                            let mid = Decimal::new(in_cents, 2);
+                            let high = Decimal::new(above_cents, 2);
+
+                            prop_assert_eq!(
+                                PriceRange::check(&low),
+                                Err(RangeError::BelowMin { value: low })
+                            );
+                            prop_assert!(PriceRange::check(&mid).is_ok());
+                            prop_assert_eq!(
+                                PriceRange::check(&high),
+                                Err(RangeError::AboveMax { value: high })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod decimal_scale_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::boundary::decimal::DecimalScaleError;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn embeds_actual_scale_in_display_output(actual in 0_u32..=100_u32) {
+                        let rendered = format!("{}", DecimalScaleError { actual });
+                        prop_assert_eq!(
+                            rendered,
+                            format!("decimal scale {actual} exceeds allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod decimal_max_scale {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod decimal {
+                    use proptest::prelude::*;
+                    use rust_decimal::Decimal;
+
+                    use crate::boundary::decimal::{
+                        DECIMAL_MAX_SCALE, DecimalMaxScale, DecimalScaleError,
+                    };
+                    use crate::kernel::Predicate;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn accepts_scales_up_to_limit_and_rejects_above(
+                            mant in -10_000_i64..=10_000_i64,
+                            ok_scale in 0_u32..=2_u32,
+                            bad_scale in 3_u32..=DECIMAL_MAX_SCALE,
+                        ) {
+                            let ok_val = Decimal::new(mant, ok_scale);
+                            let bad_val = Decimal::new(mant, bad_scale);
+                            prop_assert!(DecimalMaxScale::<2>::check(&ok_val).is_ok());
+                            prop_assert_eq!(
+                                DecimalMaxScale::<2>::check(&bad_val),
+                                Err(DecimalScaleError { actual: bad_scale })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

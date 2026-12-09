@@ -366,3 +366,1119 @@ impl<T: Value + Hash, P> Hash for Refined<T, P> {
         self.inner.hash(state);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod pred_marker {
+        pub(super) mod clone {
+            use crate::kernel::carrier::PredMarker;
+            use crate::primitive::Within;
+
+            #[test]
+            #[allow(clippy::clone_on_copy)]
+            fn clones_zero_sized_marker() {
+                let marker = PredMarker::<Within<0, 10>>(core::marker::PhantomData);
+                let cloned = marker.clone();
+                assert_eq!(core::mem::size_of_val(&cloned), 0);
+            }
+        }
+    }
+
+    mod refined {
+        pub(super) mod from_proven {
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            #[test]
+            fn wraps_proven_inner_value() {
+                const R: Refined<i32, Within<0, 10>> = Refined::from_proven(7);
+                let runtime = Refined::<i32, Within<0, 10>>::from_proven(core::hint::black_box(7));
+                assert_eq!(*R.as_inner(), 7);
+                assert_eq!(*runtime.as_inner(), 7);
+            }
+        }
+
+        pub(super) mod try_new {
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            #[test]
+            fn accepts_valid_and_rejects_invalid_values() {
+                assert_eq!(*Refined::<i32, Within<0, 10>>::try_new(5).unwrap().as_inner(), 5);
+                assert_eq!(
+                    Refined::<i32, Within<0, 10>>::try_new(-1),
+                    Err(RangeError::BelowMin { value: -1 })
+                );
+                assert_eq!(
+                    Refined::<i32, Within<0, 10>>::try_new(11),
+                    Err(RangeError::AboveMax { value: 11 })
+                );
+            }
+        }
+
+        pub(super) mod try_new_normalized {
+            use alloc::string::String;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{EmptyError, NonEmpty, StrRule, Trim};
+
+            #[test]
+            fn normalizes_before_checking_predicate_on_ok_and_err() {
+                let ok = Refined::<String, StrRule<NonEmpty>>::try_new_normalized::<Trim>(
+                    String::from("  hi  "),
+                )
+                .unwrap();
+                assert_eq!(ok.as_inner(), "hi");
+
+                let err = Refined::<String, StrRule<NonEmpty>>::try_new_normalized::<Trim>(
+                    String::from("   "),
+                )
+                .unwrap_err();
+                assert_eq!(err, EmptyError);
+            }
+        }
+
+        pub(super) mod as_inner {
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            #[test]
+            fn borrows_underlying_value() {
+                let r = Refined::<i32, Within<0, 10>>::try_new(4).unwrap();
+                assert_eq!(*r.as_inner(), 4);
+            }
+        }
+
+        pub(super) mod into_inner {
+            use alloc::string::String;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{NonEmpty, StrRule};
+
+            #[test]
+            fn unwraps_owned_inner_value() {
+                let r =
+                    Refined::<String, StrRule<NonEmpty>>::try_new(String::from("hello")).unwrap();
+                assert_eq!(r.into_inner(), "hello");
+            }
+        }
+
+        pub(super) mod weaken {
+            use crate::kernel::Refined;
+            use crate::primitive::{AtLeast, Within};
+
+            #[test]
+            fn widens_along_sealed_implies_edge_preserving_inner() {
+                let tight = Refined::<u32, Within<1, 10>>::try_new(7).unwrap();
+                let wide: Refined<u32, Within<0, 100>> = tight.weaken();
+                let ge: Refined<u32, AtLeast<0>> = wide.weaken();
+                assert_eq!(*ge.as_inner(), 7);
+            }
+        }
+
+        pub(super) mod try_weaken {
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            #[test]
+            fn succeeds_when_target_holds_and_errors_otherwise() {
+                let small = Refined::<i32, Within<0, 20>>::try_new(8).unwrap();
+                let narrowed: Refined<i32, Within<0, 10>> = small.try_weaken().unwrap();
+                assert_eq!(*narrowed.as_inner(), 8);
+
+                let large = Refined::<i32, Within<0, 20>>::try_new(15).unwrap();
+                assert_eq!(
+                    large.try_weaken::<Within<0, 10>>(),
+                    Err(RangeError::AboveMax { value: 15 })
+                );
+            }
+        }
+
+        pub(super) mod try_map {
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            #[test]
+            fn maps_and_revalidates_for_ok_and_err_paths() {
+                let r = Refined::<i32, Within<0, 10>>::try_new(4).unwrap();
+                let doubled: Refined<i32, Within<0, 10>> = r.try_map(|v| v * 2).unwrap();
+                assert_eq!(*doubled.as_inner(), 8);
+
+                assert_eq!(
+                    doubled.try_map::<i32, Within<0, 10>, _>(|v| v + 5),
+                    Err(RangeError::AboveMax { value: 13 })
+                );
+            }
+        }
+
+        pub(super) mod string {
+            pub(super) mod str_rule {
+                pub(super) mod as_str_refined {
+                    use alloc::string::String;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{NonEmpty, StrRule};
+
+                    #[test]
+                    fn returns_borrowed_str_view_preserving_predicate() {
+                        let owned =
+                            Refined::<String, StrRule<NonEmpty>>::try_new(String::from("verin"))
+                                .unwrap();
+                        let view: Refined<&core::primitive::str, StrRule<NonEmpty>> =
+                            owned.as_str_refined();
+                        assert_eq!(*view.as_inner(), "verin");
+                    }
+                }
+
+                pub(super) mod as_ref {
+                    pub(super) mod str {
+                        use alloc::string::String;
+
+                        use crate::kernel::Refined;
+                        use crate::primitive::{NonEmpty, StrRule};
+
+                        #[test]
+                        fn returns_str_slice_reference() {
+                            let owned =
+                                Refined::<String, StrRule<NonEmpty>>::try_new(String::from("abc"))
+                                    .unwrap();
+                            let s: &core::primitive::str = owned.as_ref();
+                            assert_eq!(s, "abc");
+                        }
+                    }
+                }
+
+                pub(super) mod borrow {
+                    pub(super) mod str {
+                        use alloc::string::String;
+                        use core::borrow::Borrow;
+
+                        use crate::kernel::Refined;
+                        use crate::primitive::{NonEmpty, StrRule};
+
+                        #[test]
+                        fn borrows_str_slice() {
+                            let owned =
+                                Refined::<String, StrRule<NonEmpty>>::try_new(String::from("xyz"))
+                                    .unwrap();
+                            let s: &core::primitive::str = owned.borrow();
+                            assert_eq!(s, "xyz");
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(super) mod vec {
+            pub(super) mod first {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use crate::kernel::Refined;
+                use crate::primitive::LenItems;
+
+                #[test]
+                fn returns_first_element_of_non_empty_vec() {
+                    let v = Refined::<Vec<i32>, LenItems<1, 4>>::try_new(vec![10, 20, 30]).unwrap();
+                    assert_eq!(*v.first(), 10);
+                }
+            }
+
+            pub(super) mod last {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use crate::kernel::Refined;
+                use crate::primitive::LenItems;
+
+                #[test]
+                fn returns_last_element_of_non_empty_vec() {
+                    let v = Refined::<Vec<i32>, LenItems<1, 4>>::try_new(vec![10, 20, 30]).unwrap();
+                    assert_eq!(*v.last(), 30);
+                }
+            }
+
+            pub(super) mod try_push {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use crate::kernel::Refined;
+                use crate::primitive::{LenError, LenItems};
+
+                #[test]
+                fn pushes_when_valid_and_rolls_back_atomically_on_error() {
+                    let mut v = Refined::<Vec<i32>, LenItems<1, 2>>::try_new(vec![1]).unwrap();
+                    assert!(v.try_push(2).is_ok());
+                    assert_eq!(v.as_inner(), &vec![1, 2]);
+
+                    assert_eq!(v.try_push(3), Err(LenError { actual: 3 }));
+                    assert_eq!(v.as_inner(), &vec![1, 2]);
+                }
+            }
+
+            pub(super) mod as_ref {
+                pub(super) mod t {
+                    use alloc::vec;
+                    use alloc::vec::Vec;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::LenItems;
+
+                    #[test]
+                    fn exposes_inner_vec_as_slice() {
+                        let v = Refined::<Vec<u8>, LenItems<1, 4>>::try_new(vec![1, 2, 3]).unwrap();
+                        let slice: &[u8] = v.as_ref();
+                        assert_eq!(slice, &[1, 2, 3]);
+                    }
+                }
+            }
+        }
+
+        pub(super) mod clone {
+            use alloc::string::String;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{NonEmpty, StrRule};
+
+            #[test]
+            fn clones_refined_carrier_value() {
+                let orig =
+                    Refined::<String, StrRule<NonEmpty>>::try_new(String::from("clone")).unwrap();
+                let cloned = orig.clone();
+                assert_eq!(orig, cloned);
+            }
+        }
+
+        pub(super) mod as_ref {
+            pub(super) mod t {
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn exposes_inner_reference_via_as_ref() {
+                    let r = Refined::<i32, Within<0, 10>>::try_new(6).unwrap();
+                    let inner: &i32 = r.as_ref();
+                    assert_eq!(*inner, 6);
+                }
+            }
+        }
+
+        pub(super) mod borrow {
+            pub(super) mod t {
+                use core::borrow::Borrow;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn exposes_inner_reference_via_borrow() {
+                    let r = Refined::<i32, Within<0, 10>>::try_new(6).unwrap();
+                    let inner: &i32 = r.borrow();
+                    assert_eq!(*inner, 6);
+                }
+            }
+        }
+
+        pub(super) mod partial_eq {
+            pub(super) mod eq {
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn compares_inner_values_for_equality_and_inequality() {
+                    let a = Refined::<i32, Within<0, 10>>::try_new(4).unwrap();
+                    let b = Refined::<i32, Within<0, 10>>::try_new(4).unwrap();
+                    let c = Refined::<i32, Within<0, 10>>::try_new(7).unwrap();
+                    assert_eq!(a, b);
+                    assert_ne!(a, c);
+                }
+            }
+        }
+
+        pub(super) mod partial_ord {
+            pub(super) mod partial_cmp {
+                use core::cmp::Ordering;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn delegates_partial_ordering_to_inner_value() {
+                    let a = Refined::<i32, Within<0, 10>>::try_new(2).unwrap();
+                    let b = Refined::<i32, Within<0, 10>>::try_new(5).unwrap();
+                    assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));
+                    assert_eq!(a.partial_cmp(&a), Some(Ordering::Equal));
+                    assert_eq!(b.partial_cmp(&a), Some(Ordering::Greater));
+                }
+            }
+        }
+
+        pub(super) mod ord {
+            pub(super) mod cmp {
+                use core::cmp::Ordering;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn delegates_total_ordering_to_inner_value() {
+                    let a = Refined::<i32, Within<0, 10>>::try_new(2).unwrap();
+                    let b = Refined::<i32, Within<0, 10>>::try_new(5).unwrap();
+                    assert_eq!(a.cmp(&b), Ordering::Less);
+                    assert_eq!(a.cmp(&a), Ordering::Equal);
+                    assert_eq!(b.cmp(&a), Ordering::Greater);
+                }
+            }
+        }
+
+        pub(super) mod debug {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn formats_transparently_like_inner_debug() {
+                    let r = Refined::<i32, Within<0, 10>>::try_new(9).unwrap();
+                    assert_eq!(format!("{r:?}"), "9");
+                }
+            }
+        }
+
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                #[test]
+                fn formats_transparently_like_inner_display() {
+                    let r = Refined::<i32, Within<0, 10>>::try_new(9).unwrap();
+                    assert_eq!(format!("{r}"), "9");
+                }
+            }
+        }
+
+        pub(super) mod hash {
+            use core::hash::{Hash, Hasher};
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            struct SumHasher(u64);
+            impl Hasher for SumHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, bytes: &[u8]) {
+                    for &b in bytes {
+                        self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+                    }
+                }
+            }
+
+            #[test]
+            fn hashes_identically_to_inner_value() {
+                let r = Refined::<i32, Within<0, 10>>::try_new(7).unwrap();
+                let mut h1 = SumHasher(0);
+                let mut h2 = SumHasher(0);
+                r.hash(&mut h1);
+                7_i32.hash(&mut h2);
+                assert_eq!(h1.finish(), h2.finish());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod pred_marker {
+        pub(super) mod clone {
+            use proptest::prelude::*;
+
+            use crate::kernel::carrier::PredMarker;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                #[allow(clippy::clone_on_copy)]
+                fn cloned_marker_remains_zero_sized(_seed in any::<u8>()) {
+                    let marker = PredMarker::<Within<0, 10>>(core::marker::PhantomData);
+                    let cloned = marker.clone();
+                    prop_assert_eq!(core::mem::size_of_val(&cloned), 0);
+                }
+            }
+        }
+    }
+
+    mod refined {
+        pub(super) mod from_proven {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn preserves_any_valid_proven_value(v in 0_i32..=100_i32) {
+                    let r = Refined::<i32, Within<0, 100>>::from_proven(v);
+                    prop_assert_eq!(*r.as_inner(), v);
+                }
+            }
+        }
+
+        pub(super) mod try_new {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_in_range_and_rejects_out_of_range(
+                    low in -1_000_i32..0_i32,
+                    ok in 0_i32..=100_i32,
+                    high in 101_i32..=1_000_i32,
+                ) {
+                    prop_assert_eq!(
+                        Refined::<i32, Within<0, 100>>::try_new(low),
+                        Err(RangeError::BelowMin { value: low })
+                    );
+                    prop_assert_eq!(
+                        *Refined::<i32, Within<0, 100>>::try_new(ok).unwrap().as_inner(),
+                        ok
+                    );
+                    prop_assert_eq!(
+                        Refined::<i32, Within<0, 100>>::try_new(high),
+                        Err(RangeError::AboveMax { value: high })
+                    );
+                }
+            }
+        }
+
+        pub(super) mod try_new_normalized {
+            use alloc::format;
+
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{EmptyError, NonEmpty, StrRule, Trim};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn trims_then_checks_for_both_non_empty_and_blank_inputs(
+                    pad_left in "[ \t]{0,4}",
+                    core_str in "[a-zA-Z0-9]{1,8}",
+                    pad_right in "[ \t]{0,4}",
+                    blank in "[ \t\n]{0,6}",
+                ) {
+                    let padded = format!("{pad_left}{core_str}{pad_right}");
+                    let ok =
+                        Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new_normalized::<
+                            Trim,
+                        >(padded)
+                        .unwrap();
+                    prop_assert_eq!(ok.as_inner(), &core_str);
+
+                    let err =
+                        Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new_normalized::<
+                            Trim,
+                        >(blank)
+                        .unwrap_err();
+                    prop_assert_eq!(err, EmptyError);
+                }
+            }
+        }
+
+        pub(super) mod as_inner {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn borrows_exact_inner_value(v in -500_i32..=500_i32) {
+                    let r = Refined::<i32, Within<-500, 500>>::try_new(v).unwrap();
+                    prop_assert_eq!(*r.as_inner(), v);
+                }
+            }
+        }
+
+        pub(super) mod into_inner {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn round_trips_inner_value(v in -500_i32..=500_i32) {
+                    let r = Refined::<i32, Within<-500, 500>>::try_new(v).unwrap();
+                    prop_assert_eq!(r.into_inner(), v);
+                }
+            }
+        }
+
+        pub(super) mod weaken {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn preserves_value_across_sealed_widening(v in 1_u32..=50_u32) {
+                    let tight = Refined::<u32, Within<1, 50>>::try_new(v).unwrap();
+                    let wide: Refined<u32, Within<0, 100>> = tight.weaken();
+                    prop_assert_eq!(wide.into_inner(), v);
+                }
+            }
+        }
+
+        pub(super) mod try_weaken {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn succeeds_when_within_target_and_fails_outside(
+                    in_target in 0_i32..=50_i32,
+                    out_target in 51_i32..=100_i32,
+                ) {
+                    let ok_src = Refined::<i32, Within<0, 100>>::try_new(in_target).unwrap();
+                    let ok_dst: Refined<i32, Within<0, 50>> = ok_src.try_weaken().unwrap();
+                    prop_assert_eq!(ok_dst.into_inner(), in_target);
+
+                    let bad_src = Refined::<i32, Within<0, 100>>::try_new(out_target).unwrap();
+                    prop_assert_eq!(
+                        bad_src.try_weaken::<Within<0, 50>>(),
+                        Err(RangeError::AboveMax { value: out_target })
+                    );
+                }
+            }
+        }
+
+        pub(super) mod try_map {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{RangeError, Within};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn revalidates_mapped_output_for_ok_and_err_cases(v in 0_i32..=25_i32) {
+                    let src = Refined::<i32, Within<0, 25>>::try_new(v).unwrap();
+                    let ok: Refined<i32, Within<0, 50>> = src.try_map(|x| x * 2).unwrap();
+                    prop_assert_eq!(ok.into_inner(), v * 2);
+
+                    let over = src.try_map::<i32, Within<0, 50>, _>(|x| x + 51);
+                    prop_assert_eq!(over, Err(RangeError::AboveMax { value: v + 51 }));
+                }
+            }
+        }
+
+        pub(super) mod string {
+            pub(super) mod str_rule {
+                pub(super) mod as_str_refined {
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{NonEmpty, StrRule};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_owned_inner_slice(s in "[a-zA-Z0-9]{1,16}") {
+                            let owned =
+                                Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
+                                    s.clone(),
+                                )
+                                .unwrap();
+                            prop_assert_eq!(*owned.as_str_refined().as_inner(), s.as_str());
+                        }
+                    }
+                }
+
+                pub(super) mod as_ref {
+                    pub(super) mod str {
+                        use proptest::prelude::*;
+
+                        use crate::kernel::Refined;
+                        use crate::primitive::{NonEmpty, StrRule};
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn returns_same_slice_as_inner(s in "[a-zA-Z0-9]{1,16}") {
+                                let owned =
+                                    Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
+                                        s.clone(),
+                                    )
+                                    .unwrap();
+                                let view: &core::primitive::str = owned.as_ref();
+                                prop_assert_eq!(view, s.as_str());
+                            }
+                        }
+                    }
+                }
+
+                pub(super) mod borrow {
+                    pub(super) mod str {
+                        use core::borrow::Borrow;
+
+                        use proptest::prelude::*;
+
+                        use crate::kernel::Refined;
+                        use crate::primitive::{NonEmpty, StrRule};
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn borrows_same_slice_as_inner(s in "[a-zA-Z0-9]{1,16}") {
+                                let owned =
+                                    Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
+                                        s.clone(),
+                                    )
+                                    .unwrap();
+                                let view: &core::primitive::str = owned.borrow();
+                                prop_assert_eq!(view, s.as_str());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(super) mod vec {
+            pub(super) mod first {
+                use alloc::vec::Vec;
+
+                use proptest::collection::vec as prop_vec;
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::LenItems;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_slice_first_element(items in prop_vec(any::<i32>(), 1..=8)) {
+                        let expected = items[0];
+                        let refined = Refined::<Vec<i32>, LenItems<1, 8>>::try_new(items).unwrap();
+                        prop_assert_eq!(*refined.first(), expected);
+                    }
+                }
+            }
+
+            pub(super) mod last {
+                use alloc::vec::Vec;
+
+                use proptest::collection::vec as prop_vec;
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::LenItems;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_slice_last_element(items in prop_vec(any::<i32>(), 1..=8)) {
+                        let expected = items[items.len() - 1];
+                        let refined = Refined::<Vec<i32>, LenItems<1, 8>>::try_new(items).unwrap();
+                        prop_assert_eq!(*refined.last(), expected);
+                    }
+                }
+            }
+
+            pub(super) mod try_push {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::{LenError, LenItems};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn accepts_within_capacity_and_rolls_back_at_limit(
+                        a in any::<i32>(),
+                        b in any::<i32>(),
+                        c in any::<i32>(),
+                    ) {
+                        let mut v = Refined::<Vec<i32>, LenItems<1, 2>>::try_new(vec![a]).unwrap();
+                        prop_assert!(v.try_push(b).is_ok());
+                        prop_assert_eq!(v.as_inner(), &vec![a, b]);
+
+                        prop_assert_eq!(v.try_push(c), Err(LenError { actual: 3 }));
+                        prop_assert_eq!(v.as_inner(), &vec![a, b]);
+                    }
+                }
+            }
+
+            pub(super) mod as_ref {
+                pub(super) mod t {
+                    use alloc::vec::Vec;
+
+                    use proptest::collection::vec as prop_vec;
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::LenItems;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_inner_vec_slice(items in prop_vec(any::<u8>(), 1..=8)) {
+                            let refined =
+                                Refined::<Vec<u8>, LenItems<1, 8>>::try_new(items.clone()).unwrap();
+                            let slice: &[u8] = refined.as_ref();
+                            prop_assert_eq!(slice, items.as_slice());
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(super) mod clone {
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::{NonEmpty, StrRule};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn cloned_carrier_equals_original(s in "[a-z]{1,12}") {
+                    let orig =
+                        Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(s).unwrap();
+                    let cloned = orig.clone();
+                    prop_assert_eq!(cloned, orig);
+                }
+            }
+        }
+
+        pub(super) mod as_ref {
+            pub(super) mod t {
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn returns_reference_equal_to_as_inner(v in -100_i32..=100_i32) {
+                        let r = Refined::<i32, Within<-100, 100>>::try_new(v).unwrap();
+                        let inner: &i32 = r.as_ref();
+                        prop_assert_eq!(*inner, v);
+                    }
+                }
+            }
+        }
+
+        pub(super) mod borrow {
+            pub(super) mod t {
+                use core::borrow::Borrow;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn borrows_reference_equal_to_as_inner(v in -100_i32..=100_i32) {
+                        let r = Refined::<i32, Within<-100, 100>>::try_new(v).unwrap();
+                        let inner: &i32 = r.borrow();
+                        prop_assert_eq!(*inner, v);
+                    }
+                }
+            }
+        }
+
+        pub(super) mod partial_eq {
+            pub(super) mod eq {
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_inner_equality(
+                        a in -100_i32..=100_i32,
+                        b in -100_i32..=100_i32,
+                    ) {
+                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
+                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
+                        prop_assert_eq!(ra == rb, a == b);
+                        prop_assert_eq!(ra, ra);
+                    }
+                }
+            }
+        }
+
+        pub(super) mod partial_ord {
+            pub(super) mod partial_cmp {
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_inner_partial_cmp(
+                        a in -100_i32..=100_i32,
+                        b in -100_i32..=100_i32,
+                    ) {
+                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
+                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
+                        prop_assert_eq!(ra.partial_cmp(&rb), a.partial_cmp(&b));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod ord {
+            pub(super) mod cmp {
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_inner_cmp(
+                        a in -100_i32..=100_i32,
+                        b in -100_i32..=100_i32,
+                    ) {
+                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
+                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
+                        prop_assert_eq!(ra.cmp(&rb), a.cmp(&b));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod debug {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_inner_debug_formatting(v in -1_000_i32..=1_000_i32) {
+                        let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                        prop_assert_eq!(format!("{r:?}"), format!("{v:?}"));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::Within;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_inner_display_formatting(v in -1_000_i32..=1_000_i32) {
+                        let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                        prop_assert_eq!(format!("{r}"), format!("{v}"));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod hash {
+            use core::hash::{Hash, Hasher};
+
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            struct SumHasher(u64);
+            impl Hasher for SumHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, bytes: &[u8]) {
+                    for &b in bytes {
+                        self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+                    }
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn matches_inner_hash_digest(v in -1_000_i32..=1_000_i32) {
+                    let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                    let mut h1 = SumHasher(0);
+                    let mut h2 = SumHasher(0);
+                    r.hash(&mut h1);
+                    v.hash(&mut h2);
+                    prop_assert_eq!(h1.finish(), h2.finish());
+                }
+            }
+        }
+    }
+}

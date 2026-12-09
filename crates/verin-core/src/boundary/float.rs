@@ -193,3 +193,559 @@ impl<
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod f32 {
+        pub(super) mod float_carrier {
+            pub(super) mod is_nan {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_nan_from_finite_and_infinite_f32() {
+                    assert!(FloatCarrier::is_nan(core::primitive::f32::NAN));
+                    assert!(!FloatCarrier::is_nan(0.0_f32));
+                    assert!(!FloatCarrier::is_nan(core::primitive::f32::INFINITY));
+                    assert!(!FloatCarrier::is_nan(core::primitive::f32::NEG_INFINITY));
+                }
+            }
+
+            pub(super) mod is_infinite {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_infinities_from_finite_and_nan_f32() {
+                    assert!(FloatCarrier::is_infinite(core::primitive::f32::INFINITY));
+                    assert!(FloatCarrier::is_infinite(core::primitive::f32::NEG_INFINITY));
+                    assert!(!FloatCarrier::is_infinite(0.0_f32));
+                    assert!(!FloatCarrier::is_infinite(core::primitive::f32::NAN));
+                }
+            }
+
+            pub(super) mod to_f64 {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn widens_f32_losslessly_to_f64() {
+                    assert_eq!(FloatCarrier::to_f64(0.25_f32).to_bits(), 0.25_f64.to_bits());
+                    assert_eq!(FloatCarrier::to_f64(-1.5_f32).to_bits(), (-1.5_f64).to_bits());
+                    assert!(FloatCarrier::to_f64(core::primitive::f32::NAN).is_nan());
+                }
+            }
+        }
+    }
+
+    mod f64 {
+        pub(super) mod float_carrier {
+            pub(super) mod is_nan {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_nan_from_finite_and_infinite_f64() {
+                    assert!(FloatCarrier::is_nan(core::primitive::f64::NAN));
+                    assert!(!FloatCarrier::is_nan(0.0_f64));
+                    assert!(!FloatCarrier::is_nan(core::primitive::f64::INFINITY));
+                    assert!(!FloatCarrier::is_nan(core::primitive::f64::NEG_INFINITY));
+                }
+            }
+
+            pub(super) mod is_infinite {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_infinities_from_finite_and_nan_f64() {
+                    assert!(FloatCarrier::is_infinite(core::primitive::f64::INFINITY));
+                    assert!(FloatCarrier::is_infinite(core::primitive::f64::NEG_INFINITY));
+                    assert!(!FloatCarrier::is_infinite(0.0_f64));
+                    assert!(!FloatCarrier::is_infinite(core::primitive::f64::NAN));
+                }
+            }
+
+            pub(super) mod to_f64 {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn returns_f64_identity_bit_for_bit() {
+                    assert_eq!(FloatCarrier::to_f64(0.5_f64).to_bits(), 0.5_f64.to_bits());
+                    assert_eq!(FloatCarrier::to_f64(-0.0_f64).to_bits(), (-0.0_f64).to_bits());
+                    assert!(FloatCarrier::to_f64(core::primitive::f64::NAN).is_nan());
+                }
+            }
+        }
+    }
+
+    mod finite_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::boundary::float::FiniteError;
+
+                #[test]
+                fn formats_nan_and_infinite_messages() {
+                    assert_eq!(
+                        format!("{}", FiniteError::IsNan),
+                        "floating-point value must not be NaN"
+                    );
+                    assert_eq!(
+                        format!("{}", FiniteError::IsInfinite),
+                        "floating-point value must be finite"
+                    );
+                }
+            }
+        }
+    }
+
+    mod finite {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod t {
+                    use crate::boundary::float::{Finite, FiniteError};
+                    use crate::kernel::Predicate;
+
+                    #[test]
+                    fn accepts_finite_and_rejects_nan_and_infinities() {
+                        assert!(Finite::check(&0.5_f32).is_ok());
+                        assert!(Finite::check(&-0.0_f64).is_ok());
+                        assert_eq!(
+                            Finite::check(&core::primitive::f32::NAN),
+                            Err(FiniteError::IsNan)
+                        );
+                        assert_eq!(
+                            Finite::check(&core::primitive::f64::NAN),
+                            Err(FiniteError::IsNan)
+                        );
+                        assert_eq!(
+                            Finite::check(&core::primitive::f32::INFINITY),
+                            Err(FiniteError::IsInfinite)
+                        );
+                        assert_eq!(
+                            Finite::check(&core::primitive::f64::NEG_INFINITY),
+                            Err(FiniteError::IsInfinite)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_range_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::boundary::float::FloatRangeError;
+
+                #[test]
+                fn formats_all_four_error_variants() {
+                    assert_eq!(
+                        format!("{}", FloatRangeError::<core::primitive::f64>::IsNan),
+                        "floating-point value must not be NaN"
+                    );
+                    assert_eq!(
+                        format!("{}", FloatRangeError::<core::primitive::f64>::IsInfinite),
+                        "floating-point value must be finite"
+                    );
+                    assert_eq!(
+                        format!("{}", FloatRangeError::BelowMin { value: -1.0_f64 }),
+                        "value -1 is below the allowed minimum"
+                    );
+                    assert_eq!(
+                        format!("{}", FloatRangeError::AboveMax { value: 2.0_f64 }),
+                        "value 2 exceeds the allowed maximum"
+                    );
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod t {
+                    use crate::boundary::float::{FloatInRange, FloatRangeError};
+                    use crate::kernel::Predicate;
+
+                    type UnitInterval = FloatInRange<0, 1, 1, 1>;
+                    type QuarterToThreeQuarters = FloatInRange<1, 4, 3, 4>;
+
+                    #[test]
+                    fn accepts_inclusive_bounds_and_rejects_nan_inf_and_out_of_range() {
+                        assert!(UnitInterval::check(&0.0_f64).is_ok());
+                        assert!(UnitInterval::check(&0.5_f64).is_ok());
+                        assert!(UnitInterval::check(&1.0_f64).is_ok());
+                        assert!(UnitInterval::check(&0.0_f32).is_ok());
+                        assert!(UnitInterval::check(&1.0_f32).is_ok());
+
+                        assert_eq!(
+                            UnitInterval::check(&core::primitive::f64::NAN),
+                            Err(FloatRangeError::IsNan)
+                        );
+                        assert_eq!(
+                            UnitInterval::check(&core::primitive::f32::NAN),
+                            Err(FloatRangeError::IsNan)
+                        );
+                        assert_eq!(
+                            UnitInterval::check(&core::primitive::f64::NEG_INFINITY),
+                            Err(FloatRangeError::IsInfinite)
+                        );
+                        assert_eq!(
+                            UnitInterval::check(&core::primitive::f32::INFINITY),
+                            Err(FloatRangeError::IsInfinite)
+                        );
+                        assert_eq!(
+                            UnitInterval::check(&-0.1_f64),
+                            Err(FloatRangeError::BelowMin { value: -0.1_f64 })
+                        );
+                        assert_eq!(
+                            UnitInterval::check(&1.1_f64),
+                            Err(FloatRangeError::AboveMax { value: 1.1_f64 })
+                        );
+                        assert!(QuarterToThreeQuarters::check(&0.25_f64).is_ok());
+                        assert!(QuarterToThreeQuarters::check(&0.75_f64).is_ok());
+                        assert_eq!(
+                            QuarterToThreeQuarters::check(&0.24_f32),
+                            Err(FloatRangeError::BelowMin { value: 0.24_f32 })
+                        );
+                        assert_eq!(
+                            QuarterToThreeQuarters::check(&0.76_f32),
+                            Err(FloatRangeError::AboveMax { value: 0.76_f32 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod f32 {
+        pub(super) mod float_carrier {
+            pub(super) mod is_nan {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f32_is_nan(x in any::<core::primitive::f32>()) {
+                        prop_assert_eq!(FloatCarrier::is_nan(x), x.is_nan());
+                        prop_assert!(FloatCarrier::is_nan(core::primitive::f32::NAN));
+                    }
+                }
+            }
+
+            pub(super) mod is_infinite {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f32_is_infinite(x in any::<core::primitive::f32>()) {
+                        prop_assert_eq!(FloatCarrier::is_infinite(x), x.is_infinite());
+                        prop_assert!(FloatCarrier::is_infinite(core::primitive::f32::INFINITY));
+                        prop_assert!(FloatCarrier::is_infinite(core::primitive::f32::NEG_INFINITY));
+                    }
+                }
+            }
+
+            pub(super) mod to_f64 {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_f64_from_bit_for_bit(x in any::<core::primitive::f32>()) {
+                        let widened = FloatCarrier::to_f64(x);
+                        if x.is_nan() {
+                            prop_assert!(widened.is_nan());
+                        } else {
+                            prop_assert_eq!(
+                                widened.to_bits(),
+                                core::primitive::f64::from(x).to_bits()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod f64 {
+        pub(super) mod float_carrier {
+            pub(super) mod is_nan {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f64_is_nan(x in any::<core::primitive::f64>()) {
+                        prop_assert_eq!(FloatCarrier::is_nan(x), x.is_nan());
+                        prop_assert!(FloatCarrier::is_nan(core::primitive::f64::NAN));
+                    }
+                }
+            }
+
+            pub(super) mod is_infinite {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f64_is_infinite(x in any::<core::primitive::f64>()) {
+                        prop_assert_eq!(FloatCarrier::is_infinite(x), x.is_infinite());
+                        prop_assert!(FloatCarrier::is_infinite(core::primitive::f64::INFINITY));
+                        prop_assert!(FloatCarrier::is_infinite(core::primitive::f64::NEG_INFINITY));
+                    }
+                }
+            }
+
+            pub(super) mod to_f64 {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn preserves_exact_bit_pattern(x in any::<core::primitive::f64>()) {
+                        prop_assert_eq!(FloatCarrier::to_f64(x).to_bits(), x.to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FiniteError;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_both_variants_deterministically(is_nan in any::<bool>()) {
+                        let _ = is_nan;
+                        prop_assert_eq!(
+                            format!("{}", FiniteError::IsNan),
+                            "floating-point value must not be NaN"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", FiniteError::IsInfinite),
+                            "floating-point value must be finite"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod t {
+                    use proptest::prelude::*;
+
+                    use crate::boundary::float::{Finite, FiniteError};
+                    use crate::kernel::Predicate;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn classifies_finite_nan_and_infinities_for_f32_and_f64(
+                            x32 in -1_000.0_f32..=1_000.0_f32,
+                            x64 in -1_000.0_f64..=1_000.0_f64,
+                        ) {
+                            prop_assert!(Finite::check(&x32).is_ok());
+                            prop_assert!(Finite::check(&x64).is_ok());
+                            prop_assert_eq!(
+                                Finite::check(&core::primitive::f32::NAN),
+                                Err(FiniteError::IsNan)
+                            );
+                            prop_assert_eq!(
+                                Finite::check(&core::primitive::f64::NAN),
+                                Err(FiniteError::IsNan)
+                            );
+                            prop_assert_eq!(
+                                Finite::check(&core::primitive::f32::INFINITY),
+                                Err(FiniteError::IsInfinite)
+                            );
+                            prop_assert_eq!(
+                                Finite::check(&core::primitive::f64::NEG_INFINITY),
+                                Err(FiniteError::IsInfinite)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_range_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatRangeError;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn renders_all_four_variants_consistently(
+                        low in -1_000.0_f64..=0.0_f64,
+                        high in 1.0_f64..=1_000.0_f64,
+                    ) {
+                        prop_assert_eq!(
+                            format!("{}", FloatRangeError::<core::primitive::f64>::IsNan),
+                            "floating-point value must not be NaN"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", FloatRangeError::<core::primitive::f64>::IsInfinite),
+                            "floating-point value must be finite"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", FloatRangeError::BelowMin { value: low }),
+                            format!("value {low} is below the allowed minimum")
+                        );
+                        prop_assert_eq!(
+                            format!("{}", FloatRangeError::AboveMax { value: high }),
+                            format!("value {high} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod t {
+                    use proptest::prelude::*;
+
+                    use crate::boundary::float::{FloatInRange, FloatRangeError};
+                    use crate::kernel::Predicate;
+
+                    type UnitInterval = FloatInRange<0, 1, 1, 1>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn classifies_nan_inf_below_inside_and_above_for_f32_and_f64(
+                            low64 in -1_000.0_f64..=-0.000_1_f64,
+                            in64 in 0.0_f64..=1.0_f64,
+                            high64 in 1.000_1_f64..=1_000.0_f64,
+                            low32 in -1_000.0_f32..=-0.001_f32,
+                            in32 in 0.0_f32..=1.0_f32,
+                            high32 in 1.001_f32..=1_000.0_f32,
+                        ) {
+                            prop_assert_eq!(
+                                UnitInterval::check(&core::primitive::f64::NAN),
+                                Err(FloatRangeError::IsNan)
+                            );
+                            prop_assert_eq!(
+                                UnitInterval::check(&core::primitive::f64::INFINITY),
+                                Err(FloatRangeError::IsInfinite)
+                            );
+                            prop_assert_eq!(
+                                UnitInterval::check(&low64),
+                                Err(FloatRangeError::BelowMin { value: low64 })
+                            );
+                            prop_assert!(UnitInterval::check(&in64).is_ok());
+                            prop_assert_eq!(
+                                UnitInterval::check(&high64),
+                                Err(FloatRangeError::AboveMax { value: high64 })
+                            );
+
+                            prop_assert_eq!(
+                                UnitInterval::check(&core::primitive::f32::NAN),
+                                Err(FloatRangeError::IsNan)
+                            );
+                            prop_assert_eq!(
+                                UnitInterval::check(&core::primitive::f32::NEG_INFINITY),
+                                Err(FloatRangeError::IsInfinite)
+                            );
+                            prop_assert_eq!(
+                                UnitInterval::check(&low32),
+                                Err(FloatRangeError::BelowMin { value: low32 })
+                            );
+                            prop_assert!(UnitInterval::check(&in32).is_ok());
+                            prop_assert_eq!(
+                                UnitInterval::check(&high32),
+                                Err(FloatRangeError::AboveMax { value: high32 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -639,3 +639,2899 @@ where
         Refined::<T, P>::deserialize(deserializer).map(Refined::into_inner)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod test_support {
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use core::fmt::{self, Display, Formatter};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde::de::{
+        self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+    };
+
+    use crate::primitive::{DistinctChecker, DuplicateError, check_distinct_by};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TestErr(pub String);
+
+    impl Display for TestErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl core::error::Error for TestErr {}
+
+    impl de::Error for TestErr {
+        fn custom<T: Display>(msg: T) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    #[cfg(not(feature = "schemars"))]
+    impl serde::ser::Error for TestErr {
+        fn custom<M: Display>(msg: M) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    pub struct SelfKey;
+    impl DistinctChecker<u8> for SelfKey {
+        fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+            check_distinct_by(items, |x| x)
+        }
+    }
+
+    pub struct OwnedStringDe(pub String);
+
+    impl<'de> Deserializer<'de> for OwnedStringDe {
+        type Error = TestErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_string(self.0)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    pub struct CountingSeqDe<'a> {
+        pub total: usize,
+        pub size_hint: Option<usize>,
+        pub fail_at: Option<usize>,
+        pub pulled: &'a AtomicUsize,
+    }
+
+    struct CountingSeqAccess<'a> {
+        remaining: usize,
+        size_hint: Option<usize>,
+        fail_at: Option<usize>,
+        pulled: &'a AtomicUsize,
+    }
+
+    impl<'de> SeqAccess<'de> for CountingSeqAccess<'_> {
+        type Error = TestErr;
+
+        fn size_hint(&self) -> Option<usize> {
+            self.size_hint
+        }
+
+        fn next_element_seed<T: DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+            if self.remaining == 0 {
+                return Ok(None);
+            }
+            self.remaining -= 1;
+            let idx = self.pulled.fetch_add(1, Ordering::SeqCst);
+            if self.fail_at == Some(idx) {
+                return Err(de::Error::custom("injected seq element error"));
+            }
+            seed.deserialize(idx.into_deserializer()).map(Some)
+        }
+    }
+
+    impl<'de> Deserializer<'de> for CountingSeqDe<'_> {
+        type Error = TestErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(CountingSeqAccess {
+                remaining: self.total,
+                size_hint: self.size_hint,
+                fail_at: self.fail_at,
+                pulled: self.pulled,
+            })
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    pub struct U8SeqDe(pub Vec<u8>);
+
+    struct U8SeqAccess {
+        iter: alloc::vec::IntoIter<u8>,
+    }
+
+    impl<'de> SeqAccess<'de> for U8SeqAccess {
+        type Error = TestErr;
+
+        fn next_element_seed<T: DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+            match self.iter.next() {
+                Some(v) => seed.deserialize(v.into_deserializer()).map(Some),
+                None => Ok(None),
+            }
+        }
+    }
+
+    impl<'de> Deserializer<'de> for U8SeqDe {
+        type Error = TestErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(U8SeqAccess { iter: self.0.into_iter() })
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    pub struct CountingMapDe<'a> {
+        pub total: usize,
+        pub duplicate_key: bool,
+        pub fail_at: Option<usize>,
+        pub pulled: &'a AtomicUsize,
+    }
+
+    struct CountingMapAccess<'a> {
+        remaining: usize,
+        duplicate_key: bool,
+        fail_at: Option<usize>,
+        pulled: &'a AtomicUsize,
+    }
+
+    impl<'de> MapAccess<'de> for CountingMapAccess<'_> {
+        type Error = TestErr;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            seed: K,
+        ) -> Result<Option<K::Value>, Self::Error> {
+            if self.remaining == 0 {
+                return Ok(None);
+            }
+            self.remaining -= 1;
+            let idx = self.pulled.fetch_add(1, Ordering::SeqCst);
+            if self.fail_at == Some(idx) {
+                return Err(de::Error::custom("injected map entry error"));
+            }
+            let key = idx * usize::from(!self.duplicate_key);
+            seed.deserialize(key.into_deserializer()).map(Some)
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            seed: V,
+        ) -> Result<V::Value, Self::Error> {
+            seed.deserialize(1_u8.into_deserializer())
+        }
+    }
+
+    impl<'de> Deserializer<'de> for CountingMapDe<'_> {
+        type Error = TestErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_map(CountingMapAccess {
+                remaining: self.total,
+                duplicate_key: self.duplicate_key,
+                fail_at: self.fail_at,
+                pulled: self.pulled,
+            })
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    pub fn duration_de(
+        secs: u64,
+        nanos: u32,
+    ) -> serde::de::value::SeqDeserializer<core::array::IntoIter<u64, 2>, TestErr> {
+        serde::de::value::SeqDeserializer::new([secs, u64::from(nanos)].into_iter())
+    }
+
+    #[cfg(feature = "schemars")]
+    pub fn serialize_to_string<T: serde::Serialize>(val: &T) -> String {
+        serde_json::to_string(val).unwrap()
+    }
+
+    #[cfg(not(feature = "schemars"))]
+    pub fn serialize_to_string<T: serde::Serialize>(val: &T) -> String {
+        use alloc::format;
+        use serde::ser::{self, Impossible, Serializer};
+
+        struct MinimalU8Ser;
+        impl Serializer for MinimalU8Ser {
+            type Ok = String;
+            type Error = TestErr;
+            type SerializeSeq = Impossible<String, TestErr>;
+            type SerializeTuple = Impossible<String, TestErr>;
+            type SerializeTupleStruct = Impossible<String, TestErr>;
+            type SerializeTupleVariant = Impossible<String, TestErr>;
+            type SerializeMap = Impossible<String, TestErr>;
+            type SerializeStruct = Impossible<String, TestErr>;
+            type SerializeStructVariant = Impossible<String, TestErr>;
+
+            fn serialize_bool(self, _v: bool) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_i8(self, _v: i8) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_i16(self, _v: i16) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_i32(self, _v: i32) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_i64(self, _v: i64) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+                Ok(format!("{v}"))
+            }
+            fn serialize_u16(self, _v: u16) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_u32(self, _v: u32) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_u64(self, _v: u64) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_f32(self, _v: f32) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_f64(self, _v: f64) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_char(self, _v: char) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_str(self, _v: &str) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_some<U: ?Sized + serde::Serialize>(
+                self,
+                _v: &U,
+            ) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_unit_struct(self, _n: &'static str) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_unit_variant(
+                self,
+                _n: &'static str,
+                _i: u32,
+                _v: &'static str,
+            ) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_newtype_struct<U: ?Sized + serde::Serialize>(
+                self,
+                _n: &'static str,
+                _v: &U,
+            ) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_newtype_variant<U: ?Sized + serde::Serialize>(
+                self,
+                _n: &'static str,
+                _i: u32,
+                _v: &'static str,
+                _val: &U,
+            ) -> Result<Self::Ok, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_tuple_struct(
+                self,
+                _n: &'static str,
+                _len: usize,
+            ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_tuple_variant(
+                self,
+                _n: &'static str,
+                _i: u32,
+                _v: &'static str,
+                _len: usize,
+            ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_struct(
+                self,
+                _n: &'static str,
+                _len: usize,
+            ) -> Result<Self::SerializeStruct, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+            fn serialize_struct_variant(
+                self,
+                _n: &'static str,
+                _i: u32,
+                _v: &'static str,
+                _len: usize,
+            ) -> Result<Self::SerializeStructVariant, Self::Error> {
+                Err(ser::Error::custom("unsupported"))
+            }
+        }
+
+        val.serialize(MinimalU8Ser).unwrap()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod cap_policy {
+        pub mod tightest {
+            use super::super::super::CapPolicy;
+
+            #[test]
+            fn selects_tighter_cap_across_all_variant_combinations() {
+                assert_eq!(
+                    CapPolicy::Uncapped.tightest(CapPolicy::StrBytes(8)),
+                    CapPolicy::StrBytes(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(8).tightest(CapPolicy::Uncapped),
+                    CapPolicy::StrBytes(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(4).tightest(CapPolicy::StrBytes(8)),
+                    CapPolicy::StrBytes(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(8).tightest(CapPolicy::StrBytes(4)),
+                    CapPolicy::StrBytes(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).tightest(CapPolicy::StrChars(8)),
+                    CapPolicy::StrChars(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(8).tightest(CapPolicy::StrChars(4)),
+                    CapPolicy::StrChars(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(4).tightest(CapPolicy::StrChars(8)),
+                    CapPolicy::StrBytes(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(40).tightest(CapPolicy::StrChars(4)),
+                    CapPolicy::StrChars(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).tightest(CapPolicy::StrBytes(10)),
+                    CapPolicy::StrBytes(10)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).tightest(CapPolicy::StrBytes(40)),
+                    CapPolicy::StrChars(4)
+                );
+                assert_eq!(
+                    CapPolicy::SeqItems(2).tightest(CapPolicy::SeqItems(5)),
+                    CapPolicy::SeqItems(2)
+                );
+                assert_eq!(
+                    CapPolicy::SeqItems(5).tightest(CapPolicy::SeqItems(2)),
+                    CapPolicy::SeqItems(2)
+                );
+                assert_eq!(
+                    CapPolicy::MapEntries(2).tightest(CapPolicy::MapEntries(5)),
+                    CapPolicy::MapEntries(2)
+                );
+                assert_eq!(
+                    CapPolicy::MapEntries(5).tightest(CapPolicy::MapEntries(2)),
+                    CapPolicy::MapEntries(2)
+                );
+                assert_eq!(
+                    CapPolicy::SeqItems(2).tightest(CapPolicy::StrBytes(5)),
+                    CapPolicy::SeqItems(2)
+                );
+            }
+        }
+
+        pub mod widest {
+            use super::super::super::CapPolicy;
+
+            #[test]
+            fn selects_wider_cap_across_all_variant_combinations() {
+                assert_eq!(
+                    CapPolicy::StrBytes(4).widest(CapPolicy::StrBytes(8)),
+                    CapPolicy::StrBytes(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(8).widest(CapPolicy::StrBytes(4)),
+                    CapPolicy::StrBytes(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).widest(CapPolicy::StrChars(8)),
+                    CapPolicy::StrChars(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(8).widest(CapPolicy::StrChars(4)),
+                    CapPolicy::StrChars(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(40).widest(CapPolicy::StrChars(4)),
+                    CapPolicy::StrBytes(40)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)),
+                    CapPolicy::StrChars(8)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)),
+                    CapPolicy::StrChars(4)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(40)),
+                    CapPolicy::StrBytes(40)
+                );
+                assert_eq!(
+                    CapPolicy::SeqItems(2).widest(CapPolicy::SeqItems(5)),
+                    CapPolicy::SeqItems(5)
+                );
+                assert_eq!(
+                    CapPolicy::SeqItems(5).widest(CapPolicy::SeqItems(2)),
+                    CapPolicy::SeqItems(5)
+                );
+                assert_eq!(
+                    CapPolicy::MapEntries(2).widest(CapPolicy::MapEntries(5)),
+                    CapPolicy::MapEntries(5)
+                );
+                assert_eq!(
+                    CapPolicy::MapEntries(5).widest(CapPolicy::MapEntries(2)),
+                    CapPolicy::MapEntries(5)
+                );
+                assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::Uncapped), CapPolicy::Uncapped);
+                assert_eq!(
+                    CapPolicy::SeqItems(2).widest(CapPolicy::MapEntries(3)),
+                    CapPolicy::Uncapped
+                );
+            }
+        }
+
+        pub mod with_normalization_slack {
+            use super::super::super::CapPolicy;
+
+            #[test]
+            fn adds_bounded_slack_to_string_policies_only() {
+                assert_eq!(
+                    CapPolicy::StrBytes(4).with_normalization_slack(),
+                    CapPolicy::StrBytes(68)
+                );
+                assert_eq!(
+                    CapPolicy::StrBytes(usize::MAX).with_normalization_slack(),
+                    CapPolicy::StrBytes(usize::MAX)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(4).with_normalization_slack(),
+                    CapPolicy::StrChars(68)
+                );
+                assert_eq!(
+                    CapPolicy::StrChars(usize::MAX).with_normalization_slack(),
+                    CapPolicy::StrChars(usize::MAX)
+                );
+                assert_eq!(CapPolicy::Uncapped.with_normalization_slack(), CapPolicy::Uncapped);
+                assert_eq!(
+                    CapPolicy::SeqItems(5).with_normalization_slack(),
+                    CapPolicy::SeqItems(5)
+                );
+                assert_eq!(
+                    CapPolicy::MapEntries(5).with_normalization_slack(),
+                    CapPolicy::MapEntries(5)
+                );
+            }
+        }
+    }
+
+    mod deserialize_capped_string {
+        use alloc::string::String;
+
+        use serde::de::IntoDeserializer;
+
+        use super::super::test_support::{OwnedStringDe, TestErr};
+        use super::super::{CapPolicy, deserialize_capped_string};
+
+        #[test]
+        fn enforces_byte_char_uncapped_borrowed_owned_and_wrong_type() {
+            // Borrowed visit_str path:
+            let de_ok = IntoDeserializer::<TestErr>::into_deserializer("ok");
+            assert_eq!(deserialize_capped_string(de_ok, CapPolicy::StrBytes(4)).unwrap(), "ok");
+            let de_over = IntoDeserializer::<TestErr>::into_deserializer("12345");
+            assert!(deserialize_capped_string(de_over, CapPolicy::StrBytes(4)).is_err());
+
+            // Owned visit_string path + UTF-8 char ceiling:
+            assert_eq!(
+                deserialize_capped_string(
+                    OwnedStringDe(String::from("éé")),
+                    CapPolicy::StrChars(2)
+                )
+                .unwrap(),
+                "éé"
+            );
+            assert!(
+                deserialize_capped_string(
+                    OwnedStringDe(String::from("abc")),
+                    CapPolicy::StrChars(2)
+                )
+                .is_err()
+            );
+            assert!(
+                deserialize_capped_string(
+                    OwnedStringDe(String::from("123456789")),
+                    CapPolicy::StrChars(2)
+                )
+                .is_err()
+            );
+
+            // Uncapped:
+            let de_uncapped = IntoDeserializer::<TestErr>::into_deserializer("unlimited");
+            assert_eq!(
+                deserialize_capped_string(de_uncapped, CapPolicy::Uncapped).unwrap(),
+                "unlimited"
+            );
+
+            // Wrong wire type exercises Visitor::expecting:
+            let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
+            let err = deserialize_capped_string(de_int, CapPolicy::StrBytes(4)).unwrap_err();
+            assert_ne!(alloc::format!("{err}"), "");
+        }
+    }
+
+    mod deserialize_capped_vec {
+        use alloc::vec;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_capped_vec;
+        use super::super::test_support::{CountingSeqDe, TestErr};
+
+        #[test]
+        fn enforces_streaming_cap_size_hint_and_error_paths() {
+            // Under cap with None size_hint:
+            let pulled = AtomicUsize::new(0);
+            let small: alloc::vec::Vec<usize> = deserialize_capped_vec(
+                CountingSeqDe { total: 1, size_hint: None, fail_at: None, pulled: &pulled },
+                3,
+            )
+            .unwrap();
+            assert_eq!(small, vec![0]);
+
+            // Exact cap with adversarial Some(usize::MAX) size_hint:
+            let pulled_exact = AtomicUsize::new(0);
+            let exact: alloc::vec::Vec<usize> = deserialize_capped_vec(
+                CountingSeqDe {
+                    total: 3,
+                    size_hint: Some(usize::MAX),
+                    fail_at: None,
+                    pulled: &pulled_exact,
+                },
+                3,
+            )
+            .unwrap();
+            assert_eq!(exact, vec![0, 1, 2]);
+            assert_eq!(pulled_exact.load(Ordering::SeqCst), 3);
+
+            // Exceeds cap -> aborts at MAX + 1:
+            let pulled_over = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe {
+                        total: 1000,
+                        size_hint: Some(usize::MAX),
+                        fail_at: None,
+                        pulled: &pulled_over,
+                    },
+                    3
+                )
+                .is_err()
+            );
+            assert_eq!(pulled_over.load(Ordering::SeqCst), 4);
+
+            // Element decode error inside loop:
+            let pulled_elem_err = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe {
+                        total: 3,
+                        size_hint: None,
+                        fail_at: Some(1),
+                        pulled: &pulled_elem_err,
+                    },
+                    3
+                )
+                .is_err()
+            );
+
+            // Post-cap syntax error on MAX + 1 probe:
+            let pulled_tail_err = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe {
+                        total: 4,
+                        size_hint: None,
+                        fail_at: Some(3),
+                        pulled: &pulled_tail_err,
+                    },
+                    3
+                )
+                .is_err()
+            );
+
+            // Wrong wire type exercises Visitor::expecting:
+            let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
+            assert!(deserialize_capped_vec::<usize, _>(de_int, 3).is_err());
+        }
+    }
+
+    mod deserialize_capped_map {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_capped_map;
+        use super::super::test_support::{CountingMapDe, TestErr};
+
+        #[test]
+        fn enforces_streaming_cap_duplicate_rejection_and_error_paths() {
+            // Under cap:
+            let p_small = AtomicUsize::new(0);
+            let small = deserialize_capped_map::<usize, u8, _>(
+                CountingMapDe { total: 1, duplicate_key: false, fail_at: None, pulled: &p_small },
+                3,
+            )
+            .unwrap();
+            assert_eq!(small.len(), 1);
+
+            // Exact cap:
+            let p_exact = AtomicUsize::new(0);
+            let exact = deserialize_capped_map::<usize, u8, _>(
+                CountingMapDe { total: 3, duplicate_key: false, fail_at: None, pulled: &p_exact },
+                3,
+            )
+            .unwrap();
+            assert_eq!(exact.len(), 3);
+
+            // Exceeds cap -> aborts at MAX + 1:
+            let p_over = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: 1000,
+                        duplicate_key: false,
+                        fail_at: None,
+                        pulled: &p_over,
+                    },
+                    3
+                )
+                .is_err()
+            );
+            assert_eq!(p_over.load(Ordering::SeqCst), 4);
+
+            // Duplicate key rejected immediately on 2nd entry:
+            let p_dup = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: 100,
+                        duplicate_key: true,
+                        fail_at: None,
+                        pulled: &p_dup,
+                    },
+                    3
+                )
+                .is_err()
+            );
+            assert_eq!(p_dup.load(Ordering::SeqCst), 2);
+
+            // Entry decode error inside loop:
+            let p_entry_err = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: 3,
+                        duplicate_key: false,
+                        fail_at: Some(0),
+                        pulled: &p_entry_err,
+                    },
+                    3
+                )
+                .is_err()
+            );
+
+            // Post-cap error on MAX + 1 probe:
+            let p_tail_err = AtomicUsize::new(0);
+            assert!(
+                deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: 4,
+                        duplicate_key: false,
+                        fail_at: Some(3),
+                        pulled: &p_tail_err,
+                    },
+                    3
+                )
+                .is_err()
+            );
+
+            // Wrong wire type exercises Visitor::expecting:
+            let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
+            assert!(deserialize_capped_map::<usize, u8, _>(de_int, 3).is_err());
+        }
+    }
+
+    mod deserialize_normalized_str {
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_normalized_str;
+        use super::super::test_support::TestErr;
+        use crate::primitive::{LenChars, Trim};
+
+        #[test]
+        fn applies_normalization_slack_then_normalizes_and_validates() {
+            let ok =
+                deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer("  ab  "),
+                )
+                .unwrap();
+            assert_eq!(ok.as_inner(), "ab");
+
+            // Fails domain check after normalization (trims to empty):
+            assert!(
+                deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer("   ")
+                )
+                .is_err()
+            );
+
+            // Fails pre-allocation cap (exceeds 4 + 64 = 68 chars):
+            let huge = "a".repeat(200);
+            assert!(
+                deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(huge.as_str())
+                )
+                .is_err()
+            );
+        }
+    }
+
+    mod str_rule {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod string {
+                    use alloc::string::String;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::{LenBytes, LenBytesEither, NonEmpty, StrRule};
+
+                    #[test]
+                    fn delegates_to_capped_string_deserialization() {
+                        assert_eq!(
+                            <StrRule<LenBytes<1, 4>> as DeserializeRule<'_, String>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("ok")
+                            )
+                            .unwrap(),
+                            "ok"
+                        );
+                        assert!(
+                            <StrRule<LenBytesEither<2, 4>> as DeserializeRule<'_, String>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("12345")
+                            )
+                            .is_err()
+                        );
+                        assert_eq!(
+                            <StrRule<NonEmpty> as DeserializeRule<'_, String>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("hello")
+                            )
+                            .unwrap(),
+                            "hello"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod within {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::Within;
+
+                    #[test]
+                    fn deserializes_raw_numeric_carrier() {
+                        assert_eq!(
+                            <Within<1, 10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(5_u8)
+                            )
+                            .unwrap(),
+                            5
+                        );
+                        assert!(
+                            <Within<1, 10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::AtLeast;
+
+                    #[test]
+                    fn deserializes_raw_numeric_carrier() {
+                        assert_eq!(
+                            <AtLeast<2> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(7_u8)
+                            )
+                            .unwrap(),
+                            7
+                        );
+                        assert!(
+                            <AtLeast<2> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::AtMost;
+
+                    #[test]
+                    fn deserializes_raw_numeric_carrier() {
+                        assert_eq!(
+                            <AtMost<10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(4_u8)
+                            )
+                            .unwrap(),
+                            4
+                        );
+                        assert!(
+                            <AtMost<10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod index_below {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod usize {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::IndexBelow;
+
+                    #[test]
+                    fn deserializes_raw_usize_carrier() {
+                        assert_eq!(
+                            <IndexBelow<4> as DeserializeRule<'_, usize>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(2_usize)
+                            )
+                            .unwrap(),
+                            2
+                        );
+                        assert!(
+                            <IndexBelow<4> as DeserializeRule<'_, usize>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{TestErr, duration_de};
+                    use crate::primitive::DurationInRange;
+
+                    #[test]
+                    fn deserializes_raw_duration() {
+                        assert_eq!(
+                            <DurationInRange<1, 5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(2, 0)
+                            )
+                            .unwrap(),
+                            Duration::from_secs(2)
+                        );
+                        assert!(
+                            <DurationInRange<1, 5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{TestErr, duration_de};
+                    use crate::primitive::DurationAtLeast;
+
+                    #[test]
+                    fn deserializes_raw_duration() {
+                        assert_eq!(
+                            <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(3, 500)
+                            )
+                            .unwrap(),
+                            Duration::new(3, 500)
+                        );
+                        assert!(
+                            <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{TestErr, duration_de};
+                    use crate::primitive::DurationAtMost;
+
+                    #[test]
+                    fn deserializes_raw_duration() {
+                        assert_eq!(
+                            <DurationAtMost<5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(1, 250)
+                            )
+                            .unwrap(),
+                            Duration::new(1, 250)
+                        );
+                        assert!(
+                            <DurationAtMost<5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::float::Finite;
+
+                    #[test]
+                    fn deserializes_raw_float_carrier() {
+                        let v = <Finite as DeserializeRule<'_, f64>>::deserialize_raw(
+                            IntoDeserializer::<TestErr>::into_deserializer(1.5_f64),
+                        )
+                        .unwrap();
+                        assert!((v - 1.5).abs() < f64::EPSILON);
+                        assert!(
+                            <Finite as DeserializeRule<'_, f64>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::float::FloatInRange;
+
+                    #[test]
+                    fn deserializes_raw_float_carrier() {
+                        let v = <FloatInRange<0, 1, 2, 1> as DeserializeRule<'_, f64>>::deserialize_raw(
+                            IntoDeserializer::<TestErr>::into_deserializer(1.25_f64),
+                        )
+                        .unwrap();
+                        assert!((v - 1.25).abs() < f64::EPSILON);
+                        assert!(
+                            <FloatInRange<0, 1, 2, 1> as DeserializeRule<'_, f64>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("bad")
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+
+                        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+                        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                        #[test]
+                        fn deserializes_raw_naive_date() {
+                            let d = <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
+                            )
+                            .unwrap();
+                            assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
+                            assert!(
+                                <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateAtLeast, ymd_to_ce_days};
+
+                        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+
+                        #[test]
+                        fn deserializes_raw_naive_date() {
+                            let d = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
+                            )
+                            .unwrap();
+                            assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
+                            assert!(
+                                <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateAtMost, ymd_to_ce_days};
+
+                        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                        #[test]
+                        fn deserializes_raw_naive_date() {
+                            let d = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
+                            )
+                            .unwrap();
+                            assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
+                            assert!(
+                                <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    mod decimal_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod rust_decimal {
+                    pub mod decimal {
+                        use ::rust_decimal::Decimal;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::decimal::DecimalInRange;
+
+                        #[test]
+                        fn deserializes_raw_decimal() {
+                            let d = <DecimalInRange<1, 2, 100, 0> as DeserializeRule<
+                                '_,
+                                Decimal,
+                            >>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("12.34"),
+                            )
+                            .unwrap();
+                            assert_eq!(d, Decimal::new(1234, 2));
+                            assert!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("bad-dec")
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    mod decimal_max_scale {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod rust_decimal {
+                    pub mod decimal {
+                        use ::rust_decimal::Decimal;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::decimal::DecimalMaxScale;
+
+                        #[test]
+                        fn deserializes_raw_decimal() {
+                            let d = <DecimalMaxScale<2> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("12.34"),
+                            )
+                            .unwrap();
+                            assert_eq!(d, Decimal::new(1234, 2));
+                            assert!(
+                                <DecimalMaxScale<2> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("bad-dec")
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url-serde")]
+    mod http_url {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod url {
+                    #[allow(clippy::module_inception)]
+                    pub mod url {
+                        use ::url::Url;
+                        use alloc::format;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::url::HttpUrl;
+
+                        #[test]
+                        fn enforces_url_cap_and_http_scheme_validation() {
+                            let u = <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(
+                                    "https://example.com/hook",
+                                ),
+                            )
+                            .unwrap();
+                            assert_eq!(u.host_str(), Some("example.com"));
+
+                            assert!(
+                                <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(
+                                        "ftp://example.com"
+                                    )
+                                )
+                                .is_err()
+                            );
+
+                            let huge = format!("https://example.com/{}", "a".repeat(2_100));
+                            assert!(
+                                <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(huge.as_str())
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec;
+                    use alloc::vec::Vec;
+                    use core::sync::atomic::AtomicUsize;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingSeqDe;
+                    use crate::primitive::LenItems;
+
+                    #[test]
+                    fn delegates_to_capped_vec_deserialization() {
+                        let p = AtomicUsize::new(0);
+                        let ok =
+                            <LenItems<1, 2> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe {
+                                    total: 2,
+                                    size_hint: None,
+                                    fail_at: None,
+                                    pulled: &p,
+                                },
+                            )
+                            .unwrap();
+                        assert_eq!(ok, vec![0, 1]);
+
+                        let p_over = AtomicUsize::new(0);
+                        assert!(
+                            <LenItems<1, 2> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe {
+                                    total: 5,
+                                    size_hint: None,
+                                    fail_at: None,
+                                    pulled: &p_over,
+                                }
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec;
+                    use alloc::vec::Vec;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{TestErr, U8SeqDe};
+                    use crate::primitive::Distinct;
+
+                    #[test]
+                    fn deserializes_raw_vec() {
+                        assert_eq!(
+                            <Distinct as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(U8SeqDe(
+                                vec![1, 2, 3]
+                            ))
+                            .unwrap(),
+                            vec![1, 2, 3]
+                        );
+                        assert!(
+                            <Distinct as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(123_u32)
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec;
+                    use alloc::vec::Vec;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{
+                        SelfKey, TestErr, U8SeqDe,
+                    };
+                    use crate::primitive::{DistinctBy, DistinctChecker};
+
+                    #[test]
+                    fn deserializes_raw_vec() {
+                        assert_eq!(
+                            <DistinctBy<SelfKey> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                                U8SeqDe(vec![4, 5])
+                            )
+                            .unwrap(),
+                            vec![4, 5]
+                        );
+                        assert!(SelfKey::check_distinct(&[4, 5]).is_ok());
+                        assert!(
+                            <DistinctBy<SelfKey> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(123_u32)
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod b_tree_map {
+                    use alloc::collections::BTreeMap;
+                    use core::sync::atomic::AtomicUsize;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingMapDe;
+                    use crate::primitive::LenEntries;
+
+                    #[test]
+                    fn delegates_to_capped_map_deserialization() {
+                        let p = AtomicUsize::new(0);
+                        let ok = <LenEntries<0, 2> as DeserializeRule<'_, BTreeMap<usize, u8>>>::deserialize_raw(
+                            CountingMapDe {
+                                total: 2,
+                                duplicate_key: false,
+                                fail_at: None,
+                                pulled: &p,
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(ok.len(), 2);
+
+                        let p_over = AtomicUsize::new(0);
+                        assert!(
+                            <LenEntries<0, 2> as DeserializeRule<'_, BTreeMap<usize, u8>>>::deserialize_raw(
+                                CountingMapDe {
+                                    total: 5,
+                                    duplicate_key: false,
+                                    fail_at: None,
+                                    pulled: &p_over,
+                                }
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod and {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use alloc::vec::Vec;
+                    use core::sync::atomic::{AtomicUsize, Ordering};
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingSeqDe;
+                    use crate::composition::And;
+                    use crate::primitive::{Distinct, LenItems};
+
+                    #[test]
+                    fn chooses_tighter_rule_from_either_left_or_right() {
+                        let p_l = AtomicUsize::new(0);
+                        let left = <And<LenItems<1, 2>, Distinct> as DeserializeRule<
+                            '_,
+                            Vec<usize>,
+                        >>::deserialize_raw(CountingSeqDe {
+                            total: 2,
+                            size_hint: None,
+                            fail_at: None,
+                            pulled: &p_l,
+                        })
+                        .unwrap();
+                        assert_eq!(left.len(), 2);
+
+                        let p_r = AtomicUsize::new(0);
+                        let right = <And<Distinct, LenItems<1, 2>> as DeserializeRule<
+                            '_,
+                            Vec<usize>,
+                        >>::deserialize_raw(CountingSeqDe {
+                            total: 2,
+                            size_hint: None,
+                            fail_at: None,
+                            pulled: &p_r,
+                        })
+                        .unwrap();
+                        assert_eq!(right.len(), 2);
+
+                        let p_over = AtomicUsize::new(0);
+                        assert!(
+                            <And<Distinct, LenItems<1, 2>> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe {
+                                    total: 10,
+                                    size_hint: None,
+                                    fail_at: None,
+                                    pulled: &p_over,
+                                }
+                            )
+                            .is_err()
+                        );
+                        assert_eq!(p_over.load(Ordering::SeqCst), 3);
+                    }
+                }
+            }
+        }
+    }
+
+    mod refined {
+        pub mod serialize {
+            use super::super::super::test_support::serialize_to_string;
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            #[test]
+            fn serializes_inner_value_transparently() {
+                let val = Refined::<u8, Within<1, 10>>::try_new(7).unwrap();
+                assert_eq!(serialize_to_string(&val), "7");
+            }
+        }
+
+        pub mod deserialize {
+            use alloc::string::String;
+
+            use serde::Deserialize;
+            use serde::de::IntoDeserializer;
+
+            use super::super::super::test_support::TestErr;
+            use crate::kernel::Refined;
+            use crate::primitive::{LenBytes, StrRule};
+
+            #[test]
+            fn deserializes_valid_and_rejects_wire_and_domain_errors() {
+                type Tag = Refined<String, StrRule<LenBytes<1, 4>>>;
+
+                let ok =
+                    Tag::deserialize(IntoDeserializer::<TestErr>::into_deserializer("ok")).unwrap();
+                assert_eq!(ok.as_inner(), "ok");
+
+                // Wire cap failure (aborts in `P::deserialize_raw?`):
+                assert!(
+                    Tag::deserialize(IntoDeserializer::<TestErr>::into_deserializer("12345"))
+                        .is_err()
+                );
+
+                // Domain invariant failure (fails `Self::try_new` after decode):
+                assert!(
+                    Tag::deserialize(IntoDeserializer::<TestErr>::into_deserializer("")).is_err()
+                );
+            }
+        }
+    }
+
+    mod refined_field_seed {
+        pub mod default {
+            use alloc::string::String;
+
+            use serde::de::{DeserializeSeed, IntoDeserializer};
+
+            use super::super::super::RefinedFieldSeed;
+            use super::super::super::test_support::TestErr;
+            use crate::primitive::{LenBytes, StrRule};
+
+            #[test]
+            fn default_constructs_usable_field_seed() {
+                let seed = RefinedFieldSeed::<String, StrRule<LenBytes<1, 4>>>::default();
+                let val =
+                    seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer("ok")).unwrap();
+                assert_eq!(val, "ok");
+            }
+        }
+
+        pub mod deserialize_seed {
+            pub mod deserialize {
+                use alloc::string::String;
+
+                use serde::de::{DeserializeSeed, IntoDeserializer};
+
+                use super::super::super::super::RefinedFieldSeed;
+                use super::super::super::super::test_support::TestErr;
+                use crate::primitive::{LenBytes, StrRule};
+
+                #[test]
+                fn decodes_and_unwraps_valid_field_and_rejects_invalid() {
+                    type Seed = RefinedFieldSeed<String, StrRule<LenBytes<1, 4>>>;
+
+                    let ok = Seed::default()
+                        .deserialize(IntoDeserializer::<TestErr>::into_deserializer("ok"))
+                        .unwrap();
+                    assert_eq!(ok, "ok");
+
+                    assert!(
+                        Seed::default()
+                            .deserialize(IntoDeserializer::<TestErr>::into_deserializer("12345"))
+                            .is_err()
+                    );
+                    assert!(
+                        Seed::default()
+                            .deserialize(IntoDeserializer::<TestErr>::into_deserializer(""))
+                            .is_err()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod cap_policy {
+        pub mod tightest {
+            use proptest::prelude::*;
+
+            use super::super::super::CapPolicy;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn tightest_is_commutative_on_same_kind_and_respects_all_arms(
+                    a in 0_usize..=500_usize,
+                    b in 0_usize..=500_usize,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    prop_assert_eq!(CapPolicy::Uncapped.tightest(CapPolicy::StrBytes(a)), CapPolicy::StrBytes(a));
+                    prop_assert_eq!(CapPolicy::StrBytes(a).tightest(CapPolicy::Uncapped), CapPolicy::StrBytes(a));
+                    prop_assert_eq!(CapPolicy::StrBytes(lo).tightest(CapPolicy::StrBytes(hi)), CapPolicy::StrBytes(lo));
+                    prop_assert_eq!(CapPolicy::StrBytes(hi).tightest(CapPolicy::StrBytes(lo)), CapPolicy::StrBytes(lo));
+                    prop_assert_eq!(CapPolicy::StrChars(lo).tightest(CapPolicy::StrChars(hi)), CapPolicy::StrChars(lo));
+                    prop_assert_eq!(CapPolicy::StrChars(hi).tightest(CapPolicy::StrChars(lo)), CapPolicy::StrChars(lo));
+
+                    // StrBytes vs StrChars on both sides of 4x boundary (both operand orders):
+                    let chars = a.max(1);
+                    let tighter_bytes = chars * 4;
+                    let looser_bytes = chars * 4 + 1;
+                    prop_assert_eq!(CapPolicy::StrBytes(tighter_bytes).tightest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(tighter_bytes));
+                    prop_assert_eq!(CapPolicy::StrChars(chars).tightest(CapPolicy::StrBytes(tighter_bytes)), CapPolicy::StrBytes(tighter_bytes));
+                    prop_assert_eq!(CapPolicy::StrBytes(looser_bytes).tightest(CapPolicy::StrChars(chars)), CapPolicy::StrChars(chars));
+                    prop_assert_eq!(CapPolicy::StrChars(chars).tightest(CapPolicy::StrBytes(looser_bytes)), CapPolicy::StrChars(chars));
+
+                    prop_assert_eq!(CapPolicy::SeqItems(lo).tightest(CapPolicy::SeqItems(hi)), CapPolicy::SeqItems(lo));
+                    prop_assert_eq!(CapPolicy::SeqItems(hi).tightest(CapPolicy::SeqItems(lo)), CapPolicy::SeqItems(lo));
+                    prop_assert_eq!(CapPolicy::MapEntries(lo).tightest(CapPolicy::MapEntries(hi)), CapPolicy::MapEntries(lo));
+                    prop_assert_eq!(CapPolicy::MapEntries(hi).tightest(CapPolicy::MapEntries(lo)), CapPolicy::MapEntries(lo));
+                    prop_assert_eq!(CapPolicy::SeqItems(a).tightest(CapPolicy::StrBytes(b)), CapPolicy::SeqItems(a));
+                }
+            }
+        }
+
+        pub mod widest {
+            use proptest::prelude::*;
+
+            use super::super::super::CapPolicy;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn widest_is_commutative_on_same_kind_and_respects_all_arms(
+                    a in 0_usize..=500_usize,
+                    b in 0_usize..=500_usize,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    prop_assert_eq!(CapPolicy::StrBytes(lo).widest(CapPolicy::StrBytes(hi)), CapPolicy::StrBytes(hi));
+                    prop_assert_eq!(CapPolicy::StrBytes(hi).widest(CapPolicy::StrBytes(lo)), CapPolicy::StrBytes(hi));
+                    prop_assert_eq!(CapPolicy::StrChars(lo).widest(CapPolicy::StrChars(hi)), CapPolicy::StrChars(hi));
+                    prop_assert_eq!(CapPolicy::StrChars(hi).widest(CapPolicy::StrChars(lo)), CapPolicy::StrChars(hi));
+
+                    let chars = a.max(1);
+                    let smaller_bytes = chars * 4 - 1;
+                    let larger_bytes = chars * 4;
+                    prop_assert_eq!(CapPolicy::StrBytes(larger_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(larger_bytes));
+                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(larger_bytes)), CapPolicy::StrBytes(larger_bytes));
+                    prop_assert_eq!(CapPolicy::StrBytes(smaller_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrChars(chars));
+                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(smaller_bytes)), CapPolicy::StrChars(chars));
+
+                    prop_assert_eq!(CapPolicy::SeqItems(lo).widest(CapPolicy::SeqItems(hi)), CapPolicy::SeqItems(hi));
+                    prop_assert_eq!(CapPolicy::SeqItems(hi).widest(CapPolicy::SeqItems(lo)), CapPolicy::SeqItems(hi));
+                    prop_assert_eq!(CapPolicy::MapEntries(lo).widest(CapPolicy::MapEntries(hi)), CapPolicy::MapEntries(hi));
+                    prop_assert_eq!(CapPolicy::MapEntries(hi).widest(CapPolicy::MapEntries(lo)), CapPolicy::MapEntries(hi));
+                    prop_assert_eq!(CapPolicy::StrBytes(a).widest(CapPolicy::Uncapped), CapPolicy::Uncapped);
+                }
+            }
+        }
+
+        pub mod with_normalization_slack {
+            use proptest::prelude::*;
+
+            use super::super::super::CapPolicy;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn adds_saturating_64_to_string_variants_only(n in any::<usize>()) {
+                    prop_assert_eq!(CapPolicy::StrBytes(n).with_normalization_slack(), CapPolicy::StrBytes(n.saturating_add(64)));
+                    prop_assert_eq!(CapPolicy::StrChars(n).with_normalization_slack(), CapPolicy::StrChars(n.saturating_add(64)));
+                    prop_assert_eq!(CapPolicy::Uncapped.with_normalization_slack(), CapPolicy::Uncapped);
+                    prop_assert_eq!(CapPolicy::SeqItems(n).with_normalization_slack(), CapPolicy::SeqItems(n));
+                    prop_assert_eq!(CapPolicy::MapEntries(n).with_normalization_slack(), CapPolicy::MapEntries(n));
+                }
+            }
+        }
+    }
+
+    mod deserialize_capped_string {
+        use alloc::string::String;
+
+        use proptest::prelude::*;
+        use serde::de::IntoDeserializer;
+
+        use super::super::test_support::{OwnedStringDe, TestErr};
+        use super::super::{CapPolicy, deserialize_capped_string};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn accepts_iff_within_cap_across_borrowed_owned_and_wrong_type(
+                max in 1_usize..=4_usize,
+            ) {
+                let ok_ascii = "a".repeat(max);
+                let over_ascii = "a".repeat(max + 1);
+                let over_4x = "a".repeat(max * 4 + 1);
+                let ok_utf8 = "é".repeat(max);
+
+                prop_assert_eq!(
+                    deserialize_capped_string(
+                        IntoDeserializer::<TestErr>::into_deserializer(ok_ascii.as_str()),
+                        CapPolicy::StrBytes(max),
+                    ).unwrap(),
+                    ok_ascii
+                );
+                prop_assert!(
+                    deserialize_capped_string(
+                        IntoDeserializer::<TestErr>::into_deserializer(over_ascii.as_str()),
+                        CapPolicy::StrBytes(max),
+                    ).is_err()
+                );
+                prop_assert_eq!(
+                    deserialize_capped_string(
+                        OwnedStringDe(ok_utf8.clone()),
+                        CapPolicy::StrChars(max),
+                    ).unwrap(),
+                    ok_utf8
+                );
+                prop_assert!(
+                    deserialize_capped_string(
+                        OwnedStringDe(over_ascii),
+                        CapPolicy::StrChars(max),
+                    ).is_err()
+                );
+                prop_assert!(
+                    deserialize_capped_string(
+                        OwnedStringDe(over_4x),
+                        CapPolicy::StrChars(max),
+                    ).is_err()
+                );
+                prop_assert_eq!(
+                    deserialize_capped_string(
+                        OwnedStringDe(String::from("any")),
+                        CapPolicy::Uncapped,
+                    ).unwrap(),
+                    "any"
+                );
+                prop_assert!(
+                    deserialize_capped_string(
+                        IntoDeserializer::<TestErr>::into_deserializer(0_u32),
+                        CapPolicy::StrBytes(max),
+                    ).is_err()
+                );
+            }
+        }
+    }
+
+    mod deserialize_capped_vec {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use proptest::prelude::*;
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_capped_vec;
+        use super::super::test_support::{CountingSeqDe, TestErr};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn streams_bounded_prefix_and_aborts_at_max_plus_one(max in 1_usize..=6_usize) {
+                let p_less = AtomicUsize::new(0);
+                let less = deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe { total: max - 1, size_hint: None, fail_at: None, pulled: &p_less },
+                    max,
+                ).unwrap();
+                prop_assert_eq!(less.len(), max - 1);
+
+                let p_eq = AtomicUsize::new(0);
+                let eq = deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe { total: max, size_hint: Some(usize::MAX), fail_at: None, pulled: &p_eq },
+                    max,
+                ).unwrap();
+                prop_assert_eq!(eq.len(), max);
+
+                let p_over = AtomicUsize::new(0);
+                let res_over = deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe { total: max + 10, size_hint: Some(usize::MAX), fail_at: None, pulled: &p_over },
+                    max,
+                );
+                prop_assert!(res_over.is_err());
+                prop_assert_eq!(p_over.load(Ordering::SeqCst), max + 1);
+
+                let p_err = AtomicUsize::new(0);
+                let res_err = deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe { total: max, size_hint: None, fail_at: Some(0), pulled: &p_err },
+                    max,
+                );
+                prop_assert!(res_err.is_err());
+
+                let p_tail = AtomicUsize::new(0);
+                let res_tail = deserialize_capped_vec::<usize, _>(
+                    CountingSeqDe { total: max + 1, size_hint: None, fail_at: Some(max), pulled: &p_tail },
+                    max,
+                );
+                prop_assert!(res_tail.is_err());
+
+                let res_type = deserialize_capped_vec::<usize, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(0_u32),
+                    max,
+                );
+                prop_assert!(res_type.is_err());
+            }
+        }
+    }
+
+    mod deserialize_capped_map {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use proptest::prelude::*;
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_capped_map;
+        use super::super::test_support::{CountingMapDe, TestErr};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn streams_unique_entries_and_aborts_on_cap_or_duplicate(max in 2_usize..=6_usize) {
+                let p_less = AtomicUsize::new(0);
+                let less = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max - 1, duplicate_key: false, fail_at: None, pulled: &p_less },
+                    max,
+                ).unwrap();
+                prop_assert_eq!(less.len(), max - 1);
+
+                let p_eq = AtomicUsize::new(0);
+                let eq = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max, duplicate_key: false, fail_at: None, pulled: &p_eq },
+                    max,
+                ).unwrap();
+                prop_assert_eq!(eq.len(), max);
+
+                let p_over = AtomicUsize::new(0);
+                let res_over = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max + 10, duplicate_key: false, fail_at: None, pulled: &p_over },
+                    max,
+                );
+                prop_assert!(res_over.is_err());
+                prop_assert_eq!(p_over.load(Ordering::SeqCst), max + 1);
+
+                let p_dup = AtomicUsize::new(0);
+                let res_dup = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max + 5, duplicate_key: true, fail_at: None, pulled: &p_dup },
+                    max,
+                );
+                prop_assert!(res_dup.is_err());
+                prop_assert_eq!(p_dup.load(Ordering::SeqCst), 2);
+
+                let p_err = AtomicUsize::new(0);
+                let res_err = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max, duplicate_key: false, fail_at: Some(0), pulled: &p_err },
+                    max,
+                );
+                prop_assert!(res_err.is_err());
+
+                let p_tail = AtomicUsize::new(0);
+                let res_tail = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe { total: max + 1, duplicate_key: false, fail_at: Some(max), pulled: &p_tail },
+                    max,
+                );
+                prop_assert!(res_tail.is_err());
+
+                let res_type = deserialize_capped_map::<usize, u8, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(0_u32),
+                    max,
+                );
+                prop_assert!(res_type.is_err());
+            }
+        }
+    }
+
+    mod deserialize_normalized_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+        use serde::de::IntoDeserializer;
+
+        use super::super::deserialize_normalized_str;
+        use super::super::test_support::TestErr;
+        use crate::primitive::{LenChars, Trim};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn trims_within_slack_and_rejects_oversized_or_empty(
+                pad in 0_usize..=10_usize,
+                len in 1_usize..=4_usize,
+            ) {
+                let core = "x".repeat(len);
+                let padded = format!("{}{core}{}", " ".repeat(pad), " ".repeat(pad));
+                let out = deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(padded.as_str()),
+                ).unwrap();
+                prop_assert_eq!(out.as_inner(), &core);
+
+                let blank = " ".repeat(pad);
+                prop_assert!(
+                    deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                        IntoDeserializer::<TestErr>::into_deserializer(blank.as_str())
+                    ).is_err()
+                );
+
+                let huge = "a".repeat(70 + pad);
+                prop_assert!(
+                    deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
+                        IntoDeserializer::<TestErr>::into_deserializer(huge.as_str())
+                    ).is_err()
+                );
+            }
+        }
+    }
+
+    mod str_rule {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod string {
+                    use alloc::string::String;
+
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::{LenBytes, StrRule};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_str_rule_cap_on_arbitrary_lengths(len in 0_usize..=8_usize) {
+                            let s = "a".repeat(len);
+                            let res = <StrRule<LenBytes<1, 4>> as DeserializeRule<'_, String>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                            );
+                            prop_assert_eq!(res.is_ok(), len <= 4);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod within {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::Within;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_u8_raw_carrier(v in any::<u8>()) {
+                            let out = <Within<1, 10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::AtLeast;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_u8_raw_carrier(v in any::<u8>()) {
+                            let out = <AtLeast<2> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::AtMost;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_u8_raw_carrier(v in any::<u8>()) {
+                            let out = <AtMost<10> as DeserializeRule<'_, u8>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod index_below {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod usize {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::primitive::IndexBelow;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_usize_raw_carrier(v in 0_usize..=100_usize) {
+                            let out = <IndexBelow<16> as DeserializeRule<'_, usize>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::duration_de;
+                    use crate::primitive::DurationInRange;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_duration(secs in 0_u64..=100_u64, nanos in 0_u32..1_000_000_000_u32) {
+                            let out = <DurationInRange<0, 5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(secs, nanos),
+                            ).unwrap();
+                            prop_assert_eq!(out, Duration::new(secs, nanos));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::duration_de;
+                    use crate::primitive::DurationAtLeast;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_duration(secs in 0_u64..=100_u64, nanos in 0_u32..1_000_000_000_u32) {
+                            let out = <DurationAtLeast<0> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(secs, nanos),
+                            ).unwrap();
+                            prop_assert_eq!(out, Duration::new(secs, nanos));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod duration {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::duration_de;
+                    use crate::primitive::DurationAtMost;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_duration(secs in 0_u64..=100_u64, nanos in 0_u32..1_000_000_000_u32) {
+                            let out = <DurationAtMost<5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                duration_de(secs, nanos),
+                            ).unwrap();
+                            prop_assert_eq!(out, Duration::new(secs, nanos));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::float::Finite;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_finite_f64(v in -1000.0_f64..=1000.0_f64) {
+                            let out = <Finite as DeserializeRule<'_, f64>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out.to_bits(), v.to_bits());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::float::FloatInRange;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn roundtrips_any_finite_f64(v in -1000.0_f64..=1000.0_f64) {
+                            let out = <FloatInRange<0, 1, 2, 1> as DeserializeRule<'_, f64>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(v),
+                            ).unwrap();
+                            prop_assert_eq!(out.to_bits(), v.to_bits());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+
+                        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+                        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn parses_valid_iso_date_strings(
+                                year in 2025_i32..=2035_i32,
+                                month in 1_u32..=12_u32,
+                                day in 1_u32..=28_u32,
+                            ) {
+                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let d = <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_at_least {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateAtLeast, ymd_to_ce_days};
+
+                        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn parses_valid_iso_date_strings(
+                                year in 2025_i32..=2035_i32,
+                                month in 1_u32..=12_u32,
+                                day in 1_u32..=28_u32,
+                            ) {
+                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let d = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    mod date_at_most {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod chrono {
+                    pub mod naive_date {
+                        use ::chrono::NaiveDate;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::date::{DateAtMost, ymd_to_ce_days};
+
+                        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn parses_valid_iso_date_strings(
+                                year in 2025_i32..=2035_i32,
+                                month in 1_u32..=12_u32,
+                                day in 1_u32..=28_u32,
+                            ) {
+                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let d = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    mod decimal_in_range {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod rust_decimal {
+                    pub mod decimal {
+                        use ::rust_decimal::Decimal;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::decimal::DecimalInRange;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn parses_decimal_strings(mant in 0_i64..=10_000_i64, scale in 0_u32..=2_u32) {
+                                let expected = Decimal::new(mant, scale);
+                                let text = format!("{expected}");
+                                let out = <DecimalInRange<0, 0, 10000, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(text.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(out, expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    mod decimal_max_scale {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod rust_decimal {
+                    pub mod decimal {
+                        use ::rust_decimal::Decimal;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::decimal::DecimalMaxScale;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn parses_decimal_strings(mant in 0_i64..=10_000_i64, scale in 0_u32..=2_u32) {
+                                let expected = Decimal::new(mant, scale);
+                                let text = format!("{expected}");
+                                let out = <DecimalMaxScale<2> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(text.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(out, expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url-serde")]
+    mod http_url {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod url {
+                    #[allow(clippy::module_inception)]
+                    pub mod url {
+                        use ::url::Url;
+                        use alloc::format;
+                        use proptest::prelude::*;
+                        use serde::de::IntoDeserializer;
+
+                        use super::super::super::super::super::super::DeserializeRule;
+                        use super::super::super::super::super::super::test_support::TestErr;
+                        use crate::boundary::url::HttpUrl;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn accepts_bounded_http_and_rejects_bad_scheme_or_oversized(path_len in 1_usize..=16_usize) {
+                                let slug = "a".repeat(path_len);
+                                let ok_url = format!("https://example.com/{slug}");
+                                let parsed = <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(ok_url.as_str()),
+                                ).unwrap();
+                                prop_assert_eq!(parsed.host_str(), Some("example.com"));
+
+                                let bad_scheme = format!("ftp://example.com/{slug}");
+                                prop_assert!(
+                                    <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(bad_scheme.as_str()),
+                                    ).is_err()
+                                );
+
+                                let huge = format!("https://example.com/{}", "a".repeat(2_050 + path_len));
+                                prop_assert!(
+                                    <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(huge.as_str()),
+                                    ).is_err()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec::Vec;
+                    use core::sync::atomic::AtomicUsize;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingSeqDe;
+                    use crate::primitive::LenItems;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_max_item_cap(total in 0_usize..=6_usize) {
+                            let p = AtomicUsize::new(0);
+                            let res = <LenItems<1, 3> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe { total, size_hint: None, fail_at: None, pulled: &p },
+                            );
+                            prop_assert_eq!(res.is_ok(), total <= 3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec::Vec;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::U8SeqDe;
+                    use crate::primitive::Distinct;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn deserializes_arbitrary_u8_vectors(items in prop::collection::vec(any::<u8>(), 0..=8)) {
+                            let out = <Distinct as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                                U8SeqDe(items.clone()),
+                            ).unwrap();
+                            prop_assert_eq!(out, items);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod vec {
+                    use alloc::vec::Vec;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::{SelfKey, U8SeqDe};
+                    use crate::primitive::DistinctBy;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn deserializes_arbitrary_u8_vectors(items in prop::collection::vec(any::<u8>(), 0..=8)) {
+                            let out = <DistinctBy<SelfKey> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                                U8SeqDe(items.clone()),
+                            ).unwrap();
+                            prop_assert_eq!(out, items);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod b_tree_map {
+                    use alloc::collections::BTreeMap;
+                    use core::sync::atomic::AtomicUsize;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingMapDe;
+                    use crate::primitive::LenEntries;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_max_entry_cap(total in 0_usize..=6_usize) {
+                            let p = AtomicUsize::new(0);
+                            let res = <LenEntries<0, 3> as DeserializeRule<'_, BTreeMap<usize, u8>>>::deserialize_raw(
+                                CountingMapDe { total, duplicate_key: false, fail_at: None, pulled: &p },
+                            );
+                            prop_assert_eq!(res.is_ok(), total <= 3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod and {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod t {
+                    use alloc::vec::Vec;
+                    use core::sync::atomic::AtomicUsize;
+
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::CountingSeqDe;
+                    use crate::composition::And;
+                    use crate::primitive::{Distinct, LenItems};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_tighter_cap_regardless_of_operand_order(total in 0_usize..=5_usize) {
+                            let p_l = AtomicUsize::new(0);
+                            let res_l = <And<LenItems<1, 2>, Distinct> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe { total, size_hint: None, fail_at: None, pulled: &p_l },
+                            );
+                            let p_r = AtomicUsize::new(0);
+                            let res_r = <And<Distinct, LenItems<1, 2>> as DeserializeRule<'_, Vec<usize>>>::deserialize_raw(
+                                CountingSeqDe { total, size_hint: None, fail_at: None, pulled: &p_r },
+                            );
+                            prop_assert_eq!(res_l.is_ok(), total <= 2);
+                            prop_assert_eq!(res_r.is_ok(), total <= 2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod refined {
+        pub mod serialize {
+            use alloc::format;
+
+            use proptest::prelude::*;
+
+            use super::super::super::test_support::serialize_to_string;
+            use crate::kernel::Refined;
+            use crate::primitive::Within;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn serializes_identically_to_inner_carrier(v in 1_u8..=10_u8) {
+                    let refined = Refined::<u8, Within<1, 10>>::try_new(v).unwrap();
+                    prop_assert_eq!(serialize_to_string(&refined), format!("{v}"));
+                }
+            }
+        }
+
+        pub mod deserialize {
+            use alloc::string::String;
+
+            use proptest::prelude::*;
+            use serde::Deserialize;
+            use serde::de::IntoDeserializer;
+
+            use super::super::super::test_support::TestErr;
+            use crate::kernel::Refined;
+            use crate::primitive::{LenBytes, StrRule};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_iff_carrier_satisfies_predicate(len in 0_usize..=6_usize) {
+                    let s = "a".repeat(len);
+                    let res = Refined::<String, StrRule<LenBytes<1, 4>>>::deserialize(
+                        IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                    );
+                    prop_assert_eq!(res.is_ok(), (1..=4).contains(&len));
+                }
+            }
+        }
+    }
+
+    mod refined_field_seed {
+        pub mod default {
+            use alloc::string::String;
+
+            use proptest::prelude::*;
+            use serde::de::{DeserializeSeed, IntoDeserializer};
+
+            use super::super::super::RefinedFieldSeed;
+            use super::super::super::test_support::TestErr;
+            use crate::primitive::{LenBytes, StrRule};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn default_seed_decodes_admissible_values(len in 1_usize..=4_usize) {
+                    let s = "a".repeat(len);
+                    let seed = RefinedFieldSeed::<String, StrRule<LenBytes<1, 4>>>::default();
+                    let out = seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer(s.as_str())).unwrap();
+                    prop_assert_eq!(out, s);
+                }
+            }
+        }
+
+        pub mod deserialize_seed {
+            pub mod deserialize {
+                use alloc::string::String;
+
+                use proptest::prelude::*;
+                use serde::de::{DeserializeSeed, IntoDeserializer};
+
+                use super::super::super::super::RefinedFieldSeed;
+                use super::super::super::super::test_support::TestErr;
+                use crate::primitive::{LenBytes, StrRule};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn accepts_iff_field_satisfies_domain_predicate(len in 0_usize..=6_usize) {
+                        let s = "a".repeat(len);
+                        let res = RefinedFieldSeed::<String, StrRule<LenBytes<1, 4>>>::default()
+                            .deserialize(IntoDeserializer::<TestErr>::into_deserializer(s.as_str()));
+                        prop_assert_eq!(res.is_ok(), (1..=4).contains(&len));
+                    }
+                }
+            }
+        }
+    }
+}

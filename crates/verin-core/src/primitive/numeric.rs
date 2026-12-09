@@ -220,3 +220,457 @@ impl<T: Numeric, const MAX: i128> Predicate<T> for AtMost<MAX> {
         if value.to_i128() > MAX { Err(AboveMax { value: *value }) } else { Ok(()) }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use alloc::format;
+    use core::error::Error;
+    use core::fmt::{self, Display, Formatter};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SyntaxErr(i32);
+
+    impl Display for SyntaxErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "syntax:{0}", self.0)
+        }
+    }
+
+    impl Error for SyntaxErr {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomainErr(i32);
+
+    impl Display for DomainErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "domain:{0}", self.0)
+        }
+    }
+
+    impl Error for DomainErr {}
+
+    mod above_max {
+        mod display {
+            mod fmt {
+                use super::super::super::{AboveMax, format};
+
+                #[test]
+                fn formats_rejected_value() {
+                    assert_eq!(
+                        format!("{}", AboveMax { value: 51_u16 }),
+                        "value 51 exceeds the allowed maximum"
+                    );
+                    assert_eq!(
+                        format!("{}", AboveMax { value: -1_i32 }),
+                        "value -1 exceeds the allowed maximum"
+                    );
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        mod predicate {
+            mod check {
+                mod t {
+                    use super::super::super::super::{AtLeast, BelowMin, Predicate};
+
+                    #[test]
+                    fn accepts_at_or_above_min_and_rejects_below() {
+                        assert_eq!(AtLeast::<10>::check(&9_i32), Err(BelowMin { value: 9 }));
+                        assert_eq!(AtLeast::<10>::check(&10_i32), Ok(()));
+                        assert_eq!(AtLeast::<10>::check(&11_i32), Ok(()));
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        mod predicate {
+            mod check {
+                mod t {
+                    use super::super::super::super::{AboveMax, AtMost, Predicate};
+
+                    #[test]
+                    fn accepts_at_or_below_max_and_rejects_above() {
+                        assert_eq!(AtMost::<50>::check(&49_u16), Ok(()));
+                        assert_eq!(AtMost::<50>::check(&50_u16), Ok(()));
+                        assert_eq!(AtMost::<50>::check(&51_u16), Err(AboveMax { value: 51 }));
+                    }
+                }
+            }
+        }
+    }
+
+    mod below_min {
+        mod display {
+            mod fmt {
+                use super::super::super::{BelowMin, format};
+
+                #[test]
+                fn formats_rejected_value() {
+                    assert_eq!(
+                        format!("{}", BelowMin { value: 9_i32 }),
+                        "value 9 is below the allowed minimum"
+                    );
+                    assert_eq!(
+                        format!("{}", BelowMin { value: -5_i32 }),
+                        "value -5 is below the allowed minimum"
+                    );
+                }
+            }
+        }
+    }
+
+    mod parse_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{DomainErr, ParseError, SyntaxErr, format};
+
+                #[test]
+                fn formats_parse_and_domain_variants() {
+                    let parse: ParseError<SyntaxErr, DomainErr> = ParseError::Parse(SyntaxErr(1));
+                    let domain: ParseError<SyntaxErr, DomainErr> = ParseError::Domain(DomainErr(2));
+                    assert_eq!(format!("{parse}"), "syntax:1");
+                    assert_eq!(format!("{domain}"), "domain:2");
+                }
+            }
+        }
+
+        mod error {
+            mod source {
+                use super::super::super::{DomainErr, Error, ParseError, SyntaxErr, format};
+
+                #[test]
+                fn exposes_inner_error_for_both_variants() {
+                    let parse: ParseError<SyntaxErr, DomainErr> = ParseError::Parse(SyntaxErr(3));
+                    let domain: ParseError<SyntaxErr, DomainErr> = ParseError::Domain(DomainErr(4));
+                    assert_eq!(format!("{}", parse.source().unwrap()), "syntax:3");
+                    assert_eq!(format!("{}", domain.source().unwrap()), "domain:4");
+                }
+            }
+        }
+    }
+
+    mod range_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{RangeError, format};
+
+                #[test]
+                fn formats_below_min_and_above_max() {
+                    assert_eq!(
+                        format!("{}", RangeError::BelowMin { value: 4_i32 }),
+                        "value 4 is below the allowed minimum"
+                    );
+                    assert_eq!(
+                        format!("{}", RangeError::AboveMax { value: 11_i32 }),
+                        "value 11 exceeds the allowed maximum"
+                    );
+                }
+            }
+        }
+    }
+
+    mod within {
+        mod predicate {
+            mod check {
+                mod t {
+                    use super::super::super::super::{Predicate, RangeError, Within};
+
+                    #[test]
+                    fn accepts_inclusive_bounds_and_rejects_outside() {
+                        assert_eq!(
+                            Within::<5, 10>::check(&4_i32),
+                            Err(RangeError::BelowMin { value: 4 })
+                        );
+                        assert_eq!(Within::<5, 10>::check(&5_i32), Ok(()));
+                        assert_eq!(Within::<5, 10>::check(&7_i32), Ok(()));
+                        assert_eq!(Within::<5, 10>::check(&10_i32), Ok(()));
+                        assert_eq!(
+                            Within::<5, 10>::check(&11_i32),
+                            Err(RangeError::AboveMax { value: 11 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use alloc::format;
+    use core::error::Error;
+    use core::fmt::{self, Display, Formatter};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SyntaxErr(i32);
+
+    impl Display for SyntaxErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "syntax:{0}", self.0)
+        }
+    }
+
+    impl Error for SyntaxErr {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomainErr(i32);
+
+    impl Display for DomainErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "domain:{0}", self.0)
+        }
+    }
+
+    impl Error for DomainErr {}
+
+    mod above_max {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{AboveMax, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn includes_value_in_message(value in any::<i32>()) {
+                        let err = AboveMax { value };
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("value {value} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        mod predicate {
+            mod check {
+                mod t {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{AtLeast, BelowMin, Predicate};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_lower_bound(below in -1000_i32..10, above in 10_i32..=1000) {
+                            prop_assert_eq!(
+                                AtLeast::<10>::check(&below),
+                                Err(BelowMin { value: below })
+                            );
+                            prop_assert_eq!(AtLeast::<10>::check(&above), Ok(()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        mod predicate {
+            mod check {
+                mod t {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{AboveMax, AtMost, Predicate};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_upper_bound(within in -1000_i32..=50, above in 51_i32..=1000) {
+                            prop_assert_eq!(AtMost::<50>::check(&within), Ok(()));
+                            prop_assert_eq!(
+                                AtMost::<50>::check(&above),
+                                Err(AboveMax { value: above })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod below_min {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{BelowMin, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn includes_value_in_message(value in any::<i32>()) {
+                        let err = BelowMin { value };
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("value {value} is below the allowed minimum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod parse_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{DomainErr, ParseError, SyntaxErr, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn delegates_display_for_both_variants(p in any::<i32>(), d in any::<i32>()) {
+                        let parse: ParseError<SyntaxErr, DomainErr> =
+                            ParseError::Parse(SyntaxErr(p));
+                        let domain: ParseError<SyntaxErr, DomainErr> =
+                            ParseError::Domain(DomainErr(d));
+                        prop_assert_eq!(format!("{parse}"), format!("{}", SyntaxErr(p)));
+                        prop_assert_eq!(format!("{domain}"), format!("{}", DomainErr(d)));
+                    }
+                }
+            }
+        }
+
+        mod error {
+            mod source {
+                use proptest::prelude::*;
+
+                use super::super::super::{DomainErr, Error, ParseError, SyntaxErr, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn returns_inner_source_for_both_variants(p in any::<i32>(), d in any::<i32>()) {
+                        let parse: ParseError<SyntaxErr, DomainErr> =
+                            ParseError::Parse(SyntaxErr(p));
+                        let domain: ParseError<SyntaxErr, DomainErr> =
+                            ParseError::Domain(DomainErr(d));
+                        prop_assert_eq!(
+                            format!("{}", parse.source().unwrap()),
+                            format!("{}", SyntaxErr(p))
+                        );
+                        prop_assert_eq!(
+                            format!("{}", domain.source().unwrap()),
+                            format!("{}", DomainErr(d))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod range_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{RangeError, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_both_variants(low in any::<i32>(), high in any::<i32>()) {
+                        let below = RangeError::BelowMin { value: low };
+                        let above = RangeError::AboveMax { value: high };
+                        prop_assert_eq!(
+                            format!("{below}"),
+                            format!("value {low} is below the allowed minimum")
+                        );
+                        prop_assert_eq!(
+                            format!("{above}"),
+                            format!("value {high} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod within {
+        mod predicate {
+            mod check {
+                mod t {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{Predicate, RangeError, Within};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_inclusive_range(
+                            below in -1000_i32..5,
+                            within in 5_i32..=10,
+                            above in 11_i32..=1000,
+                        ) {
+                            prop_assert_eq!(
+                                Within::<5, 10>::check(&below),
+                                Err(RangeError::BelowMin { value: below })
+                            );
+                            prop_assert_eq!(Within::<5, 10>::check(&within), Ok(()));
+                            prop_assert_eq!(
+                                Within::<5, 10>::check(&above),
+                                Err(RangeError::AboveMax { value: above })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

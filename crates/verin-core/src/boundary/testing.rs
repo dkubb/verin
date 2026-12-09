@@ -250,17 +250,859 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod test_support {
+    use alloc::string::String;
+    use core::marker::PhantomData;
 
-    #[test]
-    fn assert_int_boundaries_probes_exact_midpoint_and_neighbors() {
-        let mut seen = Vec::new();
-        let schema = Schema::IntInterval { min: 10, max: 20 };
-        assert_int_boundaries_impl(&schema, 0, 100, &mut |v| {
-            seen.push(v);
-            (10..=20).contains(&v)
-        });
-        assert_eq!(seen, alloc::vec![10, 20, 15, 9, 21]);
+    use crate::algebra::{CharSet, PredicateSchema, Schema};
+    use crate::composition::And;
+    use crate::kernel::{DomainType, Predicate, Refined, Value};
+    use crate::primitive::{
+        AsciiLowercase, AsciiUppercase, AtLeast, AtMost, ClosedSet, EachChar, LenBytes, LenChars,
+        NonEmpty, NormalRelativePath, StrRule, Within,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PredSchema;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OpaqueSchema;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct EmptyCharsetSchema;
+
+    pub struct TestDom<Raw: Value, Pred, S>(Refined<Raw, Pred>, PhantomData<S>);
+
+    impl<Raw: Value + core::fmt::Debug, Pred, S> core::fmt::Debug for TestDom<Raw, Pred, S> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl<Raw: Value, Pred, S> Value for TestDom<Raw, Pred, S> {}
+
+    impl<Raw, Pred> DomainType for TestDom<Raw, Pred, PredSchema>
+    where
+        Raw: Value,
+        Pred: Predicate<Raw> + PredicateSchema<Raw>,
+    {
+        type Raw = Raw;
+        type Predicate = Pred;
+        type Error = Pred::Error;
+
+        fn try_new(raw: Raw) -> Result<Self, Self::Error> {
+            Refined::try_new(raw).map(|r| Self(r, PhantomData))
+        }
+        fn as_inner(&self) -> &Raw {
+            self.0.as_inner()
+        }
+        fn into_inner(self) -> Raw {
+            self.0.into_inner()
+        }
+        fn as_refined(&self) -> &Refined<Raw, Pred> {
+            &self.0
+        }
+        fn into_refined(self) -> Refined<Raw, Pred> {
+            self.0
+        }
+        fn from_refined(refined: Refined<Raw, Pred>) -> Self {
+            Self(refined, PhantomData)
+        }
+        fn schema() -> Schema {
+            Pred::schema()
+        }
+    }
+
+    impl<Raw, Pred> DomainType for TestDom<Raw, Pred, OpaqueSchema>
+    where
+        Raw: Value,
+        Pred: Predicate<Raw>,
+    {
+        type Raw = Raw;
+        type Predicate = Pred;
+        type Error = Pred::Error;
+
+        fn try_new(raw: Raw) -> Result<Self, Self::Error> {
+            Refined::try_new(raw).map(|r| Self(r, PhantomData))
+        }
+        fn as_inner(&self) -> &Raw {
+            self.0.as_inner()
+        }
+        fn into_inner(self) -> Raw {
+            self.0.into_inner()
+        }
+        fn as_refined(&self) -> &Refined<Raw, Pred> {
+            &self.0
+        }
+        fn into_refined(self) -> Refined<Raw, Pred> {
+            self.0
+        }
+        fn from_refined(refined: Refined<Raw, Pred>) -> Self {
+            Self(refined, PhantomData)
+        }
+        fn schema() -> Schema {
+            Schema::Opaque
+        }
+    }
+
+    impl DomainType for TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema> {
+        type Raw = String;
+        type Predicate = StrRule<LenChars<0, 0>>;
+        type Error = <StrRule<LenChars<0, 0>> as Predicate<String>>::Error;
+
+        fn try_new(raw: String) -> Result<Self, Self::Error> {
+            Refined::try_new(raw).map(|r| Self(r, PhantomData))
+        }
+        fn as_inner(&self) -> &String {
+            self.0.as_inner()
+        }
+        fn into_inner(self) -> String {
+            self.0.into_inner()
+        }
+        fn as_refined(&self) -> &Refined<String, Self::Predicate> {
+            &self.0
+        }
+        fn into_refined(self) -> Refined<String, Self::Predicate> {
+            self.0
+        }
+        fn from_refined(refined: Refined<String, Self::Predicate>) -> Self {
+            Self(refined, PhantomData)
+        }
+        fn schema() -> Schema {
+            Schema::Str {
+                min_chars: 0,
+                max_chars: Some(0),
+                min_bytes: 0,
+                max_bytes: Some(0),
+                charset: CharSet::EMPTY,
+                opaque: false,
+            }
+        }
+    }
+
+    pub type DomI8 = TestDom<i8, Within<1, 10>, PredSchema>;
+    pub type DomI16 = TestDom<i16, Within<1, 10>, PredSchema>;
+    pub type DomI32 = TestDom<i32, Within<1, 10>, PredSchema>;
+    pub type DomI64 = TestDom<i64, Within<1, 10>, PredSchema>;
+    pub type DomI128 = TestDom<i128, Within<1, 10>, PredSchema>;
+    pub type DomIsize = TestDom<isize, Within<1, 10>, PredSchema>;
+    pub type DomU8 = TestDom<u8, Within<1, 10>, PredSchema>;
+    pub type DomU16 = TestDom<u16, Within<1, 10>, PredSchema>;
+    pub type DomU32 = TestDom<u32, Within<1, 10>, PredSchema>;
+    pub type DomU64 = TestDom<u64, Within<1, 10>, PredSchema>;
+    pub type DomUsize = TestDom<usize, Within<1, 10>, PredSchema>;
+    pub type ZeroFloorU8 = TestDom<u8, AtMost<100>, PredSchema>;
+    pub type MaxCeilU8 = TestDom<u8, AtLeast<10>, PredSchema>;
+    pub type OpaqueIntU8 = TestDom<u8, Within<1, 5>, OpaqueSchema>;
+
+    pub type AsciiBoundedStr =
+        TestDom<String, StrRule<And<LenChars<2, 4>, EachChar<AsciiUppercase>>>, PredSchema>;
+    pub type ByteBoundedStr = TestDom<String, StrRule<LenBytes<1, 6>>, PredSchema>;
+    pub type BothBoundedOptStr = TestDom<
+        String,
+        StrRule<And<LenBytes<0, 4>, And<LenChars<0, 5>, EachChar<AsciiLowercase>>>>,
+        PredSchema,
+    >;
+    pub type UnboundedNonEmptyStr = TestDom<String, StrRule<NonEmpty>, PredSchema>;
+    pub type EmptyCharsetStr = TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema>;
+    pub type RelPathStr = TestDom<String, StrRule<NormalRelativePath>, PredSchema>;
+    pub type OpaqueSchemaStr = TestDom<String, StrRule<NonEmpty>, OpaqueSchema>;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TestTier {
+        Free,
+        Pro,
+    }
+    impl Value for TestTier {}
+    impl ClosedSet for TestTier {
+        const COUNT: usize = 2;
+
+        fn index(self) -> usize {
+            match self {
+                Self::Free => 0,
+                Self::Pro => 1,
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Free => "free",
+                Self::Pro => "pro",
+            }
+        }
+
+        fn members() -> &'static [Self] {
+            &[Self::Free, Self::Pro]
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod int_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::int_domain_strategy;
+        use super::super::test_support::{DomU8, OpaqueIntU8};
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_values_for_interval_and_opaque_domains() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&int_domain_strategy::<DomU8>(), |v| {
+                    assert!((1..=10).contains(v.as_inner()));
+                    assert_ne!(alloc::format!("{v:?}"), "");
+                    let r = DomU8::from_refined(v.into_refined());
+                    assert!((1..=10).contains(r.as_refined().as_inner()));
+                    assert!((1..=10).contains(&r.into_inner()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
+                    assert!((1..=5).contains(v.as_inner()));
+                    let r = OpaqueIntU8::from_refined(v.into_refined());
+                    assert!((1..=5).contains(r.as_refined().as_inner()));
+                    assert!((1..=5).contains(&r.into_inner()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod str_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy;
+        use super::super::test_support::{
+            AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr, OpaqueSchemaStr,
+            UnboundedNonEmptyStr,
+        };
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_strings_across_all_schema_shapes() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<AsciiBoundedStr>(), |s| {
+                    assert!((2..=4).contains(&s.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<ByteBoundedStr>(), |s| {
+                    assert!((1..=6).contains(&s.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<BothBoundedOptStr>(), |s| {
+                    assert!(s.as_inner().len() <= 4);
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<UnboundedNonEmptyStr>(), |s| {
+                    assert_ne!(s.as_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<EmptyCharsetStr>(), |s| {
+                    assert_eq!(s.as_inner(), "");
+                    let r = EmptyCharsetStr::from_refined(s.into_refined());
+                    assert_eq!(r.as_refined().as_inner(), "");
+                    assert_eq!(r.into_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<OpaqueSchemaStr>(), |s| {
+                    assert_ne!(s.as_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod str_domain_strategy_with_lens {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy_with_lens;
+        use super::super::test_support::UnboundedNonEmptyStr;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn filters_valid_lengths_and_falls_back_when_none_match_schema() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            // UnboundedNonEmptyStr has schema range lo=1, hi=17:
+            // 0 fails `len >= lo`, 20 fails `len <= hi`, 2 matches.
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
+                    assert_eq!(s.as_inner().len(), 2);
+                    Ok(())
+                })
+                .unwrap();
+            // Length 20 exceeds default hi=17, exercising the empty-filtered-lens fallback.
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[20]), |s| {
+                    assert_eq!(s.as_inner().len(), 20);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod normal_relative_path_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::normal_relative_path_strategy;
+        use super::super::test_support::RelPathStr;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_valid_normal_relative_paths() {
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
+                    let s = path.as_inner();
+                    assert_ne!(s, "");
+                    assert!(!s.starts_with('/'));
+                    assert!(!s.contains(".."));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod closed_set_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::closed_set_strategy;
+        use super::super::test_support::TestTier;
+        use crate::primitive::ClosedSet;
+
+        #[test]
+        fn generates_all_closed_set_members() {
+            assert_eq!(TestTier::Free.index(), 0);
+            assert_eq!(TestTier::Pro.index(), 1);
+            assert_eq!(TestTier::Free.as_str(), "free");
+            assert_eq!(TestTier::Pro.as_str(), "pro");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&closed_set_strategy::<TestTier>(), |tier| {
+                    assert!(TestTier::members().contains(&tier));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod string {
+        pub mod boundary_probe {
+            pub mod assert_domain_boundaries {
+                use alloc::string::String;
+
+                use super::super::super::super::BoundaryProbe;
+                use super::super::super::super::test_support::{
+                    AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr,
+                    OpaqueSchemaStr, RelPathStr, UnboundedNonEmptyStr,
+                };
+
+                #[test]
+                fn probes_bounded_unbounded_empty_and_opaque_string_domains() {
+                    String::assert_domain_boundaries::<AsciiBoundedStr>();
+                    String::assert_domain_boundaries::<ByteBoundedStr>();
+                    String::assert_domain_boundaries::<BothBoundedOptStr>();
+                    String::assert_domain_boundaries::<UnboundedNonEmptyStr>();
+                    String::assert_domain_boundaries::<EmptyCharsetStr>();
+                    String::assert_domain_boundaries::<RelPathStr>();
+                    String::assert_domain_boundaries::<OpaqueSchemaStr>();
+                }
+            }
+        }
+    }
+
+    mod assert_boundaries {
+        use alloc::vec::Vec;
+        use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+        use super::super::assert_boundaries;
+        use super::super::test_support::{
+            AsciiBoundedStr, DomI8, DomI16, DomI32, DomI64, DomI128, DomIsize, DomU8, DomU16,
+            DomU32, DomU64, DomUsize, MaxCeilU8, OpaqueIntU8, ZeroFloorU8,
+        };
+        use crate::algebra::Schema;
+        use crate::kernel::{DomainType, Predicate, Refined, Value};
+
+        static UNIT_SEEN: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+        static UNIT_LEN: AtomicUsize = AtomicUsize::new(0);
+
+        struct UnitRecordPred;
+
+        impl Predicate<i32> for UnitRecordPred {
+            type Error = ();
+
+            fn check(value: &i32) -> Result<(), ()> {
+                let idx = UNIT_LEN.fetch_add(1, Ordering::Relaxed);
+                UNIT_SEEN[idx % UNIT_SEEN.len()].store(*value, Ordering::Relaxed);
+                if (10..=20).contains(value) { Ok(()) } else { Err(()) }
+            }
+        }
+
+        #[derive(Debug)]
+        struct RecordingInt(Refined<i32, UnitRecordPred>);
+
+        impl Value for RecordingInt {}
+
+        impl DomainType for RecordingInt {
+            type Raw = i32;
+            type Predicate = UnitRecordPred;
+            type Error = ();
+
+            fn try_new(value: i32) -> Result<Self, ()> {
+                Refined::try_new(value).map(Self)
+            }
+            fn as_inner(&self) -> &i32 {
+                self.0.as_inner()
+            }
+            fn into_inner(self) -> i32 {
+                self.0.into_inner()
+            }
+            fn as_refined(&self) -> &Refined<i32, UnitRecordPred> {
+                &self.0
+            }
+            fn into_refined(self) -> Refined<i32, UnitRecordPred> {
+                self.0
+            }
+            fn from_refined(refined: Refined<i32, UnitRecordPred>) -> Self {
+                Self(refined)
+            }
+            fn schema() -> Schema {
+                Schema::IntInterval { min: 10, max: 20 }
+            }
+        }
+
+        #[test]
+        fn assert_int_boundaries_probes_exact_midpoint_and_neighbors() {
+            UNIT_LEN.store(0, Ordering::Relaxed);
+            assert_boundaries::<RecordingInt>();
+            let len = UNIT_LEN.load(Ordering::Relaxed);
+            let seen: Vec<i32> = (0..len).map(|i| UNIT_SEEN[i].load(Ordering::Relaxed)).collect();
+            assert_eq!(seen, alloc::vec![10, 20, 15, 9, 21]);
+            let sample = RecordingInt::try_new(12).unwrap();
+            assert_eq!(*sample.as_inner(), 12);
+            assert_eq!(*sample.as_refined().as_inner(), 12);
+            let rebuilt = RecordingInt::from_refined(sample.into_refined());
+            assert_eq!(rebuilt.into_inner(), 12);
+        }
+
+        #[test]
+        fn probes_all_integer_widths_carrier_edges_opaque_and_strings() {
+            assert_boundaries::<DomI8>();
+            assert_boundaries::<DomI16>();
+            assert_boundaries::<DomI32>();
+            assert_boundaries::<DomI64>();
+            assert_boundaries::<DomI128>();
+            assert_boundaries::<DomIsize>();
+            assert_boundaries::<DomU8>();
+            assert_boundaries::<DomU16>();
+            assert_boundaries::<DomU32>();
+            assert_boundaries::<DomU64>();
+            assert_boundaries::<DomUsize>();
+            assert_boundaries::<ZeroFloorU8>();
+            assert_boundaries::<MaxCeilU8>();
+            assert_boundaries::<OpaqueIntU8>();
+            assert_boundaries::<AsciiBoundedStr>();
+        }
+    }
+
+    mod prop_total {
+        use core::cell::Cell;
+
+        use super::super::test_support::DomU8;
+        use super::super::{int_domain_strategy, prop_total};
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn executes_check_across_generated_samples() {
+            let count = Cell::new(0usize);
+            prop_total(int_domain_strategy::<DomU8>(), |v| {
+                assert!((1..=10).contains(v.as_inner()));
+                count.set(count.get() + 1);
+            });
+            assert_eq!(count.get(), 64);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod int_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::int_domain_strategy;
+        use super::super::test_support::{DomU8, OpaqueIntU8};
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_values_always_satisfy_domain_invariant(cases in 1_u32..=4_u32) {
+                let cfg = || Config {
+                    cases,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg()).run(&int_domain_strategy::<DomU8>(), |v| {
+                    prop_assert!((1..=10).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
+                    prop_assert!((1..=5).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    mod str_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy;
+        use super::super::test_support::{
+            AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr, OpaqueSchemaStr,
+            UnboundedNonEmptyStr,
+        };
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_strings_satisfy_schema_across_all_variants(cases in 1_u32..=2_u32) {
+                let cfg = || Config {
+                    cases,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg()).run(&str_domain_strategy::<AsciiBoundedStr>(), |s| {
+                    prop_assert!((2..=4).contains(&s.as_inner().len()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<ByteBoundedStr>(), |s| {
+                    prop_assert!((1..=6).contains(&s.as_inner().len()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<BothBoundedOptStr>(), |s| {
+                    prop_assert!(s.as_inner().len() <= 4);
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<UnboundedNonEmptyStr>(), |s| {
+                    prop_assert!(!s.as_inner().is_empty());
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<EmptyCharsetStr>(), |s| {
+                    prop_assert!(s.as_inner().is_empty());
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<OpaqueSchemaStr>(), |s| {
+                    prop_assert!(!s.as_inner().is_empty());
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    mod str_domain_strategy_with_lens {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy_with_lens;
+        use super::super::test_support::UnboundedNonEmptyStr;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_strings_match_allowed_or_fallback_lengths(cases in 1_u32..=2_u32) {
+                let cfg = || Config {
+                    cases,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
+                        prop_assert_eq!(s.as_inner().len(), 2);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[20]), |s| {
+                        prop_assert_eq!(s.as_inner().len(), 20);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod normal_relative_path_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::normal_relative_path_strategy;
+        use super::super::test_support::RelPathStr;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_paths_are_non_empty_and_relative(cases in 1_u32..=2_u32) {
+                let mut runner = TestRunner::new(Config {
+                    cases,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner.run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
+                    let s = path.as_inner();
+                    prop_assert!(!s.is_empty());
+                    prop_assert!(!s.starts_with('/'));
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    mod closed_set_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::closed_set_strategy;
+        use super::super::test_support::TestTier;
+        use crate::primitive::ClosedSet;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_values_belong_to_closed_set(cases in 1_u32..=4_u32) {
+                let mut runner = TestRunner::new(Config {
+                    cases,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner.run(&closed_set_strategy::<TestTier>(), |tier| {
+                    prop_assert!(TestTier::members().contains(&tier));
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+
+    mod string {
+        pub mod boundary_probe {
+            pub mod assert_domain_boundaries {
+                use alloc::string::String;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::BoundaryProbe;
+                use super::super::super::super::test_support::{
+                    AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr,
+                    OpaqueSchemaStr, RelPathStr, UnboundedNonEmptyStr,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn string_boundary_probe_holds_across_all_schema_variants(_seed in 0_u8..=8_u8) {
+                        String::assert_domain_boundaries::<AsciiBoundedStr>();
+                        String::assert_domain_boundaries::<ByteBoundedStr>();
+                        String::assert_domain_boundaries::<BothBoundedOptStr>();
+                        String::assert_domain_boundaries::<UnboundedNonEmptyStr>();
+                        String::assert_domain_boundaries::<EmptyCharsetStr>();
+                        String::assert_domain_boundaries::<RelPathStr>();
+                        String::assert_domain_boundaries::<OpaqueSchemaStr>();
+                    }
+                }
+            }
+        }
+    }
+
+    mod assert_boundaries {
+        use alloc::vec::Vec;
+        use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+        use proptest::prelude::*;
+
+        use super::super::assert_boundaries;
+        use super::super::test_support::{
+            AsciiBoundedStr, DomI8, DomI16, DomI32, DomI64, DomI128, DomIsize, DomU8, DomU16,
+            DomU32, DomU64, DomUsize, MaxCeilU8, OpaqueIntU8, ZeroFloorU8,
+        };
+        use crate::algebra::Schema;
+        use crate::kernel::{DomainType, Predicate, Refined, Value};
+
+        static PROP_MIN: AtomicI32 = AtomicI32::new(0);
+        static PROP_MAX: AtomicI32 = AtomicI32::new(0);
+        static PROP_SEEN: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+        static PROP_LEN: AtomicUsize = AtomicUsize::new(0);
+
+        struct PropRecordPred;
+
+        impl Predicate<i32> for PropRecordPred {
+            type Error = ();
+
+            fn check(value: &i32) -> Result<(), ()> {
+                let idx = PROP_LEN.fetch_add(1, Ordering::Relaxed);
+                PROP_SEEN[idx % PROP_SEEN.len()].store(*value, Ordering::Relaxed);
+                let min = PROP_MIN.load(Ordering::Relaxed);
+                let max = PROP_MAX.load(Ordering::Relaxed);
+                if (min..=max).contains(value) { Ok(()) } else { Err(()) }
+            }
+        }
+
+        #[derive(Debug)]
+        struct PropRecordingInt(Refined<i32, PropRecordPred>);
+
+        impl Value for PropRecordingInt {}
+
+        impl DomainType for PropRecordingInt {
+            type Raw = i32;
+            type Predicate = PropRecordPred;
+            type Error = ();
+
+            fn try_new(value: i32) -> Result<Self, ()> {
+                Refined::try_new(value).map(Self)
+            }
+            fn as_inner(&self) -> &i32 {
+                self.0.as_inner()
+            }
+            fn into_inner(self) -> i32 {
+                self.0.into_inner()
+            }
+            fn as_refined(&self) -> &Refined<i32, PropRecordPred> {
+                &self.0
+            }
+            fn into_refined(self) -> Refined<i32, PropRecordPred> {
+                self.0
+            }
+            fn from_refined(refined: Refined<i32, PropRecordPred>) -> Self {
+                Self(refined)
+            }
+            fn schema() -> Schema {
+                Schema::IntInterval {
+                    min: i128::from(PROP_MIN.load(Ordering::Relaxed)),
+                    max: i128::from(PROP_MAX.load(Ordering::Relaxed)),
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn probes_midpoint_and_all_carrier_boundaries(
+                min in -1000_i32..=0_i32,
+                span in 0_i32..=1000_i32,
+            ) {
+                let max = min + span;
+                PROP_MIN.store(min, Ordering::Relaxed);
+                PROP_MAX.store(max, Ordering::Relaxed);
+                PROP_LEN.store(0, Ordering::Relaxed);
+                assert_boundaries::<PropRecordingInt>();
+                let len = PROP_LEN.load(Ordering::Relaxed);
+                let seen: Vec<i32> = (0..len).map(|i| PROP_SEEN[i].load(Ordering::Relaxed)).collect();
+                let mid = min + (max - min) / 2;
+                prop_assert_eq!(seen, alloc::vec![min, max, mid, min - 1, max + 1]);
+                let sample = PropRecordingInt::try_new(min).unwrap();
+                prop_assert_eq!(*sample.as_inner(), min);
+                prop_assert_eq!(*sample.as_refined().as_inner(), min);
+                let rebuilt = PropRecordingInt::from_refined(sample.into_refined());
+                prop_assert_eq!(rebuilt.into_inner(), min);
+
+                assert_boundaries::<DomI8>();
+                assert_boundaries::<DomI16>();
+                assert_boundaries::<DomI32>();
+                assert_boundaries::<DomI64>();
+                assert_boundaries::<DomI128>();
+                assert_boundaries::<DomIsize>();
+                assert_boundaries::<DomU8>();
+                assert_boundaries::<DomU16>();
+                assert_boundaries::<DomU32>();
+                assert_boundaries::<DomU64>();
+                assert_boundaries::<DomUsize>();
+                assert_boundaries::<ZeroFloorU8>();
+                assert_boundaries::<MaxCeilU8>();
+                assert_boundaries::<OpaqueIntU8>();
+                assert_boundaries::<AsciiBoundedStr>();
+            }
+        }
+    }
+
+    mod prop_total {
+        use proptest::prelude::*;
+
+        use super::super::prop_total;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_check_for_any_constant_strategy(val in any::<u16>()) {
+                prop_total(proptest::strategy::Just(val), |sample| {
+                    assert_eq!(sample, val);
+                });
+            }
+        }
     }
 }

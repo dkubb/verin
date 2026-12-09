@@ -101,3 +101,462 @@ impl<E> ValidationCollector<E> {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use alloc::format;
+    use alloc::vec;
+    use core::fmt::{self, Display, Formatter, Write};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ItemErr(u8);
+
+    impl Display for ItemErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "err#{}", self.0)
+        }
+    }
+
+    struct FailAt(usize);
+    impl Write for FailAt {
+        fn write_str(&mut self, _s: &str) -> fmt::Result {
+            if self.0 == 0 {
+                Err(fmt::Error)
+            } else {
+                self.0 -= 1;
+                Ok(())
+            }
+        }
+    }
+
+    mod validation_collector {
+        mod into_report {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn returns_none_when_empty_and_some_when_populated() {
+                let empty = ValidationCollector::<ItemErr>::with_limit(2);
+                assert!(empty.into_report().is_none());
+
+                let mut populated = ValidationCollector::<ItemErr>::with_limit(2);
+                populated.push(ItemErr(1));
+                let report = populated.into_report().unwrap();
+                assert_eq!(report.errors(), &[ItemErr(1)]);
+                assert!(!report.is_truncated());
+            }
+        }
+
+        mod is_empty {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn reflects_whether_any_error_was_pushed() {
+                let mut collector = ValidationCollector::<ItemErr>::with_limit(2);
+                assert!(collector.is_empty());
+                collector.push(ItemErr(1));
+                assert!(!collector.is_empty());
+            }
+        }
+
+        mod push {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn stores_up_to_limit_and_marks_truncated_past_limit() {
+                let mut collector = ValidationCollector::<ItemErr>::with_limit(2);
+                collector.push(ItemErr(1));
+                collector.push(ItemErr(2));
+                collector.push(ItemErr(3));
+                let report = collector.into_report().unwrap();
+                assert_eq!(report.errors(), &[ItemErr(1), ItemErr(2)]);
+                assert!(report.is_truncated());
+            }
+        }
+
+        mod with_limit {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn clamps_zero_to_one_and_preserves_positive_limit() {
+                let mut zero = ValidationCollector::<ItemErr>::with_limit(0);
+                zero.push(ItemErr(1));
+                zero.push(ItemErr(2));
+                let report = zero.into_report().unwrap();
+                assert_eq!(report.errors(), &[ItemErr(1)]);
+                assert!(report.is_truncated());
+
+                let mut positive = ValidationCollector::<ItemErr>::with_limit(3);
+                positive.push(ItemErr(1));
+                positive.push(ItemErr(2));
+                let report2 = positive.into_report().unwrap();
+                assert_eq!(report2.errors(), &[ItemErr(1), ItemErr(2)]);
+                assert!(!report2.is_truncated());
+            }
+        }
+    }
+
+    mod validation_report {
+        mod display {
+            mod fmt {
+                use super::super::super::{FailAt, ItemErr, ValidationCollector, Write, format};
+
+                #[test]
+                fn formats_single_multi_truncated_and_propagates_write_errors() {
+                    let mut single = ValidationCollector::<ItemErr>::with_limit(2);
+                    single.push(ItemErr(1));
+                    let rep_single = single.into_report().unwrap();
+                    assert_eq!(format!("{rep_single}"), "validation failed with 1 error(s): err#1");
+
+                    let mut multi = ValidationCollector::<ItemErr>::with_limit(2);
+                    multi.push(ItemErr(1));
+                    multi.push(ItemErr(2));
+                    let rep_multi = multi.into_report().unwrap();
+                    assert_eq!(
+                        format!("{rep_multi}"),
+                        "validation failed with 2 error(s): err#1; err#2"
+                    );
+
+                    let mut trunc = ValidationCollector::<ItemErr>::with_limit(2);
+                    trunc.push(ItemErr(1));
+                    trunc.push(ItemErr(2));
+                    trunc.push(ItemErr(3));
+                    let rep_trunc = trunc.into_report().unwrap();
+                    assert_eq!(
+                        format!("{rep_trunc}"),
+                        "validation failed with 2 error(s): err#1; err#2 (truncated)"
+                    );
+
+                    for step in 0..16 {
+                        let mut writer = FailAt(step);
+                        let _ = Write::write_fmt(&mut writer, format_args!("{rep_trunc}"));
+                    }
+                }
+            }
+        }
+
+        mod errors {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn borrows_collected_errors_slice() {
+                let mut collector = ValidationCollector::<ItemErr>::with_limit(4);
+                collector.push(ItemErr(10));
+                collector.push(ItemErr(20));
+                let report = collector.into_report().unwrap();
+                assert_eq!(report.errors(), &[ItemErr(10), ItemErr(20)]);
+            }
+        }
+
+        mod into_errors {
+            use super::super::{ItemErr, ValidationCollector, vec};
+
+            #[test]
+            fn returns_owned_error_vector() {
+                let mut collector = ValidationCollector::<ItemErr>::with_limit(4);
+                collector.push(ItemErr(5));
+                collector.push(ItemErr(6));
+                let report = collector.into_report().unwrap();
+                assert_eq!(report.into_errors(), vec![ItemErr(5), ItemErr(6)]);
+            }
+        }
+
+        mod is_truncated {
+            use super::super::{ItemErr, ValidationCollector};
+
+            #[test]
+            fn distinguishes_exact_and_truncated_reports() {
+                let mut exact = ValidationCollector::<ItemErr>::with_limit(1);
+                exact.push(ItemErr(1));
+                assert!(!exact.into_report().unwrap().is_truncated());
+
+                let mut truncated = ValidationCollector::<ItemErr>::with_limit(1);
+                truncated.push(ItemErr(1));
+                truncated.push(ItemErr(2));
+                assert!(truncated.into_report().unwrap().is_truncated());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use alloc::format;
+    use alloc::vec::Vec;
+    use core::fmt::{self, Display, Formatter, Write};
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ItemErr(u8);
+
+    impl Display for ItemErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "err#{}", self.0)
+        }
+    }
+
+    struct FailAt(usize);
+    impl Write for FailAt {
+        fn write_str(&mut self, _s: &str) -> fmt::Result {
+            if self.0 == 0 {
+                Err(fmt::Error)
+            } else {
+                self.0 -= 1;
+                Ok(())
+            }
+        }
+    }
+
+    mod validation_collector {
+        mod into_report {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn returns_none_iff_no_errors_pushed(
+                    limit in 0_usize..6,
+                    items in proptest::collection::vec(any::<u8>(), 1..8),
+                ) {
+                    let empty = ValidationCollector::<ItemErr>::with_limit(limit);
+                    prop_assert!(empty.into_report().is_none());
+
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
+                    for v in &items {
+                        collector.push(ItemErr(*v));
+                    }
+                    let report = collector.into_report().unwrap();
+                    let cap = limit.max(1);
+                    prop_assert_eq!(report.errors().len(), items.len().min(cap));
+                    prop_assert_eq!(report.is_truncated(), items.len() > cap);
+                }
+            }
+        }
+
+        mod is_empty {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn flips_from_true_to_false_on_first_push(limit in 0_usize..6, val in any::<u8>()) {
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
+                    prop_assert!(collector.is_empty());
+                    collector.push(ItemErr(val));
+                    prop_assert!(!collector.is_empty());
+                }
+            }
+        }
+
+        mod push {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn caps_stored_errors_and_sets_truncated_on_overflow(
+                    limit in 1_usize..4,
+                    values in proptest::collection::vec(any::<u8>(), 5..9),
+                ) {
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
+                    for &v in &values {
+                        collector.push(ItemErr(v));
+                    }
+                    let report = collector.into_report().unwrap();
+                    prop_assert_eq!(report.errors().len(), limit);
+                    prop_assert!(report.is_truncated());
+                    for (slot, &expected) in report.errors().iter().zip(values.iter()) {
+                        prop_assert_eq!(*slot, ItemErr(expected));
+                    }
+                }
+            }
+        }
+
+        mod with_limit {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn enforces_minimum_capacity_of_one(limit in 0_usize..6, v1 in any::<u8>(), v2 in any::<u8>()) {
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
+                    collector.push(ItemErr(v1));
+                    collector.push(ItemErr(v2));
+                    let report = collector.into_report().unwrap();
+                    let expected_cap = limit.clamp(1, 2);
+                    prop_assert_eq!(report.errors().len(), expected_cap);
+                    prop_assert_eq!(report.is_truncated(), limit <= 1);
+                }
+            }
+        }
+    }
+
+    mod validation_report {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{FailAt, ItemErr, ValidationCollector, Write, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_errors_with_separator_truncation_and_write_error_propagation(
+                        a in any::<u8>(),
+                        b in any::<u8>(),
+                        c in any::<u8>(),
+                    ) {
+                        let mut non_trunc = ValidationCollector::<ItemErr>::with_limit(2);
+                        non_trunc.push(ItemErr(a));
+                        non_trunc.push(ItemErr(b));
+                        let rep_non_trunc = non_trunc.into_report().unwrap();
+                        prop_assert_eq!(
+                            format!("{rep_non_trunc}"),
+                            format!("validation failed with 2 error(s): err#{a}; err#{b}")
+                        );
+
+                        let mut trunc = ValidationCollector::<ItemErr>::with_limit(2);
+                        trunc.push(ItemErr(a));
+                        trunc.push(ItemErr(b));
+                        trunc.push(ItemErr(c));
+                        let rep_trunc = trunc.into_report().unwrap();
+                        prop_assert_eq!(
+                            format!("{rep_trunc}"),
+                            format!(
+                                "validation failed with 2 error(s): err#{a}; err#{b} (truncated)"
+                            )
+                        );
+
+                        for step in 0..16 {
+                            let mut writer = FailAt(step);
+                            let _ = Write::write_fmt(&mut writer, format_args!("{rep_trunc}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        mod errors {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector, Vec};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn returns_prefix_matching_push_order(
+                    values in proptest::collection::vec(any::<u8>(), 1..6),
+                ) {
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(8);
+                    for &v in &values {
+                        collector.push(ItemErr(v));
+                    }
+                    let report = collector.into_report().unwrap();
+                    let expected: Vec<ItemErr> = values.into_iter().map(ItemErr).collect();
+                    prop_assert_eq!(report.errors(), expected.as_slice());
+                }
+            }
+        }
+
+        mod into_errors {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector, Vec};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn consumes_into_identical_error_vector(
+                    values in proptest::collection::vec(any::<u8>(), 1..6),
+                ) {
+                    let mut collector = ValidationCollector::<ItemErr>::with_limit(8);
+                    for &v in &values {
+                        collector.push(ItemErr(v));
+                    }
+                    let report = collector.into_report().unwrap();
+                    let expected: Vec<ItemErr> = values.into_iter().map(ItemErr).collect();
+                    prop_assert_eq!(report.into_errors(), expected);
+                }
+            }
+        }
+
+        mod is_truncated {
+            use proptest::prelude::*;
+
+            use super::super::{ItemErr, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn reflects_whether_push_exceeded_limit(
+                    limit in 1_usize..4,
+                    extra in 1_usize..4,
+                ) {
+                    let mut exact = ValidationCollector::<ItemErr>::with_limit(limit);
+                    for i in 0..limit {
+                        exact.push(ItemErr(u8::try_from(i).unwrap()));
+                    }
+                    prop_assert!(!exact.into_report().unwrap().is_truncated());
+
+                    let mut overflow = ValidationCollector::<ItemErr>::with_limit(limit);
+                    for i in 0..(limit + extra) {
+                        overflow.push(ItemErr(u8::try_from(i).unwrap()));
+                    }
+                    prop_assert!(overflow.into_report().unwrap().is_truncated());
+                }
+            }
+        }
+    }
+}

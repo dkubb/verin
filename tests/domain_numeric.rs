@@ -115,6 +115,28 @@ fn closed_set_macro_roundtrip() {
 }
 
 #[test]
+fn value_impls_cover_std_immutable_carriers() {
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn assert_value<T: Value + ?Sized>() {}
+    assert_value::<u8>();
+    assert_value::<String>();
+    assert_value::<str>();
+    assert_value::<&str>();
+    assert_value::<Box<str>>();
+    assert_value::<Cow<'_, str>>();
+    assert_value::<Vec<u8>>();
+    assert_value::<[u8; 4]>();
+    assert_value::<BTreeMap<u8, String>>();
+    assert_value::<BTreeSet<u8>>();
+    assert_value::<Option<u8>>();
+    assert_value::<Result<u8, u16>>();
+    assert_value::<(u8, u16)>();
+    assert_value::<verin::Refined<i32, verin::Within<0, 10>>>();
+}
+
+#[test]
 fn index_below_domain_and_derive_value() {
     fn assert_value<T: Value>() {}
 

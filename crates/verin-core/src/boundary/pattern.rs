@@ -37,3 +37,135 @@ impl<P: RegexPattern> Predicate<str> for MatchesRegex<P> {
         if P::regex().is_match(value) { Ok(()) } else { Err(PatternMismatch) }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod pattern_mismatch {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::boundary::pattern::PatternMismatch;
+
+                #[test]
+                fn formats_pattern_mismatch_message() {
+                    assert_eq!(
+                        format!("{PatternMismatch}"),
+                        "string does not match required pattern"
+                    );
+                }
+            }
+        }
+    }
+
+    mod matches_regex {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod str {
+                    use alloc::boxed::Box;
+
+                    use regex::Regex;
+
+                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+                    use crate::kernel::Predicate;
+
+                    struct DigitsOnly;
+                    impl RegexPattern for DigitsOnly {
+                        fn regex() -> &'static Regex {
+                            Box::leak(Box::new(Regex::new("^[0-9]+$").unwrap()))
+                        }
+                    }
+
+                    #[test]
+                    fn accepts_matching_and_rejects_non_matching_strings() {
+                        assert!(MatchesRegex::<DigitsOnly>::check("0").is_ok());
+                        assert!(MatchesRegex::<DigitsOnly>::check("12345").is_ok());
+                        assert_eq!(MatchesRegex::<DigitsOnly>::check(""), Err(PatternMismatch));
+                        assert_eq!(
+                            MatchesRegex::<DigitsOnly>::check("12a45"),
+                            Err(PatternMismatch)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod pattern_mismatch {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use crate::boundary::pattern::PatternMismatch;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_formats_canonical_message(_seed in any::<u8>()) {
+                        prop_assert_eq!(
+                            format!("{PatternMismatch}"),
+                            "string does not match required pattern"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod matches_regex {
+        pub(super) mod predicate {
+            pub(super) mod check {
+                pub(super) mod str {
+                    use alloc::boxed::Box;
+                    use alloc::format;
+
+                    use proptest::prelude::*;
+                    use regex::Regex;
+
+                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+                    use crate::kernel::Predicate;
+
+                    struct DigitsOnly;
+                    impl RegexPattern for DigitsOnly {
+                        fn regex() -> &'static Regex {
+                            Box::leak(Box::new(Regex::new("^[0-9]+$").unwrap()))
+                        }
+                    }
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn accepts_digit_strings_and_rejects_non_digit_strings(
+                            digits in "[0-9]{1,12}",
+                            non_digit in "[a-zA-Z_-]{1,6}",
+                        ) {
+                            prop_assert!(MatchesRegex::<DigitsOnly>::check(&digits).is_ok());
+                            let mixed = format!("{digits}{non_digit}");
+                            prop_assert_eq!(
+                                MatchesRegex::<DigitsOnly>::check(&mixed),
+                                Err(PatternMismatch)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

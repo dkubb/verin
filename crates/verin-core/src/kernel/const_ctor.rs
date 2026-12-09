@@ -283,3 +283,320 @@ macro_rules! impl_numeric_const_ctors {
 }
 
 impl_numeric_const_ctors!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod refined {
+        pub(super) mod duration {
+            pub(super) mod duration_in_range {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{DurationInRange, RangeError};
+
+                    type Window = Refined<Duration, DurationInRange<250_000_000, 30_000_000_000>>;
+
+                    #[test]
+                    fn accepts_bounds_and_interior_and_rejects_outside() {
+                        const CONST_OK: Result<Window, RangeError<Duration>> =
+                            Window::const_try_new(Duration::from_secs(1));
+                        assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(1));
+
+                        let d_min = Duration::from_millis(250);
+                        let d_max = Duration::from_secs(30);
+                        let d_low = Duration::from_millis(249);
+                        let d_high = Duration::from_secs(31);
+
+                        assert_eq!(*Window::const_try_new(d_min).unwrap().as_inner(), d_min);
+                        assert_eq!(*Window::const_try_new(d_max).unwrap().as_inner(), d_max);
+                        assert_eq!(
+                            Window::const_try_new(d_low),
+                            Err(RangeError::BelowMin { value: d_low })
+                        );
+                        assert_eq!(
+                            Window::const_try_new(d_high),
+                            Err(RangeError::AboveMax { value: d_high })
+                        );
+                    }
+                }
+            }
+
+            pub(super) mod duration_at_least {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{BelowMin, DurationAtLeast};
+
+                    type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
+
+                    #[test]
+                    fn accepts_at_or_above_min_and_rejects_below() {
+                        const CONST_OK: Result<MinDelay, BelowMin<Duration>> =
+                            MinDelay::const_try_new(Duration::from_secs(1));
+                        assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(1));
+
+                        let low = Duration::from_millis(999);
+                        let above = Duration::from_secs(5);
+                        assert_eq!(MinDelay::const_try_new(low), Err(BelowMin { value: low }));
+                        assert_eq!(*MinDelay::const_try_new(above).unwrap().as_inner(), above);
+                    }
+                }
+            }
+
+            pub(super) mod duration_at_most {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{AboveMax, DurationAtMost};
+
+                    type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
+
+                    #[test]
+                    fn accepts_at_or_below_max_and_rejects_above() {
+                        const CONST_OK: Result<MaxDelay, AboveMax<Duration>> =
+                            MaxDelay::const_try_new(Duration::from_secs(5));
+                        assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(5));
+
+                        let below = Duration::from_secs(1);
+                        let high = Duration::new(5, 1);
+                        assert_eq!(*MaxDelay::const_try_new(below).unwrap().as_inner(), below);
+                        assert_eq!(MaxDelay::const_try_new(high), Err(AboveMax { value: high }));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod usize {
+            pub(super) mod index_below {
+                pub(super) mod const_try_new {
+                    use crate::kernel::Refined;
+                    use crate::primitive::{IndexBelow, IndexOutOfRange};
+
+                    type Idx4 = Refined<core::primitive::usize, IndexBelow<4>>;
+
+                    #[test]
+                    fn accepts_in_bounds_and_rejects_at_or_above_n() {
+                        const CONST_OK: Result<Idx4, IndexOutOfRange> = Idx4::const_try_new(0);
+                        assert_eq!(*CONST_OK.unwrap().as_inner(), 0);
+                        assert_eq!(*Idx4::const_try_new(3).unwrap().as_inner(), 3);
+                        assert_eq!(Idx4::const_try_new(4), Err(IndexOutOfRange { value: 4 }));
+                        assert_eq!(Idx4::const_try_new(99), Err(IndexOutOfRange { value: 99 }));
+                    }
+                }
+
+                pub(super) mod checked_sub {
+                    use crate::kernel::Refined;
+                    use crate::primitive::IndexBelow;
+
+                    type Idx8 = Refined<core::primitive::usize, IndexBelow<8>>;
+
+                    #[test]
+                    fn subtracts_within_bounds_and_returns_none_on_underflow() {
+                        const SUB_OK: Option<Idx8> = match Idx8::const_try_new(5) {
+                            Ok(v) => v.checked_sub(3),
+                            Err(_) => None,
+                        };
+                        assert_eq!(*SUB_OK.unwrap().as_inner(), 2);
+
+                        let idx = Idx8::const_try_new(5).unwrap();
+                        assert_eq!(*idx.checked_sub(5).unwrap().as_inner(), 0);
+                        assert_eq!(idx.checked_sub(6), None);
+                        assert_eq!(idx.checked_sub(core::primitive::usize::MAX), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod refined {
+        pub(super) mod duration {
+            pub(super) mod duration_in_range {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{DurationInRange, RangeError};
+
+                    const MIN: u128 = 1_000_000_000;
+                    const MAX: u128 = 10_000_000_000;
+                    type Window = Refined<Duration, DurationInRange<MIN, MAX>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn classifies_below_inside_and_above_nanos(
+                            low_ns in 0_u64..=999_999_999_u64,
+                            in_ns in 1_000_000_000_u64..=10_000_000_000_u64,
+                            high_ns in 10_000_000_001_u64..=60_000_000_000_u64,
+                        ) {
+                            let low = Duration::from_nanos(low_ns);
+                            let mid = Duration::from_nanos(in_ns);
+                            let high = Duration::from_nanos(high_ns);
+
+                            prop_assert_eq!(
+                                Window::const_try_new(low),
+                                Err(RangeError::BelowMin { value: low })
+                            );
+                            prop_assert_eq!(*Window::const_try_new(mid).unwrap().as_inner(), mid);
+                            prop_assert_eq!(
+                                Window::const_try_new(high),
+                                Err(RangeError::AboveMax { value: high })
+                            );
+                        }
+                    }
+                }
+            }
+
+            pub(super) mod duration_at_least {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{BelowMin, DurationAtLeast};
+
+                    type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn partitions_durations_at_min_nanos(
+                            low_ns in 0_u64..=999_999_999_u64,
+                            ok_ns in 1_000_000_000_u64..=60_000_000_000_u64,
+                        ) {
+                            let low = Duration::from_nanos(low_ns);
+                            let ok = Duration::from_nanos(ok_ns);
+
+                            prop_assert_eq!(
+                                MinDelay::const_try_new(low),
+                                Err(BelowMin { value: low })
+                            );
+                            prop_assert_eq!(*MinDelay::const_try_new(ok).unwrap().as_inner(), ok);
+                        }
+                    }
+                }
+            }
+
+            pub(super) mod duration_at_most {
+                pub(super) mod const_try_new {
+                    use core::time::Duration;
+
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{AboveMax, DurationAtMost};
+
+                    type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn partitions_durations_at_max_nanos(
+                            ok_ns in 0_u64..=5_000_000_000_u64,
+                            high_ns in 5_000_000_001_u64..=60_000_000_000_u64,
+                        ) {
+                            let ok = Duration::from_nanos(ok_ns);
+                            let high = Duration::from_nanos(high_ns);
+
+                            prop_assert_eq!(*MaxDelay::const_try_new(ok).unwrap().as_inner(), ok);
+                            prop_assert_eq!(
+                                MaxDelay::const_try_new(high),
+                                Err(AboveMax { value: high })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(super) mod usize {
+            pub(super) mod index_below {
+                pub(super) mod const_try_new {
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{IndexBelow, IndexOutOfRange};
+
+                    type Idx16 = Refined<core::primitive::usize, IndexBelow<16>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn accepts_below_n_and_rejects_at_or_above_n(
+                            ok in 0_usize..16_usize,
+                            bad in 16_usize..=10_000_usize,
+                        ) {
+                            prop_assert_eq!(*Idx16::const_try_new(ok).unwrap().as_inner(), ok);
+                            prop_assert_eq!(
+                                Idx16::const_try_new(bad),
+                                Err(IndexOutOfRange { value: bad })
+                            );
+                        }
+                    }
+                }
+
+                pub(super) mod checked_sub {
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::IndexBelow;
+
+                    type Idx32 = Refined<core::primitive::usize, IndexBelow<32>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn agrees_with_usize_checked_sub_for_valid_and_underflow(
+                            val in 0_usize..32_usize,
+                            extra in 1_usize..=64_usize,
+                        ) {
+                            let idx = Idx32::const_try_new(val).unwrap();
+                            let ok_rhs = val / 2;
+                            let ok_res = idx.checked_sub(ok_rhs);
+                            prop_assert_eq!(ok_res.map(Refined::into_inner), val.checked_sub(ok_rhs));
+
+                            let underflow_rhs = val + extra;
+                            prop_assert_eq!(idx.checked_sub(underflow_rhs), None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -611,3 +611,2401 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
         L::schema().intersect(&R::schema())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod mask_range {
+        use super::super::mask_range;
+
+        #[test]
+        fn handles_empty_singleton_full_and_ascii_ranges() {
+            assert_eq!(mask_range(5, 4), 0);
+            assert_eq!(mask_range(0, 0), 1);
+            assert_eq!(mask_range(127, 127), 1u128 << 127);
+
+            let digits = mask_range(b'0', b'9');
+            for b in 0u8..128 {
+                let expected = b.is_ascii_digit();
+                assert_eq!((digits & (1u128 << b)) != 0, expected);
+            }
+        }
+    }
+
+    mod char_set {
+        mod literal {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn distinguishes_ascii_and_non_ascii_boundaries() {
+                let nul = CharSet::literal('\0');
+                assert_eq!(nul, CharSet { ascii_mask: 1, allow_non_ascii: false });
+
+                let del = CharSet::literal('\x7f');
+                assert_eq!(del, CharSet { ascii_mask: 1u128 << 127, allow_non_ascii: false });
+
+                let non_ascii_first = CharSet::literal('\u{80}');
+                assert_eq!(non_ascii_first, CharSet { ascii_mask: 0, allow_non_ascii: true });
+
+                let accented = CharSet::literal('é');
+                assert_eq!(accented, CharSet { ascii_mask: 0, allow_non_ascii: true });
+            }
+        }
+
+        mod union {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn combines_ascii_masks_and_all_non_ascii_flag_pairs() {
+                let d_or_u = CharSet::ASCII_DIGIT.union(CharSet::ASCII_UPPERCASE);
+                assert_eq!(
+                    d_or_u.ascii_mask,
+                    CharSet::ASCII_DIGIT.ascii_mask | CharSet::ASCII_UPPERCASE.ascii_mask
+                );
+                assert!(!d_or_u.allow_non_ascii);
+
+                let left_non_ascii = CharSet::ANY.union(CharSet::ASCII_DIGIT);
+                assert!(left_non_ascii.allow_non_ascii);
+                assert_eq!(left_non_ascii.ascii_mask, u128::MAX);
+
+                let right_non_ascii = CharSet::ASCII_DIGIT.union(CharSet::literal('é'));
+                assert!(right_non_ascii.allow_non_ascii);
+                assert_eq!(right_non_ascii.ascii_mask, CharSet::ASCII_DIGIT.ascii_mask);
+
+                let both_non_ascii = CharSet::literal('é').union(CharSet::ANY);
+                assert!(both_non_ascii.allow_non_ascii);
+            }
+        }
+
+        mod intersect {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn intersects_ascii_masks_and_all_non_ascii_flag_pairs() {
+                let hex_digits = CharSet::ASCII_HEX_LOWER.intersect(CharSet::ASCII_HEX_UPPER);
+                assert_eq!(hex_digits, CharSet::ASCII_DIGIT);
+
+                let disjoint = CharSet::ASCII_DIGIT.intersect(CharSet::ASCII_UPPERCASE);
+                assert_eq!(disjoint, CharSet::EMPTY);
+
+                let left_false = CharSet::ASCII_DIGIT.intersect(CharSet::ANY);
+                assert_eq!(left_false, CharSet::ASCII_DIGIT);
+
+                let right_false = CharSet::ANY.intersect(CharSet::ASCII_DIGIT);
+                assert_eq!(right_false, CharSet::ASCII_DIGIT);
+
+                let both_true = CharSet::ANY.intersect(CharSet::literal('é'));
+                assert_eq!(both_true, CharSet { ascii_mask: 0, allow_non_ascii: true });
+            }
+        }
+
+        mod is_empty {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn true_only_when_mask_zero_and_non_ascii_disallowed() {
+                assert!(CharSet::EMPTY.is_empty());
+                assert!(!CharSet { ascii_mask: 0, allow_non_ascii: true }.is_empty());
+                assert!(!CharSet::ASCII_DIGIT.is_empty());
+                assert!(!CharSet::ANY.is_empty());
+            }
+        }
+
+        mod contains {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn checks_ascii_bits_and_non_ascii_flag_at_boundaries() {
+                assert!(CharSet::ASCII_DIGIT.contains('0'));
+                assert!(CharSet::ASCII_DIGIT.contains('9'));
+                assert!(!CharSet::ASCII_DIGIT.contains('a'));
+                assert!(!CharSet::ASCII_DIGIT.contains('\x7f'));
+                assert!(!CharSet::ASCII_DIGIT.contains('\u{80}'));
+                assert!(!CharSet::ASCII_DIGIT.contains('é'));
+
+                assert!(CharSet::ANY.contains('\0'));
+                assert!(CharSet::ANY.contains('\x7f'));
+                assert!(CharSet::ANY.contains('\u{80}'));
+                assert!(CharSet::ANY.contains('é'));
+            }
+        }
+
+        mod ascii_chars {
+            use alloc::vec;
+
+            use super::super::super::CharSet;
+
+            #[test]
+            fn enumerates_set_ascii_bits_in_ascending_order() {
+                assert_eq!(CharSet::EMPTY.ascii_chars(), [] as [char; 0]);
+                assert_eq!(
+                    CharSet::literal('c').union(CharSet::literal('a')).ascii_chars(),
+                    vec!['a', 'c']
+                );
+                let all = CharSet::ANY.ascii_chars();
+                assert_eq!(all.len(), 128);
+                assert_eq!(all[0], '\0');
+                assert_eq!(all[127], '\x7f');
+            }
+        }
+
+        mod to_regex_pattern {
+            use super::super::super::CharSet;
+
+            #[test]
+            fn returns_none_for_empty_and_non_ascii_and_renders_runs_and_escapes() {
+                assert_eq!(CharSet::ANY.to_regex_pattern(), None);
+                assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
+                assert_eq!(CharSet::literal('é').to_regex_pattern(), None);
+
+                assert_eq!(CharSet::literal('a').to_regex_pattern().as_deref(), Some("^[a]*$"));
+                assert_eq!(
+                    CharSet::literal('a')
+                        .union(CharSet::literal('b'))
+                        .to_regex_pattern()
+                        .as_deref(),
+                    Some("^[ab]*$")
+                );
+                assert_eq!(CharSet::ASCII_DIGIT.to_regex_pattern().as_deref(), Some("^[0-9]*$"));
+                assert_eq!(
+                    CharSet::literal('~')
+                        .union(CharSet::literal('\x7f'))
+                        .to_regex_pattern()
+                        .as_deref(),
+                    Some("^[~\x7f]*$")
+                );
+                assert_eq!(
+                    CharSet::literal('\x7f').to_regex_pattern().as_deref(),
+                    Some("^[\x7f]*$")
+                );
+
+                // Every regex metacharacter escaped by `push_regex_char`:
+                assert_eq!(CharSet::literal('\\').to_regex_pattern().as_deref(), Some("^[\\\\]*$"));
+                assert_eq!(CharSet::literal('-').to_regex_pattern().as_deref(), Some("^[\\-]*$"));
+                assert_eq!(CharSet::literal(']').to_regex_pattern().as_deref(), Some("^[\\]]*$"));
+                assert_eq!(CharSet::literal('^').to_regex_pattern().as_deref(), Some("^[\\^]*$"));
+                assert_eq!(CharSet::literal('[').to_regex_pattern().as_deref(), Some("^[\\[]*$"));
+            }
+        }
+    }
+
+    mod schema {
+        mod intersect {
+            use alloc::vec;
+
+            use super::super::super::{CharSet, Schema};
+
+            fn mk_str(
+                min_chars: usize,
+                max_chars: Option<usize>,
+                min_bytes: usize,
+                max_bytes: Option<usize>,
+                charset: CharSet,
+                opaque: bool,
+            ) -> Schema {
+                Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque }
+            }
+
+            #[test]
+            fn opaque_intervals_closed_set_seq_map_and_mismatch_arms() {
+                let int_a = Schema::IntInterval { min: 1, max: 10 };
+                let int_b = Schema::IntInterval { min: 5, max: 20 };
+                let int_touch = Schema::IntInterval { min: 10, max: 15 };
+                let int_disjoint = Schema::IntInterval { min: 11, max: 20 };
+
+                assert_eq!(Schema::Opaque.intersect(&int_a), int_a);
+                assert_eq!(int_a.intersect(&Schema::Opaque), int_a);
+                assert_eq!(Schema::Opaque.intersect(&Schema::Opaque), Schema::Opaque);
+                assert_eq!(Schema::Empty.intersect(&Schema::Opaque), Schema::Empty);
+                assert_eq!(Schema::Opaque.intersect(&Schema::Empty), Schema::Empty);
+
+                assert_eq!(int_a.intersect(&int_b), Schema::IntInterval { min: 5, max: 10 });
+                assert_eq!(int_a.intersect(&int_touch), Schema::IntInterval { min: 10, max: 10 });
+                assert_eq!(int_a.intersect(&int_disjoint), Schema::Empty);
+
+                let flt_a = Schema::FloatInterval { min: 0.0, max: 1.0 };
+                let flt_b = Schema::FloatInterval { min: 0.5, max: 2.0 };
+                let flt_touch = Schema::FloatInterval { min: 1.0, max: 2.0 };
+                let flt_disjoint = Schema::FloatInterval { min: 1.5, max: 2.0 };
+                assert_eq!(flt_a.intersect(&flt_b), Schema::FloatInterval { min: 0.5, max: 1.0 });
+                assert_eq!(
+                    flt_a.intersect(&flt_touch),
+                    Schema::FloatInterval { min: 1.0, max: 1.0 }
+                );
+                assert_eq!(flt_a.intersect(&flt_disjoint), Schema::Empty);
+
+                let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"] };
+                let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"] };
+                let cs3 = Schema::ClosedSet { variants: vec!["z"] };
+                assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b", "c"] });
+                assert_eq!(cs1.intersect(&cs3), Schema::Empty);
+
+                // Cover all 4 `min_opt` arms across Seq and Map:
+                let seq_some = Schema::Seq { min_items: 1, max_items: Some(5) };
+                let seq_some2 = Schema::Seq { min_items: 2, max_items: Some(4) };
+                let seq_none = Schema::Seq { min_items: 3, max_items: None };
+                let seq_hi = Schema::Seq { min_items: 6, max_items: Some(10) };
+                assert_eq!(
+                    seq_some.intersect(&seq_some2),
+                    Schema::Seq { min_items: 2, max_items: Some(4) }
+                );
+                assert_eq!(
+                    seq_some.intersect(&seq_none),
+                    Schema::Seq { min_items: 3, max_items: Some(5) }
+                );
+                assert_eq!(
+                    seq_none.intersect(&seq_some),
+                    Schema::Seq { min_items: 3, max_items: Some(5) }
+                );
+                assert_eq!(
+                    seq_none.intersect(&seq_none),
+                    Schema::Seq { min_items: 3, max_items: None }
+                );
+                assert_eq!(seq_some.intersect(&seq_hi), Schema::Empty);
+
+                let map1 = Schema::Map { min_entries: 1, max_entries: Some(5) };
+                let map2 = Schema::Map { min_entries: 2, max_entries: Some(4) };
+                let map_none = Schema::Map { min_entries: 0, max_entries: None };
+                let map_hi = Schema::Map { min_entries: 6, max_entries: None };
+                assert_eq!(
+                    map1.intersect(&map2),
+                    Schema::Map { min_entries: 2, max_entries: Some(4) }
+                );
+                assert_eq!(
+                    map1.intersect(&map_none),
+                    Schema::Map { min_entries: 1, max_entries: Some(5) }
+                );
+                assert_eq!(map_none.intersect(&map_none), map_none);
+                assert_eq!(map1.intersect(&map_hi), Schema::Empty);
+
+                // Cross-variant fallback arm (`_ => Self::Empty`):
+                assert_eq!(seq_some.intersect(&map1), Schema::Empty);
+                assert_eq!(int_a.intersect(&flt_a), Schema::Empty);
+                assert_eq!(Schema::Empty.intersect(&int_a), Schema::Empty);
+            }
+
+            #[test]
+            fn str_intersection_covers_bounds_empty_alphabet_utf8_and_opacity() {
+                // Compatible merge + opacity combinations:
+                let base = mk_str(1, Some(6), 1, Some(10), CharSet::ASCII_ALPHABETIC, false);
+                let op_true = mk_str(2, None, 0, Some(8), CharSet::ASCII_UPPERCASE, true);
+                assert_eq!(
+                    base.intersect(&op_true),
+                    mk_str(2, Some(6), 1, Some(8), CharSet::ASCII_UPPERCASE, true)
+                );
+                assert_eq!(
+                    op_true.intersect(&base),
+                    mk_str(2, Some(6), 1, Some(8), CharSet::ASCII_UPPERCASE, true)
+                );
+                assert_eq!(
+                    base.intersect(&base),
+                    mk_str(1, Some(6), 1, Some(10), CharSet::ASCII_ALPHABETIC, false)
+                );
+
+                // empty_chars:
+                assert_eq!(
+                    mk_str(5, None, 0, None, CharSet::ANY, false).intersect(&mk_str(
+                        0,
+                        Some(3),
+                        0,
+                        None,
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // empty_bytes:
+                assert_eq!(
+                    mk_str(0, None, 5, None, CharSet::ANY, false).intersect(&mk_str(
+                        0,
+                        None,
+                        0,
+                        Some(3),
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // empty_alphabet: min_chars == 0 && min_bytes == 0 still admits ""
+                assert_eq!(
+                    mk_str(0, Some(2), 0, Some(2), CharSet::ASCII_DIGIT, false).intersect(&mk_str(
+                        0,
+                        Some(2),
+                        0,
+                        Some(2),
+                        CharSet::ASCII_UPPERCASE,
+                        false
+                    )),
+                    mk_str(0, Some(2), 0, Some(2), CharSet::EMPTY, false)
+                );
+                // empty_alphabet with min_chars > 0:
+                assert_eq!(
+                    mk_str(1, Some(2), 0, None, CharSet::ASCII_DIGIT, false).intersect(&mk_str(
+                        0,
+                        Some(2),
+                        0,
+                        None,
+                        CharSet::ASCII_UPPERCASE,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // empty_alphabet with min_chars == 0 && min_bytes > 0:
+                assert_eq!(
+                    mk_str(0, Some(2), 1, None, CharSet::ASCII_DIGIT, false).intersect(&mk_str(
+                        0,
+                        Some(2),
+                        0,
+                        None,
+                        CharSet::ASCII_UPPERCASE,
+                        false
+                    )),
+                    Schema::Empty
+                );
+            }
+
+            #[test]
+            fn str_intersection_rejects_incompatible_utf8_bounds() {
+                // incompatible_utf8: min_bytes > max_chars * 4 (8 allowed, 9 empty)
+                assert_ne!(
+                    mk_str(0, Some(2), 8, None, CharSet::ANY, false).intersect(&mk_str(
+                        0,
+                        Some(2),
+                        8,
+                        None,
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    mk_str(0, Some(2), 9, None, CharSet::ANY, false).intersect(&mk_str(
+                        0,
+                        Some(2),
+                        9,
+                        None,
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // incompatible_utf8: min_chars > max_bytes (3 allowed, 4 empty)
+                assert_ne!(
+                    mk_str(3, None, 0, Some(3), CharSet::ANY, false).intersect(&mk_str(
+                        3,
+                        None,
+                        0,
+                        Some(3),
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    mk_str(4, None, 0, Some(3), CharSet::ANY, false).intersect(&mk_str(
+                        4,
+                        None,
+                        0,
+                        Some(3),
+                        CharSet::ANY,
+                        false
+                    )),
+                    Schema::Empty
+                );
+            }
+        }
+
+        mod denotes_i128 {
+            use super::super::super::Schema;
+
+            #[test]
+            fn checks_int_interval_bounds_and_rejects_other_variants() {
+                let s = Schema::IntInterval { min: 5, max: 10 };
+                assert!(!s.denotes_i128(4));
+                assert!(s.denotes_i128(5));
+                assert!(s.denotes_i128(7));
+                assert!(s.denotes_i128(10));
+                assert!(!s.denotes_i128(11));
+
+                assert!(!Schema::Empty.denotes_i128(5));
+                assert!(!Schema::Opaque.denotes_i128(5));
+                assert!(!Schema::FloatInterval { min: 0.0, max: 10.0 }.denotes_i128(5));
+            }
+        }
+
+        mod denotes_f64 {
+            use super::super::super::Schema;
+
+            #[test]
+            fn checks_finite_float_interval_and_rejects_non_finite_and_other_variants() {
+                let s = Schema::FloatInterval { min: 0.25, max: 0.75 };
+                assert!(!s.denotes_f64(0.24));
+                assert!(s.denotes_f64(0.25));
+                assert!(s.denotes_f64(0.5));
+                assert!(s.denotes_f64(0.75));
+                assert!(!s.denotes_f64(0.76));
+                assert!(!s.denotes_f64(f64::NAN));
+                assert!(!s.denotes_f64(f64::INFINITY));
+                assert!(!s.denotes_f64(f64::NEG_INFINITY));
+
+                assert!(!Schema::Empty.denotes_f64(0.5));
+                assert!(!Schema::Opaque.denotes_f64(0.5));
+                assert!(!Schema::IntInterval { min: 0, max: 1 }.denotes_f64(0.5));
+            }
+        }
+
+        mod denotes_str {
+            use alloc::vec;
+
+            use super::super::super::{CharSet, Schema};
+
+            #[test]
+            fn checks_str_bounds_charset_closed_set_and_other_variants() {
+                let bounded = Schema::Str {
+                    min_chars: 2,
+                    max_chars: Some(3),
+                    min_bytes: 2,
+                    max_bytes: Some(4),
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                assert!(!bounded.denotes_str("a"));
+                assert!(!bounded.denotes_str("abcde"));
+                assert!(!bounded.denotes_str("é"));
+                assert!(!bounded.denotes_str("abcd"));
+                assert!(!bounded.denotes_str("ab1"));
+                assert!(bounded.denotes_str("ab"));
+                assert!(bounded.denotes_str("abc"));
+
+                let unbounded = Schema::Str {
+                    min_chars: 0,
+                    max_chars: None,
+                    min_bytes: 0,
+                    max_bytes: None,
+                    charset: CharSet::ASCII_DIGIT,
+                    opaque: false,
+                };
+                assert!(unbounded.denotes_str(""));
+                assert!(unbounded.denotes_str("123456"));
+                assert!(!unbounded.denotes_str("12a"));
+
+                let cs = Schema::ClosedSet { variants: vec!["red", "blue"] };
+                assert!(cs.denotes_str("red"));
+                assert!(cs.denotes_str("blue"));
+                assert!(!cs.denotes_str("green"));
+
+                assert!(!Schema::Opaque.denotes_str("red"));
+                assert!(!Schema::Empty.denotes_str(""));
+            }
+        }
+
+        mod of_closed_set {
+            use alloc::vec;
+
+            use super::super::super::{ClosedSet, Schema};
+            use crate::kernel::Value;
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Color {
+                Red,
+                Blue,
+            }
+            impl Value for Color {}
+            impl ClosedSet for Color {
+                const COUNT: usize = 2;
+                fn index(self) -> usize {
+                    match self {
+                        Self::Red => 0,
+                        Self::Blue => 1,
+                    }
+                }
+                fn as_str(self) -> &'static str {
+                    match self {
+                        Self::Red => "red",
+                        Self::Blue => "blue",
+                    }
+                }
+                fn members() -> &'static [Self] {
+                    &[Self::Red, Self::Blue]
+                }
+            }
+
+            #[test]
+            fn collects_wire_variants_in_declaration_order() {
+                assert_eq!(Color::Red.index(), 0);
+                assert_eq!(Color::Blue.index(), 1);
+                assert_eq!(
+                    Schema::of_closed_set::<Color>(),
+                    Schema::ClosedSet { variants: vec!["red", "blue"] }
+                );
+            }
+        }
+    }
+
+    mod len_chars {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, LenChars, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_char_bounded_any_charset_schema() {
+                    assert_eq!(
+                        LenChars::<2, 8>::str_schema(),
+                        Schema::Str {
+                            min_chars: 2,
+                            max_chars: Some(8),
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: false,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_bytes {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, LenBytes, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_byte_bounded_any_charset_schema() {
+                    assert_eq!(
+                        LenBytes::<1, 6>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 1,
+                            max_bytes: Some(6),
+                            charset: CharSet::ANY,
+                            opaque: false,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_bytes_either {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, LenBytesEither, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_opaque_byte_envelope_regardless_of_arg_order() {
+                    let expected = Schema::Str {
+                        min_chars: 0,
+                        max_chars: None,
+                        min_bytes: 40,
+                        max_bytes: Some(64),
+                        charset: CharSet::ANY,
+                        opaque: true,
+                    };
+                    assert_eq!(LenBytesEither::<40, 64>::str_schema(), expected);
+                    assert_eq!(LenBytesEither::<64, 40>::str_schema(), expected);
+                }
+            }
+        }
+    }
+
+    mod non_empty {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, NonEmpty, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_min_one_char_and_byte_schema() {
+                    assert_eq!(
+                        NonEmpty::str_schema(),
+                        Schema::Str {
+                            min_chars: 1,
+                            max_chars: None,
+                            min_bytes: 1,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: false,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod each_char {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{
+                    AsciiDigit, AsciiUppercase, CharLiteral, CharOr, CharSet, EachChar, Schema,
+                    StrSchemaOf,
+                };
+
+                #[test]
+                fn lifts_charset_of_into_unbounded_str_schema() {
+                    assert_eq!(
+                        EachChar::<AsciiDigit>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ASCII_DIGIT,
+                            opaque: false,
+                        }
+                    );
+                    assert_eq!(
+                        EachChar::<CharOr<AsciiUppercase, CharLiteral<'-'>>>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ASCII_UPPERCASE.union(CharSet::literal('-')),
+                            opaque: false,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod normal_relative_path {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{
+                    CharSet, NormalRelativePath, Schema, StrSchemaOf,
+                };
+
+                #[test]
+                fn returns_non_empty_opaque_str_schema() {
+                    assert_eq!(
+                        NormalRelativePath::str_schema(),
+                        Schema::Str {
+                            min_chars: 1,
+                            max_chars: None,
+                            min_bytes: 1,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod and {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{
+                    And, AsciiDigit, CharSet, EachChar, LenBytes, LenChars, Schema, StrSchemaOf,
+                };
+
+                #[test]
+                fn intersects_left_and_right_str_schemas() {
+                    assert_eq!(
+                        And::<LenChars<2, 5>, EachChar<AsciiDigit>>::str_schema(),
+                        Schema::Str {
+                            min_chars: 2,
+                            max_chars: Some(5),
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ASCII_DIGIT,
+                            opaque: false,
+                        }
+                    );
+                    assert_eq!(And::<LenChars<5, 10>, LenBytes<1, 3>>::str_schema(), Schema::Empty);
+                }
+            }
+        }
+
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{
+                        And, Distinct, LenItems, PredicateSchema, Schema, Within,
+                    };
+
+                    #[test]
+                    fn intersects_component_predicate_schemas() {
+                        assert_eq!(
+                            <And<Within<1, 10>, Within<5, 20>> as PredicateSchema<i32>>::schema(),
+                            Schema::IntInterval { min: 5, max: 10 }
+                        );
+                        assert_eq!(
+                            <And<Within<1, 4>, Within<5, 10>> as PredicateSchema<i32>>::schema(),
+                            Schema::Empty
+                        );
+                        assert_eq!(
+                            <And<LenItems<1, 3>, Distinct> as PredicateSchema<Vec<u8>>>::schema(),
+                            Schema::Seq { min_items: 1, max_items: Some(3) }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod within {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{PredicateSchema, Schema, Within};
+
+                    #[test]
+                    fn returns_closed_int_interval() {
+                        assert_eq!(
+                            <Within<-5, 10> as PredicateSchema<i32>>::schema(),
+                            Schema::IntInterval { min: -5, max: 10 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{AtLeast, PredicateSchema, Schema};
+
+                    #[test]
+                    fn bounds_lower_by_min_and_upper_by_carrier_max() {
+                        assert_eq!(
+                            <AtLeast<10> as PredicateSchema<u8>>::schema(),
+                            Schema::IntInterval { min: 10, max: 255 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{AtMost, PredicateSchema, Schema};
+
+                    #[test]
+                    fn bounds_lower_by_carrier_min_and_upper_by_max() {
+                        assert_eq!(
+                            <AtMost<50> as PredicateSchema<i8>>::schema(),
+                            Schema::IntInterval { min: -128, max: 50 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod index_below {
+        mod predicate_schema {
+            mod schema {
+                mod usize {
+                    use super::super::super::super::super::{IndexBelow, PredicateSchema, Schema};
+
+                    #[test]
+                    fn returns_zero_to_n_minus_one_interval() {
+                        assert_eq!(
+                            <IndexBelow<4> as PredicateSchema<core::primitive::usize>>::schema(),
+                            Schema::IntInterval { min: 0, max: 3 }
+                        );
+                        assert_eq!(
+                            <IndexBelow<1> as PredicateSchema<core::primitive::usize>>::schema(),
+                            Schema::IntInterval { min: 0, max: 0 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{Finite, PredicateSchema, Schema};
+
+                    #[test]
+                    fn returns_full_finite_f64_interval() {
+                        let expected = Schema::FloatInterval { min: f64::MIN, max: f64::MAX };
+                        assert_eq!(<Finite as PredicateSchema<f64>>::schema(), expected);
+                        assert_eq!(<Finite as PredicateSchema<f32>>::schema(), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{
+                        FloatInRange, PredicateSchema, Schema,
+                    };
+
+                    #[test]
+                    fn converts_rational_bounds_to_float_interval() {
+                        assert_eq!(
+                            <FloatInRange<1, 4, 3, 4> as PredicateSchema<f64>>::schema(),
+                            Schema::FloatInterval { min: 0.25, max: 0.75 }
+                        );
+                        assert_eq!(
+                            <FloatInRange<-1, 2, 1, 2> as PredicateSchema<f32>>::schema(),
+                            Schema::FloatInterval { min: -0.5, max: 0.5 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationInRange, PredicateSchema, Schema,
+                    };
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DurationInRange<1, 1_000> as PredicateSchema<Duration>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_least {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationAtLeast, PredicateSchema, Schema,
+                    };
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DurationAtLeast<1> as PredicateSchema<Duration>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationAtMost, PredicateSchema, Schema,
+                    };
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DurationAtMost<1_000> as PredicateSchema<Duration>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod str_rule {
+        mod predicate_schema {
+            mod schema {
+                mod string {
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{
+                        NonEmpty, PredicateSchema, StrRule, StrSchemaOf,
+                    };
+
+                    #[test]
+                    fn delegates_to_inner_str_schema_of() {
+                        assert_eq!(
+                            <StrRule<NonEmpty> as PredicateSchema<String>>::schema(),
+                            NonEmpty::str_schema()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{LenItems, PredicateSchema, Schema};
+
+                    #[test]
+                    fn returns_bounded_seq_schema() {
+                        assert_eq!(
+                            <LenItems<1, 5> as PredicateSchema<Vec<u8>>>::schema(),
+                            Schema::Seq { min_items: 1, max_items: Some(5) }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{Distinct, PredicateSchema, Schema};
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <Distinct as PredicateSchema<Vec<u8>>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{
+                        DistinctBy, DistinctChecker, PredicateSchema, Schema,
+                    };
+                    use crate::primitive::{DuplicateError, check_distinct_by};
+
+                    struct SelfKey;
+                    impl DistinctChecker<u8> for SelfKey {
+                        fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+                            check_distinct_by(items, |x| x)
+                        }
+                    }
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert!(SelfKey::check_distinct(&[1, 2]).is_ok());
+                        assert_eq!(
+                            <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        mod predicate_schema {
+            mod schema {
+                mod b_tree_map {
+                    use alloc::collections::BTreeMap;
+
+                    use super::super::super::super::super::{LenEntries, PredicateSchema, Schema};
+
+                    #[test]
+                    fn returns_bounded_map_schema() {
+                        assert_eq!(
+                            <LenEntries<0, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema(),
+                            Schema::Map { min_entries: 0, max_entries: Some(4) }
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod mask_range {
+        use super::super::mask_range;
+
+        proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+            #[test]
+            fn sets_exact_inclusive_bit_range_and_empty_when_inverted(
+                a in 0u8..128u8,
+                b in 0u8..128u8,
+            ) {
+                let lo = a.min(b);
+                let hi = a.max(b);
+                let mask = mask_range(lo, hi);
+                for bit in 0u8..128 {
+                    proptest::prop_assert_eq!(
+                        (mask & (1u128 << bit)) != 0,
+                        (lo..=hi).contains(&bit)
+                    );
+                }
+                proptest::prop_assert_eq!(mask_range(lo, lo), 1u128 << lo);
+                proptest::prop_assert_eq!(mask_range(1, 0), 0);
+            }
+        }
+    }
+
+    mod char_set {
+        mod literal {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn classifies_ascii_vs_non_ascii_code_points(
+                    ascii in 0u8..128u8,
+                    any_ch in proptest::prelude::any::<char>(),
+                ) {
+                    let cs_ascii = CharSet::literal(char::from(ascii));
+                    proptest::prop_assert_eq!(cs_ascii.ascii_mask, 1u128 << ascii);
+                    proptest::prop_assert!(!cs_ascii.allow_non_ascii);
+
+                    let cs_non_ascii = CharSet::literal('\u{80}');
+                    proptest::prop_assert_eq!(cs_non_ascii.ascii_mask, 0);
+                    proptest::prop_assert!(cs_non_ascii.allow_non_ascii);
+
+                    let cs_any = CharSet::literal(any_ch);
+                    let code = any_ch as u32;
+                    if code < 128 {
+                        proptest::prop_assert_eq!(cs_any.ascii_mask, 1u128 << code);
+                        proptest::prop_assert!(!cs_any.allow_non_ascii);
+                    } else {
+                        proptest::prop_assert_eq!(cs_any.ascii_mask, 0);
+                        proptest::prop_assert!(cs_any.allow_non_ascii);
+                    }
+                }
+            }
+        }
+
+        mod union {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn is_bitwise_or_and_commutative_across_all_flag_pairs(
+                    m1 in proptest::prelude::any::<u128>(),
+                    m2 in proptest::prelude::any::<u128>(),
+                ) {
+                    for (n1, n2) in [(false, false), (false, true), (true, false), (true, true)] {
+                        let a = CharSet { ascii_mask: m1, allow_non_ascii: n1 };
+                        let b = CharSet { ascii_mask: m2, allow_non_ascii: n2 };
+                        let u = a.union(b);
+                        proptest::prop_assert_eq!(u.ascii_mask, m1 | m2);
+                        proptest::prop_assert_eq!(u.allow_non_ascii, n1 || n2);
+                        proptest::prop_assert_eq!(u, b.union(a));
+                    }
+                }
+            }
+        }
+
+        mod intersect {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn is_bitwise_and_and_commutative_across_all_flag_pairs(
+                    m1 in proptest::prelude::any::<u128>(),
+                    m2 in proptest::prelude::any::<u128>(),
+                ) {
+                    for (n1, n2) in [(false, false), (false, true), (true, false), (true, true)] {
+                        let a = CharSet { ascii_mask: m1, allow_non_ascii: n1 };
+                        let b = CharSet { ascii_mask: m2, allow_non_ascii: n2 };
+                        let inter = a.intersect(b);
+                        proptest::prop_assert_eq!(inter.ascii_mask, m1 & m2);
+                        proptest::prop_assert_eq!(inter.allow_non_ascii, n1 && n2);
+                        proptest::prop_assert_eq!(inter, b.intersect(a));
+                    }
+                }
+            }
+        }
+
+        mod is_empty {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn agrees_with_zero_mask_and_no_non_ascii(
+                    mask in proptest::prelude::any::<u128>(),
+                    allow_non_ascii in proptest::prelude::any::<bool>(),
+                ) {
+                    let cs = CharSet { ascii_mask: mask, allow_non_ascii };
+                    let empty_cs = CharSet { ascii_mask: 0, allow_non_ascii: false };
+                    let non_ascii_only = CharSet { ascii_mask: 0, allow_non_ascii: true };
+                    let non_empty_ascii = CharSet { ascii_mask: mask | 1, allow_non_ascii: false };
+                    proptest::prop_assert_eq!(cs.is_empty(), mask == 0 && !allow_non_ascii);
+                    proptest::prop_assert!(empty_cs.is_empty());
+                    proptest::prop_assert!(!non_ascii_only.is_empty());
+                    proptest::prop_assert!(!non_empty_ascii.is_empty());
+                }
+            }
+        }
+
+        mod contains {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn matches_bitmap_for_ascii_and_flag_for_non_ascii(
+                    mask in proptest::prelude::any::<u128>(),
+                    ascii in 0u8..128u8,
+                    any_ch in proptest::prelude::any::<char>(),
+                ) {
+                    let bit = 1u128 << ascii;
+                    let with_bit = CharSet { ascii_mask: mask | bit, allow_non_ascii: true };
+                    let without_bit = CharSet { ascii_mask: mask & !bit, allow_non_ascii: false };
+
+                    let non_ascii_first = '\u{80}';
+                    proptest::prop_assert!(with_bit.contains(char::from(ascii)));
+                    proptest::prop_assert!(!without_bit.contains(char::from(ascii)));
+                    proptest::prop_assert!(with_bit.contains(non_ascii_first));
+                    proptest::prop_assert!(!without_bit.contains(non_ascii_first));
+
+                    let code = any_ch as u32;
+                    let expected = if code < 128 {
+                        (with_bit.ascii_mask & (1u128 << code)) != 0
+                    } else {
+                        true
+                    };
+                    proptest::prop_assert_eq!(with_bit.contains(any_ch), expected);
+                }
+            }
+        }
+
+        mod ascii_chars {
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn returns_sorted_chars_matching_popcount_and_bits(
+                    mask in proptest::prelude::any::<u128>(),
+                    allow_non_ascii in proptest::prelude::any::<bool>(),
+                ) {
+                    let chars = CharSet { ascii_mask: mask, allow_non_ascii }.ascii_chars();
+                    proptest::prop_assert_eq!(chars.len(), mask.count_ones() as usize);
+                    for pair in chars.windows(2) {
+                        proptest::prop_assert!(pair[0] < pair[1]);
+                    }
+                    for ch in chars {
+                        proptest::prop_assert_ne!(mask & (1u128 << (ch as u32)), 0);
+                    }
+                    proptest::prop_assert!(CharSet::EMPTY.ascii_chars().is_empty());
+                    proptest::prop_assert_eq!(CharSet::ANY.ascii_chars().len(), 128);
+                }
+            }
+        }
+
+        mod to_regex_pattern {
+            use alloc::string::String;
+
+            use super::super::super::CharSet;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn returns_none_for_non_ascii_or_empty_and_valid_anchored_class_for_ascii(
+                    mask in proptest::prelude::any::<u128>(),
+                ) {
+                    proptest::prop_assert_eq!(
+                        CharSet { ascii_mask: mask, allow_non_ascii: true }.to_regex_pattern(),
+                        None
+                    );
+                    proptest::prop_assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
+
+                    let non_empty = CharSet { ascii_mask: mask | 1, allow_non_ascii: false };
+                    let pat = non_empty.to_regex_pattern().unwrap();
+                    proptest::prop_assert!(pat.starts_with("^["));
+                    proptest::prop_assert!(pat.ends_with("]*$"));
+
+                    // Cover run lengths 1, 2, >=3, byte 0x7f boundary, and all 5 escaped chars:
+                    proptest::prop_assert_eq!(
+                        CharSet::literal('a').to_regex_pattern(),
+                        Some(String::from("^[a]*$"))
+                    );
+                    proptest::prop_assert_eq!(
+                        CharSet::literal('a').union(CharSet::literal('b')).to_regex_pattern(),
+                        Some(String::from("^[ab]*$"))
+                    );
+                    proptest::prop_assert_eq!(
+                        CharSet::ASCII_DIGIT.to_regex_pattern(),
+                        Some(String::from("^[0-9]*$"))
+                    );
+                    proptest::prop_assert_eq!(
+                        CharSet::literal('~').union(CharSet::literal('\x7f')).to_regex_pattern(),
+                        Some(String::from("^[~\x7f]*$"))
+                    );
+                    for (ch, expected) in [
+                        ('\\', "^[\\\\]*$"),
+                        ('-', "^[\\-]*$"),
+                        (']', "^[\\]]*$"),
+                        ('^', "^[\\^]*$"),
+                        ('[', "^[\\[]*$"),
+                    ] {
+                        proptest::prop_assert_eq!(
+                            CharSet::literal(ch).to_regex_pattern(),
+                            Some(String::from(expected))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod schema {
+        mod intersect {
+            use alloc::vec;
+
+            use super::super::super::{CharSet, Schema};
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn int_float_and_opaque_intersection_preserves_denotation(
+                    a1 in -50i128..=50,
+                    b1 in -50i128..=50,
+                    a2 in -50i128..=50,
+                    b2 in -50i128..=50,
+                    probe in -60i128..=60,
+                ) {
+                    let s1 = Schema::IntInterval { min: a1.min(b1), max: a1.max(b1) };
+                    let s2 = Schema::IntInterval { min: a2.min(b2), max: a2.max(b2) };
+                    let inter = s1.intersect(&s2);
+                    proptest::prop_assert_eq!(
+                        inter.denotes_i128(probe),
+                        s1.denotes_i128(probe) && s2.denotes_i128(probe)
+                    );
+                    proptest::prop_assert_eq!(Schema::Opaque.intersect(&s1), s1.clone());
+                    proptest::prop_assert_eq!(s1.intersect(&Schema::Opaque), s1.clone());
+                    proptest::prop_assert_eq!(Schema::Empty.intersect(&s1), Schema::Empty);
+                    proptest::prop_assert_eq!(
+                        Schema::IntInterval { min: 0, max: 5 }
+                            .intersect(&Schema::IntInterval { min: 6, max: 10 }),
+                        Schema::Empty
+                    );
+
+                    #[allow(clippy::cast_precision_loss)]
+                    let f1 = Schema::FloatInterval {
+                        min: a1.min(b1) as f64,
+                        max: a1.max(b1) as f64,
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let f2 = Schema::FloatInterval {
+                        min: a2.min(b2) as f64,
+                        max: a2.max(b2) as f64,
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let fprobe = probe as f64;
+                    let finter = f1.intersect(&f2);
+                    proptest::prop_assert_eq!(
+                        finter.denotes_f64(fprobe),
+                        f1.denotes_f64(fprobe) && f2.denotes_f64(fprobe)
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: 0.0, max: 1.0 }
+                            .intersect(&Schema::FloatInterval { min: 2.0, max: 3.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
+                }
+            }
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn str_intersection_enforces_bounds_alphabet_utf8_and_opacity(
+                    min_c in 0usize..=4,
+                    max_c in proptest::option::of(0usize..=6),
+                    min_b in 0usize..=6,
+                    max_b in proptest::option::of(0usize..=8),
+                    op1 in proptest::prelude::any::<bool>(),
+                    op2 in proptest::prelude::any::<bool>(),
+                    probe in "[0-9a-z]{0,6}",
+                ) {
+                    let s1 = Schema::Str {
+                        min_chars: min_c,
+                        max_chars: max_c,
+                        min_bytes: min_b,
+                        max_bytes: max_b,
+                        charset: CharSet::ASCII_ALPHANUMERIC,
+                        opaque: op1,
+                    };
+                    let s2 = Schema::Str {
+                        min_chars: 1,
+                        max_chars: Some(4),
+                        min_bytes: 1,
+                        max_bytes: Some(6),
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: op2,
+                    };
+                    let inter = s1.intersect(&s2);
+                    if s1.denotes_str(&probe) && s2.denotes_str(&probe) {
+                        proptest::prop_assert!(inter.denotes_str(&probe));
+                    }
+
+                    // Deterministically exercise every Str empty/non-empty & opacity branch:
+                    let mk = |mc, xc, mb, xb, cs, op| Schema::Str {
+                        min_chars: mc,
+                        max_chars: xc,
+                        min_bytes: mb,
+                        max_bytes: xb,
+                        charset: cs,
+                        opaque: op,
+                    };
+                    proptest::prop_assert_eq!(
+                        mk(4, None, 0, None, CharSet::ANY, false)
+                            .intersect(&mk(0, Some(2), 0, None, CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(0, None, 4, None, CharSet::ANY, false)
+                            .intersect(&mk(0, None, 0, Some(2), CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_ne!(
+                        mk(0, None, 0, None, CharSet::ASCII_DIGIT, false)
+                            .intersect(&mk(0, None, 0, None, CharSet::ASCII_UPPERCASE, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(1, None, 0, None, CharSet::ASCII_DIGIT, false)
+                            .intersect(&mk(0, None, 0, None, CharSet::ASCII_UPPERCASE, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(0, None, 1, None, CharSet::ASCII_DIGIT, false)
+                            .intersect(&mk(0, None, 0, None, CharSet::ASCII_UPPERCASE, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_ne!(
+                        mk(0, Some(2), 8, None, CharSet::ANY, false)
+                            .intersect(&mk(0, Some(2), 8, None, CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(0, Some(2), 9, None, CharSet::ANY, false)
+                            .intersect(&mk(0, Some(2), 9, None, CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_ne!(
+                        mk(3, None, 0, Some(3), CharSet::ANY, false)
+                            .intersect(&mk(3, None, 0, Some(3), CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(4, None, 0, Some(3), CharSet::ANY, false)
+                            .intersect(&mk(4, None, 0, Some(3), CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    for (l_op, r_op) in [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        proptest::prop_assert_eq!(
+                            mk(0, None, 0, None, CharSet::ANY, l_op)
+                                .intersect(&mk(0, None, 0, None, CharSet::ANY, r_op)),
+                            mk(0, None, 0, None, CharSet::ANY, l_op || r_op)
+                        );
+                    }
+                }
+            }
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn closed_set_seq_and_map_intersection_laws(
+                    a_min in 0usize..=5,
+                    b_min in 0usize..=5,
+                    a_max in proptest::option::of(0usize..=8),
+                    b_max in proptest::option::of(0usize..=8),
+                ) {
+                    let cs1 = Schema::ClosedSet { variants: vec!["a", "b"] };
+                    let cs2 = Schema::ClosedSet { variants: vec!["b", "c"] };
+                    let cs3 = Schema::ClosedSet { variants: vec!["z"] };
+                    proptest::prop_assert_eq!(
+                        cs1.intersect(&cs2),
+                        Schema::ClosedSet { variants: vec!["b"] }
+                    );
+                    proptest::prop_assert_eq!(cs1.intersect(&cs3), Schema::Empty);
+
+                    let seq1 = Schema::Seq { min_items: a_min, max_items: a_max };
+                    let seq2 = Schema::Seq { min_items: b_min, max_items: b_max };
+                    let expected_min = a_min.max(b_min);
+                    let expected_max = match (a_max, b_max) {
+                        (Some(x), Some(y)) => Some(x.min(y)),
+                        (Some(x), None) | (None, Some(x)) => Some(x),
+                        (None, None) => None,
+                    };
+                    let expected_seq = if expected_max.is_some_and(|mx| expected_min > mx) {
+                        Schema::Empty
+                    } else {
+                        Schema::Seq { min_items: expected_min, max_items: expected_max }
+                    };
+                    proptest::prop_assert_eq!(seq1.intersect(&seq2), expected_seq);
+
+                    let map1 = Schema::Map { min_entries: a_min, max_entries: a_max };
+                    let map2 = Schema::Map { min_entries: b_min, max_entries: b_max };
+                    let expected_map = if expected_max.is_some_and(|mx| expected_min > mx) {
+                        Schema::Empty
+                    } else {
+                        Schema::Map { min_entries: expected_min, max_entries: expected_max }
+                    };
+                    proptest::prop_assert_eq!(map1.intersect(&map2), expected_map);
+
+                    // Deterministically hit all 4 `min_opt` arms + empty/non-empty Seq & Map:
+                    let s_some = Schema::Seq { min_items: 1, max_items: Some(4) };
+                    let s_none = Schema::Seq { min_items: 2, max_items: None };
+                    let s_hi = Schema::Seq { min_items: 5, max_items: Some(6) };
+                    proptest::prop_assert_eq!(
+                        s_some.intersect(&s_some),
+                        Schema::Seq { min_items: 1, max_items: Some(4) }
+                    );
+                    proptest::prop_assert_eq!(
+                        s_some.intersect(&s_none),
+                        Schema::Seq { min_items: 2, max_items: Some(4) }
+                    );
+                    proptest::prop_assert_eq!(
+                        s_none.intersect(&s_some),
+                        Schema::Seq { min_items: 2, max_items: Some(4) }
+                    );
+                    proptest::prop_assert_eq!(
+                        s_none.intersect(&s_none),
+                        Schema::Seq { min_items: 2, max_items: None }
+                    );
+                    proptest::prop_assert_eq!(s_some.intersect(&s_hi), Schema::Empty);
+
+                    let m_some = Schema::Map { min_entries: 1, max_entries: Some(4) };
+                    let m_none = Schema::Map { min_entries: 0, max_entries: None };
+                    let m_hi = Schema::Map { min_entries: 5, max_entries: None };
+                    proptest::prop_assert_eq!(m_some.intersect(&m_some), m_some.clone());
+                    proptest::prop_assert_eq!(m_none.intersect(&m_none), m_none);
+                    proptest::prop_assert_eq!(m_some.intersect(&m_hi), Schema::Empty);
+                }
+            }
+        }
+
+        mod denotes_i128 {
+            use super::super::super::Schema;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn agrees_with_closed_interval_membership(
+                    a in -1_000i128..=1_000,
+                    b in -1_000i128..=1_000,
+                    probe in -1_100i128..=1_100,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    let s = Schema::IntInterval { min: lo, max: hi };
+                    proptest::prop_assert_eq!(s.denotes_i128(probe), (lo..=hi).contains(&probe));
+                    proptest::prop_assert!(s.denotes_i128(lo));
+                    proptest::prop_assert!(s.denotes_i128(hi));
+                    proptest::prop_assert!(!s.denotes_i128(lo - 1));
+                    proptest::prop_assert!(!s.denotes_i128(hi + 1));
+                    proptest::prop_assert!(!Schema::Empty.denotes_i128(probe));
+                    proptest::prop_assert!(!Schema::Opaque.denotes_i128(probe));
+                }
+            }
+        }
+
+        mod denotes_f64 {
+            use super::super::super::Schema;
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn agrees_with_finite_interval_membership(
+                    a in -100.0f64..=100.0,
+                    b in -100.0f64..=100.0,
+                    probe in -110.0f64..=110.0,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    let s = Schema::FloatInterval { min: lo, max: hi };
+                    proptest::prop_assert_eq!(s.denotes_f64(probe), probe >= lo && probe <= hi);
+                    proptest::prop_assert!(s.denotes_f64(lo));
+                    proptest::prop_assert!(s.denotes_f64(hi));
+                    proptest::prop_assert!(!s.denotes_f64(lo - 1.0));
+                    proptest::prop_assert!(!s.denotes_f64(hi + 1.0));
+                    proptest::prop_assert!(!s.denotes_f64(f64::NAN));
+                    proptest::prop_assert!(!s.denotes_f64(f64::INFINITY));
+                    proptest::prop_assert!(!s.denotes_f64(f64::NEG_INFINITY));
+                    proptest::prop_assert!(!Schema::Empty.denotes_f64(lo));
+                    proptest::prop_assert!(!Schema::Opaque.denotes_f64(lo));
+                }
+            }
+        }
+
+        mod denotes_str {
+            use alloc::{format, vec};
+
+            use super::super::super::{CharSet, Schema};
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn agrees_with_str_and_closed_set_oracles(
+                    s in ".*",
+                    digit in b'0'..=b'9',
+                ) {
+                    let bounded = Schema::Str {
+                        min_chars: 2,
+                        max_chars: Some(3),
+                        min_bytes: 2,
+                        max_bytes: Some(4),
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: false,
+                    };
+                    let all_digits = s.chars().all(|ch| ch.is_ascii_digit());
+                    let expected = (2..=4).contains(&s.len())
+                        && (2..=3).contains(&s.chars().count())
+                        && all_digits;
+                    proptest::prop_assert_eq!(bounded.denotes_str(&s), expected);
+
+                    let d = char::from(digit);
+                    let one = format!("{d}");
+                    let two = format!("{d}{d}");
+                    let four = format!("{d}{d}{d}{d}");
+                    let five = format!("{d}{d}{d}{d}{d}");
+                    let bad_char = format!("{d}a");
+                    proptest::prop_assert!(!bounded.denotes_str(&one));
+                    proptest::prop_assert!(!bounded.denotes_str(&five));
+                    proptest::prop_assert!(!bounded.denotes_str("é"));
+                    proptest::prop_assert!(!bounded.denotes_str(&four));
+                    proptest::prop_assert!(!bounded.denotes_str(&bad_char));
+                    proptest::prop_assert!(bounded.denotes_str(&two));
+
+                    let unbounded = Schema::Str {
+                        min_chars: 0,
+                        max_chars: None,
+                        min_bytes: 0,
+                        max_bytes: None,
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: false,
+                    };
+                    proptest::prop_assert!(unbounded.denotes_str(""));
+                    proptest::prop_assert!(unbounded.denotes_str(&one));
+                    proptest::prop_assert!(!unbounded.denotes_str("a"));
+
+                    let cs = Schema::ClosedSet { variants: vec!["alpha", "beta"] };
+                    proptest::prop_assert_eq!(
+                        cs.denotes_str(&s),
+                        s == "alpha" || s == "beta"
+                    );
+                    proptest::prop_assert!(cs.denotes_str("alpha"));
+                    proptest::prop_assert!(!cs.denotes_str("gamma"));
+
+                    proptest::prop_assert!(!Schema::Opaque.denotes_str(&s));
+                    proptest::prop_assert!(!Schema::Empty.denotes_str(""));
+                }
+            }
+        }
+
+        mod of_closed_set {
+            use alloc::vec;
+
+            use super::super::super::{ClosedSet, Schema};
+            use crate::kernel::Value;
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Tier {
+                Free,
+                Pro,
+                Enterprise,
+            }
+            impl Value for Tier {}
+            impl ClosedSet for Tier {
+                const COUNT: usize = 3;
+                fn index(self) -> usize {
+                    match self {
+                        Self::Free => 0,
+                        Self::Pro => 1,
+                        Self::Enterprise => 2,
+                    }
+                }
+                fn as_str(self) -> &'static str {
+                    match self {
+                        Self::Free => "free",
+                        Self::Pro => "pro",
+                        Self::Enterprise => "enterprise",
+                    }
+                }
+                fn members() -> &'static [Self] {
+                    &[Self::Free, Self::Pro, Self::Enterprise]
+                }
+            }
+
+            proptest::proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+                #[test]
+                fn denotes_every_member_and_matches_member_wire_list(idx in 0usize..3) {
+                    let schema = Schema::of_closed_set::<Tier>();
+                    let member = Tier::members()[idx];
+                    proptest::prop_assert_eq!(member.index(), idx);
+                    proptest::prop_assert!(schema.denotes_str(member.as_str()));
+                    proptest::prop_assert_eq!(
+                        schema,
+                        Schema::ClosedSet { variants: vec!["free", "pro", "enterprise"] }
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_chars {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{LenChars, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_len_chars_predicate(s in ".*") {
+                        let schema = LenChars::<2, 6>::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            LenChars::<2, 6>::check(&s).is_ok()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_bytes {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{LenBytes, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_len_bytes_predicate(s in ".*") {
+                        let schema = LenBytes::<1, 6>::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            LenBytes::<1, 6>::check(&s).is_ok()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_bytes_either {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{LenBytesEither, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn envelope_is_order_independent_and_overapproximates_predicate(
+                        s in "[a-z]{0,10}",
+                    ) {
+                        let asc = LenBytesEither::<3, 6>::str_schema();
+                        let desc = LenBytesEither::<6, 3>::str_schema();
+                        proptest::prop_assert_eq!(&asc, &desc);
+                        if LenBytesEither::<3, 6>::check(&s).is_ok() {
+                            proptest::prop_assert!(asc.denotes_str(&s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod non_empty {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{NonEmpty, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_non_empty_predicate(s in ".*") {
+                        let schema = NonEmpty::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            NonEmpty::check(&s).is_ok()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod each_char {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{AsciiDigit, EachChar, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_each_char_predicate(s in "[0-9a-z]{0,8}") {
+                        let schema = EachChar::<AsciiDigit>::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            EachChar::<AsciiDigit>::check(&s).is_ok()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod normal_relative_path {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{NormalRelativePath, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn overapproximates_normal_relative_path_and_rejects_empty(
+                        s in "[a-z/\\.]{0,8}",
+                    ) {
+                        let schema = NormalRelativePath::str_schema();
+                        proptest::prop_assert!(!schema.denotes_str(""));
+                        if NormalRelativePath::check(&s).is_ok() {
+                            proptest::prop_assert!(schema.denotes_str(&s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod and {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{
+                    And, AsciiDigit, EachChar, LenBytes, LenChars, Schema, StrSchemaOf,
+                };
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_conjunction_of_str_predicates(s in "[0-9a-z]{0,8}") {
+                        let schema = And::<LenChars<2, 5>, EachChar<AsciiDigit>>::str_schema();
+                        let expected = LenChars::<2, 5>::check(&s).is_ok()
+                            && EachChar::<AsciiDigit>::check(&s).is_ok();
+                        proptest::prop_assert_eq!(schema.denotes_str(&s), expected);
+                        proptest::prop_assert_eq!(
+                            And::<LenChars<5, 10>, LenBytes<1, 3>>::str_schema(),
+                            Schema::Empty
+                        );
+                    }
+                }
+            }
+        }
+
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{And, PredicateSchema, Schema, Within};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_conjunction_of_predicates(x in -5i32..=25) {
+                            let schema =
+                                <And<Within<1, 10>, Within<5, 20>> as PredicateSchema<i32>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_i128(i128::from(x)),
+                                And::<Within<1, 10>, Within<5, 20>>::check(&x).is_ok()
+                            );
+                            proptest::prop_assert_eq!(
+                                <And<Within<1, 4>, Within<5, 10>> as PredicateSchema<i32>>::schema(),
+                                Schema::Empty
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod within {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{PredicateSchema, Within};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_within_predicate(x in -20i32..=20) {
+                            let schema = <Within<-5, 10> as PredicateSchema<i32>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_i128(i128::from(x)),
+                                Within::<-5, 10>::check(&x).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_least {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{AtLeast, PredicateSchema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_at_least_predicate(
+                            x in proptest::prelude::any::<u8>(),
+                        ) {
+                            let schema = <AtLeast<10> as PredicateSchema<u8>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_i128(i128::from(x)),
+                                AtLeast::<10>::check(&x).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod at_most {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{AtMost, PredicateSchema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_at_most_predicate(
+                            x in proptest::prelude::any::<i8>(),
+                        ) {
+                            let schema = <AtMost<50> as PredicateSchema<i8>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_i128(i128::from(x)),
+                                AtMost::<50>::check(&x).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod index_below {
+        mod predicate_schema {
+            mod schema {
+                mod usize {
+                    use super::super::super::super::super::{IndexBelow, PredicateSchema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_index_below_predicate(
+                            x in 0usize..16,
+                        ) {
+                            let schema =
+                                <IndexBelow<6> as PredicateSchema<core::primitive::usize>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_i128(i128::try_from(x).unwrap()),
+                                IndexBelow::<6>::check(&x).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod finite {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{Finite, PredicateSchema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_finite_predicate(
+                            x in proptest::prelude::any::<f64>(),
+                        ) {
+                            let schema = <Finite as PredicateSchema<f64>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_f64(x),
+                                Finite::check(&x).is_ok()
+                            );
+                            proptest::prop_assert!(!schema.denotes_f64(f64::NAN));
+                            proptest::prop_assert!(!schema.denotes_f64(f64::INFINITY));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod t {
+                    use super::super::super::super::super::{FloatInRange, PredicateSchema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn denotes_agrees_with_float_in_range_predicate(x in -2.0f64..=2.0) {
+                            let schema =
+                                <FloatInRange<1, 4, 3, 4> as PredicateSchema<f64>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema.denotes_f64(x),
+                                FloatInRange::<1, 4, 3, 4>::check(&x).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationInRange, PredicateSchema, Schema,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(nanos in 0u64..10_000) {
+                            let _ = Duration::from_nanos(nanos);
+                            proptest::prop_assert_eq!(
+                                <DurationInRange<1, 1_000> as PredicateSchema<Duration>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_least {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationAtLeast, PredicateSchema, Schema,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(nanos in 0u64..10_000) {
+                            let _ = Duration::from_nanos(nanos);
+                            proptest::prop_assert_eq!(
+                                <DurationAtLeast<1> as PredicateSchema<Duration>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        mod predicate_schema {
+            mod schema {
+                mod duration {
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{
+                        DurationAtMost, PredicateSchema, Schema,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(nanos in 0u64..10_000) {
+                            let _ = Duration::from_nanos(nanos);
+                            proptest::prop_assert_eq!(
+                                <DurationAtMost<1_000> as PredicateSchema<Duration>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod str_rule {
+        mod predicate_schema {
+            mod schema {
+                mod string {
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{
+                        LenChars, PredicateSchema, StrRule, StrSchemaOf,
+                    };
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn matches_inner_str_schema_and_predicate_denotation(s in ".*") {
+                            let schema =
+                                <StrRule<LenChars<1, 4>> as PredicateSchema<String>>::schema();
+                            proptest::prop_assert_eq!(&schema, &LenChars::<1, 4>::str_schema());
+                            proptest::prop_assert_eq!(
+                                schema.denotes_str(&s),
+                                StrRule::<LenChars<1, 4>>::check(&s).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{LenItems, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn schema_bounds_match_len_items_predicate(
+                            items in proptest::collection::vec(
+                                proptest::prelude::any::<u8>(),
+                                0..=8,
+                            ),
+                        ) {
+                            let schema = <LenItems<1, 5> as PredicateSchema<Vec<u8>>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema,
+                                Schema::Seq { min_items: 1, max_items: Some(5) }
+                            );
+                            proptest::prop_assert_eq!(
+                                (1..=5).contains(&items.len()),
+                                LenItems::<1, 5>::check(&items).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{Distinct, PredicateSchema, Schema};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(
+                            items in proptest::collection::vec(
+                                proptest::prelude::any::<u8>(),
+                                0..=4,
+                            ),
+                        ) {
+                            drop(items);
+                            proptest::prop_assert_eq!(
+                                <Distinct as PredicateSchema<Vec<u8>>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        mod predicate_schema {
+            mod schema {
+                mod vec {
+                    use alloc::vec::Vec;
+
+                    use super::super::super::super::super::{
+                        DistinctBy, DistinctChecker, PredicateSchema, Schema,
+                    };
+                    use crate::primitive::{DuplicateError, check_distinct_by};
+
+                    struct SelfKey;
+                    impl DistinctChecker<u8> for SelfKey {
+                        fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+                            check_distinct_by(items, |x| x)
+                        }
+                    }
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(
+                            items in proptest::collection::vec(
+                                proptest::prelude::any::<u8>(),
+                                0..=4,
+                            ),
+                        ) {
+                            let _ = SelfKey::check_distinct(&items);
+                            proptest::prop_assert_eq!(
+                                <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        mod predicate_schema {
+            mod schema {
+                mod b_tree_map {
+                    use alloc::collections::BTreeMap;
+
+                    use super::super::super::super::super::{LenEntries, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn schema_bounds_match_len_entries_predicate(
+                            entries in proptest::collection::btree_map(
+                                proptest::prelude::any::<u8>(),
+                                proptest::prelude::any::<u8>(),
+                                0..=6,
+                            ),
+                        ) {
+                            let schema =
+                                <LenEntries<1, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema,
+                                Schema::Map { min_entries: 1, max_entries: Some(4) }
+                            );
+                            proptest::prop_assert_eq!(
+                                (1..=4).contains(&entries.len()),
+                                LenEntries::<1, 4>::check(&entries).is_ok()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -327,3 +327,1369 @@ impl<C: CharPredicate> Predicate<str> for EachChar<C> {
 
 /// Pure string predicate admitting single-line printable ASCII (`' '..='~'`).
 pub type PrintableLine = EachChar<PrintableLineChar>;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod str {
+        mod str_carrier {
+            mod as_str {
+                use super::super::super::super::StrCarrier;
+
+                #[test]
+                fn returns_underlying_slice_for_empty_ascii_and_unicode() {
+                    let empty: &core::primitive::str = "";
+                    let ascii: &core::primitive::str = "verin";
+                    let unicode: &core::primitive::str = "héllo";
+                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&empty), "");
+                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&ascii), "verin");
+                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&unicode), "héllo");
+                }
+            }
+        }
+    }
+
+    mod string {
+        mod str_carrier {
+            mod as_str {
+                use alloc::string::String;
+
+                use super::super::super::super::StrCarrier;
+
+                #[test]
+                fn borrows_underlying_utf8_slice() {
+                    let empty = String::new();
+                    let text = String::from("verin-core");
+                    let unicode = String::from("café");
+                    assert_eq!(<String as StrCarrier>::as_str(&empty), "");
+                    assert_eq!(<String as StrCarrier>::as_str(&text), "verin-core");
+                    assert_eq!(<String as StrCarrier>::as_str(&unicode), "café");
+                }
+            }
+        }
+    }
+
+    mod r#box {
+        mod str {
+            mod str_carrier {
+                mod as_str {
+                    use alloc::boxed::Box;
+
+                    use super::super::super::super::super::StrCarrier;
+
+                    #[test]
+                    fn borrows_underlying_boxed_str_slice() {
+                        let empty: Box<core::primitive::str> = Box::from("");
+                        let text: Box<core::primitive::str> = Box::from("boxed");
+                        let unicode: Box<core::primitive::str> = Box::from("αβγ");
+                        assert_eq!(<Box<core::primitive::str> as StrCarrier>::as_str(&empty), "");
+                        assert_eq!(
+                            <Box<core::primitive::str> as StrCarrier>::as_str(&text),
+                            "boxed"
+                        );
+                        assert_eq!(
+                            <Box<core::primitive::str> as StrCarrier>::as_str(&unicode),
+                            "αβγ"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod cow {
+        mod str {
+            mod str_carrier {
+                mod as_str {
+                    use alloc::borrow::Cow;
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::StrCarrier;
+
+                    #[test]
+                    fn borrows_both_borrowed_and_owned_cow_variants() {
+                        let borrowed: Cow<'_, core::primitive::str> = Cow::Borrowed("borrowed");
+                        let owned: Cow<'_, core::primitive::str> =
+                            Cow::Owned(String::from("owned"));
+                        let empty: Cow<'_, core::primitive::str> = Cow::Borrowed("");
+                        assert_eq!(
+                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&borrowed),
+                            "borrowed"
+                        );
+                        assert_eq!(
+                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&owned),
+                            "owned"
+                        );
+                        assert_eq!(
+                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&empty),
+                            ""
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod str_rule {
+        mod predicate {
+            mod check {
+                mod s {
+                    use alloc::borrow::Cow;
+                    use alloc::boxed::Box;
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{
+                        EmptyError, NonEmpty, Predicate, StrRule,
+                    };
+
+                    #[test]
+                    fn delegates_str_predicate_across_all_str_carriers() {
+                        assert_eq!(StrRule::<NonEmpty>::check(&String::from("ok")), Ok(()));
+                        assert_eq!(StrRule::<NonEmpty>::check(&String::new()), Err(EmptyError));
+                        assert_eq!(StrRule::<NonEmpty>::check(&"ok"), Ok(()));
+                        assert_eq!(StrRule::<NonEmpty>::check(&""), Err(EmptyError));
+                        assert_eq!(StrRule::<NonEmpty>::check(&Box::<str>::from("ok")), Ok(()));
+                        assert_eq!(
+                            StrRule::<NonEmpty>::check(&Box::<str>::from("")),
+                            Err(EmptyError)
+                        );
+                        assert_eq!(StrRule::<NonEmpty>::check(&Cow::Borrowed("ok")), Ok(()));
+                        assert_eq!(
+                            StrRule::<NonEmpty>::check(&Cow::Owned(String::new())),
+                            Err(EmptyError)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod char_len_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::CharLenError;
+
+                #[test]
+                fn formats_actual_character_count() {
+                    assert_eq!(
+                        format!("{}", CharLenError { actual: 0 }),
+                        "character count 0 is out of allowed range"
+                    );
+                    assert_eq!(
+                        format!("{}", CharLenError { actual: 42 }),
+                        "character count 42 is out of allowed range"
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_chars {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{CharLenError, LenChars, Predicate};
+
+                    #[test]
+                    fn accepts_inclusive_char_count_bounds_and_rejects_outside() {
+                        assert_eq!(LenChars::<2, 4>::check(""), Err(CharLenError { actual: 0 }));
+                        assert_eq!(LenChars::<2, 4>::check("a"), Err(CharLenError { actual: 1 }));
+                        assert_eq!(LenChars::<2, 4>::check("ab"), Ok(()));
+                        assert_eq!(LenChars::<2, 4>::check("éé"), Ok(()));
+                        assert_eq!(LenChars::<2, 4>::check("abcd"), Ok(()));
+                        assert_eq!(
+                            LenChars::<2, 4>::check("abcde"),
+                            Err(CharLenError { actual: 5 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod byte_len_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::ByteLenError;
+
+                #[test]
+                fn formats_actual_byte_length() {
+                    assert_eq!(
+                        format!("{}", ByteLenError { actual: 0 }),
+                        "byte length 0 is out of allowed range"
+                    );
+                    assert_eq!(
+                        format!("{}", ByteLenError { actual: 17 }),
+                        "byte length 17 is out of allowed range"
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_bytes {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{ByteLenError, LenBytes, Predicate};
+
+                    #[test]
+                    fn accepts_inclusive_byte_len_bounds_and_rejects_outside() {
+                        assert_eq!(LenBytes::<2, 4>::check(""), Err(ByteLenError { actual: 0 }));
+                        assert_eq!(LenBytes::<2, 4>::check("a"), Err(ByteLenError { actual: 1 }));
+                        assert_eq!(LenBytes::<2, 4>::check("ab"), Ok(()));
+                        assert_eq!(LenBytes::<2, 4>::check("é"), Ok(()));
+                        assert_eq!(LenBytes::<2, 4>::check("abcd"), Ok(()));
+                        assert_eq!(
+                            LenBytes::<2, 4>::check("abcde"),
+                            Err(ByteLenError { actual: 5 })
+                        );
+                        assert_eq!(LenBytes::<2, 4>::check("ééé"), Err(ByteLenError { actual: 6 }));
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_bytes_either {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        ByteLenError, LenBytesEither, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_either_discrete_length_and_rejects_all_others() {
+                        assert_eq!(
+                            LenBytesEither::<2, 5>::check(""),
+                            Err(ByteLenError { actual: 0 })
+                        );
+                        assert_eq!(LenBytesEither::<2, 5>::check("ab"), Ok(()));
+                        assert_eq!(
+                            LenBytesEither::<2, 5>::check("abc"),
+                            Err(ByteLenError { actual: 3 })
+                        );
+                        assert_eq!(LenBytesEither::<2, 5>::check("abcde"), Ok(()));
+                        assert_eq!(
+                            LenBytesEither::<2, 5>::check("abcdef"),
+                            Err(ByteLenError { actual: 6 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod empty_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::EmptyError;
+
+                #[test]
+                fn formats_non_empty_message() {
+                    assert_eq!(format!("{EmptyError}"), "string must not be empty");
+                }
+            }
+        }
+    }
+
+    mod non_empty {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{EmptyError, NonEmpty, Predicate};
+
+                    #[test]
+                    fn rejects_empty_and_accepts_non_empty_strings() {
+                        assert_eq!(NonEmpty::check(""), Err(EmptyError));
+                        assert_eq!(NonEmpty::check("x"), Ok(()));
+                        assert_eq!(NonEmpty::check(" "), Ok(()));
+                    }
+                }
+            }
+        }
+    }
+
+    mod char_or {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{
+                    AsciiDigit, AsciiUppercase, CharOr, CharPredicate,
+                };
+
+                #[test]
+                fn disjunction_covers_left_right_and_neither() {
+                    assert!(CharOr::<AsciiUppercase, AsciiDigit>::test('A'));
+                    assert!(CharOr::<AsciiUppercase, AsciiDigit>::test('7'));
+                    assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test('a'));
+                    assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test('é'));
+                }
+            }
+        }
+    }
+
+    mod char_literal {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{CharLiteral, CharPredicate};
+
+                #[test]
+                fn matches_only_exact_character_literal() {
+                    assert!(CharLiteral::<'-'>::test('-'));
+                    assert!(!CharLiteral::<'-'>::test('+'));
+                    assert!(CharLiteral::<'é'>::test('é'));
+                    assert!(!CharLiteral::<'é'>::test('e'));
+                }
+            }
+        }
+    }
+
+    mod ascii_uppercase {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiUppercase, CharPredicate};
+
+                #[test]
+                fn matches_ascii_uppercase_boundaries() {
+                    assert!(AsciiUppercase::test('A'));
+                    assert!(AsciiUppercase::test('Z'));
+                    assert!(!AsciiUppercase::test('@'));
+                    assert!(!AsciiUppercase::test('['));
+                    assert!(!AsciiUppercase::test('a'));
+                    assert!(!AsciiUppercase::test('É'));
+                }
+            }
+        }
+    }
+
+    mod ascii_lowercase {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiLowercase, CharPredicate};
+
+                #[test]
+                fn matches_ascii_lowercase_boundaries() {
+                    assert!(AsciiLowercase::test('a'));
+                    assert!(AsciiLowercase::test('z'));
+                    assert!(!AsciiLowercase::test('`'));
+                    assert!(!AsciiLowercase::test('{'));
+                    assert!(!AsciiLowercase::test('A'));
+                    assert!(!AsciiLowercase::test('é'));
+                }
+            }
+        }
+    }
+
+    mod ascii_digit {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiDigit, CharPredicate};
+
+                #[test]
+                fn matches_ascii_digit_boundaries() {
+                    assert!(AsciiDigit::test('0'));
+                    assert!(AsciiDigit::test('9'));
+                    assert!(!AsciiDigit::test('/'));
+                    assert!(!AsciiDigit::test(':'));
+                    assert!(!AsciiDigit::test('a'));
+                }
+            }
+        }
+    }
+
+    mod ascii_alphabetic {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiAlphabetic, CharPredicate};
+
+                #[test]
+                fn matches_ascii_alphabetic_boundaries() {
+                    assert!(AsciiAlphabetic::test('A'));
+                    assert!(AsciiAlphabetic::test('Z'));
+                    assert!(AsciiAlphabetic::test('a'));
+                    assert!(AsciiAlphabetic::test('z'));
+                    assert!(!AsciiAlphabetic::test('@'));
+                    assert!(!AsciiAlphabetic::test('['));
+                    assert!(!AsciiAlphabetic::test('`'));
+                    assert!(!AsciiAlphabetic::test('{'));
+                    assert!(!AsciiAlphabetic::test('0'));
+                }
+            }
+        }
+    }
+
+    mod ascii_alphanumeric {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiAlphanumeric, CharPredicate};
+
+                #[test]
+                fn matches_ascii_alphanumeric_boundaries() {
+                    assert!(AsciiAlphanumeric::test('0'));
+                    assert!(AsciiAlphanumeric::test('9'));
+                    assert!(AsciiAlphanumeric::test('A'));
+                    assert!(AsciiAlphanumeric::test('Z'));
+                    assert!(AsciiAlphanumeric::test('a'));
+                    assert!(AsciiAlphanumeric::test('z'));
+                    assert!(!AsciiAlphanumeric::test('-'));
+                    assert!(!AsciiAlphanumeric::test('é'));
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_digit {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexDigit, CharPredicate};
+
+                #[test]
+                fn matches_ascii_hex_digit_boundaries() {
+                    assert!(AsciiHexDigit::test('0'));
+                    assert!(AsciiHexDigit::test('9'));
+                    assert!(AsciiHexDigit::test('a'));
+                    assert!(AsciiHexDigit::test('f'));
+                    assert!(AsciiHexDigit::test('A'));
+                    assert!(AsciiHexDigit::test('F'));
+                    assert!(!AsciiHexDigit::test('g'));
+                    assert!(!AsciiHexDigit::test('G'));
+                    assert!(!AsciiHexDigit::test('/'));
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_lower {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexLower, CharPredicate};
+
+                #[test]
+                fn matches_lowercase_hex_digits_only() {
+                    assert!(AsciiHexLower::test('0'));
+                    assert!(AsciiHexLower::test('9'));
+                    assert!(AsciiHexLower::test('a'));
+                    assert!(AsciiHexLower::test('f'));
+                    assert!(!AsciiHexLower::test('A'));
+                    assert!(!AsciiHexLower::test('F'));
+                    assert!(!AsciiHexLower::test('g'));
+                    assert!(!AsciiHexLower::test('/'));
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_upper {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexUpper, CharPredicate};
+
+                #[test]
+                fn matches_uppercase_hex_digits_only() {
+                    assert!(AsciiHexUpper::test('0'));
+                    assert!(AsciiHexUpper::test('9'));
+                    assert!(AsciiHexUpper::test('A'));
+                    assert!(AsciiHexUpper::test('F'));
+                    assert!(!AsciiHexUpper::test('a'));
+                    assert!(!AsciiHexUpper::test('f'));
+                    assert!(!AsciiHexUpper::test('G'));
+                    assert!(!AsciiHexUpper::test('/'));
+                }
+            }
+        }
+    }
+
+    mod printable_line_char {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{CharPredicate, PrintableLineChar};
+
+                #[test]
+                fn matches_printable_ascii_line_range_only() {
+                    assert!(PrintableLineChar::test(' '));
+                    assert!(PrintableLineChar::test('A'));
+                    assert!(PrintableLineChar::test('~'));
+                    assert!(!PrintableLineChar::test('\x1f'));
+                    assert!(!PrintableLineChar::test('\n'));
+                    assert!(!PrintableLineChar::test('\x7f'));
+                    assert!(!PrintableLineChar::test('é'));
+                }
+            }
+        }
+    }
+
+    mod invalid_char_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::InvalidCharError;
+
+                #[test]
+                fn formats_offending_char_and_byte_offset() {
+                    assert_eq!(
+                        format!("{}", InvalidCharError { byte_offset: 1, ch: '\n' }),
+                        "invalid character '\\n' at byte offset 1"
+                    );
+                    assert_eq!(
+                        format!("{}", InvalidCharError { byte_offset: 4, ch: 'é' }),
+                        "invalid character 'é' at byte offset 4"
+                    );
+                }
+            }
+        }
+    }
+
+    mod each_char {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        AsciiDigit, CharLiteral, EachChar, InvalidCharError, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_empty_and_all_matching_and_reports_first_invalid_offset() {
+                        assert_eq!(EachChar::<AsciiDigit>::check(""), Ok(()));
+                        assert_eq!(EachChar::<AsciiDigit>::check("0123456789"), Ok(()));
+                        assert_eq!(
+                            EachChar::<AsciiDigit>::check("a12"),
+                            Err(InvalidCharError { byte_offset: 0, ch: 'a' })
+                        );
+                        assert_eq!(
+                            EachChar::<AsciiDigit>::check("12a4"),
+                            Err(InvalidCharError { byte_offset: 2, ch: 'a' })
+                        );
+                        assert_eq!(
+                            EachChar::<CharLiteral<'é'>>::check("ééx"),
+                            Err(InvalidCharError { byte_offset: 4, ch: 'x' })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod str {
+        mod str_carrier {
+            mod as_str {
+                use super::super::super::super::StrCarrier;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn identity_on_arbitrary_str_slices(s in ".*") {
+                        let slice: &core::primitive::str = s.as_str();
+                        proptest::prop_assert_eq!(
+                            <&core::primitive::str as StrCarrier>::as_str(&slice),
+                            slice
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod string {
+        mod str_carrier {
+            mod as_str {
+                use alloc::string::String;
+
+                use super::super::super::super::StrCarrier;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn matches_inherent_string_as_str(s in ".*") {
+                        proptest::prop_assert_eq!(<String as StrCarrier>::as_str(&s), s.as_str());
+                    }
+                }
+            }
+        }
+    }
+
+    mod r#box {
+        mod str {
+            mod str_carrier {
+                mod as_str {
+                    use alloc::boxed::Box;
+
+                    use super::super::super::super::super::StrCarrier;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn matches_source_slice_for_boxed_str(s in ".*") {
+                            let boxed: Box<core::primitive::str> = s.clone().into_boxed_str();
+                            proptest::prop_assert_eq!(
+                                <Box<core::primitive::str> as StrCarrier>::as_str(&boxed),
+                                s.as_str()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod cow {
+        mod str {
+            mod str_carrier {
+                mod as_str {
+                    use alloc::borrow::Cow;
+
+                    use super::super::super::super::super::StrCarrier;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn matches_source_slice_for_borrowed_and_owned_cow(s in ".*") {
+                            let borrowed: Cow<'_, core::primitive::str> = Cow::Borrowed(s.as_str());
+                            let owned: Cow<'_, core::primitive::str> = Cow::Owned(s.clone());
+                            proptest::prop_assert_eq!(
+                                <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&borrowed),
+                                s.as_str()
+                            );
+                            proptest::prop_assert_eq!(
+                                <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&owned),
+                                s.as_str()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod str_rule {
+        mod predicate {
+            mod check {
+                mod s {
+                    use alloc::borrow::Cow;
+                    use alloc::boxed::Box;
+                    use alloc::format;
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{
+                        EmptyError, NonEmpty, Predicate, StrRule,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_inner_predicate_across_carriers(s in ".*") {
+                            let expected = NonEmpty::check(&s);
+                            let slice = s.as_str();
+                            let boxed: Box<str> = s.clone().into_boxed_str();
+                            let cow_b: Cow<'_, str> = Cow::Borrowed(slice);
+                            let cow_o: Cow<'_, str> = Cow::Owned(s.clone());
+                            proptest::prop_assert_eq!(StrRule::<NonEmpty>::check(&s), expected);
+                            proptest::prop_assert_eq!(StrRule::<NonEmpty>::check(&slice), expected);
+                            proptest::prop_assert_eq!(StrRule::<NonEmpty>::check(&boxed), expected);
+                            proptest::prop_assert_eq!(StrRule::<NonEmpty>::check(&cow_b), expected);
+                            proptest::prop_assert_eq!(StrRule::<NonEmpty>::check(&cow_o), expected);
+
+                            let empty = String::new();
+                            let non_empty = format!("a{s}");
+                            proptest::prop_assert_eq!(
+                                StrRule::<NonEmpty>::check(&empty),
+                                Err(EmptyError)
+                            );
+                            proptest::prop_assert_eq!(
+                                StrRule::<NonEmpty>::check(&non_empty),
+                                Ok(())
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod char_len_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::CharLenError;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn displays_exact_char_count(actual in proptest::prelude::any::<usize>()) {
+                        proptest::prop_assert_eq!(
+                            format!("{}", CharLenError { actual }),
+                            format!("character count {actual} is out of allowed range")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_chars {
+        mod predicate {
+            mod check {
+                mod str {
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{CharLenError, LenChars, Predicate};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_unicode_scalar_count_and_boundaries(
+                            s in ".*",
+                            ch in proptest::prelude::any::<char>(),
+                        ) {
+                            let count = s.chars().count();
+                            let expected = if (2..=4).contains(&count) {
+                                Ok(())
+                            } else {
+                                Err(CharLenError { actual: count })
+                            };
+                            proptest::prop_assert_eq!(LenChars::<2, 4>::check(&s), expected);
+
+                            let below: String = core::iter::repeat_n(ch, 1).collect();
+                            let at_min: String = core::iter::repeat_n(ch, 2).collect();
+                            let at_max: String = core::iter::repeat_n(ch, 4).collect();
+                            let above: String = core::iter::repeat_n(ch, 5).collect();
+                            proptest::prop_assert_eq!(
+                                LenChars::<2, 4>::check(&below),
+                                Err(CharLenError { actual: 1 })
+                            );
+                            proptest::prop_assert_eq!(LenChars::<2, 4>::check(&at_min), Ok(()));
+                            proptest::prop_assert_eq!(LenChars::<2, 4>::check(&at_max), Ok(()));
+                            proptest::prop_assert_eq!(
+                                LenChars::<2, 4>::check(&above),
+                                Err(CharLenError { actual: 5 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod byte_len_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::ByteLenError;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn displays_exact_byte_length(actual in proptest::prelude::any::<usize>()) {
+                        proptest::prop_assert_eq!(
+                            format!("{}", ByteLenError { actual }),
+                            format!("byte length {actual} is out of allowed range")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_bytes {
+        mod predicate {
+            mod check {
+                mod str {
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{ByteLenError, LenBytes, Predicate};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_utf8_byte_length_and_boundaries(
+                            s in ".*",
+                            byte in b'a'..=b'z',
+                        ) {
+                            let len = s.len();
+                            let expected = if (2..=4).contains(&len) {
+                                Ok(())
+                            } else {
+                                Err(ByteLenError { actual: len })
+                            };
+                            proptest::prop_assert_eq!(LenBytes::<2, 4>::check(&s), expected);
+
+                            let ch = char::from(byte);
+                            let below: String = core::iter::repeat_n(ch, 1).collect();
+                            let at_min: String = core::iter::repeat_n(ch, 2).collect();
+                            let at_max: String = core::iter::repeat_n(ch, 4).collect();
+                            let above: String = core::iter::repeat_n(ch, 5).collect();
+                            proptest::prop_assert_eq!(
+                                LenBytes::<2, 4>::check(&below),
+                                Err(ByteLenError { actual: 1 })
+                            );
+                            proptest::prop_assert_eq!(LenBytes::<2, 4>::check(&at_min), Ok(()));
+                            proptest::prop_assert_eq!(LenBytes::<2, 4>::check(&at_max), Ok(()));
+                            proptest::prop_assert_eq!(
+                                LenBytes::<2, 4>::check(&above),
+                                Err(ByteLenError { actual: 5 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_bytes_either {
+        mod predicate {
+            mod check {
+                mod str {
+                    use alloc::string::String;
+
+                    use super::super::super::super::super::{
+                        ByteLenError, LenBytesEither, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn accepts_exact_either_length_and_rejects_others(
+                            s in ".*",
+                            byte in b'a'..=b'z',
+                        ) {
+                            let len = s.len();
+                            let expected = if len == 2 || len == 5 {
+                                Ok(())
+                            } else {
+                                Err(ByteLenError { actual: len })
+                            };
+                            proptest::prop_assert_eq!(LenBytesEither::<2, 5>::check(&s), expected);
+
+                            let ch = char::from(byte);
+                            let len_a: String = core::iter::repeat_n(ch, 2).collect();
+                            let len_mid: String = core::iter::repeat_n(ch, 3).collect();
+                            let len_b: String = core::iter::repeat_n(ch, 5).collect();
+                            proptest::prop_assert_eq!(LenBytesEither::<2, 5>::check(&len_a), Ok(()));
+                            proptest::prop_assert_eq!(
+                                LenBytesEither::<2, 5>::check(&len_mid),
+                                Err(ByteLenError { actual: 3 })
+                            );
+                            proptest::prop_assert_eq!(LenBytesEither::<2, 5>::check(&len_b), Ok(()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod empty_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::EmptyError;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn consistently_formats_constant_message(count in 1usize..=4) {
+                        for _ in 0..count {
+                            proptest::prop_assert_eq!(
+                                format!("{EmptyError}"),
+                                "string must not be empty"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod non_empty {
+        mod predicate {
+            mod check {
+                mod str {
+                    use alloc::format;
+
+                    use super::super::super::super::super::{EmptyError, NonEmpty, Predicate};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_is_empty(s in ".*", ch in proptest::prelude::any::<char>()) {
+                            let expected = if s.is_empty() { Err(EmptyError) } else { Ok(()) };
+                            proptest::prop_assert_eq!(NonEmpty::check(&s), expected);
+                            proptest::prop_assert_eq!(NonEmpty::check(""), Err(EmptyError));
+                            let extended = format!("{ch}{s}");
+                            proptest::prop_assert_eq!(NonEmpty::check(&extended), Ok(()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod char_or {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{
+                    AsciiDigit, AsciiUppercase, CharOr, CharPredicate,
+                };
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn equals_boolean_disjunction_of_component_predicates(
+                        any_ch in proptest::prelude::any::<char>(),
+                        upper in b'A'..=b'Z',
+                        digit in b'0'..=b'9',
+                        lower in b'a'..=b'z',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            CharOr::<AsciiUppercase, AsciiDigit>::test(any_ch),
+                            AsciiUppercase::test(any_ch) || AsciiDigit::test(any_ch)
+                        );
+                        proptest::prop_assert!(CharOr::<AsciiUppercase, AsciiDigit>::test(
+                            char::from(upper)
+                        ));
+                        proptest::prop_assert!(CharOr::<AsciiUppercase, AsciiDigit>::test(
+                            char::from(digit)
+                        ));
+                        proptest::prop_assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test(
+                            char::from(lower)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    mod char_literal {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{CharLiteral, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_char_equality(ch in proptest::prelude::any::<char>()) {
+                        proptest::prop_assert_eq!(CharLiteral::<'-'>::test(ch), ch == '-');
+                        proptest::prop_assert!(CharLiteral::<'-'>::test('-'));
+                        proptest::prop_assert!(!CharLiteral::<'-'>::test('a'));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_uppercase {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiUppercase, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_uppercase(
+                        any_ch in proptest::prelude::any::<char>(),
+                        upper in b'A'..=b'Z',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiUppercase::test(any_ch),
+                            any_ch.is_ascii_uppercase()
+                        );
+                        let valid = char::from(upper);
+                        proptest::prop_assert!(AsciiUppercase::test(valid));
+                        proptest::prop_assert!(!AsciiUppercase::test(valid.to_ascii_lowercase()));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_lowercase {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiLowercase, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_lowercase(
+                        any_ch in proptest::prelude::any::<char>(),
+                        lower in b'a'..=b'z',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiLowercase::test(any_ch),
+                            any_ch.is_ascii_lowercase()
+                        );
+                        let valid = char::from(lower);
+                        proptest::prop_assert!(AsciiLowercase::test(valid));
+                        proptest::prop_assert!(!AsciiLowercase::test(valid.to_ascii_uppercase()));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_digit {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiDigit, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_digit(
+                        any_ch in proptest::prelude::any::<char>(),
+                        digit in b'0'..=b'9',
+                        letter in b'a'..=b'z',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiDigit::test(any_ch),
+                            any_ch.is_ascii_digit()
+                        );
+                        proptest::prop_assert!(AsciiDigit::test(char::from(digit)));
+                        proptest::prop_assert!(!AsciiDigit::test(char::from(letter)));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_alphabetic {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiAlphabetic, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_alphabetic(
+                        any_ch in proptest::prelude::any::<char>(),
+                        upper in b'A'..=b'Z',
+                        lower in b'a'..=b'z',
+                        digit in b'0'..=b'9',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiAlphabetic::test(any_ch),
+                            any_ch.is_ascii_alphabetic()
+                        );
+                        proptest::prop_assert!(AsciiAlphabetic::test(char::from(upper)));
+                        proptest::prop_assert!(AsciiAlphabetic::test(char::from(lower)));
+                        proptest::prop_assert!(!AsciiAlphabetic::test(char::from(digit)));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_alphanumeric {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiAlphanumeric, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_alphanumeric(
+                        any_ch in proptest::prelude::any::<char>(),
+                        upper in b'A'..=b'Z',
+                        lower in b'a'..=b'z',
+                        digit in b'0'..=b'9',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiAlphanumeric::test(any_ch),
+                            any_ch.is_ascii_alphanumeric()
+                        );
+                        proptest::prop_assert!(AsciiAlphanumeric::test(char::from(upper)));
+                        proptest::prop_assert!(AsciiAlphanumeric::test(char::from(lower)));
+                        proptest::prop_assert!(AsciiAlphanumeric::test(char::from(digit)));
+                        proptest::prop_assert!(!AsciiAlphanumeric::test('-'));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_digit {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexDigit, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn agrees_with_is_ascii_hexdigit(
+                        any_ch in proptest::prelude::any::<char>(),
+                        digit in b'0'..=b'9',
+                        hex_lower in b'a'..=b'f',
+                        hex_upper in b'A'..=b'F',
+                        non_hex in b'g'..=b'z',
+                    ) {
+                        proptest::prop_assert_eq!(
+                            AsciiHexDigit::test(any_ch),
+                            any_ch.is_ascii_hexdigit()
+                        );
+                        proptest::prop_assert!(AsciiHexDigit::test(char::from(digit)));
+                        proptest::prop_assert!(AsciiHexDigit::test(char::from(hex_lower)));
+                        proptest::prop_assert!(AsciiHexDigit::test(char::from(hex_upper)));
+                        proptest::prop_assert!(!AsciiHexDigit::test(char::from(non_hex)));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_lower {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexLower, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn accepts_only_digits_and_lowercase_a_to_f(
+                        any_ch in proptest::prelude::any::<char>(),
+                        digit in b'0'..=b'9',
+                        hex_lower in b'a'..=b'f',
+                        hex_upper in b'A'..=b'F',
+                    ) {
+                        let expected =
+                            any_ch.is_ascii_digit() || ('a'..='f').contains(&any_ch);
+                        proptest::prop_assert_eq!(AsciiHexLower::test(any_ch), expected);
+                        proptest::prop_assert!(AsciiHexLower::test(char::from(digit)));
+                        proptest::prop_assert!(AsciiHexLower::test(char::from(hex_lower)));
+                        proptest::prop_assert!(!AsciiHexLower::test(char::from(hex_upper)));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_hex_upper {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiHexUpper, CharPredicate};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn accepts_only_digits_and_uppercase_a_to_f(
+                        any_ch in proptest::prelude::any::<char>(),
+                        digit in b'0'..=b'9',
+                        hex_upper in b'A'..=b'F',
+                        hex_lower in b'a'..=b'f',
+                    ) {
+                        let expected =
+                            any_ch.is_ascii_digit() || ('A'..='F').contains(&any_ch);
+                        proptest::prop_assert_eq!(AsciiHexUpper::test(any_ch), expected);
+                        proptest::prop_assert!(AsciiHexUpper::test(char::from(digit)));
+                        proptest::prop_assert!(AsciiHexUpper::test(char::from(hex_upper)));
+                        proptest::prop_assert!(!AsciiHexUpper::test(char::from(hex_lower)));
+                    }
+                }
+            }
+        }
+    }
+
+    mod printable_line_char {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{CharPredicate, PrintableLineChar};
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn accepts_only_single_line_printable_ascii(
+                        any_ch in proptest::prelude::any::<char>(),
+                        printable in 0x20u8..=0x7Eu8,
+                        control in 0x00u8..=0x1Fu8,
+                    ) {
+                        proptest::prop_assert_eq!(
+                            PrintableLineChar::test(any_ch),
+                            (' '..='~').contains(&any_ch)
+                        );
+                        proptest::prop_assert!(PrintableLineChar::test(char::from(printable)));
+                        proptest::prop_assert!(!PrintableLineChar::test(char::from(control)));
+                        proptest::prop_assert!(!PrintableLineChar::test('\x7f'));
+                    }
+                }
+            }
+        }
+    }
+
+    mod invalid_char_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::InvalidCharError;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn displays_debug_char_and_byte_offset(
+                        byte_offset in proptest::prelude::any::<usize>(),
+                        ch in proptest::prelude::any::<char>(),
+                    ) {
+                        proptest::prop_assert_eq!(
+                            format!("{}", InvalidCharError { byte_offset, ch }),
+                            format!("invalid character {ch:?} at byte offset {byte_offset}")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod each_char {
+        mod predicate {
+            mod check {
+                mod str {
+                    use alloc::format;
+
+                    use super::super::super::super::super::{
+                        AsciiDigit, EachChar, InvalidCharError, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn matches_first_failing_char_index_oracle(
+                            s in ".*",
+                            prefix in "[0-9]{0,6}",
+                            bad in b'a'..=b'z',
+                            suffix in ".*",
+                        ) {
+                            let expected = s
+                                .char_indices()
+                                .find(|&(_, ch)| !ch.is_ascii_digit())
+                                .map_or(Ok(()), |(byte_offset, ch)| {
+                                    Err(InvalidCharError { byte_offset, ch })
+                                });
+                            proptest::prop_assert_eq!(EachChar::<AsciiDigit>::check(&s), expected);
+
+                            proptest::prop_assert_eq!(EachChar::<AsciiDigit>::check(""), Ok(()));
+                            proptest::prop_assert_eq!(EachChar::<AsciiDigit>::check(&prefix), Ok(()));
+                            let bad_ch = char::from(bad);
+                            let failing = format!("{prefix}{bad_ch}{suffix}");
+                            proptest::prop_assert_eq!(
+                                EachChar::<AsciiDigit>::check(&failing),
+                                Err(InvalidCharError { byte_offset: prefix.len(), ch: bad_ch })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -88,3 +88,226 @@ impl<const MAX_NANOS: u128> Predicate<Duration> for DurationAtMost<MAX_NANOS> {
         if value.as_nanos() > MAX_NANOS { Err(AboveMax { value: *value }) } else { Ok(()) }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use core::time::Duration;
+
+    use super::*;
+
+    mod duration_at_least {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use super::super::super::super::{
+                        BelowMin, Duration, DurationAtLeast, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_at_or_above_min_and_rejects_below() {
+                        const MIN: u128 = 1_000_000_000;
+                        let below = Duration::from_nanos(999_999_999);
+                        let exact = Duration::from_secs(1);
+                        let above = Duration::from_secs(2);
+
+                        assert_eq!(
+                            DurationAtLeast::<MIN>::check(&below),
+                            Err(BelowMin { value: below })
+                        );
+                        assert_eq!(DurationAtLeast::<MIN>::check(&exact), Ok(()));
+                        assert_eq!(DurationAtLeast::<MIN>::check(&above), Ok(()));
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use super::super::super::super::{
+                        AboveMax, Duration, DurationAtMost, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_at_or_below_max_and_rejects_above() {
+                        const MAX: u128 = 5_000_000_000;
+                        let below = Duration::from_secs(1);
+                        let exact = Duration::from_secs(5);
+                        let above = Duration::new(5, 1);
+
+                        assert_eq!(DurationAtMost::<MAX>::check(&below), Ok(()));
+                        assert_eq!(DurationAtMost::<MAX>::check(&exact), Ok(()));
+                        assert_eq!(
+                            DurationAtMost::<MAX>::check(&above),
+                            Err(AboveMax { value: above })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use super::super::super::super::{
+                        Duration, DurationInRange, Predicate, RangeError,
+                    };
+
+                    #[test]
+                    fn accepts_inclusive_range_and_rejects_outside() {
+                        const MIN: u128 = 1_000_000_000;
+                        const MAX: u128 = 5_000_000_000;
+                        let below = Duration::from_nanos(999_999_999);
+                        let min = Duration::from_secs(1);
+                        let mid = Duration::from_secs(3);
+                        let max = Duration::from_secs(5);
+                        let above = Duration::new(5, 1);
+
+                        assert_eq!(
+                            DurationInRange::<MIN, MAX>::check(&below),
+                            Err(RangeError::BelowMin { value: below })
+                        );
+                        assert_eq!(DurationInRange::<MIN, MAX>::check(&min), Ok(()));
+                        assert_eq!(DurationInRange::<MIN, MAX>::check(&mid), Ok(()));
+                        assert_eq!(DurationInRange::<MIN, MAX>::check(&max), Ok(()));
+                        assert_eq!(
+                            DurationInRange::<MIN, MAX>::check(&above),
+                            Err(RangeError::AboveMax { value: above })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use core::time::Duration;
+
+    use super::*;
+
+    mod duration_at_least {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        BelowMin, Duration, DurationAtLeast, Predicate,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_lower_bound_nanos(
+                            below_ns in 0_u64..1_000_000_000,
+                            above_ns in 1_000_000_000_u64..10_000_000_000,
+                        ) {
+                            const MIN: u128 = 1_000_000_000;
+                            let below = Duration::from_nanos(below_ns);
+                            let above = Duration::from_nanos(above_ns);
+                            prop_assert_eq!(
+                                DurationAtLeast::<MIN>::check(&below),
+                                Err(BelowMin { value: below })
+                            );
+                            prop_assert_eq!(DurationAtLeast::<MIN>::check(&above), Ok(()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_at_most {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        AboveMax, Duration, DurationAtMost, Predicate,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_upper_bound_nanos(
+                            within_ns in 0_u64..=5_000_000_000,
+                            above_ns in 5_000_000_001_u64..10_000_000_000,
+                        ) {
+                            const MAX: u128 = 5_000_000_000;
+                            let within = Duration::from_nanos(within_ns);
+                            let above = Duration::from_nanos(above_ns);
+                            prop_assert_eq!(DurationAtMost::<MAX>::check(&within), Ok(()));
+                            prop_assert_eq!(
+                                DurationAtMost::<MAX>::check(&above),
+                                Err(AboveMax { value: above })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_in_range {
+        mod predicate {
+            mod check {
+                mod duration {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        Duration, DurationInRange, Predicate, RangeError,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_inclusive_nanos_range(
+                            below_ns in 0_u64..1_000_000_000,
+                            within_ns in 1_000_000_000_u64..=5_000_000_000,
+                            above_ns in 5_000_000_001_u64..10_000_000_000,
+                        ) {
+                            const MIN: u128 = 1_000_000_000;
+                            const MAX: u128 = 5_000_000_000;
+                            let below = Duration::from_nanos(below_ns);
+                            let within = Duration::from_nanos(within_ns);
+                            let above = Duration::from_nanos(above_ns);
+                            prop_assert_eq!(
+                                DurationInRange::<MIN, MAX>::check(&below),
+                                Err(RangeError::BelowMin { value: below })
+                            );
+                            prop_assert_eq!(DurationInRange::<MIN, MAX>::check(&within), Ok(()));
+                            prop_assert_eq!(
+                                DurationInRange::<MIN, MAX>::check(&above),
+                                Err(RangeError::AboveMax { value: above })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

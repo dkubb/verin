@@ -94,8 +94,11 @@ mod proptests {
             }
         }
 
-        #[cfg(feature = "proptest")]
         proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
             #[test]
             fn agrees_with_slice_equality(
                 lhs in proptest::prelude::any::<alloc::vec::Vec<u8>>(),

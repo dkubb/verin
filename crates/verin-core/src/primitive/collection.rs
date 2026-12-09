@@ -169,3 +169,483 @@ impl<T: Ord> Predicate<Vec<T>> for Distinct {
         check_distinct_by(value.as_slice(), |item| item)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use alloc::collections::BTreeMap;
+    use alloc::format;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    fn first_key(pair: &(u8, u8)) -> &u8 {
+        &pair.0
+    }
+
+    struct FirstKey;
+    impl DistinctChecker<(u8, u8)> for FirstKey {
+        fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+            check_distinct_by(items, first_key)
+        }
+    }
+
+    mod check_distinct_by {
+        use super::{DuplicateError, check_distinct_by, first_key};
+
+        #[test]
+        fn accepts_empty_and_unique_slices() {
+            assert_eq!(check_distinct_by(&[], first_key), Ok(()));
+            assert_eq!(check_distinct_by(&[(1, 10), (2, 10), (3, 20)], first_key), Ok(()));
+        }
+
+        #[test]
+        fn rejects_first_duplicate_index() {
+            assert_eq!(
+                check_distinct_by(&[(1, 10), (2, 20), (1, 30), (2, 40)], first_key),
+                Err(DuplicateError { index: 2 })
+            );
+        }
+    }
+
+    mod distinct {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use super::super::super::super::{
+                        Distinct, DuplicateError, Predicate, Vec, vec,
+                    };
+
+                    #[test]
+                    fn accepts_empty_and_unique_vectors() {
+                        let empty: Vec<u8> = Vec::new();
+                        assert_eq!(Distinct::check(&empty), Ok(()));
+                        assert_eq!(Distinct::check(&vec![1_u8, 2, 3]), Ok(()));
+                    }
+
+                    #[test]
+                    fn rejects_duplicate_element() {
+                        assert_eq!(
+                            Distinct::check(&vec![1_u8, 2, 1]),
+                            Err(DuplicateError { index: 2 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use super::super::super::super::{
+                        DistinctBy, DuplicateError, FirstKey, Predicate, Vec, vec,
+                    };
+
+                    #[test]
+                    fn accepts_unique_projected_keys() {
+                        let empty: Vec<(u8, u8)> = Vec::new();
+                        assert_eq!(DistinctBy::<FirstKey>::check(&empty), Ok(()));
+                        assert_eq!(DistinctBy::<FirstKey>::check(&vec![(1, 9), (2, 9)]), Ok(()));
+                    }
+
+                    #[test]
+                    fn rejects_duplicate_projected_key() {
+                        assert_eq!(
+                            DistinctBy::<FirstKey>::check(&vec![(1, 9), (2, 8), (1, 7)]),
+                            Err(DuplicateError { index: 2 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duplicate_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{DuplicateError, format};
+
+                #[test]
+                fn formats_duplicate_index() {
+                    assert_eq!(
+                        format!("{}", DuplicateError { index: 0 }),
+                        "duplicate entry at index 0"
+                    );
+                    assert_eq!(
+                        format!("{}", DuplicateError { index: 42 }),
+                        "duplicate entry at index 42"
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        mod predicate {
+            mod check {
+                mod b_tree_map {
+                    use super::super::super::super::{BTreeMap, LenEntries, LenError, Predicate};
+
+                    #[test]
+                    fn accepts_in_range_and_rejects_below_or_above() {
+                        let mut map = BTreeMap::new();
+                        assert_eq!(LenEntries::<2, 3>::check(&map), Err(LenError { actual: 0 }));
+                        map.insert(1_u8, 10_u8);
+                        assert_eq!(LenEntries::<2, 3>::check(&map), Err(LenError { actual: 1 }));
+                        map.insert(2, 20);
+                        assert_eq!(LenEntries::<2, 3>::check(&map), Ok(()));
+                        map.insert(3, 30);
+                        assert_eq!(LenEntries::<2, 3>::check(&map), Ok(()));
+                        map.insert(4, 40);
+                        assert_eq!(LenEntries::<2, 3>::check(&map), Err(LenError { actual: 4 }));
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{LenError, format};
+
+                #[test]
+                fn formats_actual_length() {
+                    assert_eq!(
+                        format!("{}", LenError { actual: 0 }),
+                        "collection length 0 is out of allowed range"
+                    );
+                    assert_eq!(
+                        format!("{}", LenError { actual: 17 }),
+                        "collection length 17 is out of allowed range"
+                    );
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use super::super::super::super::{LenError, LenItems, Predicate, vec};
+
+                    #[test]
+                    fn accepts_in_range_and_rejects_below_or_above() {
+                        assert_eq!(
+                            LenItems::<2, 3>::check(&vec![1_u8]),
+                            Err(LenError { actual: 1 })
+                        );
+                        assert_eq!(LenItems::<2, 3>::check(&vec![1_u8, 2]), Ok(()));
+                        assert_eq!(LenItems::<2, 3>::check(&vec![1_u8, 2, 3]), Ok(()));
+                        assert_eq!(
+                            LenItems::<2, 3>::check(&vec![1_u8, 2, 3, 4]),
+                            Err(LenError { actual: 4 })
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::format;
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    fn first_key(pair: &(u8, u8)) -> &u8 {
+        &pair.0
+    }
+
+    struct FirstKey;
+    impl DistinctChecker<(u8, u8)> for FirstKey {
+        fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+            check_distinct_by(items, first_key)
+        }
+    }
+
+    mod check_distinct_by {
+        use proptest::prelude::*;
+
+        use super::{BTreeSet, DuplicateError, Vec, check_distinct_by, first_key};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn agrees_with_first_repeated_key_oracle(
+                items in proptest::collection::vec((0_u8..8, any::<u8>()), 0..12),
+            ) {
+                let mut seen = BTreeSet::new();
+                let expected = items
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, p)| (!seen.insert(p.0)).then_some(DuplicateError { index: i }))
+                    .map_or(Ok(()), Err);
+                prop_assert_eq!(check_distinct_by(&items, first_key), expected);
+
+                // Deterministically exercise empty, unique, and duplicate paths:
+                prop_assert_eq!(check_distinct_by(&[], first_key), Ok(()));
+                let unique: Vec<(u8, u8)> = (0_u8..4).map(|k| (k, k)).collect();
+                prop_assert_eq!(check_distinct_by(&unique, first_key), Ok(()));
+                let mut dup = unique;
+                dup.push((0, 99));
+                prop_assert_eq!(
+                    check_distinct_by(&dup, first_key),
+                    Err(DuplicateError { index: 4 })
+                );
+            }
+        }
+    }
+
+    mod distinct {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        BTreeSet, Distinct, DuplicateError, Predicate, Vec,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_duplicate_detection(
+                            values in proptest::collection::vec(0_u8..8, 0..12),
+                        ) {
+                            let mut seen = BTreeSet::new();
+                            let expected = values
+                                .iter()
+                                .enumerate()
+                                .find_map(|(i, v)| {
+                                    (!seen.insert(*v)).then_some(DuplicateError { index: i })
+                                })
+                                .map_or(Ok(()), Err);
+                            prop_assert_eq!(Distinct::check(&values), expected);
+
+                            let distinct: Vec<u8> = (0_u8..4).collect();
+                            prop_assert_eq!(Distinct::check(&distinct), Ok(()));
+                            let mut with_dup = distinct;
+                            with_dup.push(1);
+                            prop_assert_eq!(
+                                Distinct::check(&with_dup),
+                                Err(DuplicateError { index: 4 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        BTreeSet, DistinctBy, DuplicateError, FirstKey, Predicate, Vec,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn delegates_to_checker(
+                            pairs in proptest::collection::vec((0_u8..8, any::<u8>()), 0..12),
+                        ) {
+                            let mut seen = BTreeSet::new();
+                            let expected = pairs
+                                .iter()
+                                .enumerate()
+                                .find_map(|(i, p)| {
+                                    (!seen.insert(p.0)).then_some(DuplicateError { index: i })
+                                })
+                                .map_or(Ok(()), Err);
+                            prop_assert_eq!(DistinctBy::<FirstKey>::check(&pairs), expected);
+
+                            let unique: Vec<(u8, u8)> = (0_u8..3).map(|k| (k, 0)).collect();
+                            prop_assert_eq!(DistinctBy::<FirstKey>::check(&unique), Ok(()));
+                            let mut dup = unique;
+                            dup.push((2, 1));
+                            prop_assert_eq!(
+                                DistinctBy::<FirstKey>::check(&dup),
+                                Err(DuplicateError { index: 3 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod duplicate_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{DuplicateError, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn includes_index_in_message(index in any::<usize>()) {
+                        let err = DuplicateError { index };
+                        prop_assert_eq!(format!("{err}"), format!("duplicate entry at index {index}"));
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_entries {
+        mod predicate {
+            mod check {
+                mod b_tree_map {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{BTreeMap, LenEntries, LenError, Predicate};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_inclusive_entry_bounds(
+                            map in proptest::collection::btree_map(any::<u8>(), any::<u8>(), 0..8),
+                            base in 0_u8..200,
+                        ) {
+                            let expected = if (2..=4).contains(&map.len()) {
+                                Ok(())
+                            } else {
+                                Err(LenError { actual: map.len() })
+                            };
+                            prop_assert_eq!(LenEntries::<2, 4>::check(&map), expected);
+
+                            // Deterministically cover below, within, and above:
+                            let mut m = BTreeMap::new();
+                            m.insert(base, 0_u8);
+                            prop_assert_eq!(
+                                LenEntries::<2, 4>::check(&m),
+                                Err(LenError { actual: 1 })
+                            );
+                            m.insert(base.wrapping_add(1), 1);
+                            prop_assert_eq!(LenEntries::<2, 4>::check(&m), Ok(()));
+                            for offset in 2_u8..5 {
+                                m.insert(base.wrapping_add(offset), offset);
+                            }
+                            prop_assert_eq!(
+                                LenEntries::<2, 4>::check(&m),
+                                Err(LenError { actual: 5 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{LenError, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn includes_actual_length_in_message(actual in any::<usize>()) {
+                        let err = LenError { actual };
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("collection length {actual} is out of allowed range")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod len_items {
+        mod predicate {
+            mod check {
+                mod vec {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{LenError, LenItems, Predicate, Vec};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn enforces_inclusive_item_bounds(
+                            items in proptest::collection::vec(any::<u8>(), 0..8),
+                            elem in any::<u8>(),
+                        ) {
+                            let expected = if (2..=4).contains(&items.len()) {
+                                Ok(())
+                            } else {
+                                Err(LenError { actual: items.len() })
+                            };
+                            prop_assert_eq!(LenItems::<2, 4>::check(&items), expected);
+
+                            let below: Vec<u8> = [elem].into_iter().collect();
+                            let within: Vec<u8> = [elem, elem].into_iter().collect();
+                            let above: Vec<u8> = [elem; 5].into_iter().collect();
+                            prop_assert_eq!(
+                                LenItems::<2, 4>::check(&below),
+                                Err(LenError { actual: 1 })
+                            );
+                            prop_assert_eq!(LenItems::<2, 4>::check(&within), Ok(()));
+                            prop_assert_eq!(
+                                LenItems::<2, 4>::check(&above),
+                                Err(LenError { actual: 5 })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -131,3 +131,156 @@ pub trait DomainType: Sized + Value {
         crate::algebra::Schema::Opaque
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod domain_type {
+        mod schema {
+            use crate::algebra::Schema;
+            use crate::kernel::{DomainType, Refined, Value};
+            use crate::primitive::Within;
+
+            struct DefaultSchemaDom(Refined<i32, Within<0, 10>>);
+
+            impl Value for DefaultSchemaDom {}
+
+            impl DomainType for DefaultSchemaDom {
+                type Raw = i32;
+                type Predicate = Within<0, 10>;
+                type Error = crate::primitive::RangeError<i32>;
+
+                fn try_new(raw: i32) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+                fn as_inner(&self) -> &i32 {
+                    self.0.as_inner()
+                }
+                fn into_inner(self) -> i32 {
+                    self.0.into_inner()
+                }
+                fn as_refined(&self) -> &Refined<i32, Within<0, 10>> {
+                    &self.0
+                }
+                fn into_refined(self) -> Refined<i32, Within<0, 10>> {
+                    self.0
+                }
+                fn from_refined(refined: Refined<i32, Within<0, 10>>) -> Self {
+                    Self(refined)
+                }
+            }
+
+            #[test]
+            fn default_schema_returns_opaque() {
+                assert_eq!(DefaultSchemaDom::schema(), Schema::Opaque);
+                let d = DefaultSchemaDom::try_new(5).unwrap();
+                assert_eq!(*d.as_inner(), 5);
+                assert_eq!(*d.as_refined().as_inner(), 5);
+                let rebuilt = DefaultSchemaDom::from_refined(d.into_refined());
+                assert_eq!(rebuilt.into_inner(), 5);
+            }
+        }
+    }
+
+    mod force_gate {
+        use crate::kernel::traits::{AlwaysValidGate, force_gate};
+        use crate::primitive::WithinGate;
+
+        #[test]
+        fn evaluates_valid_gates_in_const_and_runtime_contexts() {
+            const _: () = {
+                force_gate::<AlwaysValidGate>();
+                force_gate::<WithinGate<i32, 0, 10>>();
+            };
+
+            force_gate::<AlwaysValidGate>();
+            force_gate::<WithinGate<i32, -5, 5>>();
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod domain_type {
+        mod schema {
+            use proptest::prelude::*;
+
+            use crate::algebra::Schema;
+            use crate::kernel::{DomainType, Refined, Value};
+            use crate::primitive::Within;
+
+            struct PropDefaultSchemaDom(Refined<i32, Within<0, 10>>);
+
+            impl Value for PropDefaultSchemaDom {}
+
+            impl DomainType for PropDefaultSchemaDom {
+                type Raw = i32;
+                type Predicate = Within<0, 10>;
+                type Error = crate::primitive::RangeError<i32>;
+
+                fn try_new(raw: i32) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+                fn as_inner(&self) -> &i32 {
+                    self.0.as_inner()
+                }
+                fn into_inner(self) -> i32 {
+                    self.0.into_inner()
+                }
+                fn as_refined(&self) -> &Refined<i32, Within<0, 10>> {
+                    &self.0
+                }
+                fn into_refined(self) -> Refined<i32, Within<0, 10>> {
+                    self.0
+                }
+                fn from_refined(refined: Refined<i32, Within<0, 10>>) -> Self {
+                    Self(refined)
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn always_defaults_to_opaque_schema(v in 0_i32..=10_i32) {
+                    prop_assert_eq!(PropDefaultSchemaDom::schema(), Schema::Opaque);
+                    let d = PropDefaultSchemaDom::try_new(v).unwrap();
+                    prop_assert_eq!(*d.as_inner(), v);
+                    prop_assert_eq!(*d.as_refined().as_inner(), v);
+                    let rebuilt = PropDefaultSchemaDom::from_refined(d.into_refined());
+                    prop_assert_eq!(rebuilt.into_inner(), v);
+                }
+            }
+        }
+    }
+
+    mod force_gate {
+        use proptest::prelude::*;
+
+        use crate::kernel::traits::{AlwaysValidGate, force_gate};
+        use crate::primitive::WithinGate;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_succeeds_for_well_formed_gates(select in any::<bool>()) {
+                if select {
+                    force_gate::<AlwaysValidGate>();
+                } else {
+                    force_gate::<WithinGate<u16, 1, 100>>();
+                }
+                force_gate::<AlwaysValidGate>();
+            }
+        }
+    }
+}
