@@ -1,0 +1,72 @@
+# Scheduled and manual coverage-guided fuzz harnesses over verin and skills/verin-to-rust.
+# Opt-in deep assurance gate (never wired into ci.yml or pre-push).
+name: Fuzz Harnesses
+
+on:
+  schedule:
+    # Weekly, Monday 12:00 UTC.
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Max fuzzing seconds per target"
+        required: false
+        default: "120"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Coverage-Guided Fuzzing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly-2026-09-03
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: nightly-2026-09-03
+      - name: Cache Cargo registry and fuzz targets
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            fuzz -> target
+            skills/verin-to-rust/tests/fuzz -> target
+      - name: Install just
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.58.0
+      - name: Cache cargo-fuzz 0.13.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-fuzz 0.13.2
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.cargo/bin/cargo-fuzz" ]; then
+            cargo +nightly-2026-09-03 install --locked cargo-fuzz --version 0.13.2
+          fi
+          cargo fuzz --version
+      - name: Fuzz serde streaming caps
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: just fuzz fuzz_serde_streaming "$FUZZ_SECONDS"
+      - name: Fuzz schema and jsonschema oracle
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: just fuzz fuzz_schema_oracle "$FUZZ_SECONDS"
+      - name: Fuzz relative path and HTTP URL parsers
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: just fuzz fuzz_path_and_url "$FUZZ_SECONDS"
+      - name: Fuzz verin-to-rust differential equivalence
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: just skill-fuzz "$FUZZ_SECONDS"
