@@ -281,9 +281,10 @@ mod proptests {
                         .map(|d| d.num_days_from_ce());
                     prop_assert_eq!(ymd_to_ce_days(year, month, day), expected);
                 }
-                // Ensure both leap and non-leap Feb 29, 30-day, and 31-day months are covered.
+                // Ensure day == 1, leap/non-leap Feb 28/29, 30-day, and 31-day boundaries are covered.
                 let y400 = era.abs() * 400 + 400;
                 for (y, m, d) in [
+                    (y400, 1, 1),
                     (y400, 2, 29),
                     (y400 + 100, 2, 29),
                     (y400 + 4, 2, 29),
@@ -310,6 +311,10 @@ mod proptests {
                 prop_assert_eq!(ymd_to_ce_days(year, 1, 0), None);
                 prop_assert_eq!(ymd_to_ce_days(year, 0, day), None);
                 prop_assert_eq!(ymd_to_ce_days(year, bad_month, day), None);
+                prop_assert_eq!(ymd_to_ce_days(-5_879_610, 6, 22), Some(i32::MIN));
+                prop_assert_eq!(ymd_to_ce_days(-5_879_610, 6, 21), None);
+                prop_assert_eq!(ymd_to_ce_days(5_879_611, 7, 11), Some(i32::MAX));
+                prop_assert_eq!(ymd_to_ce_days(5_879_611, 7, 12), None);
                 prop_assert_eq!(ymd_to_ce_days(under_year, 1, day), None);
                 prop_assert_eq!(ymd_to_ce_days(over_year, 1, day), None);
             }
@@ -346,6 +351,10 @@ mod proptests {
                             let ok = NaiveDate::from_num_days_from_ce_opt(inside).unwrap();
                             let high = NaiveDate::from_num_days_from_ce_opt(MAX + delta).unwrap();
 
+                            let min_date = NaiveDate::from_num_days_from_ce_opt(MIN).unwrap();
+                            let max_date = NaiveDate::from_num_days_from_ce_opt(MAX).unwrap();
+                            prop_assert!(DateInRange::<MIN, MAX>::check(&min_date).is_ok());
+                            prop_assert!(DateInRange::<MIN, MAX>::check(&max_date).is_ok());
                             prop_assert_eq!(
                                 DateInRange::<MIN, MAX>::check(&low),
                                 Err(RangeError::BelowMin { value: low })
@@ -390,6 +399,8 @@ mod proptests {
                             let low = NaiveDate::from_num_days_from_ce_opt(MIN - below_delta).unwrap();
                             let ok = NaiveDate::from_num_days_from_ce_opt(MIN + above_delta).unwrap();
 
+                            let min_date = NaiveDate::from_num_days_from_ce_opt(MIN).unwrap();
+                            prop_assert!(DateAtLeast::<MIN>::check(&min_date).is_ok());
                             prop_assert_eq!(
                                 DateAtLeast::<MIN>::check(&low),
                                 Err(BelowMin { value: low })
@@ -430,6 +441,8 @@ mod proptests {
                             let ok = NaiveDate::from_num_days_from_ce_opt(MAX - below_delta).unwrap();
                             let high = NaiveDate::from_num_days_from_ce_opt(MAX + above_delta).unwrap();
 
+                            let max_date = NaiveDate::from_num_days_from_ce_opt(MAX).unwrap();
+                            prop_assert!(DateAtMost::<MAX>::check(&max_date).is_ok());
                             prop_assert!(DateAtMost::<MAX>::check(&ok).is_ok());
                             prop_assert_eq!(
                                 DateAtMost::<MAX>::check(&high),

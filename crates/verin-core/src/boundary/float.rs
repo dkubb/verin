@@ -690,6 +690,7 @@ mod proptests {
                     use crate::kernel::Predicate;
 
                     type UnitInterval = FloatInRange<0, 1, 1, 1>;
+                    type HalfToFiveHalves = FloatInRange<1, 2, 5, 2>;
 
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
@@ -707,6 +708,12 @@ mod proptests {
                             in32 in 0.0_f32..=1.0_f32,
                             high32 in 1.001_f32..=1_000.0_f32,
                         ) {
+                            prop_assert!(UnitInterval::check(&0.0_f64).is_ok());
+                            prop_assert!(UnitInterval::check(&1.0_f64).is_ok());
+                            prop_assert!(HalfToFiveHalves::check(&0.5_f64).is_ok());
+                            prop_assert!(HalfToFiveHalves::check(&2.5_f64).is_ok());
+                            prop_assert!(HalfToFiveHalves::check(&0.49_f64).is_err());
+                            prop_assert!(HalfToFiveHalves::check(&2.51_f64).is_err());
                             prop_assert_eq!(
                                 UnitInterval::check(&core::primitive::f64::NAN),
                                 Err(FloatRangeError::IsNan)

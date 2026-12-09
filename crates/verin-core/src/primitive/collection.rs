@@ -562,9 +562,10 @@ mod proptests {
                             );
                             m.insert(base.wrapping_add(1), 1);
                             prop_assert_eq!(LenEntries::<2, 4>::check(&m), Ok(()));
-                            for offset in 2_u8..5 {
-                                m.insert(base.wrapping_add(offset), offset);
-                            }
+                            m.insert(base.wrapping_add(2), 2);
+                            m.insert(base.wrapping_add(3), 3);
+                            prop_assert_eq!(LenEntries::<2, 4>::check(&m), Ok(()));
+                            m.insert(base.wrapping_add(4), 4);
                             prop_assert_eq!(
                                 LenEntries::<2, 4>::check(&m),
                                 Err(LenError { actual: 5 })
@@ -631,13 +632,15 @@ mod proptests {
                             prop_assert_eq!(LenItems::<2, 4>::check(&items), expected);
 
                             let below: Vec<u8> = [elem].into_iter().collect();
-                            let within: Vec<u8> = [elem, elem].into_iter().collect();
+                            let at_min: Vec<u8> = [elem, elem].into_iter().collect();
+                            let at_max: Vec<u8> = [elem; 4].into_iter().collect();
                             let above: Vec<u8> = [elem; 5].into_iter().collect();
                             prop_assert_eq!(
                                 LenItems::<2, 4>::check(&below),
                                 Err(LenError { actual: 1 })
                             );
-                            prop_assert_eq!(LenItems::<2, 4>::check(&within), Ok(()));
+                            prop_assert_eq!(LenItems::<2, 4>::check(&at_min), Ok(()));
+                            prop_assert_eq!(LenItems::<2, 4>::check(&at_max), Ok(()));
                             prop_assert_eq!(
                                 LenItems::<2, 4>::check(&above),
                                 Err(LenError { actual: 5 })

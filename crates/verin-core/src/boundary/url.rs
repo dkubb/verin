@@ -307,6 +307,15 @@ mod proptests {
                             prop_assert!(HttpUrl::check(&plain_http).is_ok());
                             prop_assert!(HttpUrl::check(&secure_https).is_ok());
 
+                            let prefix = "https://example.com/";
+                            let exact_max = Url::parse(&format!(
+                                "{prefix}{}",
+                                "a".repeat(HTTP_URL_MAX_LEN - prefix.len())
+                            ))
+                            .unwrap();
+                            prop_assert_eq!(exact_max.as_str().len(), HTTP_URL_MAX_LEN);
+                            prop_assert!(HttpUrl::check(&exact_max).is_ok());
+
                             let long_url = Url::parse(&format!(
                                 "https://example.com/{}",
                                 "a".repeat(HTTP_URL_MAX_LEN + extra)
@@ -376,10 +385,20 @@ mod proptests {
                 let parsed = parse_http_url(&valid).unwrap();
                 prop_assert_eq!(parsed.as_inner().as_str(), valid.as_str());
 
+                let prefix = "https://example.com/";
+                let exact_max = format!("{prefix}{}", "a".repeat(HTTP_URL_MAX_LEN - prefix.len()));
+                prop_assert_eq!(exact_max.len(), HTTP_URL_MAX_LEN);
+                prop_assert!(parse_http_url(&exact_max).is_ok());
+
                 let pre_long = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN + extra));
                 prop_assert_eq!(
                     parse_http_url(&pre_long),
                     Err(HttpUrlError::TooLong { actual: pre_long.len() })
+                );
+                let over_two = format!("{exact_max}ab");
+                prop_assert_eq!(
+                    parse_http_url(&over_two),
+                    Err(HttpUrlError::TooLong { actual: HTTP_URL_MAX_LEN + 2 })
                 );
 
                 let post_long = format!("https://example.com/{}x", " ".repeat(spaces));

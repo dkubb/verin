@@ -448,10 +448,17 @@ mod tests {
 
         #[test]
         fn generates_admissible_values_for_interval_and_opaque_domains() {
+            type HighBand = super::super::test_support::TestDom<
+                u64,
+                crate::primitive::Within<100, 200>,
+                super::super::test_support::PredSchema,
+            >;
             let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            let saw_gt_one_interval = core::cell::Cell::new(false);
             TestRunner::new(cfg())
                 .run(&int_domain_strategy::<DomU8>(), |v| {
                     assert!((1..=10).contains(v.as_inner()));
+                    saw_gt_one_interval.set(saw_gt_one_interval.get() | (*v.as_inner() > 1));
                     assert_ne!(alloc::format!("{v:?}"), "");
                     let r = DomU8::from_refined(v.into_refined());
                     assert!((1..=10).contains(r.as_refined().as_inner()));
@@ -459,12 +466,23 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            assert!(saw_gt_one_interval.get());
+            let saw_gt_one_opaque = core::cell::Cell::new(false);
             TestRunner::new(cfg())
                 .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
                     assert!((1..=5).contains(v.as_inner()));
+                    saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
                     let r = OpaqueIntU8::from_refined(v.into_refined());
                     assert!((1..=5).contains(r.as_refined().as_inner()));
                     assert!((1..=5).contains(&r.into_inner()));
+                    Ok(())
+                })
+                .unwrap();
+            assert!(saw_gt_one_opaque.get());
+            // Interval disjoint from (-1..=1) kills `int_bounds_from_schema -> (-1, 1)` and match arm deletion.
+            TestRunner::new(cfg())
+                .run(&int_domain_strategy::<HighBand>(), |v| {
+                    assert!((100..=200).contains(v.as_inner()));
                     Ok(())
                 })
                 .unwrap();
@@ -628,6 +646,100 @@ mod tests {
                     String::assert_domain_boundaries::<RelPathStr>();
                     String::assert_domain_boundaries::<OpaqueSchemaStr>();
                 }
+
+                #[test]
+                #[should_panic(expected = "must be accepted")]
+                fn panics_when_string_domain_contradicts_its_schema() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AlwaysRejectStr;
+                    impl Predicate<String> for AlwaysRejectStr {
+                        type Error = ();
+                        fn check(_value: &String) -> Result<(), ()> {
+                            Err(())
+                        }
+                    }
+                    impl PredicateSchema<String> for AlwaysRejectStr {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(4),
+                                min_bytes: 1,
+                                max_bytes: Some(4),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<TestDom<String, AlwaysRejectStr, PredSchema>>(
+                    );
+                }
+
+                #[test]
+                #[should_panic(expected = "min - 1 must be rejected")]
+                fn panics_when_string_domain_accepts_below_min() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AcceptsEmptyPred;
+                    impl Predicate<String> for AcceptsEmptyPred {
+                        type Error = ();
+                        fn check(_value: &String) -> Result<(), ()> {
+                            Ok(())
+                        }
+                    }
+                    impl PredicateSchema<String> for AcceptsEmptyPred {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(4),
+                                min_bytes: 1,
+                                max_bytes: Some(4),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<TestDom<String, AcceptsEmptyPred, PredSchema>>(
+                    );
+                }
+
+                #[test]
+                #[should_panic(expected = "max + 1 must be rejected")]
+                fn panics_when_string_domain_accepts_above_max() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AcceptsOverMaxPred;
+                    impl Predicate<String> for AcceptsOverMaxPred {
+                        type Error = ();
+                        fn check(value: &String) -> Result<(), ()> {
+                            if value.is_empty() { Err(()) } else { Ok(()) }
+                        }
+                    }
+                    impl PredicateSchema<String> for AcceptsOverMaxPred {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(3),
+                                min_bytes: 1,
+                                max_bytes: Some(3),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<
+                        TestDom<String, AcceptsOverMaxPred, PredSchema>,
+                    >();
+                }
             }
         }
     }
@@ -764,20 +876,34 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_values_always_satisfy_domain_invariant(cases in 1_u32..=4_u32) {
+            fn sampled_values_always_satisfy_domain_invariant(cases in 4_u32..=8_u32) {
+                type HighBand = super::super::test_support::TestDom<
+                    u64,
+                    crate::primitive::Within<100, 200>,
+                    super::super::test_support::PredSchema,
+                >;
                 let cfg = || Config {
                     cases,
                     failure_persistence: None,
                     ..Config::default()
                 };
+                TestRunner::new(cfg()).run(&int_domain_strategy::<HighBand>(), |v| {
+                    prop_assert!((100..=200).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
                 TestRunner::new(cfg()).run(&int_domain_strategy::<DomU8>(), |v| {
                     prop_assert!((1..=10).contains(v.as_inner()));
                     Ok(())
                 }).unwrap();
-                TestRunner::new(cfg()).run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
-                    prop_assert!((1..=5).contains(v.as_inner()));
-                    Ok(())
-                }).unwrap();
+                let saw_gt_one_opaque = core::cell::Cell::new(false);
+                TestRunner::new(Config { cases: 16, failure_persistence: None, ..Config::default() })
+                    .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
+                        prop_assert!((1..=5).contains(v.as_inner()));
+                        saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
+                        Ok(())
+                    })
+                    .unwrap();
+                prop_assert!(saw_gt_one_opaque.get());
             }
         }
     }
@@ -966,6 +1092,101 @@ mod proptests {
                         String::assert_domain_boundaries::<OpaqueSchemaStr>();
                     }
                 }
+                #[test]
+                #[should_panic(expected = "must be accepted")]
+                fn panics_when_proptest_string_domain_contradicts_schema() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AlwaysRejectPropStr;
+                    impl Predicate<String> for AlwaysRejectPropStr {
+                        type Error = ();
+                        fn check(_value: &String) -> Result<(), ()> {
+                            Err(())
+                        }
+                    }
+                    impl PredicateSchema<String> for AlwaysRejectPropStr {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(4),
+                                min_bytes: 1,
+                                max_bytes: Some(4),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<
+                        TestDom<String, AlwaysRejectPropStr, PredSchema>,
+                    >();
+                }
+
+                #[test]
+                #[should_panic(expected = "min - 1 must be rejected")]
+                fn panics_when_proptest_string_domain_accepts_below_min() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AcceptsEmptyPropPred;
+                    impl Predicate<String> for AcceptsEmptyPropPred {
+                        type Error = ();
+                        fn check(_value: &String) -> Result<(), ()> {
+                            Ok(())
+                        }
+                    }
+                    impl PredicateSchema<String> for AcceptsEmptyPropPred {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(4),
+                                min_bytes: 1,
+                                max_bytes: Some(4),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<
+                        TestDom<String, AcceptsEmptyPropPred, PredSchema>,
+                    >();
+                }
+
+                #[test]
+                #[should_panic(expected = "max + 1 must be rejected")]
+                fn panics_when_proptest_string_domain_accepts_above_max() {
+                    use super::super::super::super::test_support::{PredSchema, TestDom};
+                    use crate::algebra::{CharSet, PredicateSchema, Schema};
+                    use crate::kernel::Predicate;
+
+                    struct AcceptsOverMaxPropPred;
+                    impl Predicate<String> for AcceptsOverMaxPropPred {
+                        type Error = ();
+                        fn check(value: &String) -> Result<(), ()> {
+                            if value.is_empty() { Err(()) } else { Ok(()) }
+                        }
+                    }
+                    impl PredicateSchema<String> for AcceptsOverMaxPropPred {
+                        fn schema() -> Schema {
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(3),
+                                min_bytes: 1,
+                                max_bytes: Some(3),
+                                charset: CharSet::ASCII_LOWERCASE,
+                                opaque: false,
+                            }
+                        }
+                    }
+
+                    String::assert_domain_boundaries::<
+                        TestDom<String, AcceptsOverMaxPropPred, PredSchema>,
+                    >();
+                }
             }
         }
     }
@@ -1099,9 +1320,12 @@ mod proptests {
 
             #[test]
             fn runs_check_for_any_constant_strategy(val in any::<u16>()) {
+                let count = core::cell::Cell::new(0_usize);
                 prop_total(proptest::strategy::Just(val), |sample| {
                     assert_eq!(sample, val);
+                    count.set(count.get() + 1);
                 });
+                prop_assert!(count.get() >= 64);
             }
         }
     }

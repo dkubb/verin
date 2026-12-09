@@ -26,13 +26,12 @@ pub struct CharSet {
 }
 
 pub(crate) const fn mask_range(start: u8, end: u8) -> u128 {
-    let mut mask = 0u128;
-    let mut b = start;
-    while b <= end {
-        mask |= 1u128 << b;
-        b += 1;
+    if start > end {
+        return 0;
     }
-    mask
+    let width = (end - start) as u32 + 1;
+    let ones = if width == 128 { u128::MAX } else { (1u128 << width) - 1 };
+    ones << start
 }
 
 impl CharSet {
@@ -623,6 +622,7 @@ mod tests {
             assert_eq!(mask_range(5, 4), 0);
             assert_eq!(mask_range(0, 0), 1);
             assert_eq!(mask_range(127, 127), 1u128 << 127);
+            assert_eq!(mask_range(0, 127), u128::MAX);
 
             let digits = mask_range(b'0', b'9');
             for b in 0u8..128 {
@@ -902,6 +902,20 @@ mod tests {
                     mk_str(1, Some(6), 1, Some(10), CharSet::ASCII_ALPHABETIC, false)
                 );
 
+                // Exact min == max for chars and bytes must remain non-empty (kills `>` -> `>=`).
+                let exact_str = mk_str(4, Some(4), 4, Some(4), CharSet::ASCII_DIGIT, false);
+                assert_eq!(exact_str.intersect(&exact_str), exact_str);
+                assert_eq!(
+                    Schema::Seq { min_items: 3, max_items: Some(3) }
+                        .intersect(&Schema::Seq { min_items: 3, max_items: Some(3) }),
+                    Schema::Seq { min_items: 3, max_items: Some(3) }
+                );
+                assert_eq!(
+                    Schema::Map { min_entries: 3, max_entries: Some(3) }
+                        .intersect(&Schema::Map { min_entries: 3, max_entries: Some(3) }),
+                    Schema::Map { min_entries: 3, max_entries: Some(3) }
+                );
+
                 // empty_chars:
                 assert_eq!(
                     mk_str(5, None, 0, None, CharSet::ANY, false).intersect(&mk_str(
@@ -1076,6 +1090,34 @@ mod tests {
                 assert!(!bounded.denotes_str("ab1"));
                 assert!(bounded.denotes_str("ab"));
                 assert!(bounded.denotes_str("abc"));
+
+                // Byte-only bounds (unbounded chars) independently kill `||` -> `&&` on bytes check:
+                let bytes_only = Schema::Str {
+                    min_chars: 0,
+                    max_chars: None,
+                    min_bytes: 2,
+                    max_bytes: Some(4),
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                assert!(!bytes_only.denotes_str("a"));
+                assert!(!bytes_only.denotes_str("abcde"));
+                assert!(bytes_only.denotes_str("ab"));
+                assert!(bytes_only.denotes_str("abcd"));
+
+                // Char-only bounds (unbounded bytes) independently kill `||` -> `&&` on chars check:
+                let chars_only = Schema::Str {
+                    min_chars: 2,
+                    max_chars: Some(3),
+                    min_bytes: 0,
+                    max_bytes: None,
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                assert!(!chars_only.denotes_str("a"));
+                assert!(!chars_only.denotes_str("abcd"));
+                assert!(chars_only.denotes_str("ab"));
+                assert!(chars_only.denotes_str("abc"));
 
                 let unbounded = Schema::Str {
                     min_chars: 0,
@@ -1673,6 +1715,7 @@ mod proptests {
                     );
                 }
                 proptest::prop_assert_eq!(mask_range(lo, lo), 1u128 << lo);
+                proptest::prop_assert_eq!(mask_range(0, 127), u128::MAX);
                 proptest::prop_assert_eq!(mask_range(1, 0), 0);
             }
         }
@@ -1970,6 +2013,16 @@ mod proptests {
                         f1.denotes_f64(fprobe) && f2.denotes_f64(fprobe)
                     );
                     proptest::prop_assert_eq!(
+                        Schema::IntInterval { min: 5, max: 5 }
+                            .intersect(&Schema::IntInterval { min: 5, max: 5 }),
+                        Schema::IntInterval { min: 5, max: 5 }
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: 1.5, max: 1.5 }
+                            .intersect(&Schema::FloatInterval { min: 1.5, max: 1.5 }),
+                        Schema::FloatInterval { min: 1.5, max: 1.5 }
+                    );
+                    proptest::prop_assert_eq!(
                         Schema::FloatInterval { min: 0.0, max: 1.0 }
                             .intersect(&Schema::FloatInterval { min: 2.0, max: 3.0 }),
                         Schema::Empty
@@ -2127,7 +2180,20 @@ mod proptests {
                     proptest::prop_assert_eq!(map1.intersect(&map2), expected_map);
 
                     // Deterministically hit all 4 `min_opt` arms + empty/non-empty Seq & Map:
+                    let exact_str = Schema::Str {
+                        min_chars: 4,
+                        max_chars: Some(4),
+                        min_bytes: 4,
+                        max_bytes: Some(4),
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: false,
+                    };
+                    proptest::prop_assert_eq!(exact_str.intersect(&exact_str), exact_str);
                     let s_some = Schema::Seq { min_items: 1, max_items: Some(4) };
+                    let s_eq = Schema::Seq { min_items: 4, max_items: Some(4) };
+                    proptest::prop_assert_eq!(s_eq.intersect(&s_eq), s_eq);
+                    let m_eq = Schema::Map { min_entries: 4, max_entries: Some(4) };
+                    proptest::prop_assert_eq!(m_eq.intersect(&m_eq), m_eq);
                     let s_none = Schema::Seq { min_items: 2, max_items: None };
                     let s_hi = Schema::Seq { min_items: 5, max_items: Some(6) };
                     proptest::prop_assert_eq!(
@@ -2261,6 +2327,34 @@ mod proptests {
                     proptest::prop_assert!(!bounded.denotes_str(&four));
                     proptest::prop_assert!(!bounded.denotes_str(&bad_char));
                     proptest::prop_assert!(bounded.denotes_str(&two));
+
+                    // Byte-only and char-only schemas kill `||` -> `&&` independently:
+                    let bytes_only = Schema::Str {
+                        min_chars: 0,
+                        max_chars: None,
+                        min_bytes: 2,
+                        max_bytes: Some(4),
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: false,
+                    };
+                    proptest::prop_assert!(!bytes_only.denotes_str(&one));
+                    proptest::prop_assert!(!bytes_only.denotes_str(&five));
+                    proptest::prop_assert!(bytes_only.denotes_str(&two));
+                    proptest::prop_assert!(bytes_only.denotes_str(&four));
+
+                    let chars_only = Schema::Str {
+                        min_chars: 2,
+                        max_chars: Some(3),
+                        min_bytes: 0,
+                        max_bytes: None,
+                        charset: CharSet::ASCII_DIGIT,
+                        opaque: false,
+                    };
+                    let three = format!("{d}{d}{d}");
+                    proptest::prop_assert!(!chars_only.denotes_str(&one));
+                    proptest::prop_assert!(!chars_only.denotes_str(&four));
+                    proptest::prop_assert!(chars_only.denotes_str(&two));
+                    proptest::prop_assert!(chars_only.denotes_str(&three));
 
                     let unbounded = Schema::Str {
                         min_chars: 0,

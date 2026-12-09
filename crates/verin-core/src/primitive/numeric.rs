@@ -477,6 +477,7 @@ mod proptests {
 
                         #[test]
                         fn matches_lower_bound(below in -1000_i32..10, above in 10_i32..=1000) {
+                            prop_assert_eq!(AtLeast::<10>::check(&10), Ok(()));
                             prop_assert_eq!(
                                 AtLeast::<10>::check(&below),
                                 Err(BelowMin { value: below })
@@ -506,6 +507,7 @@ mod proptests {
 
                         #[test]
                         fn matches_upper_bound(within in -1000_i32..=50, above in 51_i32..=1000) {
+                            prop_assert_eq!(AtMost::<50>::check(&50), Ok(()));
                             prop_assert_eq!(AtMost::<50>::check(&within), Ok(()));
                             prop_assert_eq!(
                                 AtMost::<50>::check(&above),
@@ -658,6 +660,8 @@ mod proptests {
                             within in 5_i32..=10,
                             above in 11_i32..=1000,
                         ) {
+                            prop_assert_eq!(Within::<5, 10>::check(&5), Ok(()));
+                            prop_assert_eq!(Within::<5, 10>::check(&10), Ok(()));
                             prop_assert_eq!(
                                 Within::<5, 10>::check(&below),
                                 Err(RangeError::BelowMin { value: below })

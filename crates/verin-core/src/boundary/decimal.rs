@@ -336,6 +336,8 @@ mod proptests {
                             let mid = Decimal::new(in_cents, 2);
                             let high = Decimal::new(above_cents, 2);
 
+                            prop_assert!(PriceRange::check(&Decimal::new(100, 2)).is_ok());
+                            prop_assert!(PriceRange::check(&Decimal::new(10_000, 2)).is_ok());
                             prop_assert_eq!(
                                 PriceRange::check(&low),
                                 Err(RangeError::BelowMin { value: low })
@@ -408,6 +410,7 @@ mod proptests {
                         ) {
                             let ok_val = Decimal::new(mant, ok_scale);
                             let bad_val = Decimal::new(mant, bad_scale);
+                            prop_assert!(DecimalMaxScale::<2>::check(&Decimal::new(mant, 2)).is_ok());
                             prop_assert!(DecimalMaxScale::<2>::check(&ok_val).is_ok());
                             prop_assert_eq!(
                                 DecimalMaxScale::<2>::check(&bad_val),

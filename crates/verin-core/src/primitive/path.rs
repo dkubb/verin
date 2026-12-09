@@ -107,6 +107,7 @@ mod tests {
                         assert_eq!(NormalRelativePath::check("a"), Ok(()));
                         assert_eq!(NormalRelativePath::check("1:file"), Ok(()));
                         assert_eq!(NormalRelativePath::check("ab"), Ok(()));
+                        assert_eq!(NormalRelativePath::check("my dir/file.txt"), Ok(()));
                         assert_eq!(NormalRelativePath::check("invoices/2026/receipt.pdf"), Ok(()));
                     }
 
@@ -222,6 +223,8 @@ mod proptests {
                             prop_assert_eq!(NormalRelativePath::check(&digit_colon), Ok(()));
                             let alpha_pair = format!("{drive}{seg1}/{seg2}");
                             prop_assert_eq!(NormalRelativePath::check(&alpha_pair), Ok(()));
+                            let with_space = format!("{seg1} {seg2}");
+                            prop_assert_eq!(NormalRelativePath::check(&with_space), Ok(()));
 
                             // Empty:
                             prop_assert_eq!(NormalRelativePath::check(""), Err(PathError::Empty));

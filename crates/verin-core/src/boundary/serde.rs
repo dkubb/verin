@@ -1185,11 +1185,35 @@ mod tests {
 
         #[test]
         fn enforces_byte_char_uncapped_borrowed_owned_and_wrong_type() {
-            // Borrowed visit_str path:
+            // Borrowed visit_str path (under, exact max, max+1, max+2):
             let de_ok = IntoDeserializer::<TestErr>::into_deserializer("ok");
             assert_eq!(deserialize_capped_string(de_ok, CapPolicy::StrBytes(4)).unwrap(), "ok");
+            let de_exact = IntoDeserializer::<TestErr>::into_deserializer("1234");
+            assert_eq!(
+                deserialize_capped_string(de_exact, CapPolicy::StrBytes(4)).unwrap(),
+                "1234"
+            );
             let de_over = IntoDeserializer::<TestErr>::into_deserializer("12345");
             assert!(deserialize_capped_string(de_over, CapPolicy::StrBytes(4)).is_err());
+            let de_way_over = IntoDeserializer::<TestErr>::into_deserializer("123456");
+            assert!(deserialize_capped_string(de_way_over, CapPolicy::StrBytes(4)).is_err());
+
+            // Exact 4-byte-UTF-8 char ceiling (`s.len() == max * 4`, `chars == max`) + `max + 2`:
+            assert_eq!(
+                deserialize_capped_string(
+                    OwnedStringDe(alloc::string::String::from("😀😀")),
+                    CapPolicy::StrChars(2),
+                )
+                .unwrap(),
+                "😀😀"
+            );
+            assert!(
+                deserialize_capped_string(
+                    OwnedStringDe(alloc::string::String::from("abcd")),
+                    CapPolicy::StrChars(2),
+                )
+                .is_err()
+            );
 
             // Owned visit_string path + UTF-8 char ceiling:
             assert_eq!(
@@ -1225,7 +1249,7 @@ mod tests {
             // Wrong wire type exercises Visitor::expecting:
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
             let err = deserialize_capped_string(de_int, CapPolicy::StrBytes(4)).unwrap_err();
-            assert_ne!(alloc::format!("{err}"), "");
+            assert!(alloc::format!("{err}").contains("a bounded UTF-8 string"));
         }
     }
 
@@ -1312,7 +1336,8 @@ mod tests {
 
             // Wrong wire type exercises Visitor::expecting:
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
-            assert!(deserialize_capped_vec::<usize, _>(de_int, 3).is_err());
+            let err = deserialize_capped_vec::<usize, _>(de_int, 3).unwrap_err();
+            assert!(alloc::format!("{err}").contains("a bounded sequence"));
         }
     }
 
@@ -1408,7 +1433,8 @@ mod tests {
 
             // Wrong wire type exercises Visitor::expecting:
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
-            assert!(deserialize_capped_map::<usize, u8, _>(de_int, 3).is_err());
+            let err = deserialize_capped_map::<usize, u8, _>(de_int, 3).unwrap_err();
+            assert!(alloc::format!("{err}").contains("a bounded map with unique keys"));
         }
     }
 
@@ -2459,6 +2485,23 @@ mod proptests {
                         CapPolicy::StrBytes(max),
                     ).is_err()
                 );
+                let exact_emoji = "😀".repeat(max);
+                let over_chars_2 = "a".repeat(max + 2);
+                prop_assert_eq!(
+                    deserialize_capped_string(
+                        OwnedStringDe(exact_emoji.clone()),
+                        CapPolicy::StrChars(max),
+                    )
+                    .unwrap(),
+                    exact_emoji
+                );
+                prop_assert!(
+                    deserialize_capped_string(
+                        OwnedStringDe(over_chars_2),
+                        CapPolicy::StrChars(max),
+                    )
+                    .is_err()
+                );
                 prop_assert_eq!(
                     deserialize_capped_string(
                         OwnedStringDe(ok_utf8.clone()),
@@ -2485,12 +2528,12 @@ mod proptests {
                     ).unwrap(),
                     "any"
                 );
-                prop_assert!(
-                    deserialize_capped_string(
-                        IntoDeserializer::<TestErr>::into_deserializer(0_u32),
-                        CapPolicy::StrBytes(max),
-                    ).is_err()
+                let res_type = deserialize_capped_string(
+                    IntoDeserializer::<TestErr>::into_deserializer(0_u32),
+                    CapPolicy::StrBytes(max),
                 );
+                let msg = alloc::format!("{}", res_type.unwrap_err());
+                prop_assert!(msg.contains("a bounded UTF-8 string"));
             }
         }
     }
@@ -2553,7 +2596,8 @@ mod proptests {
                     IntoDeserializer::<TestErr>::into_deserializer(0_u32),
                     max,
                 );
-                prop_assert!(res_type.is_err());
+                let msg = alloc::format!("{}", res_type.unwrap_err());
+                prop_assert!(msg.contains("a bounded sequence"));
             }
         }
     }
@@ -2624,7 +2668,8 @@ mod proptests {
                     IntoDeserializer::<TestErr>::into_deserializer(0_u32),
                     max,
                 );
-                prop_assert!(res_type.is_err());
+                let msg = alloc::format!("{}", res_type.unwrap_err());
+                prop_assert!(msg.contains("a bounded map with unique keys"));
             }
         }
     }

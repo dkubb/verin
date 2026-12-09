@@ -219,6 +219,10 @@ mod proptests {
                             let below = Duration::from_nanos(below_ns);
                             let above = Duration::from_nanos(above_ns);
                             prop_assert_eq!(
+                                DurationAtLeast::<MIN>::check(&Duration::from_nanos(1_000_000_000)),
+                                Ok(())
+                            );
+                            prop_assert_eq!(
                                 DurationAtLeast::<MIN>::check(&below),
                                 Err(BelowMin { value: below })
                             );
@@ -255,6 +259,10 @@ mod proptests {
                             const MAX: u128 = 5_000_000_000;
                             let within = Duration::from_nanos(within_ns);
                             let above = Duration::from_nanos(above_ns);
+                            prop_assert_eq!(
+                                DurationAtMost::<MAX>::check(&Duration::from_nanos(5_000_000_000)),
+                                Ok(())
+                            );
                             prop_assert_eq!(DurationAtMost::<MAX>::check(&within), Ok(()));
                             prop_assert_eq!(
                                 DurationAtMost::<MAX>::check(&above),
@@ -295,6 +303,14 @@ mod proptests {
                             let below = Duration::from_nanos(below_ns);
                             let within = Duration::from_nanos(within_ns);
                             let above = Duration::from_nanos(above_ns);
+                            prop_assert_eq!(
+                                DurationInRange::<MIN, MAX>::check(&Duration::from_nanos(1_000_000_000)),
+                                Ok(())
+                            );
+                            prop_assert_eq!(
+                                DurationInRange::<MIN, MAX>::check(&Duration::from_nanos(5_000_000_000)),
+                                Ok(())
+                            );
                             prop_assert_eq!(
                                 DurationInRange::<MIN, MAX>::check(&below),
                                 Err(RangeError::BelowMin { value: below })

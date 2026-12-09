@@ -237,6 +237,11 @@ mod proptests {
                             valid in 0_usize..8,
                             invalid in 8_usize..1000,
                         ) {
+                            prop_assert_eq!(IndexBelow::<8>::check(&7), Ok(()));
+                            prop_assert_eq!(
+                                IndexBelow::<8>::check(&8),
+                                Err(IndexOutOfRange { value: 8 })
+                            );
                             prop_assert_eq!(IndexBelow::<8>::check(&valid), Ok(()));
                             prop_assert_eq!(
                                 IndexBelow::<8>::check(&invalid),

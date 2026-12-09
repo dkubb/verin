@@ -449,6 +449,18 @@ mod proptests {
                             let high = Duration::from_nanos(high_ns);
 
                             prop_assert_eq!(
+                                *Window::const_try_new(Duration::from_nanos(1_000_000_000))
+                                    .unwrap()
+                                    .as_inner(),
+                                Duration::from_nanos(1_000_000_000)
+                            );
+                            prop_assert_eq!(
+                                *Window::const_try_new(Duration::from_nanos(10_000_000_000))
+                                    .unwrap()
+                                    .as_inner(),
+                                Duration::from_nanos(10_000_000_000)
+                            );
+                            prop_assert_eq!(
                                 Window::const_try_new(low),
                                 Err(RangeError::BelowMin { value: low })
                             );
@@ -489,6 +501,12 @@ mod proptests {
                             let ok = Duration::from_nanos(ok_ns);
 
                             prop_assert_eq!(
+                                *MinDelay::const_try_new(Duration::from_nanos(1_000_000_000))
+                                    .unwrap()
+                                    .as_inner(),
+                                Duration::from_nanos(1_000_000_000)
+                            );
+                            prop_assert_eq!(
                                 MinDelay::const_try_new(low),
                                 Err(BelowMin { value: low })
                             );
@@ -524,6 +542,12 @@ mod proptests {
                             let ok = Duration::from_nanos(ok_ns);
                             let high = Duration::from_nanos(high_ns);
 
+                            prop_assert_eq!(
+                                *MaxDelay::const_try_new(Duration::from_nanos(5_000_000_000))
+                                    .unwrap()
+                                    .as_inner(),
+                                Duration::from_nanos(5_000_000_000)
+                            );
                             prop_assert_eq!(*MaxDelay::const_try_new(ok).unwrap().as_inner(), ok);
                             prop_assert_eq!(
                                 MaxDelay::const_try_new(high),
@@ -557,6 +581,11 @@ mod proptests {
                             ok in 0_usize..16_usize,
                             bad in 16_usize..=10_000_usize,
                         ) {
+                            prop_assert_eq!(*Idx16::const_try_new(15).unwrap().as_inner(), 15);
+                            prop_assert_eq!(
+                                Idx16::const_try_new(16),
+                                Err(IndexOutOfRange { value: 16 })
+                            );
                             prop_assert_eq!(*Idx16::const_try_new(ok).unwrap().as_inner(), ok);
                             prop_assert_eq!(
                                 Idx16::const_try_new(bad),

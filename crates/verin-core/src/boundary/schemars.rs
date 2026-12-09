@@ -145,6 +145,10 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(
+                cs_obj.instance_type,
+                Some(SingleOrVec::Single(Box::new(InstanceType::String)))
+            );
+            assert_eq!(
                 cs_obj.enum_values,
                 Some(vec![
                     serde_json::Value::String("free".into()),
@@ -155,6 +159,10 @@ mod tests {
             let seq_obj =
                 into_object(schema_to_schemars(&Schema::Seq { min_items: 1, max_items: Some(5) }))
                     .unwrap();
+            assert_eq!(
+                seq_obj.instance_type,
+                Some(SingleOrVec::Single(Box::new(InstanceType::Array)))
+            );
             let arr = seq_obj.array.unwrap();
             assert_eq!(arr.min_items, Some(1));
             assert_eq!(arr.max_items, Some(5));
@@ -169,6 +177,10 @@ mod tests {
                 max_entries: Some(8),
             }))
             .unwrap();
+            assert_eq!(
+                map_obj.instance_type,
+                Some(SingleOrVec::Single(Box::new(InstanceType::Object)))
+            );
             let obj = map_obj.object.unwrap();
             assert_eq!(obj.min_properties, Some(2));
             assert_eq!(obj.max_properties, Some(8));
@@ -191,6 +203,10 @@ mod tests {
                 opaque: false,
             }))
             .unwrap();
+            assert_eq!(
+                u_obj.instance_type,
+                Some(SingleOrVec::Single(Box::new(InstanceType::String)))
+            );
             let u_str = u_obj.string.unwrap();
             assert_eq!(u_str.min_length, Some(2));
             assert_eq!(u_str.max_length, Some(6));
@@ -229,7 +245,7 @@ mod proptests {
         use alloc::vec;
 
         use proptest::prelude::*;
-        use schemars::schema::Schema as JsonSchemaVal;
+        use schemars::schema::{InstanceType, Schema as JsonSchemaVal};
 
         use super::super::schema_to_schemars;
         use crate::algebra::{CharSet, Schema};
@@ -255,6 +271,7 @@ mod proptests {
 
                 let max_i = min_i + span_i;
                 if let JsonSchemaVal::Object(obj) = schema_to_schemars(&Schema::IntInterval { min: min_i, max: max_i }) {
+                    prop_assert_eq!(obj.instance_type, Some(InstanceType::Integer.into()));
                     let nv = obj.number.unwrap();
                     prop_assert!(nv.minimum.unwrap() <= nv.maximum.unwrap());
                 } else {
@@ -263,6 +280,7 @@ mod proptests {
 
                 let max_f = min_f + span_f;
                 if let JsonSchemaVal::Object(obj) = schema_to_schemars(&Schema::FloatInterval { min: min_f, max: max_f }) {
+                    prop_assert_eq!(obj.instance_type, Some(InstanceType::Number.into()));
                     let nv = obj.number.unwrap();
                     prop_assert!(nv.minimum.unwrap() <= nv.maximum.unwrap());
                 } else {
@@ -279,6 +297,7 @@ mod proptests {
                     opaque: false,
                 });
                 if let JsonSchemaVal::Object(obj) = unicode_some {
+                    prop_assert_eq!(obj.instance_type, Some(InstanceType::String.into()));
                     let sv = obj.string.unwrap();
                     prop_assert_eq!(sv.min_length, Some(u32::try_from(a).unwrap()));
                     prop_assert_eq!(sv.max_length, Some(u32::try_from(a + b).unwrap()));
@@ -302,6 +321,7 @@ mod proptests {
                         charset: CharSet::ASCII_LOWERCASE,
                         opaque: false,
                     }) {
+                        prop_assert_eq!(obj.instance_type, Some(InstanceType::String.into()));
                         let sv = obj.string.unwrap();
                         prop_assert_eq!(sv.min_length, Some(expected_min));
                         prop_assert_eq!(sv.max_length, exp_max);
@@ -312,6 +332,7 @@ mod proptests {
 
                 // ClosedSet, Seq (Some + None), Map (Some + None).
                 if let JsonSchemaVal::Object(obj) = schema_to_schemars(&Schema::ClosedSet { variants: vec!["x", "y"] }) {
+                    prop_assert_eq!(obj.instance_type, Some(InstanceType::String.into()));
                     prop_assert_eq!(obj.enum_values.unwrap().len(), 2);
                 } else {
                     prop_assert!(false);
@@ -319,6 +340,7 @@ mod proptests {
 
                 for max_items in [Some(a + b), None] {
                     if let JsonSchemaVal::Object(obj) = schema_to_schemars(&Schema::Seq { min_items: a, max_items }) {
+                        prop_assert_eq!(obj.instance_type, Some(InstanceType::Array.into()));
                         let av = obj.array.unwrap();
                         prop_assert_eq!(av.min_items, Some(u32::try_from(a).unwrap()));
                         prop_assert_eq!(av.max_items, max_items.map(|m| u32::try_from(m).unwrap()));
@@ -329,6 +351,7 @@ mod proptests {
 
                 for max_entries in [Some(a + b), None] {
                     if let JsonSchemaVal::Object(obj) = schema_to_schemars(&Schema::Map { min_entries: a, max_entries }) {
+                        prop_assert_eq!(obj.instance_type, Some(InstanceType::Object.into()));
                         let ov = obj.object.unwrap();
                         prop_assert_eq!(ov.min_properties, Some(u32::try_from(a).unwrap()));
                         prop_assert_eq!(ov.max_properties, max_entries.map(|m| u32::try_from(m).unwrap()));

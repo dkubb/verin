@@ -383,6 +383,14 @@ mod proptests {
                     limit in 1_usize..4,
                     values in proptest::collection::vec(any::<u8>(), 5..9),
                 ) {
+                    let mut exact = ValidationCollector::<ItemErr>::with_limit(limit);
+                    for &v in values.iter().take(limit) {
+                        exact.push(ItemErr(v));
+                    }
+                    let exact_report = exact.into_report().unwrap();
+                    prop_assert_eq!(exact_report.errors().len(), limit);
+                    prop_assert!(!exact_report.is_truncated());
+
                     let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
                     for &v in &values {
                         collector.push(ItemErr(v));
