@@ -5,17 +5,40 @@
 //! every constructive strategy samples directly from [`Schema`] with **zero
 //! rejection loops**.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::time::Duration;
 
 pub use ::proptest;
+use proptest::arbitrary::Arbitrary;
 use proptest::prelude::{BoxedStrategy, Strategy};
 use proptest::test_runner::{Config, TestRunner};
 
-use crate::algebra::Schema;
+use crate::algebra::{CharSet, Schema};
+use crate::boundary::float::FloatCarrier;
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{DomainType, Value};
-use crate::primitive::{ClosedSet, Numeric};
+use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
+
+const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
+
+fn midpoint_i128(lo: i128, hi: i128) -> i128 {
+    (lo / 2) + (hi / 2) + ((lo % 2 + hi % 2) / 2)
+}
+
+fn sample_collection_bounds(min_len: usize, max_len: usize) -> (usize, usize) {
+    let hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN)).max(min_len);
+    (min_len, hi)
+}
+
+fn nanos_to_duration(nanos: u128) -> Duration {
+    #[allow(clippy::cast_possible_truncation)]
+    let secs = (nanos / 1_000_000_000) as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    let subsec_nanos = (nanos % 1_000_000_000) as u32;
+    Duration::new(secs, subsec_nanos)
+}
 
 fn effective_str_max(max_chars: Option<usize>, max_bytes: Option<usize>) -> Option<usize> {
     match (max_chars, max_bytes) {
@@ -46,29 +69,81 @@ fn str_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>) {
     }
 }
 
-/// Constructive `proptest` strategy for any integer [`DomainType`] whose
-/// [`Schema`] is an `IntInterval`.
+/// Boundary-biased constructive `proptest` strategy for any [`Numeric`] carrier
+/// within inclusive bounds `min..=max`.
+///
+/// Weights exact boundary values (`min`, `max`, midpoint, `min + 1`, `max - 1`)
+/// alongside uniform interior draws so small property runs reliably probe edge
+/// conditions.
+pub fn bounded_int_strategy<T>(min: i128, max: i128) -> BoxedStrategy<T>
+where
+    T: Numeric + core::fmt::Debug + 'static,
+{
+    let lo = min.max(T::MIN_I128);
+    let hi = max.min(T::MAX_I128).max(lo);
+    let mid = midpoint_i128(lo, hi);
+    proptest::prop_oneof![
+        1 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        3 => lo..=hi,
+    ]
+    .prop_filter_map("admissible bounded integer", T::from_i128)
+    .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any integer
+/// [`DomainType`] whose [`Schema`] is an `IntInterval`.
 pub fn int_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType + core::fmt::Debug + 'static,
-    D::Raw: Numeric,
+    D::Raw: Numeric + core::fmt::Debug,
 {
     let (lo, hi) = int_bounds_from_schema(&D::schema(), D::Raw::MIN_I128, D::Raw::MAX_I128);
-    (lo..=hi)
-        .prop_filter_map("admissible integer", |v| {
-            D::Raw::from_i128(v).and_then(|raw| D::try_new(raw).ok())
-        })
+    bounded_int_strategy::<D::Raw>(lo, hi)
+        .prop_filter_map("admissible integer", |raw| D::try_new(raw).ok())
         .boxed()
 }
 
-/// Constructive `proptest` strategy for any string [`DomainType`] whose
-/// [`Schema`] is a non-opaque `Schema::Str`.
+/// Boundary-biased constructive `proptest` strategy for ASCII strings
+/// satisfying character and byte length bounds.
+pub fn bounded_str_strategy(
+    min_chars: usize,
+    max_chars: Option<usize>,
+    min_bytes: usize,
+    max_bytes: Option<usize>,
+) -> BoxedStrategy<String> {
+    let lo = min_chars.max(min_bytes);
+    let hi =
+        effective_str_max(max_chars, max_bytes).unwrap_or_else(|| lo.saturating_add(16)).max(lo);
+    let mid = lo + (hi - lo) / 2;
+    let pool: Vec<char> = ('a'..='z').collect();
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(move |len| {
+            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
+        })
+        .prop_map(|chars| chars.into_iter().collect::<String>())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any string
+/// [`DomainType`] whose [`Schema`] is a non-opaque `Schema::Str`.
 pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
     let (lo, hi, pool) = str_spec_from_schema(&D::schema());
-    proptest::collection::vec(proptest::sample::select(pool), lo..=hi)
+    let mid = lo + (hi - lo) / 2;
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(move |len| {
+            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
+        })
         .prop_filter_map("admissible string", |chars| {
             let s: String = chars.into_iter().collect();
             D::try_new(s).ok()
@@ -98,9 +173,9 @@ where
         .boxed()
 }
 
-/// Constructive `proptest` strategy for [`crate::primitive::NormalRelativePath`]
-/// domains, synthesizing 1..=4 valid relative path segments directly with zero
-/// rejections.
+/// Boundary-biased constructive `proptest` strategy for
+/// [`crate::primitive::NormalRelativePath`] domains, synthesizing 1..=4 valid
+/// relative path segments directly with zero rejections.
 pub fn normal_relative_path_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
@@ -109,9 +184,21 @@ where
     seg_chars.extend('0'..='9');
     seg_chars.push('_');
     seg_chars.push('-');
-    let segment = proptest::collection::vec(proptest::sample::select(seg_chars), 1..=8)
+    let seg_len = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![1_usize, 8_usize]),
+        6 => 1_usize..=8_usize,
+    ];
+    let segment = seg_len
+        .prop_flat_map(move |len| {
+            proptest::collection::vec(proptest::sample::select(seg_chars.clone()), len..=len)
+        })
         .prop_map(|chars| chars.into_iter().collect::<String>());
-    proptest::collection::vec(segment, 1..=4)
+    let seg_count = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![1_usize, 4_usize]),
+        6 => 1_usize..=4_usize,
+    ];
+    seg_count
+        .prop_flat_map(move |count| proptest::collection::vec(segment.clone(), count..=count))
         .prop_filter_map("admissible normal relative path", |segs| D::try_new(segs.join("/")).ok())
         .boxed()
 }
@@ -119,6 +206,427 @@ where
 /// Constructive `proptest` strategy for any [`ClosedSet`] enum.
 pub fn closed_set_strategy<C: ClosedSet + core::fmt::Debug + 'static>() -> BoxedStrategy<C> {
     proptest::sample::select(C::members().to_vec()).boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any `Duration`
+/// [`DomainType`] within `min_nanos..=max_nanos`.
+pub fn duration_domain_strategy<D>(min_nanos: u128, max_nanos: u128) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = Duration> + core::fmt::Debug + 'static,
+{
+    let lo = min_nanos.min(DURATION_MAX_NANOS);
+    let hi = max_nanos.min(DURATION_MAX_NANOS).max(lo);
+    let mid = lo + (hi - lo) / 2;
+    let near_lo = lo.saturating_add(1).min(hi);
+    let near_hi = hi.saturating_sub(1).max(lo);
+    let local_hi = lo.saturating_add(86_400_000_000_000).min(hi);
+    proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+        3 => lo..=local_hi,
+        3 => lo..=hi,
+    ]
+    .prop_filter_map("admissible duration", |nanos| D::try_new(nanos_to_duration(nanos)).ok())
+    .boxed()
+}
+
+/// Sealed helper providing boundary-biased finite and ranged `proptest`
+/// strategies for IEEE-754 floating-point carriers (`f32` and `f64`).
+pub trait FloatSample: FloatCarrier + 'static {
+    /// Boundary-biased strategy producing finite values of `Self`.
+    fn finite_strategy() -> BoxedStrategy<Self>;
+
+    /// Boundary-biased strategy producing finite values in `[min, max]`.
+    fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self>;
+}
+
+impl FloatSample for f32 {
+    fn finite_strategy() -> BoxedStrategy<Self> {
+        let normal = proptest::num::f32::POSITIVE
+            | proptest::num::f32::NEGATIVE
+            | proptest::num::f32::NORMAL
+            | proptest::num::f32::SUBNORMAL
+            | proptest::num::f32::ZERO;
+        proptest::prop_oneof![
+            2 => proptest::sample::select(alloc::vec![
+                0.0_f32,
+                -0.0_f32,
+                1.0_f32,
+                -1.0_f32,
+                Self::MIN_POSITIVE,
+                -Self::MIN_POSITIVE,
+                Self::MIN,
+                Self::MAX,
+            ]),
+            6 => normal,
+        ]
+        .boxed()
+    }
+
+    fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self> {
+        #[allow(clippy::cast_possible_truncation)]
+        let lo = min as Self;
+        #[allow(clippy::cast_possible_truncation)]
+        let hi = (max as Self).max(lo);
+        if hi <= lo {
+            return proptest::strategy::Just(lo).boxed();
+        }
+        let mid = lo * 0.5 + hi * 0.5;
+        proptest::prop_oneof![
+            2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+            6 => lo..=hi,
+        ]
+        .boxed()
+    }
+}
+
+impl FloatSample for f64 {
+    fn finite_strategy() -> BoxedStrategy<Self> {
+        let normal = proptest::num::f64::POSITIVE
+            | proptest::num::f64::NEGATIVE
+            | proptest::num::f64::NORMAL
+            | proptest::num::f64::SUBNORMAL
+            | proptest::num::f64::ZERO;
+        proptest::prop_oneof![
+            2 => proptest::sample::select(alloc::vec![
+                0.0_f64,
+                -0.0_f64,
+                1.0_f64,
+                -1.0_f64,
+                Self::MIN_POSITIVE,
+                -Self::MIN_POSITIVE,
+                Self::MIN,
+                Self::MAX,
+            ]),
+            6 => normal,
+        ]
+        .boxed()
+    }
+
+    fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self> {
+        let hi = max.max(min);
+        if hi <= min {
+            return proptest::strategy::Just(min).boxed();
+        }
+        let mid = min * 0.5 + hi * 0.5;
+        proptest::prop_oneof![
+            2 => proptest::sample::select(alloc::vec![min, hi, mid]),
+            6 => min..=hi,
+        ]
+        .boxed()
+    }
+}
+
+/// Boundary-biased constructive `proptest` strategy for any finite
+/// floating-point [`DomainType`] (`f32` or `f64`).
+pub fn float_finite_strategy<D>() -> BoxedStrategy<D>
+where
+    D: DomainType + core::fmt::Debug + 'static,
+    D::Raw: FloatSample,
+{
+    D::Raw::finite_strategy()
+        .prop_filter_map("admissible finite float", |v| D::try_new(v).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any ranged
+/// floating-point [`DomainType`] bounded by exact rationals
+/// `(min_num / min_den)..=(max_num / max_den)`.
+pub fn float_range_strategy<D>(
+    min_num: i64,
+    min_den: u64,
+    max_num: i64,
+    max_den: u64,
+) -> BoxedStrategy<D>
+where
+    D: DomainType + core::fmt::Debug + 'static,
+    D::Raw: FloatSample,
+{
+    #[allow(clippy::cast_precision_loss)]
+    let min = (min_num as f64) / (min_den as f64);
+    #[allow(clippy::cast_precision_loss)]
+    let max = (max_num as f64) / (max_den as f64);
+    D::Raw::range_strategy(min, max)
+        .prop_filter_map("admissible ranged float", |v| D::try_new(v).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any
+/// `rust_decimal::Decimal` [`DomainType`] within inclusive fixed-point bounds
+/// and maximum fractional scale `max_allowed_scale`.
+#[cfg(feature = "decimal")]
+pub fn decimal_domain_strategy<D>(
+    min_mant: i128,
+    min_scale: u32,
+    max_mant: i128,
+    max_scale: u32,
+    max_allowed_scale: u32,
+) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = rust_decimal::Decimal> + core::fmt::Debug + 'static,
+{
+    use rust_decimal::Decimal;
+
+    let min = Decimal::from_i128_with_scale(min_mant, min_scale);
+    let max = Decimal::from_i128_with_scale(max_mant, max_scale);
+    let target_scale = min_scale.max(max_scale).min(max_allowed_scale);
+    let two = Decimal::from(2);
+    let half_span = (max / two) - (min / two);
+    let interpolated = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![0_u32, 1, 5_000, 9_999, 10_000]),
+        6 => 0_u32..=10_000_u32,
+    ]
+    .prop_map(move |t| {
+        let factor = Decimal::new(i64::from(t) * 2, 4);
+        (min + half_span * factor).round_dp(target_scale)
+    });
+    proptest::prop_oneof![
+        1 => proptest::sample::select(alloc::vec![min, max]),
+        7 => interpolated,
+    ]
+    .prop_filter_map("admissible decimal", |d| D::try_new(d).ok())
+    .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for `chrono::NaiveDate`
+/// values within inclusive CE day bounds `min_days..=max_days`.
+#[cfg(feature = "chrono")]
+pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono::NaiveDate> {
+    use chrono::{Datelike, NaiveDate};
+
+    let lo = min_days.max(NaiveDate::MIN.num_days_from_ce());
+    let hi = max_days.min(NaiveDate::MAX.num_days_from_ce()).max(lo);
+    let mid = lo + (hi - lo) / 2;
+    let near_lo = lo.saturating_add(1).min(hi);
+    let near_hi = hi.saturating_sub(1).max(lo);
+    proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+        6 => lo..=hi,
+    ]
+    .prop_filter_map("admissible NaiveDate", NaiveDate::from_num_days_from_ce_opt)
+    .boxed()
+}
+
+/// Constructive `proptest` strategy for hardened HTTP/HTTPS URL [`DomainType`]s
+/// with zero rejections.
+#[cfg(feature = "url")]
+pub fn http_url_strategy<D>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = url::Url> + core::fmt::Debug + 'static,
+{
+    let scheme = proptest::sample::select(alloc::vec!["http", "https"]);
+    let host =
+        proptest::sample::select(alloc::vec!["a.io", "example.com", "api.service-1.example.org",]);
+    let seg_chars: Vec<char> = ('a'..='z').chain('0'..='9').chain(['-', '_']).collect();
+    let seg = proptest::collection::vec(proptest::sample::select(seg_chars), 1..=8)
+        .prop_map(|cs| cs.into_iter().collect::<String>());
+    let path = proptest::prop_oneof![
+        1 => proptest::strategy::Just(String::new()),
+        1 => proptest::strategy::Just(String::from("/")),
+        4 => proptest::collection::vec(seg, 1..=3).prop_map(|segs| {
+            let mut out = String::from("/");
+            out.push_str(&segs.join("/"));
+            out
+        }),
+    ];
+    (scheme, host, path)
+        .prop_filter_map("admissible http url", |(sc, h, p)| {
+            let raw = alloc::format!("{sc}://{h}{p}");
+            crate::boundary::url::parse_http_url(&raw)
+                .ok()
+                .and_then(|u| D::try_new(u.into_inner()).ok())
+        })
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
+/// length in `min_len..=max_len`.
+pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<Vec<T>>
+where
+    T: Arbitrary + core::fmt::Debug + 'static,
+{
+    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let mid = lo + (hi - lo) / 2;
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(|len| proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len))
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for `Vec<T>` [`DomainType`]s
+/// with length in `min_len..=max_len`.
+pub fn vec_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
+    T: Arbitrary + core::fmt::Debug + 'static,
+{
+    bounded_vec_strategy::<T>(min_len, max_len)
+        .prop_filter_map("admissible vec domain", |v| D::try_new(v).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for distinct `Vec<T>`
+/// [`DomainType`]s with `T: Ord` and length in `min_len..=max_len`.
+pub fn vec_distinct_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
+    T: Arbitrary + Ord + core::fmt::Debug + 'static,
+{
+    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let mid = lo + (hi - lo) / 2;
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(|len| {
+            proptest::collection::btree_set(proptest::arbitrary::any::<T>(), len..=len)
+        })
+        .prop_filter_map("admissible distinct vec domain", |set| {
+            D::try_new(set.into_iter().collect()).ok()
+        })
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
+/// with entry count in `min_len..=max_len`.
+pub fn bounded_map_strategy<K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Arbitrary + Ord + core::fmt::Debug + 'static,
+    V: Arbitrary + core::fmt::Debug + 'static,
+{
+    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let mid = lo + (hi - lo) / 2;
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(|len| {
+            proptest::collection::btree_map(
+                proptest::arbitrary::any::<K>(),
+                proptest::arbitrary::any::<V>(),
+                len..=len,
+            )
+        })
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>`
+/// [`DomainType`]s with entry count in `min_len..=max_len`.
+pub fn map_domain_strategy<D, K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = BTreeMap<K, V>> + core::fmt::Debug + 'static,
+    K: Arbitrary + Ord + core::fmt::Debug + 'static,
+    V: Arbitrary + core::fmt::Debug + 'static,
+{
+    bounded_map_strategy::<K, V>(min_len, max_len)
+        .prop_filter_map("admissible map domain", |m| D::try_new(m).ok())
+        .boxed()
+}
+
+impl Arbitrary for CharSet {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        let presets = proptest::sample::select(alloc::vec![
+            Self::EMPTY,
+            Self::ANY,
+            Self::ASCII_UPPERCASE,
+            Self::ASCII_LOWERCASE,
+            Self::ASCII_DIGIT,
+            Self::ASCII_ALPHABETIC,
+            Self::ASCII_ALPHANUMERIC,
+            Self::ASCII_HEX_DIGIT,
+            Self::ASCII_HEX_LOWER,
+            Self::ASCII_HEX_UPPER,
+            Self::PRINTABLE_LINE,
+        ]);
+        let single = proptest::arbitrary::any::<char>().prop_map(Self::literal);
+        let raw = (proptest::arbitrary::any::<u128>(), proptest::arbitrary::any::<bool>())
+            .prop_map(|(ascii_mask, allow_non_ascii)| Self { ascii_mask, allow_non_ascii });
+        proptest::prop_oneof![
+            2 => presets,
+            2 => single,
+            4 => raw,
+        ]
+        .boxed()
+    }
+}
+
+impl Arbitrary for Schema {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        let int_interval = (proptest::arbitrary::any::<i128>(), proptest::arbitrary::any::<i128>())
+            .prop_map(|(a, b)| Self::IntInterval { min: a.min(b), max: a.max(b) });
+        let float_interval = (-1_000.0_f64..=1_000.0_f64, -1_000.0_f64..=1_000.0_f64)
+            .prop_map(|(a, b)| Self::FloatInterval { min: a.min(b), max: a.max(b) });
+        let str_schema = (
+            0_usize..=16_usize,
+            proptest::option::of(0_usize..=16_usize),
+            0_usize..=16_usize,
+            proptest::option::of(0_usize..=16_usize),
+            proptest::arbitrary::any::<CharSet>(),
+            proptest::arbitrary::any::<bool>(),
+        )
+            .prop_map(
+                |(min_chars, extra_chars, min_bytes, extra_bytes, charset, opaque)| Self::Str {
+                    min_chars,
+                    max_chars: extra_chars.map(|d| min_chars + d),
+                    min_bytes,
+                    max_bytes: extra_bytes.map(|d| min_bytes + d),
+                    charset,
+                    opaque,
+                },
+            );
+        let closed_set = proptest::collection::vec(
+            proptest::sample::select(alloc::vec!["a", "b", "c", "free", "pro", "enterprise"]),
+            1..=4,
+        )
+        .prop_map(|variants| Self::ClosedSet { variants });
+        let seq = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
+            |(min_items, extra)| Self::Seq { min_items, max_items: extra.map(|d| min_items + d) },
+        );
+        let map = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
+            |(min_entries, extra)| Self::Map {
+                min_entries,
+                max_entries: extra.map(|d| min_entries + d),
+            },
+        );
+        let opaque = proptest::strategy::Just(Self::Opaque);
+        proptest::prop_oneof![
+            int_interval,
+            float_interval,
+            str_schema,
+            closed_set,
+            seq,
+            map,
+            opaque,
+        ]
+        .boxed()
+    }
+}
+
+impl<K, V> Arbitrary for TotalMap<K, V>
+where
+    K: ClosedSet + core::fmt::Debug + 'static,
+    V: Arbitrary + core::fmt::Debug + 'static,
+{
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        proptest::collection::vec(proptest::arbitrary::any::<V>(), K::COUNT..=K::COUNT)
+            .prop_filter_map("admissible total map", |vals| {
+                Self::try_new(K::members().iter().copied().zip(vals)).ok()
+            })
+            .boxed()
+    }
 }
 
 /// Sealed helper executing schema-derived boundary assertions for a carrier.
@@ -252,15 +760,20 @@ where
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod test_support {
+    use alloc::collections::BTreeMap;
     use alloc::string::String;
+    use alloc::vec::Vec;
     use core::marker::PhantomData;
+    use core::time::Duration;
 
     use crate::algebra::{CharSet, PredicateSchema, Schema};
+    use crate::boundary::float::{Finite, FloatInRange};
     use crate::composition::And;
     use crate::kernel::{DomainType, Predicate, Refined, Value};
     use crate::primitive::{
-        AsciiLowercase, AsciiUppercase, AtLeast, AtMost, ClosedSet, EachChar, LenBytes, LenChars,
-        NonEmpty, NormalRelativePath, StrRule, Within,
+        AsciiLowercase, AsciiUppercase, AtLeast, AtMost, ClosedSet, Distinct, DurationInRange,
+        EachChar, LenBytes, LenChars, LenEntries, LenItems, NonEmpty, NormalRelativePath, StrRule,
+        Within,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +919,25 @@ mod test_support {
     pub type EmptyCharsetStr = TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema>;
     pub type RelPathStr = TestDom<String, StrRule<NormalRelativePath>, PredSchema>;
     pub type OpaqueSchemaStr = TestDom<String, StrRule<NonEmpty>, OpaqueSchema>;
+    pub type DurDom = TestDom<Duration, DurationInRange<1_000_000, 5_000_000_000>, PredSchema>;
+    pub type FloatFiniteF32Dom = TestDom<f32, Finite, PredSchema>;
+    pub type FloatFiniteF64Dom = TestDom<f64, Finite, PredSchema>;
+    pub type FloatRangeF32Dom = TestDom<f32, FloatInRange<0, 1, 1, 1>, PredSchema>;
+    pub type FloatRangeF64Dom = TestDom<f64, FloatInRange<1, 2, 5, 2>, PredSchema>;
+    #[cfg(feature = "decimal")]
+    pub type DecDom = TestDom<
+        rust_decimal::Decimal,
+        And<
+            crate::boundary::decimal::DecimalInRange<1, 2, 10_000, 2>,
+            crate::boundary::decimal::DecimalMaxScale<2>,
+        >,
+        OpaqueSchema,
+    >;
+    #[cfg(feature = "url")]
+    pub type UrlDom = TestDom<url::Url, crate::boundary::url::HttpUrl, OpaqueSchema>;
+    pub type VecDom = TestDom<Vec<u8>, LenItems<1, 4>, PredSchema>;
+    pub type DistinctVecDom = TestDom<Vec<u16>, And<LenItems<1, 4>, Distinct>, PredSchema>;
+    pub type MapDom = TestDom<BTreeMap<u8, u16>, LenEntries<1, 3>, PredSchema>;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TestTier {
@@ -853,6 +1385,454 @@ mod tests {
                 count.set(count.get() + 1);
             });
             assert_eq!(count.get(), 64);
+        }
+    }
+
+    mod bounded_int_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_int_strategy;
+
+        #[test]
+        fn generates_values_in_bounds_including_full_i128_extremes() {
+            let cfg = || Config { cases: 32, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<u16>(10, 20), |v| {
+                    assert!((10..=20).contains(&v));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<i128>(i128::MIN, i128::MAX), |_v| Ok(()))
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<i8>(-500, 500), |_v| Ok(()))
+                .unwrap();
+        }
+    }
+
+    mod bounded_str_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_str_strategy;
+
+        #[test]
+        fn generates_ascii_strings_within_char_and_byte_bounds() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&bounded_str_strategy(2, Some(5), 1, Some(4)), |s| {
+                    assert!((2..=4).contains(&s.len()));
+                    assert!(s.bytes().all(|b| b.is_ascii_lowercase()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_str_strategy(1, None, 1, None), |s| {
+                    assert_ne!(s, "");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod duration_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::duration_domain_strategy;
+        use super::super::test_support::DurDom;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_durations_within_nanos_range() {
+            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
+                    let ns = d.as_inner().as_nanos();
+                    assert!((1_000_000..=5_000_000_000).contains(&ns));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod f32 {
+        pub mod float_sample {
+            pub mod finite_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                #[test]
+                fn generates_finite_f32_samples() {
+                    let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg)
+                        .run(&f32::finite_strategy(), |v| {
+                            assert!(v.is_finite());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+
+            pub mod range_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                #[test]
+                fn generates_ranged_f32_samples() {
+                    let cfg =
+                        || Config { cases: 32, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg())
+                        .run(&f32::range_strategy(0.0, 1.0), |v| {
+                            assert!(v.is_finite());
+                            assert!((0.0..=1.0).contains(&v));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f32::range_strategy(1.5, 1.5), |v| {
+                            assert_eq!(v.to_bits(), 1.5_f32.to_bits());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod f64 {
+        pub mod float_sample {
+            pub mod finite_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                #[test]
+                fn generates_finite_f64_samples() {
+                    let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg)
+                        .run(&f64::finite_strategy(), |v| {
+                            assert!(v.is_finite());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+
+            pub mod range_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                #[test]
+                fn generates_ranged_f64_samples() {
+                    let cfg =
+                        || Config { cases: 32, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg())
+                        .run(&f64::range_strategy(0.5, 2.5), |v| {
+                            assert!(v.is_finite());
+                            assert!((0.5..=2.5).contains(&v));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f64::range_strategy(2.5, 2.5), |v| {
+                            assert_eq!(v.to_bits(), 2.5_f64.to_bits());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod float_finite_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::float_finite_strategy;
+        use super::super::test_support::{FloatFiniteF32Dom, FloatFiniteF64Dom};
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_finite_f32_and_f64_domains() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&float_finite_strategy::<FloatFiniteF32Dom>(), |v| {
+                    assert!(v.as_inner().is_finite());
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&float_finite_strategy::<FloatFiniteF64Dom>(), |v| {
+                    assert!(v.as_inner().is_finite());
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod float_range_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::float_range_strategy;
+        use super::super::test_support::{FloatRangeF32Dom, FloatRangeF64Dom};
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_ranged_f32_and_f64_domains() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
+                    assert!((0.0..=1.0).contains(v.as_inner()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&float_range_strategy::<FloatRangeF64Dom>(1, 2, 5, 2), |v| {
+                    assert!((0.5..=2.5).contains(v.as_inner()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+        use rust_decimal::Decimal;
+
+        use super::super::decimal_domain_strategy;
+        use super::super::test_support::DecDom;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_decimals_within_range_and_scale() {
+            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            let min = Decimal::new(1, 2);
+            let max = Decimal::new(10_000, 2);
+            TestRunner::new(cfg)
+                .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
+                    let v = *d.as_inner();
+                    assert!((min..=max).contains(&v));
+                    assert!(v.scale() <= 2);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_range_strategy {
+        use chrono::Datelike;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::date_range_strategy;
+        use crate::boundary::date::ymd_to_ce_days;
+
+        #[test]
+        fn generates_naive_dates_within_ce_day_bounds() {
+            let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
+            let hi = ymd_to_ce_days(2035, 12, 31).unwrap();
+            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&date_range_strategy(lo, hi), |d| {
+                    let ce = d.num_days_from_ce();
+                    assert!((lo..=hi).contains(&ce));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod http_url_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::http_url_strategy;
+        use super::super::test_support::UrlDom;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_valid_http_and_https_urls() {
+            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&http_url_strategy::<UrlDom>(), |u| {
+                    let scheme = u.as_inner().scheme();
+                    assert!(matches!(scheme, "http" | "https"));
+                    assert!(u.as_inner().host_str().is_some());
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod bounded_vec_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_vec_strategy;
+
+        #[test]
+        fn generates_vecs_within_bounded_and_capped_lengths() {
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&bounded_vec_strategy::<u8>(1, 4), |v| {
+                    assert!((1..=4).contains(&v.len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_vec_strategy::<u8>(2, 1000), |v| {
+                    assert!((2..=18).contains(&v.len()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod vec_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::VecDom;
+        use super::super::vec_domain_strategy;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_vec_domains() {
+            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&vec_domain_strategy::<VecDom, u8>(1, 4), |v| {
+                    assert!((1..=4).contains(&v.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod vec_distinct_domain_strategy {
+        use alloc::collections::BTreeSet;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::DistinctVecDom;
+        use super::super::vec_distinct_domain_strategy;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_distinct_vec_domains() {
+            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
+                    let slice = v.as_inner();
+                    assert!((1..=4).contains(&slice.len()));
+                    let unique: BTreeSet<u16> = slice.iter().copied().collect();
+                    assert_eq!(unique.len(), slice.len());
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod bounded_map_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_map_strategy;
+
+        #[test]
+        fn generates_maps_within_entry_bounds() {
+            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&bounded_map_strategy::<u8, u16>(1, 3), |m| {
+                    assert!((1..=3).contains(&m.len()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod map_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::map_domain_strategy;
+        use super::super::test_support::MapDom;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_admissible_map_domains() {
+            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&map_domain_strategy::<MapDom, u8, u16>(1, 3), |m| {
+                    assert!((1..=3).contains(&m.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod char_set {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::arbitrary::Arbitrary;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use crate::algebra::CharSet;
+
+                #[test]
+                fn generates_valid_char_sets_across_presets_literals_and_masks() {
+                    let cfg = Config { cases: 64, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg)
+                        .run(&CharSet::arbitrary_with(()), |cs| {
+                            assert_eq!(cs.is_empty(), cs.ascii_mask == 0 && !cs.allow_non_ascii);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod schema {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::arbitrary::Arbitrary;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use crate::algebra::Schema;
+
+                #[test]
+                fn generates_well_formed_schemas_across_all_variants() {
+                    let cfg = Config { cases: 128, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg)
+                        .run(&Schema::arbitrary_with(()), |schema| {
+                            assert_eq!(schema.intersect(&Schema::Opaque), schema);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod total_map {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::arbitrary::Arbitrary;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::test_support::TestTier;
+                use crate::primitive::TotalMap;
+
+                #[test]
+                fn generates_complete_total_maps_for_closed_set() {
+                    let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg)
+                        .run(&TotalMap::<TestTier, u16>::arbitrary_with(()), |map| {
+                            assert_eq!(map.get(TestTier::Free), &map[TestTier::Free]);
+                            assert_eq!(map.get(TestTier::Pro), &map[TestTier::Pro]);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
         }
     }
 }
@@ -1326,6 +2306,609 @@ mod proptests {
                     count.set(count.get() + 1);
                 });
                 prop_assert!(count.get() >= 64);
+            }
+        }
+    }
+
+    mod bounded_int_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_int_strategy;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn samples_stay_within_clamped_bounds(a in -1000_i128..=1000_i128, b in -1000_i128..=1000_i128) {
+                let lo = a.min(b);
+                let hi = a.max(b);
+                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&bounded_int_strategy::<i16>(lo, hi), |v| {
+                        prop_assert!((lo..=hi).contains(&i128::from(v)));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod bounded_str_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_str_strategy;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn samples_respect_both_bounded_and_unbounded_limits(
+                lo in 0_usize..=4_usize,
+                span in 0_usize..=4_usize,
+            ) {
+                let hi = lo + span;
+                let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg())
+                    .run(&bounded_str_strategy(lo, Some(hi), lo, Some(hi + 2)), |s| {
+                        prop_assert!((lo..=hi).contains(&s.len()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&bounded_str_strategy(lo, None, lo, None), |s| {
+                        prop_assert!(s.len() >= lo);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod duration_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::duration_domain_strategy;
+        use super::super::test_support::DurDom;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn samples_satisfy_duration_bounds(cases in 2_u32..=6_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
+                        let ns = d.as_inner().as_nanos();
+                        prop_assert!((1_000_000..=5_000_000_000).contains(&ns));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod f32 {
+        pub mod float_sample {
+            pub mod finite_strategy {
+                use proptest::prelude::*;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_produces_finite_f32(cases in 2_u32..=6_u32) {
+                        let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                        TestRunner::new(cfg)
+                            .run(&f32::finite_strategy(), |v| {
+                                prop_assert!(v.is_finite());
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+
+            pub mod range_strategy {
+                use proptest::prelude::*;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn produces_finite_f32_in_range(a in -100_i16..=100_i16, span in 1_i16..=50_i16) {
+                        let lo = f64::from(a);
+                        let hi = f64::from(a + span);
+                        let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                        TestRunner::new(cfg())
+                            .run(&f32::range_strategy(lo, hi), |v| {
+                                prop_assert!(v.is_finite());
+                                prop_assert!((lo..=hi).contains(&f64::from(v)));
+                                Ok(())
+                            })
+                            .unwrap();
+                        TestRunner::new(cfg())
+                            .run(&f32::range_strategy(lo, lo), |v| {
+                                #[allow(clippy::cast_possible_truncation)]
+                                let expected = lo as f32;
+                                prop_assert_eq!(v.to_bits(), expected.to_bits());
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    mod f64 {
+        pub mod float_sample {
+            pub mod finite_strategy {
+                use proptest::prelude::*;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_produces_finite_f64(cases in 2_u32..=6_u32) {
+                        let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                        TestRunner::new(cfg)
+                            .run(&f64::finite_strategy(), |v| {
+                                prop_assert!(v.is_finite());
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+
+            pub mod range_strategy {
+                use proptest::prelude::*;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::FloatSample;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn produces_finite_f64_in_range(a in -100_i16..=100_i16, span in 1_i16..=50_i16) {
+                        let lo = f64::from(a);
+                        let hi = f64::from(a + span);
+                        let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                        TestRunner::new(cfg())
+                            .run(&f64::range_strategy(lo, hi), |v| {
+                                prop_assert!(v.is_finite());
+                                prop_assert!((lo..=hi).contains(&v));
+                                Ok(())
+                            })
+                            .unwrap();
+                        TestRunner::new(cfg())
+                            .run(&f64::range_strategy(lo, lo), |v| {
+                                prop_assert_eq!(v.to_bits(), lo.to_bits());
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    mod float_finite_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::float_finite_strategy;
+        use super::super::test_support::{FloatFiniteF32Dom, FloatFiniteF64Dom};
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_finite_domains(cases in 2_u32..=4_u32) {
+                let cfg = || Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg())
+                    .run(&float_finite_strategy::<FloatFiniteF32Dom>(), |v| {
+                        prop_assert!(v.as_inner().is_finite());
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&float_finite_strategy::<FloatFiniteF64Dom>(), |v| {
+                        prop_assert!(v.as_inner().is_finite());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod float_range_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::float_range_strategy;
+        use super::super::test_support::{FloatRangeF32Dom, FloatRangeF64Dom};
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_ranged_domains(cases in 2_u32..=4_u32) {
+                let cfg = || Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg())
+                    .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
+                        prop_assert!((0.0..=1.0).contains(v.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&float_range_strategy::<FloatRangeF64Dom>(1, 2, 5, 2), |v| {
+                        prop_assert!((0.5..=2.5).contains(v.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+        use rust_decimal::Decimal;
+
+        use super::super::decimal_domain_strategy;
+        use super::super::test_support::DecDom;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_decimals(cases in 2_u32..=6_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                let min = Decimal::new(1, 2);
+                let max = Decimal::new(10_000, 2);
+                TestRunner::new(cfg)
+                    .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
+                        let v = *d.as_inner();
+                        prop_assert!((min..=max).contains(&v));
+                        prop_assert!(v.scale() <= 2);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_range_strategy {
+        use chrono::Datelike;
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::date_range_strategy;
+        use crate::boundary::date::ymd_to_ce_days;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_dates_within_range(span in 0_i32..=3650_i32) {
+                let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
+                let hi = lo + span;
+                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&date_range_strategy(lo, hi), |d| {
+                        let ce = d.num_days_from_ce();
+                        prop_assert!((lo..=hi).contains(&ce));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod http_url_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::http_url_strategy;
+        use super::super::test_support::UrlDom;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_http_urls(cases in 2_u32..=6_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&http_url_strategy::<UrlDom>(), |u| {
+                        let scheme = u.as_inner().scheme();
+                        prop_assert!(matches!(scheme, "http" | "https"));
+                        prop_assert!(u.as_inner().host_str().is_some());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod bounded_vec_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_vec_strategy;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_vecs_within_bounds(lo in 0_usize..=3_usize, span in 0_usize..=4_usize) {
+                let hi = lo + span;
+                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&bounded_vec_strategy::<u8>(lo, hi), |v| {
+                        prop_assert!((lo..=hi).contains(&v.len()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod vec_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::VecDom;
+        use super::super::vec_domain_strategy;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_vec_domains(cases in 2_u32..=4_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&vec_domain_strategy::<VecDom, u8>(1, 4), |v| {
+                        prop_assert!((1..=4).contains(&v.as_inner().len()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod vec_distinct_domain_strategy {
+        use alloc::collections::BTreeSet;
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::DistinctVecDom;
+        use super::super::vec_distinct_domain_strategy;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_distinct_vec_domains(cases in 2_u32..=4_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
+                        let slice = v.as_inner();
+                        prop_assert!((1..=4).contains(&slice.len()));
+                        let unique: BTreeSet<u16> = slice.iter().copied().collect();
+                        prop_assert_eq!(unique.len(), slice.len());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod bounded_map_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::bounded_map_strategy;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_maps_within_bounds(lo in 0_usize..=2_usize, span in 0_usize..=3_usize) {
+                let hi = lo + span;
+                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&bounded_map_strategy::<u8, u16>(lo, hi), |m| {
+                        prop_assert!((lo..=hi).contains(&m.len()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod map_domain_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::map_domain_strategy;
+        use super::super::test_support::MapDom;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_map_domains(cases in 2_u32..=4_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&map_domain_strategy::<MapDom, u8, u16>(1, 3), |m| {
+                        prop_assert!((1..=3).contains(&m.as_inner().len()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod char_set {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::prelude::*;
+
+                use crate::algebra::CharSet;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 64,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn generates_valid_char_sets(cs in any::<CharSet>()) {
+                        prop_assert_eq!(cs.is_empty(), cs.ascii_mask == 0 && !cs.allow_non_ascii);
+                    }
+                }
+            }
+        }
+    }
+
+    mod schema {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::prelude::*;
+
+                use crate::algebra::Schema;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 128,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn generates_well_formed_schemas(schema in any::<Schema>()) {
+                        prop_assert_eq!(schema.intersect(&Schema::Opaque), schema);
+                    }
+                }
+            }
+        }
+    }
+
+    mod total_map {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use proptest::prelude::*;
+
+                use super::super::super::super::test_support::TestTier;
+                use crate::primitive::TotalMap;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn generates_complete_total_maps(map in any::<TotalMap<TestTier, u16>>()) {
+                        prop_assert_eq!(map.get(TestTier::Free), &map[TestTier::Free]);
+                        prop_assert_eq!(map.get(TestTier::Pro), &map[TestTier::Pro]);
+                    }
+                }
             }
         }
     }

@@ -84,10 +84,18 @@ pub use verin_macros::verus;
 /// Boundary testing matrices and constructive `proptest` utilities.
 #[cfg(feature = "proptest")]
 pub mod testing {
+    #[cfg(feature = "chrono")]
+    pub use verin_core::boundary::testing::date_range_strategy;
+    #[cfg(feature = "decimal")]
+    pub use verin_core::boundary::testing::decimal_domain_strategy;
+    #[cfg(feature = "url")]
+    pub use verin_core::boundary::testing::http_url_strategy;
     pub use verin_core::boundary::testing::{
-        BoundaryProbe, assert_boundaries, closed_set_strategy, int_domain_strategy,
+        BoundaryProbe, FloatSample, assert_boundaries, bounded_int_strategy, bounded_map_strategy,
+        bounded_str_strategy, bounded_vec_strategy, closed_set_strategy, duration_domain_strategy,
+        float_finite_strategy, float_range_strategy, int_domain_strategy, map_domain_strategy,
         normal_relative_path_strategy, prop_total, str_domain_strategy,
-        str_domain_strategy_with_lens,
+        str_domain_strategy_with_lens, vec_distinct_domain_strategy, vec_domain_strategy,
     };
 }
 
@@ -109,6 +117,12 @@ pub mod __private {
     pub use verin_core::boundary::serde::serde;
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::proptest;
+    #[cfg(all(feature = "proptest", feature = "chrono"))]
+    pub use verin_core::date_range_strategy;
+    #[cfg(all(feature = "proptest", feature = "decimal"))]
+    pub use verin_core::decimal_domain_strategy;
+    #[cfg(all(feature = "proptest", feature = "url"))]
+    pub use verin_core::http_url_strategy;
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenEitherGate,
@@ -129,8 +143,11 @@ pub mod __private {
     pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
     #[cfg(feature = "proptest")]
     pub use verin_core::{
-        closed_set_strategy, int_domain_strategy, normal_relative_path_strategy,
-        str_domain_strategy, str_domain_strategy_with_lens,
+        bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,
+        closed_set_strategy, duration_domain_strategy, float_finite_strategy, float_range_strategy,
+        int_domain_strategy, map_domain_strategy, normal_relative_path_strategy,
+        str_domain_strategy, str_domain_strategy_with_lens, vec_distinct_domain_strategy,
+        vec_domain_strategy,
     };
 }
 

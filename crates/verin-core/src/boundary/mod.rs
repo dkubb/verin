@@ -14,7 +14,7 @@ pub mod pattern;
 pub mod schemars;
 #[cfg(feature = "serde")]
 pub mod serde;
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 pub mod testing;
 #[cfg(feature = "unicode")]
 pub mod unicode;
