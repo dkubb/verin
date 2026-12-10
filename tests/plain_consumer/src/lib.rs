@@ -288,8 +288,8 @@ mod tests {
 
         let schema = schemars::schema_for!(UserPort);
         let json = serde_json::to_value(&schema).expect("schema json");
-        assert_eq!(json["minimum"].as_f64(), Some(1024.0));
-        assert_eq!(json["maximum"].as_f64(), Some(65535.0));
+        assert_eq!(json["minimum"].as_i64(), Some(1024));
+        assert_eq!(json["maximum"].as_i64(), Some(65535));
 
         verin::testing::assert_boundaries::<UserPort>();
         verin::testing::assert_boundaries::<DiscountRate>();

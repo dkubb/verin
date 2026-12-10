@@ -65,6 +65,21 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
         assert_eq!(rt, js, "runtime vs jsonschema mismatch for {x}");
     }
 
+    // Exact 64-bit integer precision above IEEE-754 2^53 boundary (9_007_199_254_740_993).
+    #[verin::domain(9_007_199_254_740_993..=9_007_199_254_740_993)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ExactAboveTwoTo53(i64);
+    let exact_schema = ExactAboveTwoTo53::schema();
+    let exact_json = serde_json::to_value(schemars::schema_for!(ExactAboveTwoTo53)).unwrap();
+    let exact_validator = jsonschema::validator_for(&exact_json).unwrap();
+    for x in [9_007_199_254_740_992_i64, 9_007_199_254_740_993, 9_007_199_254_740_994] {
+        let rt = ExactAboveTwoTo53::try_new(x).is_ok();
+        let sc = exact_schema.denotes_i128(i128::from(x));
+        let js = exact_validator.is_valid(&json!(x));
+        assert_eq!(rt, sc, "2^53+1 runtime vs schema mismatch for {x}");
+        assert_eq!(rt, js, "2^53+1 runtime vs jsonschema mismatch for {x}");
+    }
+
     let code_schema = FlightCode::schema();
     let code_json = serde_json::to_value(schemars::schema_for!(FlightCode)).unwrap();
     let code_validator = jsonschema::validator_for(&code_json).unwrap();

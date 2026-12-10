@@ -11,10 +11,25 @@ use serde_json::{Map, Value};
 
 use crate::algebra::Schema;
 
+/// Encode an `i128` bound into a JSON number without losing precision across
+/// `i64::MIN..=u64::MAX` (`i8..=i64`, `u8..=u64`, `isize`, `usize`). Values
+/// outside that range fall back to IEEE-754 `f64` (the widest non-exact JSON
+/// number supported by `serde_json` without arbitrary precision).
+#[allow(clippy::cast_precision_loss)]
+fn i128_to_json_bound(v: i128) -> Value {
+    if let Ok(n) = i64::try_from(v) {
+        Value::from(n)
+    } else if let Ok(n) = u64::try_from(v) {
+        Value::from(n)
+    } else {
+        Value::from(v as f64)
+    }
+}
+
 /// Translate a canonical `verin` [`Schema`] into a `schemars` JSON Schema
 /// object (draft 2020-12 / `OpenAPI` 3.1 compatible).
 #[must_use]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation)]
 pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
     match schema {
         Schema::Empty => JsonSchemaVal::from(false),
@@ -22,8 +37,8 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::IntInterval { min, max } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("integer"));
-            obj.insert(String::from("minimum"), Value::from(*min as f64));
-            obj.insert(String::from("maximum"), Value::from(*max as f64));
+            obj.insert(String::from("minimum"), i128_to_json_bound(*min));
+            obj.insert(String::from("maximum"), i128_to_json_bound(*max));
             JsonSchemaVal::from(obj)
         }
         Schema::FloatInterval { min, max } => {
@@ -219,8 +234,25 @@ mod tests {
                 into_object(schema_to_schemars(&Schema::IntInterval { min: -10, max: 42 }))
                     .unwrap();
             assert_eq!(int_obj.get("type"), Some(&Value::from("integer")));
-            assert_eq!(int_obj.get("minimum"), Some(&Value::from(-10.0)));
-            assert_eq!(int_obj.get("maximum"), Some(&Value::from(42.0)));
+            assert_eq!(int_obj.get("minimum"), Some(&Value::from(-10_i64)));
+            assert_eq!(int_obj.get("maximum"), Some(&Value::from(42_i64)));
+
+            // Exact integer precision above 2^53 (i64 and u64) + i128 fallback.
+            let big_u64 = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: 9_007_199_254_740_993,
+                max: i128::from(u64::MAX),
+            }))
+            .unwrap();
+            assert_eq!(big_u64.get("minimum"), Some(&Value::from(9_007_199_254_740_993_i64)));
+            assert_eq!(big_u64.get("maximum"), Some(&Value::from(u64::MAX)));
+
+            let full_i128 = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: i128::MIN,
+                max: i128::MAX,
+            }))
+            .unwrap();
+            assert!(full_i128.get("minimum").and_then(Value::as_f64).is_some());
+            assert!(full_i128.get("maximum").and_then(Value::as_f64).is_some());
 
             let flt_obj =
                 into_object(schema_to_schemars(&Schema::FloatInterval { min: 0.25, max: 1.5 }))
@@ -460,10 +492,29 @@ mod proptests {
                 let int_val = Value::from(schema_to_schemars(&Schema::IntInterval { min: min_i, max: max_i }));
                 if let Some(obj) = int_val.as_object() {
                     prop_assert_eq!(obj.get("type"), Some(&Value::from("integer")));
-                    prop_assert!(obj["minimum"].as_f64().unwrap() <= obj["maximum"].as_f64().unwrap());
+                    prop_assert_eq!(obj.get("minimum"), Some(&Value::from(i64::try_from(min_i).unwrap())));
+                    prop_assert_eq!(obj.get("maximum"), Some(&Value::from(i64::try_from(max_i).unwrap())));
                 } else {
                     prop_assert!(false);
                 }
+
+                // Cover u64-exact (> i64::MAX) and i128-f64 fallback arms.
+                let wide_u64 = Value::from(schema_to_schemars(&Schema::IntInterval {
+                    min: i128::from(i64::MAX) + 1,
+                    max: i128::from(u64::MAX),
+                }));
+                prop_assert_eq!(
+                    wide_u64.as_object().unwrap().get("maximum"),
+                    Some(&Value::from(u64::MAX))
+                );
+                let wide_i128 = Value::from(schema_to_schemars(&Schema::IntInterval {
+                    min: i128::MIN,
+                    max: i128::MAX,
+                }));
+                prop_assert!(
+                    wide_i128.as_object().unwrap()["minimum"].as_f64().unwrap()
+                        <= wide_i128.as_object().unwrap()["maximum"].as_f64().unwrap()
+                );
 
                 let max_f = min_f + span_f;
                 let flt_val = Value::from(schema_to_schemars(&Schema::FloatInterval { min: min_f, max: max_f }));

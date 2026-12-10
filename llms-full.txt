@@ -953,8 +953,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    (requires `schemars` feature):
     let port_json_schema = schemars::schema_for!(UserPort);
     let port_json = serde_json::to_value(&port_json_schema)?;
-    assert_eq!(port_json["minimum"], 1024.0);
-    assert_eq!(port_json["maximum"], 49_151.0);
+    assert_eq!(port_json["minimum"], 1024);
+    assert_eq!(port_json["maximum"], 49_151);
 
     let flight_json_schema = schemars::schema_for!(FlightCode);
     let flight_json = serde_json::to_value(&flight_json_schema)?;
