@@ -38,17 +38,112 @@ struct HygieneVisitor {
     errors: Vec<String>,
 }
 
-fn collect_use_idents(tree: &syn::UseTree, out: &mut Vec<String>) {
+fn has_doc_hidden(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("doc") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("hidden") {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<String>) {
     match tree {
-        syn::UseTree::Path(p) => collect_use_idents(&p.tree, out),
-        syn::UseTree::Name(n) => out.push(n.ident.to_string()),
-        syn::UseTree::Rename(r) => out.push(r.rename.to_string()),
-        syn::UseTree::Group(g) => {
-            for item in &g.items {
-                collect_use_idents(item, out);
+        syn::UseTree::Path(p) => check_public_use_tree(path_str, &p.tree, errors),
+        syn::UseTree::Name(n) => {
+            let name = n.ident.to_string();
+            if name.ends_with("Gate") {
+                errors.push(format!(
+                    "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
+                ));
             }
         }
-        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Rename(r) => {
+            let name = r.rename.to_string();
+            if name.ends_with("Gate") {
+                errors.push(format!(
+                    "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
+                ));
+            }
+        }
+        syn::UseTree::Group(g) => {
+            for item in &g.items {
+                check_public_use_tree(path_str, item, errors);
+            }
+        }
+        syn::UseTree::Glob(_) => {
+            errors.push(format!(
+                "{path_str}: forbidden public glob re-export (`pub use ...::*`) could leak `*Gate` types; list exports explicitly"
+            ));
+        }
+    }
+}
+
+fn check_public_gate_name(path_str: &str, vis: &syn::Visibility, ident: &syn::Ident, errors: &mut Vec<String>) {
+    if matches!(vis, syn::Visibility::Public(_)) {
+        let name = ident.to_string();
+        if name.ends_with("Gate") {
+            errors.push(format!(
+                "{path_str}: forbidden public `*Gate` item `{name}` (keep inside `__private`)"
+            ));
+        }
+    }
+}
+
+fn check_public_gate_items(path_str: &str, items: &[syn::Item], errors: &mut Vec<String>) {
+    for item in items {
+        match item {
+            syn::Item::Use(item_use) => {
+                if matches!(item_use.vis, syn::Visibility::Public(_))
+                    && !has_doc_hidden(&item_use.attrs)
+                {
+                    check_public_use_tree(path_str, &item_use.tree, errors);
+                }
+            }
+            syn::Item::Struct(s) if !has_doc_hidden(&s.attrs) => {
+                check_public_gate_name(path_str, &s.vis, &s.ident, errors);
+            }
+            syn::Item::Enum(e) if !has_doc_hidden(&e.attrs) => {
+                check_public_gate_name(path_str, &e.vis, &e.ident, errors);
+            }
+            syn::Item::Union(u) if !has_doc_hidden(&u.attrs) => {
+                check_public_gate_name(path_str, &u.vis, &u.ident, errors);
+            }
+            syn::Item::Type(t) if !has_doc_hidden(&t.attrs) => {
+                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
+            }
+            syn::Item::Trait(t) if !has_doc_hidden(&t.attrs) => {
+                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
+            }
+            syn::Item::TraitAlias(t) if !has_doc_hidden(&t.attrs) => {
+                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
+            }
+            syn::Item::Const(c) if !has_doc_hidden(&c.attrs) => {
+                check_public_gate_name(path_str, &c.vis, &c.ident, errors);
+            }
+            syn::Item::Static(s) if !has_doc_hidden(&s.attrs) => {
+                check_public_gate_name(path_str, &s.vis, &s.ident, errors);
+            }
+            syn::Item::Fn(f) if !has_doc_hidden(&f.attrs) => {
+                check_public_gate_name(path_str, &f.vis, &f.sig.ident, errors);
+            }
+            syn::Item::Mod(m) if !has_doc_hidden(&m.attrs) => {
+                check_public_gate_name(path_str, &m.vis, &m.ident, errors);
+                if matches!(m.vis, syn::Visibility::Public(_)) {
+                    if let Some((_, mod_items)) = &m.content {
+                        check_public_gate_items(path_str, mod_items, errors);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -343,21 +438,7 @@ fn check_source(
         errors: Vec::new(),
     };
     if check_public_gates {
-        for item in &parsed.items {
-            if let syn::Item::Use(item_use) = item {
-                if matches!(item_use.vis, syn::Visibility::Public(_)) {
-                    let mut idents = Vec::new();
-                    collect_use_idents(&item_use.tree, &mut idents);
-                    for name in idents {
-                        if name.ends_with("Gate") {
-                            visitor.errors.push(format!(
-                                "{path_str}: forbidden top-level public `*Gate` export `{name}` (keep inside `__private`)"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
+        check_public_gate_items(path_str, &parsed.items, &mut visitor.errors);
     }
     visitor.visit_file(&parsed);
     errors.extend(visitor.errors);
@@ -480,6 +561,36 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "tests/verus_consumer/src/lib.rs",
             "verus! { #[cfg_attr(verus_keep_ghost, verifier(external_body))] fn f() {} }",
         ),
+        (
+            "public_glob_reexport_in_root",
+            "src/lib.rs",
+            "pub use verin_core::*;",
+        ),
+        (
+            "public_glob_reexport_in_pub_mod",
+            "src/lib.rs",
+            "pub mod prelude { pub use crate::*; }",
+        ),
+        (
+            "public_struct_gate_in_root",
+            "src/lib.rs",
+            "pub struct SecretGate;",
+        ),
+        (
+            "public_type_gate_in_root",
+            "src/lib.rs",
+            "pub type SecretGate = ();",
+        ),
+        (
+            "public_trait_gate_in_root",
+            "src/lib.rs",
+            "pub trait SecretGate {}",
+        ),
+        (
+            "public_fn_gate_in_root",
+            "src/lib.rs",
+            "pub fn leak_Gate() {}",
+        ),
     ];
 
     for &(label, file, snippet) in cases {
@@ -510,7 +621,8 @@ fn run_self_tests() -> Result<(), Vec<String>> {
         ));
     }
 
-    // Verify clean code with comments/strings containing forbidden words produces 0 violations.
+    // Verify clean code with comments/strings containing forbidden words produces 0 violations,
+    // and #[doc(hidden)] pub mod __private may hold *Gate items.
     let mut clean_counts = BTreeMap::new();
     let clean_errs = check_source(
         "tests/verus_consumer/src/lib.rs",
@@ -520,6 +632,18 @@ fn run_self_tests() -> Result<(), Vec<String>> {
     if !clean_errs.is_empty() || !clean_counts.is_empty() {
         failures.push(format!(
             "self-test `clean_comments_and_strings` failed: unexpected errors {clean_errs:?} / counts {clean_counts:?}"
+        ));
+    }
+
+    let mut hidden_counts = BTreeMap::new();
+    let hidden_errs = check_source(
+        "src/lib.rs",
+        "#[doc(hidden)] pub mod __private { pub use verin_core::WithinGate; pub struct InternalGate; }",
+        &mut hidden_counts,
+    );
+    if !hidden_errs.is_empty() {
+        failures.push(format!(
+            "self-test `doc_hidden_private_gate_allowed` failed: unexpected errors {hidden_errs:?}"
         ));
     }
 
