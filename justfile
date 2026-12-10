@@ -179,7 +179,7 @@ fuzz target="all" seconds="15":
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     target="$1"
     seconds="$2"
-    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    export RUSTUP_TOOLCHAIN="nightly-2026-12-09"
     run_one() {
         cargo fuzz run "$1" -- -max_total_time="${seconds}" -rss_limit_mb=4096
     }
@@ -202,7 +202,7 @@ skill-diff:
 skill-fuzz seconds="15":
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     seconds="$1"
-    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    export RUSTUP_TOOLCHAIN="nightly-2026-12-09"
     (cd skills/verin-to-rust/tests && cargo fuzz run fuzz-verin-to-rust -- -max_total_time="${seconds}" -rss_limit_mb=4096)
 
 # Full PR verification gate

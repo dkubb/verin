@@ -2,11 +2,11 @@
 
 # Fail-closed 4-axis (regions, functions, lines, branches) 100.00% coverage gate.
 #
-# Uses pinned nightly-2026-09-03 with `--branch` instrumentation and mechanically
+# Uses pinned nightly-2026-12-09 with `--branch` instrumentation and mechanically
 # verifies 0 missed regions, 0 missed functions, 0 missed lines, AND 0 missed
 # branches across `verin-core`, `verin-macros-impl`, and `verin-macros` (0 #[coverage(off)]).
 
-COVERAGE_TOOLCHAIN="${VERIN_COVERAGE_TOOLCHAIN:-nightly-2026-09-03}"
+COVERAGE_TOOLCHAIN="${VERIN_COVERAGE_TOOLCHAIN:-nightly-2026-12-09}"
 
 output="$(
     RUSTUP_TOOLCHAIN="${COVERAGE_TOOLCHAIN}" \

@@ -240,10 +240,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust nightly-2026-09-03 (llvm-tools-preview)
+      - name: Install Rust nightly-2026-12-09 (llvm-tools-preview)
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
-          toolchain: nightly-2026-09-03
+          toolchain: nightly-2026-12-09
           components: llvm-tools-preview
       - name: Cache Cargo registry and llvm-cov target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
