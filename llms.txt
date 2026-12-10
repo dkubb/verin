@@ -8,7 +8,7 @@
 - [skills/verin/SKILL.md](skills/verin/SKILL.md): Concise AI coding-agent playbook for modeling domains, models, DoS-capped serde, OpenAPI schemas, proptest, and Verus proofs.
 - [skills/verin-to-rust/SKILL.md](skills/verin-to-rust/SKILL.md): Playbook for porting verified `verin` types into standalone idiomatic Rust with zero `verin` dependency.
 - [docs/PLAN.md](docs/PLAN.md): Example-driven vertical slice architecture and verification gates.
-- [llms-full.txt](llms-full.txt): Single-file bundle combining README, `skills/verin/SKILL.md`, and all 16 runnable examples.
+- [llms-full.txt](llms-full.txt): Single-file bundle combining README, `skills/verin/SKILL.md`, and all runnable examples.
 
 ## Runnable Examples
 
@@ -28,3 +28,4 @@
 - [examples/14_proptest_boundaries.rs](examples/14_proptest_boundaries.rs): Constructive `proptest` generators and `verin::testing::assert_boundaries`.
 - [examples/15_custom_iban_check.rs](examples/15_custom_iban_check.rs): Custom pure `Predicate<str>` via `predicate(IbanChecksum)`.
 - [examples/16_verus_ledger_proof.rs](examples/16_verus_ledger_proof.rs): `verin::verus!` proofs carrying `#[verifier::type_invariant]` bounds.
+- [examples/17_entity_uuid.rs](examples/17_entity_uuid.rs): Nominal RFC 9562 `uuid_v7` / `uuid_v4` entity IDs validating variant and version.

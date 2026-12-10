@@ -78,7 +78,8 @@ Reach for the smallest tool that expresses your invariant:
     `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`.
 1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
-    `max_scale = N`, `http_url`, `chrono` date ranges, `regex`, `unicode` NFC.
+    `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`..`uuid_v8`, `chrono` date
+    ranges, `regex`, `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting both `fn` and `impl`
     items) with carried `#[verifier::type_invariant]` bounds and zero `vstd` in
     plain Cargo builds.
@@ -94,11 +95,12 @@ Reach for the smallest tool that expresses your invariant:
 | --- | --- |
 | *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
 | `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde |
-| `schemars` | `schemars 0.8` `JsonSchema` export derived from canonical `Schema` |
+| `schemars` | `schemars 1.2` `JsonSchema` export derived from canonical `Schema` |
 | `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
 | `chrono` / `chrono-serde` | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`) |
 | `decimal` / `decimal-serde` | `rust_decimal::Decimal` range and `max_scale` predicates |
 | `url` / `url-serde` | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs |
+| `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `v3`, `v4`, `v5`, `v6`, `v7`, `v8`) validating variant + version |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
@@ -125,11 +127,12 @@ Every feature in `verin` is backed by a runnable example executed in CI:
 | `14_proptest_boundaries` | Constructive `proptest` generators and `assert_boundaries` |
 | `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
 | `16_verus_ledger_proof` | `verin::verus!` with carried `#[verifier::type_invariant]` bounds |
+| `17_entity_uuid` | Nominal RFC 9562 `uuid_v7` / `uuid_v4` entity IDs |
 
 ## Verification & Development
 
 ```bash
-just ci         # fmt, clippy (--all-features & --no-default-features), verify, test, 16 examples, rustdoc, docs
+just ci         # fmt, clippy (--all-features & --no-default-features), verify, test, all examples, rustdoc, docs
 just coverage   # 100.00% regions, functions, lines, and branches (0 #[coverage(off)])
 just verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
 just consumers  # standalone plain-Rust consumer (strict clippy::restriction + zero vstd) + Verus consumer

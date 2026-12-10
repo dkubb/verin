@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// Normalized relative file path safe to join under a tenant upload root.
 ///
-/// Also demonstrates `widens_to(RelativePath)` when passing to APIs that accept
-/// non-normalized `.` segments.
+/// Generates zero-allocation `UploadPathRef<'a>` via `borrowed = UploadPathRef`.
 #[verin::domain(normal_relative_path, borrowed = UploadPathRef)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UploadPath(String);

@@ -24,16 +24,17 @@ verified functions with `verin`.
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
     total, panic-free indexed tables over every variant.
 1. **Strings & relative paths:** Put ingress canonicalizers inside
-    `normalize(...)` (`trim`, `ascii_uppercase`, `ascii_lowercase`) and pure
-    checks after (`chars(N)` / `chars(min..=max)`, `bytes(N)` / `bytes(A | B)` /
-    `bytes(min..=max)`, `non_empty`, `each_char(...)` including `ascii_hexdigit`,
-    `ascii_hexdigit_lower`, `ascii_hexdigit_upper`, `printable_line`,
-    `normal_relative_path`, `predicate(Custom)`). Add `borrowed = NameRef` for a
-    zero-`unsafe` borrowed view (`as_domain_ref()`), `no_proptest` when writing
-    a custom `Arbitrary` impl, and `error_copy` when a custom predicate error
-    implements `Copy + Hash`.
-1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`) such as
-    `#[verin::domain(250ms..=30s)]`.
+    `normalize(...)` (`trim`, `trim_ascii`, `ascii_uppercase`,
+    `ascii_lowercase`) and pure checks after (`chars(N)` / `chars(min..=max)`,
+    `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)`, `non_empty`,
+    `each_char(...)` including `ascii_hexdigit`, `ascii_hexdigit_lower`,
+    `ascii_hexdigit_upper`, `printable_line`, `normal_relative_path`,
+    `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
+    view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
+    impl, and `error_copy` when a custom predicate error implements
+    `Copy + Hash`.
+1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
+    as `#[verin::domain(250ms..=30s)]`.
 1. **Collections:** Use `len(min..=max)` + optional `distinct` /
     `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
     `BTreeMap<K, V>`. When `min >= 1`, `.first()` and `.last()` return `&T`
@@ -47,8 +48,10 @@ verified functions with `verin`.
     - Call `try_new_all(...)` or `try_new_all_capped(max_errors, ...)` to
         collect a non-empty, bounded `ValidationReport<ModelError>`.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
-    `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`), and
-    `DateInRange` / `DateAtLeast` / `DateAtMost` (`chrono::NaiveDate`).
+    `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`),
+    `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
+    `uuid_v8` (`uuid::Uuid`), and `DateInRange` / `DateAtLeast` / `DateAtMost`
+    (`chrono::NaiveDate`).
 
 ## 2. Boundary & Ecosystem Integrations
 

@@ -1,6 +1,6 @@
 //! Normalized string value object (`FlightCode`) with zero-allocation borrows.
 //!
-//! Least-power choice: `chars(3..=8)` + `each_char(ascii_alphanumeric)` is
+//! Least-power choice: `chars(3..=8)` + `each_char(ascii_uppercase | ascii_digit)` is
 //! strictly simpler, faster, and algebraically inspectable compared to a regex.
 //! Ingress normalization (`trim`, `ascii_uppercase`) runs once at construction
 //! before the pure carried invariant is checked.

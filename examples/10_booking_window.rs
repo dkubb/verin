@@ -25,8 +25,8 @@ pub struct BookingWindow {
 }
 
 impl BookingWindow {
-    /// Enforced at construction in plain Rust and elevated to a Z3 proof
-    /// obligation under `cargo verus verify`.
+    /// Enforced at construction by both `try_new` and `try_new_all` (for Z3
+    /// elevation on Verus-eligible models, use `exec = ..., spec = ...`).
     #[allow(clippy::trivially_copy_pass_by_ref)]
     fn chronological(&self) -> bool {
         self.return_on >= self.depart
