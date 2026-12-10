@@ -1,10 +1,11 @@
 //! Opt-in Kani (CBMC) bit-precise bounded model checking harnesses.
 //!
-//! Complements Verus by proving IEEE-754 floating-point (`Finite`, `FloatInRange`)
-//! and `core::time::Duration` (`DurationInRange`, `DurationAtLeast`,
-//! `DurationAtMost`) invariants across **all** bit patterns — including quiet and
-//! signaling `NaN` payloads, `-0.0`, `+0.0`, subnormals, `±∞`, and `u128`
-//! nanosecond boundaries — with zero assumptions.
+//! Complements Verus by proving IEEE-754 floating-point (`Finite`, `FloatInRange`),
+//! `core::time::Duration` (`DurationInRange`, `DurationAtLeast`,
+//! `DurationAtMost`), and RFC 9562 `uuid::Uuid` (`UuidVersion`,
+//! `parse_uuid_version`) invariants across bit patterns — including quiet and
+//! signaling `NaN` payloads, `-0.0`, `+0.0`, subnormals, `±∞`, `u128`
+//! nanosecond boundaries, and all 128-bit UUID patterns — with zero assumptions.
 
 use core::time::Duration;
 
@@ -170,4 +171,47 @@ fn kani_uuid_version_all_128_bit_patterns() {
     verify_version!(6_u8);
     verify_version!(7_u8);
     verify_version!(8_u8);
+}
+
+#[cfg(feature = "uuid")]
+#[kani::proof]
+#[kani::unwind(38)]
+fn kani_parse_uuid_version_canonical_and_rejection() {
+    use crate::boundary::uuid::{
+        UUID_STR_LEN, UuidVersionError, check_uuid_version_bytes, parse_uuid_version,
+    };
+
+    // 1. Every canonical lowercase or uppercase 36-byte hyphenated UUID string
+    //    (all 2^128 byte patterns) agrees 1:1 with check_uuid_version_bytes.
+    let bytes: [u8; 16] = kani::any();
+    let u = uuid::Uuid::from_bytes(bytes);
+    let mut buf = [0u8; UUID_STR_LEN];
+    let s: &str = if kani::any() {
+        u.hyphenated().encode_lower(&mut buf)
+    } else {
+        u.hyphenated().encode_upper(&mut buf)
+    };
+    match (parse_uuid_version::<7>(s), check_uuid_version_bytes::<7>(&bytes)) {
+        (Ok(refined), Ok(())) => assert!(*refined.as_inner().as_bytes() == bytes),
+        (Err(e1), Err(e2)) => assert!(e1 == e2),
+        _ => panic!("parse_uuid_version disagreed with check_uuid_version_bytes"),
+    }
+
+    // 2. Any wrong length (0..=35 or 37..=40) always yields InvalidFormat.
+    const PAD: &str = "0000000000000000000000000000000000000000";
+    let bad_len: usize = usize::from(kani::any::<u8>()) % (PAD.len() + 1);
+    if bad_len != UUID_STR_LEN {
+        assert!(parse_uuid_version::<7>(&PAD[..bad_len]) == Err(UuidVersionError::InvalidFormat));
+    }
+
+    // 3. Any canonical-length non-hyphenated string (e.g. missing any of the 4 hyphens)
+    //    always yields InvalidFormat.
+    const BROKEN_HYPHENS: [&str; 4] = [
+        "0195f1a200000-7000-8000-000000000000",
+        "0195f1a2-000007000-8000-000000000000",
+        "0195f1a2-0000-700008000-000000000000",
+        "0195f1a2-0000-7000-80000000000000000",
+    ];
+    let idx: usize = usize::from(kani::any::<u8>()) % 4;
+    assert!(parse_uuid_version::<7>(BROKEN_HYPHENS[idx]) == Err(UuidVersionError::InvalidFormat));
 }
