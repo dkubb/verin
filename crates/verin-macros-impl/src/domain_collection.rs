@@ -5,7 +5,10 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
-use crate::schema_emit::{emit_domain_json_schema, emit_map_arbitrary, emit_vec_arbitrary};
+use crate::schema_emit::{
+    emit_domain_json_schema, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
+    emit_vec_json_schema,
+};
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
@@ -90,8 +93,12 @@ pub fn expand_collection_domain(
         CollectionKind::Map { len_entries: (min, max) } => {
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-            let schema_impls = emit_domain_json_schema(name);
             let kv = extract_map_kv_types_opt(inner_ty);
+            let schema_impls = if let Some((_k, v)) = kv {
+                emit_map_json_schema(name, v, *min, *max)
+            } else {
+                emit_domain_json_schema(name)
+            };
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
             } else if let Some((k, v)) = kv {
@@ -445,7 +452,11 @@ fn expand_vec_domain(
     };
 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_domain_json_schema(name);
+    let (schema_min, schema_max, schema_unique) = match spec {
+        VecSpec::Len(min, max, distinct) => (min, Some(max), distinct.is_some()),
+        VecSpec::DistinctOnly(_) => (0, None, true),
+    };
+    let schema_impls = emit_vec_json_schema(name, elem_ty, schema_min, schema_max, schema_unique);
     let arb_impl = if no_proptest {
         TokenStream::new()
     } else {

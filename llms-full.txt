@@ -674,6 +674,25 @@ pub struct LineItem {
     pub quantity: NonZeroU16,
 }
 
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for LineItem {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("LineItem")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": {
+                "sku": generator.subschema_for::<Sku>(),
+                "quantity": generator.subschema_for::<NonZeroU16>(),
+            },
+            "required": ["sku", "quantity"],
+            "additionalProperties": false
+        })
+    }
+}
+
 impl LineItem {
     fn sku(&self) -> &Sku {
         &self.sku

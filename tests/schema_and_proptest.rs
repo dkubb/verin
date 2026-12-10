@@ -161,6 +161,8 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
         let js = uniq_validator.is_valid(&json!(items));
         assert_eq!(rt, js, "unique vec runtime vs jsonschema mismatch for {items:?}");
     }
+    assert!(!uniq_validator.is_valid(&json!(["not-a-u16"])));
+    assert!(!uniq_validator.is_valid(&json!([-1])));
 
     #[verin::domain(len(1..=3))]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +174,7 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
         let js = ids_validator.is_valid(&json!(items));
         assert_eq!(rt, js, "vec runtime vs jsonschema mismatch for {items:?}");
     }
+    assert!(!ids_validator.is_valid(&json!(["not-a-u16"])));
 
     #[verin::domain(len_entries(1..=2))]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +193,7 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
         let js = hdr_validator.is_valid(&json!(map));
         assert_eq!(rt, js, "map runtime vs jsonschema mismatch for {entries:?}");
     }
+    assert!(!hdr_validator.is_valid(&json!({"a": 123})));
 }
 
 #[test]

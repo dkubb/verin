@@ -56,6 +56,92 @@ pub fn emit_uuid_json_schema(_name: &Ident, _version: u8) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for a `Vec<T>` domain carrying its element
+/// `items` subschema alongside `minItems`, optional `maxItems`, and `uniqueItems`.
+#[cfg(feature = "schemars")]
+pub fn emit_vec_json_schema(
+    name: &Ident,
+    elem_ty: &Type,
+    min_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
+) -> TokenStream {
+    let schema_name = name.to_string();
+    let max_expr = if let Some(m) = max_items {
+        quote! { ::core::option::Option::Some(#m) }
+    } else {
+        quote! { ::core::option::Option::None }
+    };
+    quote! {
+        impl ::verin::__private::schemars::JsonSchema for #name {
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
+            }
+
+            fn json_schema(
+                generator: &mut ::verin::__private::SchemarsGenerator,
+            ) -> ::verin::__private::schemars::Schema {
+                ::verin::__private::domain_seq_schemars(
+                    #min_items,
+                    #max_expr,
+                    #unique_items,
+                    generator.subschema_for::<#elem_ty>(),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_vec_json_schema(
+    _name: &Ident,
+    _elem_ty: &Type,
+    _min_items: usize,
+    _max_items: Option<usize>,
+    _unique_items: bool,
+) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit `impl schemars::JsonSchema` for a `BTreeMap<K, V>` domain carrying its
+/// `additionalProperties` value subschema alongside `minProperties` and `maxProperties`.
+#[cfg(feature = "schemars")]
+pub fn emit_map_json_schema(
+    name: &Ident,
+    val_ty: &Type,
+    min_entries: usize,
+    max_entries: usize,
+) -> TokenStream {
+    let schema_name = name.to_string();
+    quote! {
+        impl ::verin::__private::schemars::JsonSchema for #name {
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
+            }
+
+            fn json_schema(
+                generator: &mut ::verin::__private::SchemarsGenerator,
+            ) -> ::verin::__private::schemars::Schema {
+                ::verin::__private::model_map_schemars(
+                    #min_entries,
+                    #max_entries,
+                    generator.subschema_for::<#val_ty>(),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_map_json_schema(
+    _name: &Ident,
+    _val_ty: &Type,
+    _min_entries: usize,
+    _max_entries: usize,
+) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for a `#[verin::closed_set]` enum.
 #[cfg(feature = "schemars")]
 pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
@@ -786,6 +872,52 @@ mod tests {
         }
     }
 
+    mod emit_vec_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_vec_json_schema;
+
+        #[test]
+        fn emits_vec_json_schema_with_optional_max_and_elem_subschema() {
+            let name = format_ident!("Ids");
+            let elem_ty: syn::Type = syn::parse_quote!(u16);
+            let bounded = emit_vec_json_schema(&name, &elem_ty, 1, Some(5), true).to_string();
+            let unbounded = emit_vec_json_schema(&name, &elem_ty, 0, None, false).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(bounded.contains("domain_seq_schemars"));
+                assert!(bounded.contains("Some (5usize)"));
+                assert!(bounded.contains("subschema_for :: < u16 >"));
+                assert!(unbounded.contains("Option :: None"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            {
+                assert_eq!(bounded, "");
+                assert_eq!(unbounded, "");
+            }
+        }
+    }
+
+    mod emit_map_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_map_json_schema;
+
+        #[test]
+        fn emits_map_json_schema_with_value_subschema() {
+            let name = format_ident!("Headers");
+            let val_ty: syn::Type = syn::parse_quote!(String);
+            let rendered = emit_map_json_schema(&name, &val_ty, 1, 8).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("model_map_schemars"));
+                assert!(rendered.contains("subschema_for :: < String >"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
     mod emit_uuid_arbitrary {
         use quote::format_ident;
 
@@ -1252,6 +1384,74 @@ mod proptests {
                 let rendered = emit_uuid_json_schema(&name, v).to_string();
                 #[cfg(feature = "schemars")]
                 prop_assert!(rendered.contains("uuid_version_schemars"));
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_vec_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_vec_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_vec_json_schema_for_any_bounds_and_uniqueness(
+                suffix in 1u32..500u32,
+                min in 0usize..=10,
+                max_opt in proptest::option::of(0usize..=10),
+                unique in any::<bool>(),
+            ) {
+                let name = format_ident!("Vec{suffix}");
+                let elem_ty: syn::Type = syn::parse_quote!(u16);
+                let max = max_opt.map(|span| min + span);
+                let rendered = emit_vec_json_schema(&name, &elem_ty, min, max, unique).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(rendered.contains("domain_seq_schemars"));
+                    prop_assert!(rendered.contains("subschema_for :: < u16 >"));
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_map_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_map_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_map_json_schema_for_any_bounds(
+                suffix in 1u32..500u32,
+                min in 0usize..=10,
+                span in 0usize..=10,
+            ) {
+                let name = format_ident!("Map{suffix}");
+                let val_ty: syn::Type = syn::parse_quote!(String);
+                let rendered = emit_map_json_schema(&name, &val_ty, min, min + span).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(rendered.contains("model_map_schemars"));
+                    prop_assert!(rendered.contains("subschema_for :: < String >"));
+                }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());
             }

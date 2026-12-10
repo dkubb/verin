@@ -166,20 +166,37 @@ pub fn uuid_version_schemars(version: u8) -> JsonSchemaVal {
     JsonSchemaVal::from(obj)
 }
 
-/// Build a bounded JSON Schema array object carrying an explicit `items` subschema.
+/// Build a JSON Schema array object carrying optional `maxItems`, optional
+/// `uniqueItems`, and an explicit `items` subschema.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn model_seq_schemars(
+pub fn domain_seq_schemars(
     min_items: usize,
-    max_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
     items: JsonSchemaVal,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("array"));
     obj.insert(String::from("minItems"), Value::from(min_items.min(u32::MAX as usize) as u32));
-    obj.insert(String::from("maxItems"), Value::from(max_items.min(u32::MAX as usize) as u32));
+    if let Some(max_i) = max_items {
+        obj.insert(String::from("maxItems"), Value::from(max_i.min(u32::MAX as usize) as u32));
+    }
+    if unique_items {
+        obj.insert(String::from("uniqueItems"), Value::from(true));
+    }
     obj.insert(String::from("items"), Value::from(items));
     JsonSchemaVal::from(obj)
+}
+
+/// Build a bounded JSON Schema array object carrying an explicit `items` subschema.
+#[must_use]
+pub fn model_seq_schemars(
+    min_items: usize,
+    max_items: usize,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    domain_seq_schemars(min_items, Some(max_items), false, items)
 }
 
 /// Build a bounded JSON Schema object map carrying an explicit `additionalProperties` value subschema.
@@ -412,6 +429,33 @@ mod tests {
                 let pat = obj.get("pattern").unwrap().as_str().unwrap();
                 assert!(pat.contains(&alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]")));
             }
+        }
+    }
+
+    mod domain_seq_schemars {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars;
+
+        #[test]
+        fn builds_array_with_optional_max_unique_and_items() {
+            let bounded =
+                Value::from(domain_seq_schemars(1, Some(5), true, JsonSchemaVal::from(true)));
+            let obj = bounded.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("array")));
+            assert_eq!(obj.get("minItems"), Some(&Value::from(1)));
+            assert_eq!(obj.get("maxItems"), Some(&Value::from(5)));
+            assert_eq!(obj.get("uniqueItems"), Some(&Value::from(true)));
+            assert_eq!(obj.get("items"), Some(&Value::from(true)));
+
+            let unbounded =
+                Value::from(domain_seq_schemars(0, None, false, JsonSchemaVal::from(false)));
+            let obj2 = unbounded.as_object().unwrap();
+            assert_eq!(obj2.get("minItems"), Some(&Value::from(0)));
+            assert_eq!(obj2.get("maxItems"), None);
+            assert_eq!(obj2.get("uniqueItems"), None);
+            assert_eq!(obj2.get("items"), Some(&Value::from(false)));
         }
     }
 
@@ -693,6 +737,41 @@ mod proptests {
                 let pat = obj.get("pattern").unwrap().as_str().unwrap();
                 let expected_frag = alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]");
                 prop_assert!(pat.contains(&expected_frag));
+            }
+        }
+    }
+
+    mod domain_seq_schemars {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_optional_max_unique_and_items(
+                min in 0_usize..=100_usize,
+                max_opt in proptest::option::of(0_usize..=100_usize),
+                unique in any::<bool>(),
+                flag in any::<bool>(),
+            ) {
+                let max = max_opt.map(|span| min + span);
+                let val = Value::from(domain_seq_schemars(min, max, unique, JsonSchemaVal::from(flag)));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
+                prop_assert_eq!(obj.get("minItems"), Some(&Value::from(u32::try_from(min).unwrap())));
+                let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
+                let expected_unique = unique.then(|| Value::from(true));
+                prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
+                prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
+                prop_assert_eq!(obj.get("items"), Some(&Value::from(flag)));
             }
         }
     }

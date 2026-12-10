@@ -82,8 +82,8 @@ pub use boundary::float::{
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
 #[cfg(feature = "schemars")]
 pub use boundary::schemars::{
-    date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
-    schema_to_schemars, uuid_version_schemars,
+    date_field_schemars, domain_seq_schemars, model_map_schemars, model_object_schemars,
+    model_seq_schemars, schema_to_schemars, uuid_version_schemars,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
