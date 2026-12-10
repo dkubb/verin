@@ -1730,6 +1730,28 @@ mod tests {
         }
     }
 
+    mod widen_target_fn_name {
+        use super::super::widen_target_fn_name;
+
+        #[test]
+        fn formats_pascal_path_targets_and_rejects_non_paths() {
+            let simple: syn::Type = syn::parse_quote!(PositiveScore);
+            assert_eq!(
+                widen_target_fn_name(&simple).unwrap().to_string(),
+                "widen_to_positive_score"
+            );
+
+            let qualified: syn::Type = syn::parse_quote!(crate::types::RateLimit);
+            assert_eq!(
+                widen_target_fn_name(&qualified).unwrap().to_string(),
+                "widen_to_rate_limit"
+            );
+
+            let non_path: syn::Type = syn::parse_quote!((u8, u8));
+            assert!(widen_target_fn_name(&non_path).is_none());
+        }
+    }
+
     mod emit_numeric_verus {
         use quote::{format_ident, quote};
 
@@ -2373,6 +2395,39 @@ mod proptests {
                     let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
                     prop_assert_eq!(child_mod_vis(&vis).to_string(), expected);
                 }
+            }
+        }
+    }
+
+    mod widen_target_fn_name {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::widen_target_fn_name;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn prefixes_snake_cased_target_and_returns_none_for_tuples(
+                a in "[a-z]{1,4}",
+                b in "[a-z]{1,4}",
+            ) {
+                let mut first = a.clone();
+                first[..1].make_ascii_uppercase();
+                let mut second = b.clone();
+                second[..1].make_ascii_uppercase();
+                let ident = format_ident!("{first}{second}");
+                let ty: syn::Type = syn::parse_quote!(#ident);
+                let expected = format!("widen_to_{a}_{b}");
+                prop_assert_eq!(widen_target_fn_name(&ty).unwrap().to_string(), expected);
+
+                let tuple: syn::Type = syn::parse_quote!((#ident,));
+                prop_assert!(widen_target_fn_name(&tuple).is_none());
             }
         }
     }
