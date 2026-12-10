@@ -667,6 +667,15 @@ fn expand_decimal(
         DecimalSpec::RangeAndScale(min, max, ms) => {
             let rp = push_range(min, max, &mut gates, &mut err_variants, &mut display_arms);
             let sp = push_scale(ms, &mut gates, &mut err_variants, &mut display_arms);
+            let min_m = min.mantissa;
+            let min_s = min.scale;
+            let max_m = max.mantissa;
+            let max_s = max.scale;
+            gates.push(quote! {
+                const _: () = ::verin::__private::force_gate::<
+                    ::verin::__private::DecimalRangeScaleGate<#min_m, #min_s, #max_m, #max_s, #ms>,
+                >();
+            });
             (
                 quote! { ::verin::And<#rp, #sp> },
                 quote! {
@@ -1547,6 +1556,11 @@ mod tests {
                     ":: verin :: And < :: verin :: DecimalInRange < 1i128 , 2u32 , 99999999i128 , 2u32 > , :: verin :: DecimalMaxScale < 2u32 > >"
                 )
             );
+            assert!(
+                dec_both.contains(
+                    "DecimalRangeScaleGate < 1i128 , 2u32 , 99999999i128 , 2u32 , 2u32 >"
+                )
+            );
             assert!(dec_both.contains("BelowMin"));
             assert!(dec_both.contains("AboveMax"));
             assert!(dec_both.contains("ScaleExceedsMax"));
@@ -2090,7 +2104,10 @@ mod proptests {
                 let rp = quote!(::verin::DecimalInRange<#lo, 0u32, #hi, 0u32>);
                 let sp = quote!(::verin::DecimalMaxScale<#scale>);
                 let expected_both_pred = quote!(::verin::And<#rp, #sp>).to_string();
+                let expected_range_scale_gate =
+                    quote!(DecimalRangeScaleGate<#lo, 0u32, #hi, 0u32, #scale>).to_string();
                 prop_assert!(dec_both.contains(&expected_both_pred));
+                prop_assert!(dec_both.contains(&expected_range_scale_gate));
                 prop_assert!(dec_both.contains("BelowMin"));
                 prop_assert!(dec_both.contains("AboveMax"));
                 prop_assert!(dec_both.contains("ScaleExceedsMax"));

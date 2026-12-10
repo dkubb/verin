@@ -153,7 +153,7 @@ pub mod __private {
     #[cfg(feature = "chrono")]
     pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
-    pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
+    pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
     #[cfg(feature = "proptest")]
     pub use verin_core::{
         bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,

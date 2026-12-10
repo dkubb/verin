@@ -36,6 +36,77 @@ pub(crate) const fn decimal_le(a_mant: i128, a_scale: u32, b_mant: i128, b_scale
     a_int < b_int || (a_int == b_int && a_frac <= b_frac)
 }
 
+/// Return `true` iff at least one `rust_decimal::Decimal` with
+/// `scale <= max_allowed_scale` lies in the inclusive range
+/// `[min_mant / 10^min_scale, max_mant / 10^max_scale]`.
+pub(crate) const fn decimal_range_has_scale_witness(
+    min_mant: i128,
+    min_scale: u32,
+    max_mant: i128,
+    max_scale: u32,
+    max_allowed_scale: u32,
+) -> bool {
+    if !decimal_le(min_mant, min_scale, max_mant, max_scale) {
+        return false;
+    }
+    if min_scale <= max_allowed_scale || max_scale <= max_allowed_scale {
+        return true;
+    }
+    let min_div = pow10(min_scale - max_allowed_scale);
+    let min_q = min_mant / min_div;
+    let lo = if min_mant % min_div > 0 { min_q + 1 } else { min_q };
+
+    let max_div = pow10(max_scale - max_allowed_scale);
+    let max_q = max_mant / max_div;
+    let hi = if max_mant % max_div < 0 { max_q - 1 } else { max_q };
+
+    lo <= hi
+}
+
+/// Compile-time gate validating that a `DecimalInRange` + `DecimalMaxScale`
+/// combination is inhabited by at least one `Decimal` value.
+pub struct DecimalRangeScaleGate<
+    const MIN_MANT: i128,
+    const MIN_SCALE: u32,
+    const MAX_MANT: i128,
+    const MAX_SCALE: u32,
+    const MAX_ALLOWED_SCALE: u32,
+>;
+
+impl<
+    const MIN_MANT: i128,
+    const MIN_SCALE: u32,
+    const MAX_MANT: i128,
+    const MAX_SCALE: u32,
+    const MAX_ALLOWED_SCALE: u32,
+> Sealed for DecimalRangeScaleGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE, MAX_ALLOWED_SCALE>
+{
+}
+
+impl<
+    const MIN_MANT: i128,
+    const MIN_SCALE: u32,
+    const MAX_MANT: i128,
+    const MAX_SCALE: u32,
+    const MAX_ALLOWED_SCALE: u32,
+> Gate for DecimalRangeScaleGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE, MAX_ALLOWED_SCALE>
+{
+    const VALID: () = {
+        force_gate::<DecimalRangeGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>>();
+        force_gate::<DecimalScaleGate<MAX_ALLOWED_SCALE>>();
+        assert!(
+            decimal_range_has_scale_witness(
+                MIN_MANT,
+                MIN_SCALE,
+                MAX_MANT,
+                MAX_SCALE,
+                MAX_ALLOWED_SCALE,
+            ),
+            "decimal range has no representable value within max_scale"
+        );
+    };
+}
+
 /// Compile-time gate validating `DecimalInRange` scales and ordering.
 pub struct DecimalRangeGate<
     const MIN_MANT: i128,
@@ -180,6 +251,43 @@ mod tests {
         }
     }
 
+    mod decimal_range_has_scale_witness {
+        use crate::boundary::decimal::{
+            DECIMAL_MAX_MANTISSA, DecimalRangeScaleGate, decimal_range_has_scale_witness,
+        };
+        use crate::kernel::force_gate;
+
+        #[test]
+        fn detects_inhabited_and_uninhabited_range_scale_combinations() {
+            // Inverted range is always uninhabited.
+            assert!(!decimal_range_has_scale_witness(2, 0, 1, 0, 2));
+            // Endpoint scale already within max_allowed_scale (both left and right).
+            assert!(decimal_range_has_scale_witness(1, 2, 25, 3, 2));
+            assert!(decimal_range_has_scale_witness(1, 3, 2, 2, 2));
+            // Positive uninhabited range between consecutive scale-2 grid points: 0.001..=0.002.
+            assert!(!decimal_range_has_scale_witness(1, 3, 2, 3, 2));
+            // Positive inhabited range containing 0.01: 0.001..=0.010, and exact 0.010..=0.015.
+            assert!(decimal_range_has_scale_witness(1, 3, 10, 3, 2));
+            assert!(decimal_range_has_scale_witness(10, 3, 15, 3, 2));
+            // Negative uninhabited range: -0.002..=-0.001 with max_scale = 2.
+            assert!(!decimal_range_has_scale_witness(-2, 3, -1, 3, 2));
+            // Negative inhabited range containing -0.01: -0.015..=-0.010 and -0.010..=-0.001.
+            assert!(decimal_range_has_scale_witness(-15, 3, -10, 3, 2));
+            assert!(decimal_range_has_scale_witness(-10, 3, -1, 3, 2));
+            // Zero-crossing range containing 0: -0.001..=0.001 with max_scale = 0.
+            assert!(decimal_range_has_scale_witness(-1, 3, 1, 3, 0));
+            // Full 96-bit Decimal::MAX at scale 0 with max_scale = 2.
+            let max_m = i128::try_from(DECIMAL_MAX_MANTISSA).unwrap();
+            assert!(decimal_range_has_scale_witness(max_m, 0, max_m, 0, 2));
+            // High-scale 96-bit singleton without a scale-2 witness.
+            assert!(!decimal_range_has_scale_witness(max_m, 28, max_m, 28, 2));
+
+            // Compile-time gate accepts valid inhabited combinations.
+            force_gate::<DecimalRangeScaleGate<1, 3, 10, 3, 2>>();
+            force_gate::<DecimalRangeScaleGate<-1, 3, 1, 3, 0>>();
+        }
+    }
+
     mod decimal_in_range {
         pub(super) mod predicate {
             pub(super) mod check {
@@ -317,6 +425,67 @@ mod proptests {
                 prop_assert!(decimal_le(base128 * 10 + 5, 1, base128 * 100 + 50, 2));
                 prop_assert!(!decimal_le(base128 * 100 + 51, 2, base128 * 10 + 5, 1));
                 prop_assert!(decimal_le(0, DECIMAL_MAX_SCALE, 0, 0));
+            }
+        }
+    }
+
+    mod decimal_range_has_scale_witness {
+        use proptest::prelude::*;
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::{decimal_le, decimal_range_has_scale_witness};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn agrees_with_brute_force_grid_search_over_bounded_ranges(
+                min_m in -500_i64..=500_i64,
+                max_m in -500_i64..=500_i64,
+                min_s in 0_u32..=3_u32,
+                max_s in 0_u32..=3_u32,
+                allowed in 0_u32..=2_u32,
+            ) {
+                let d_min = Decimal::new(min_m, min_s);
+                let d_max = Decimal::new(max_m, max_s);
+                let got = decimal_range_has_scale_witness(
+                    i128::from(min_m),
+                    min_s,
+                    i128::from(max_m),
+                    max_s,
+                    allowed,
+                );
+                let expected = if decimal_le(i128::from(min_m), min_s, i128::from(max_m), max_s) {
+                    // Brute-force check over all grid points k / 10^allowed in [-50_000, 50_000]:
+                    let mut found = false;
+                    let scale_factor = 10_i64.pow(allowed);
+                    let lo_k = (min_m / 10_i64.pow(min_s)).saturating_sub(1) * scale_factor;
+                    let hi_k = (max_m / 10_i64.pow(max_s)).saturating_add(1) * scale_factor;
+                    for k in lo_k..=hi_k {
+                        let candidate = Decimal::new(k, allowed);
+                        if candidate >= d_min && candidate <= d_max {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found
+                } else {
+                    false
+                };
+                prop_assert_eq!(got, expected);
+
+                // Deterministically hit all branches every case:
+                prop_assert!(!decimal_range_has_scale_witness(2, 0, 1, 0, 2));
+                prop_assert!(decimal_range_has_scale_witness(1, 2, 25, 3, 2));
+                prop_assert!(decimal_range_has_scale_witness(1, 3, 2, 2, 2));
+                prop_assert!(!decimal_range_has_scale_witness(1, 3, 2, 3, 2));
+                prop_assert!(decimal_range_has_scale_witness(1, 3, 10, 3, 2));
+                prop_assert!(!decimal_range_has_scale_witness(-2, 3, -1, 3, 2));
+                prop_assert!(decimal_range_has_scale_witness(-10, 3, -1, 3, 2));
             }
         }
     }
