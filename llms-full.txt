@@ -1084,11 +1084,16 @@ impl Predicate<str> for IbanChecksum {
 }
 
 /// International Bank Account Number with normalized uppercase ASCII and MOD-97 check.
+///
+/// Uses `no_proptest` because random alphanumeric strings pass ISO-13616 MOD-97
+/// only ~1.03% of the time (`1 / 97`), so checksummed formats should pair
+/// `no_proptest` with a constructive generator instead of rejection sampling.
 #[verin::domain(
     normalize(trim, ascii_uppercase),
     chars(15..=34),
     each_char(ascii_uppercase | ascii_digit),
     predicate(IbanChecksum),
+    no_proptest,
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Iban(String);
