@@ -641,6 +641,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         self.0.get_mut_from(array)
                     }
 
+                    /// Panic-free in-place element update in a fixed-size `[T; N]` array.
+                    #[inline]
+                    #vis fn set_in<T>(&self, array: &mut [T; #n], value: T) {
+                        self.0.set_in(array, value);
+                    }
+
                     /// Checked addition preserving the `0..N` bound.
                     #[inline]
                     #[must_use]

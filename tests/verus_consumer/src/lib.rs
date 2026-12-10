@@ -100,10 +100,15 @@ pub struct NonPositive(i32);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonCopyRate(u8);
 
-/// Verified ASCII flight code string domain (`bytes(2..=4)` + `each_char(...)`).
-#[verin::domain(bytes(2..=4), each_char(ascii_uppercase | ascii_digit))]
+/// Verified ASCII flight code string domain (`bytes(2..=4)` + `each_char(...)` + borrowed view).
+#[verin::domain(bytes(2..=4), each_char(ascii_uppercase | ascii_digit), borrowed = FlightCodeRef)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlightCode(String);
+
+/// Verified Unicode character-length string domain (`chars(2..=8)`).
+#[verin::domain(chars(2..=8))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayLabel(String);
 
 /// Verified traversal-safe relative path string domain (`normal_relative_path`).
 #[verin::domain(normal_relative_path)]
@@ -308,6 +313,17 @@ verin::verus! {
         *bucket.get_from(totals)
     }
 
+    /// Downstream proof exercising verified `const_new::<N>()` and panic-free
+    /// `IndexBelow::set_in` mutation with ZERO `requires`.
+    pub fn set_bucket_and_default_rate(totals: &mut [u64; 4], bucket: LedgerBucket, val: u64) -> (out: DiscountRate)
+        ensures
+            final(totals)@ == old(totals)@.update(bucket@, val),
+            out@ == 20,
+    {
+        bucket.set_in(totals, val);
+        DiscountRate::const_new::<20>()
+    }
+
     /// Downstream proof exercising zero-cost verified `widens_to`:
     /// Z3 proves `UserPort::widen` preserves exact value into `Port`.
     pub fn widen_user_port(port: UserPort) -> (out: Port)
@@ -349,14 +365,37 @@ verin::verus! {
 
     /// Downstream proof exercising automatic Verus `String` domain verification:
     /// Z3 proves panic-free indexing of `as_str().as_bytes()[0]` and exact ASCII class
-    /// membership with ZERO `requires`.
+    /// membership with ZERO `requires`, including through zero-cost `FlightCodeRef`.
     pub fn first_flight_code_byte(code: &FlightCode) -> (out: u8)
         ensures
             out == code@[0],
             (b'A' <= out && out <= b'Z') || (b'0' <= out && out <= b'9'),
     {
-        let bytes = code.as_str().as_bytes();
+        let view = code.as_domain_ref();
+        let bytes = view.as_str().as_bytes();
         bytes[0]
+    }
+
+    /// Downstream proof exercising zero-allocation `FlightCodeRef::try_new(&str)`.
+    pub fn parse_flight_code_ref<'a>(raw: &'a str) -> (out: Option<u8>)
+        ensures
+            out matches Some(b) ==> ((b'A' <= b && b <= b'Z') || (b'0' <= b && b <= b'9')),
+    {
+        match FlightCodeRef::try_new(raw) {
+            Ok(view) => Some(view.as_str().as_bytes()[0]),
+            Err(_) => None,
+        }
+    }
+
+    /// Downstream proof exercising automatic Verus `chars(2..=8)` (`LenChars`) verification:
+    /// Z3 proves `2 <= unicode_len <= 8` with ZERO `requires`.
+    pub fn display_label_chars(label: &DisplayLabel) -> (out: usize)
+        ensures
+            2 <= out && out <= 8,
+            out as nat == label.spec_chars().len(),
+    {
+        use vstd::string::StrSliceExecFns;
+        label.as_str().unicode_len()
     }
 
     /// Downstream proof exercising automatic Verus `normal_relative_path` verification:

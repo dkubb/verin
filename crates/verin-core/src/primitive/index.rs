@@ -64,6 +64,12 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
         &mut array[*self.as_inner()]
     }
 
+    /// Panic-free in-place element update in a fixed-size `[T; N]` array.
+    #[inline]
+    pub fn set_in<T>(&self, array: &mut [T; N], value: T) {
+        array[*self.as_inner()] = value;
+    }
+
     /// Checked addition preserving the `0..N` bound.
     #[inline]
     #[must_use]
@@ -92,6 +98,18 @@ vstd::prelude::verus! {
         {
             let idx = *self.as_inner();
             &array[idx]
+        }
+
+        /// Verified panic-free in-place element update in a fixed-size `[T; N]` array.
+        #[inline]
+        pub fn set_in<T>(&self, array: &mut [T; N], value: T)
+            requires
+                (self.spec_inner() as int) < (N as int),
+            ensures
+                final(array)@ == old(array)@.update(self.spec_inner() as int, value),
+        {
+            let idx = *self.as_inner();
+            array[idx] = value;
         }
 
         /// Verified checked addition preserving the `0..N` bound.
@@ -203,6 +221,18 @@ mod tests {
                         let idx = Refined::<usize, IndexBelow<4>>::try_new(2).unwrap();
                         *idx.get_mut_from(&mut table) = 99;
                         assert_eq!(table, [10, 20, 99, 40]);
+                    }
+                }
+
+                mod set_in {
+                    use super::super::super::super::{IndexBelow, Refined};
+
+                    #[test]
+                    fn updates_element_at_verified_index() {
+                        let mut table = [10, 20, 30, 40];
+                        let idx = Refined::<usize, IndexBelow<4>>::try_new(1).unwrap();
+                        idx.set_in(&mut table, 77);
+                        assert_eq!(table, [10, 77, 30, 40]);
                     }
                 }
             }
@@ -364,6 +394,37 @@ mod proptests {
                             let original = array;
                             let idx = Refined::<usize, IndexBelow<8>>::try_new(raw).unwrap();
                             *idx.get_mut_from(&mut array) = replacement;
+                            prop_assert_eq!(array[raw], replacement);
+                            for i in 0..8 {
+                                if i != raw {
+                                    prop_assert_eq!(array[i], original[i]);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                mod set_in {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{IndexBelow, Refined};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn updates_only_target_slot(
+                            mut array in any::<[i32; 8]>(),
+                            raw in 0_usize..8,
+                            replacement in any::<i32>(),
+                        ) {
+                            let original = array;
+                            let idx = Refined::<usize, IndexBelow<8>>::try_new(raw).unwrap();
+                            idx.set_in(&mut array, replacement);
                             prop_assert_eq!(array[raw], replacement);
                             for i in 0..8 {
                                 if i != raw {

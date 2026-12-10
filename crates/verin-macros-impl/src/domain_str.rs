@@ -651,8 +651,50 @@ pub fn expand_string_domain(
         },
     );
 
+    let has_custom = args.predicates.iter().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
+    let err_derives = if has_custom && !args.error_copy {
+        quote!(#[derive(Debug, Clone, PartialEq, Eq)])
+    } else {
+        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
+    };
+
+    let verus_norm_fns: Option<Vec<TokenStream>> = args
+        .normalizers
+        .iter()
+        .map(|norm| match norm {
+            StrNorm::Trim => None,
+            StrNorm::TrimAscii => {
+                Some(quote!(::verin::__private::__verus_internal::verus_trim_ascii_string))
+            }
+            StrNorm::AsciiUppercase => {
+                Some(quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string))
+            }
+            StrNorm::AsciiLowercase => {
+                Some(quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string))
+            }
+        })
+        .collect();
+
+    let preds_verus_eligible = args.predicates.iter().all(|pred| match pred {
+        StrPredSpec::Bytes(_, _)
+        | StrPredSpec::BytesEither(_, _)
+        | StrPredSpec::Chars(_, _)
+        | StrPredSpec::NonEmpty
+        | StrPredSpec::PrintableLine
+        | StrPredSpec::NormalRelativePath => true,
+        StrPredSpec::EachChar(first, rest) => {
+            let is_verus_atom = |atom: &CharAtom| match atom {
+                CharAtom::Literal(c) => c.is_ascii(),
+                _ => true,
+            };
+            is_verus_atom(first) && rest.iter().all(is_verus_atom)
+        }
+        StrPredSpec::Custom(_, _) => false,
+    });
+    let verus_enabled = verus_norm_fns.is_some() && preds_verus_eligible;
+
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
-        quote! {
+        let plain_borrowed_struct_and_impl = quote! {
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
             #[repr(transparent)]
@@ -681,6 +723,23 @@ pub fn expand_string_domain(
                     *self.0.as_inner()
                 }
             }
+
+            impl #name {
+                /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+                #[inline]
+                #[must_use]
+                #vis fn as_domain_ref(&self) -> #ref_name<'_> {
+                    #ref_name(self.0.as_str_refined())
+                }
+            }
+        };
+        let gated_borrowed = if verus_enabled {
+            quote! { ::verin::__verin_if_not_verus! { #plain_borrowed_struct_and_impl } }
+        } else {
+            plain_borrowed_struct_and_impl
+        };
+        quote! {
+            #gated_borrowed
 
             impl ::verin::Value for #ref_name<'_> {}
 
@@ -713,59 +772,10 @@ pub fn expand_string_domain(
                     Self::try_new(raw)
                 }
             }
-
-            impl #name {
-                /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
-                #[inline]
-                #[must_use]
-                #vis fn as_domain_ref(&self) -> #ref_name<'_> {
-                    #ref_name(self.0.as_str_refined())
-                }
-            }
         }
     } else {
         quote! {}
     };
-
-    let has_custom = args.predicates.iter().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
-    let err_derives = if has_custom && !args.error_copy {
-        quote!(#[derive(Debug, Clone, PartialEq, Eq)])
-    } else {
-        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
-    };
-
-    let verus_norm_fns: Option<Vec<TokenStream>> = args
-        .normalizers
-        .iter()
-        .map(|norm| match norm {
-            StrNorm::Trim => None,
-            StrNorm::TrimAscii => {
-                Some(quote!(::verin::__private::__verus_internal::verus_trim_ascii_string))
-            }
-            StrNorm::AsciiUppercase => {
-                Some(quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string))
-            }
-            StrNorm::AsciiLowercase => {
-                Some(quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string))
-            }
-        })
-        .collect();
-
-    let preds_verus_eligible = args.predicates.iter().all(|pred| match pred {
-        StrPredSpec::Bytes(_, _)
-        | StrPredSpec::BytesEither(_, _)
-        | StrPredSpec::NonEmpty
-        | StrPredSpec::PrintableLine
-        | StrPredSpec::NormalRelativePath => true,
-        StrPredSpec::EachChar(first, rest) => {
-            let is_verus_atom = |atom: &CharAtom| match atom {
-                CharAtom::Literal(c) => c.is_ascii(),
-                _ => true,
-            };
-            is_verus_atom(first) && rest.iter().all(is_verus_atom)
-        }
-        StrPredSpec::Chars(_, _) | StrPredSpec::Custom(_, _) => false,
-    });
 
     let plain_struct_and_impl = quote! {
         #(#attrs)*
@@ -814,8 +824,16 @@ pub fn expand_string_domain(
 
     let (struct_and_impl, verus_block) =
         if let Some(norm_fns) = verus_norm_fns.filter(|_| preds_verus_eligible) {
-            let verus_tokens =
-                emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms, &norm_fns);
+            let verus_tokens = emit_str_verus(
+                vis,
+                name,
+                attrs,
+                &str_pred_ty,
+                &err_name,
+                &map_arms,
+                &norm_fns,
+                args.borrowed.as_ref(),
+            );
             (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
         } else {
             (plain_struct_and_impl, TokenStream::new())
@@ -1348,6 +1366,7 @@ mod tests {
                     ],
                     predicates: vec![
                         StrPredSpec::Bytes(1, 8),
+                        StrPredSpec::Chars(1, 8),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::PrintableLine,
                         StrPredSpec::NormalRelativePath,
@@ -1356,7 +1375,7 @@ mod tests {
                             vec![CharAtom::AsciiDigit, CharAtom::Literal('-')],
                         ),
                     ],
-                    borrowed: None,
+                    borrowed: Some(format_ident!("TokenRef")),
                     no_proptest: true,
                     error_copy: false,
                 },
@@ -1367,19 +1386,13 @@ mod tests {
             assert!(eligible.contains("verus_ascii_uppercase_string"));
             assert!(eligible.contains("verus_ascii_lowercase_string"));
             assert!(eligible.contains(":: verin :: TrimAscii"));
+            assert!(eligible.contains("verus_as_str_refined"));
 
             for ineligible_args in [
                 StrDomainArgs {
                     normalizers: vec![StrNorm::Trim],
                     predicates: vec![StrPredSpec::NonEmpty],
-                    borrowed: None,
-                    no_proptest: true,
-                    error_copy: false,
-                },
-                StrDomainArgs {
-                    normalizers: vec![],
-                    predicates: vec![StrPredSpec::Chars(1, 4)],
-                    borrowed: None,
+                    borrowed: Some(format_ident!("TokenRef")),
                     no_proptest: true,
                     error_copy: false,
                 },
@@ -1896,12 +1909,13 @@ mod proptests {
                         ],
                         predicates: vec![
                             StrPredSpec::NonEmpty,
+                            StrPredSpec::Chars(min, max_bytes),
                             StrPredSpec::EachChar(
                                 CharAtom::AsciiUppercase,
                                 vec![CharAtom::Literal('-')],
                             ),
                         ],
-                        borrowed: None,
+                        borrowed: Some(format_ident!("Tok{suffix}Ref")),
                         no_proptest: true,
                         error_copy: false,
                     },
@@ -1914,14 +1928,7 @@ mod proptests {
                     StrDomainArgs {
                         normalizers: vec![StrNorm::Trim],
                         predicates: vec![StrPredSpec::NonEmpty],
-                        borrowed: None,
-                        no_proptest: true,
-                        error_copy: false,
-                    },
-                    StrDomainArgs {
-                        normalizers: vec![],
-                        predicates: vec![StrPredSpec::Chars(1, max_bytes)],
-                        borrowed: None,
+                        borrowed: Some(format_ident!("Tok{suffix}Ref")),
                         no_proptest: true,
                         error_copy: false,
                     },

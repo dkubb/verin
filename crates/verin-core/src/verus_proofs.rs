@@ -6,6 +6,8 @@
 
 use alloc::vec::Vec;
 use vstd::prelude::*;
+use vstd::string::{StrSliceExecFns, StringSliceAdditionalSpecFns};
+use vstd::utf8::encode_utf8;
 
 use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
@@ -15,11 +17,11 @@ use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relat
 use crate::primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
     AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
-    AtMostGate, BelowMin, ByteLenError, CharLiteral, CharOr, Distinct, DuplicateError, EachChar,
-    EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
-    LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
-    NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError,
-    Within, WithinGate,
+    AtMostGate, BelowMin, ByteLenError, CharLenError, CharLiteral, CharOr, Distinct,
+    DuplicateError, EachChar, EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError,
+    LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems,
+    NonEmpty, NonEmptyGate, NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError,
+    StrRule, TotalMapError, Within, WithinGate,
 };
 
 verus! {
@@ -157,6 +159,10 @@ pub struct ExLenBytesEither<const A: usize, const B: usize>(LenBytesEither<A, B>
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
+pub struct ExLenChars<const MIN: usize, const MAX: usize>(LenChars<MIN, MAX>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
 pub struct ExNonEmpty(NonEmpty);
 
 #[verifier::external_type_specification]
@@ -223,6 +229,10 @@ pub struct ExPrintableLineChar(PrintableLineChar);
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
 pub struct ExByteLenError(ByteLenError);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExCharLenError(CharLenError);
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
@@ -394,30 +404,32 @@ impl<A: VerusAsciiCharPred, B: VerusAsciiCharPred> VerusAsciiCharPred for CharOr
     }
 }
 
-/// Verified byte-sequence string predicate enabling zero-TCB `#[verin::domain]`
-/// `String` invariants under Verus.
+/// Verified string predicate enabling zero-TCB `#[verin::domain]`
+/// `String` and borrowed `&str` invariants under Verus (both UTF-8 byte-level
+/// and Unicode scalar-level constraints).
 pub trait VerusStrPred {
     /// Structured error returned on rejection.
     type VerusErr;
 
-    /// Mathematical specification over UTF-8 byte sequence.
-    spec fn spec_str_holds(bytes: Seq<u8>) -> bool;
+    /// Mathematical specification over Unicode scalar values `chars: Seq<char>`
+    /// (byte-level predicates evaluate `encode_utf8(chars)`).
+    spec fn spec_str_holds(chars: Seq<char>) -> bool;
 
-    /// Verified executable byte-slice validator agreeing with [`Self::spec_str_holds`].
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), Self::VerusErr>)
+    /// Verified executable string validator agreeing with [`Self::spec_str_holds`].
+    fn verus_check_str(s: &str) -> (out: Result<(), Self::VerusErr>)
         ensures
-            out.is_ok() <==> Self::spec_str_holds(bytes@);
+            out.is_ok() <==> Self::spec_str_holds(s@);
 }
 
 impl VerusStrPred for NonEmpty {
     type VerusErr = EmptyError;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
-        bytes.len() > 0
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        encode_utf8(chars).len() > 0
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), EmptyError>) {
-        if bytes.len() == 0 {
+    fn verus_check_str(s: &str) -> (out: Result<(), EmptyError>) {
+        if s.as_bytes().len() == 0 {
             Err(EmptyError)
         } else {
             Ok(())
@@ -428,12 +440,13 @@ impl VerusStrPred for NonEmpty {
 impl<const MIN: usize, const MAX: usize> VerusStrPred for LenBytes<MIN, MAX> {
     type VerusErr = ByteLenError;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        let bytes = encode_utf8(chars);
         (MIN as int) <= bytes.len() && bytes.len() <= (MAX as int)
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), ByteLenError>) {
-        let actual = bytes.len();
+    fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
+        let actual = s.as_bytes().len();
         if actual < MIN || actual > MAX {
             Err(ByteLenError { actual })
         } else {
@@ -445,12 +458,13 @@ impl<const MIN: usize, const MAX: usize> VerusStrPred for LenBytes<MIN, MAX> {
 impl<const A: usize, const B: usize> VerusStrPred for LenBytesEither<A, B> {
     type VerusErr = ByteLenError;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        let bytes = encode_utf8(chars);
         bytes.len() == (A as int) || bytes.len() == (B as int)
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), ByteLenError>) {
-        let actual = bytes.len();
+    fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
+        let actual = s.as_bytes().len();
         if actual == A || actual == B {
             Ok(())
         } else {
@@ -459,32 +473,52 @@ impl<const A: usize, const B: usize> VerusStrPred for LenBytesEither<A, B> {
     }
 }
 
+impl<const MIN: usize, const MAX: usize> VerusStrPred for LenChars<MIN, MAX> {
+    type VerusErr = CharLenError;
+
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        (MIN as int) <= chars.len() && chars.len() <= (MAX as int)
+    }
+
+    fn verus_check_str(s: &str) -> (out: Result<(), CharLenError>) {
+        let actual = s.unicode_len();
+        if actual < MIN || actual > MAX {
+            Err(CharLenError { actual })
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl VerusStrPred for NormalRelativePath {
     type VerusErr = PathError;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
-        spec_normal_relative_path(bytes)
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        spec_normal_relative_path(encode_utf8(chars))
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), PathError>) {
-        check_normal_relative_path_bytes(bytes)
+    fn verus_check_str(s: &str) -> (out: Result<(), PathError>) {
+        check_normal_relative_path_bytes(s.as_bytes())
     }
 }
 
 impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
     type VerusErr = InvalidCharError;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        let bytes = encode_utf8(chars);
         forall|i: int| 0 <= i && i < bytes.len() ==> C::spec_byte_ok(#[trigger] bytes[i])
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), InvalidCharError>) {
+    fn verus_check_str(s: &str) -> (out: Result<(), InvalidCharError>) {
+        let bytes = s.as_bytes();
         let len = bytes.len();
         let mut i: usize = 0;
         while i < len
             invariant
                 0 <= i <= len,
                 len == bytes@.len(),
+                bytes@ == encode_utf8(s@),
                 forall|j: int| 0 <= j && j < i ==> C::spec_byte_ok(#[trigger] bytes@[j]),
             decreases len - i,
         {
@@ -504,16 +538,16 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
 impl<A: VerusStrPred, B: VerusStrPred> VerusStrPred for And<A, B> {
     type VerusErr = Either<A::VerusErr, B::VerusErr>;
 
-    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
-        A::spec_str_holds(bytes) && B::spec_str_holds(bytes)
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        A::spec_str_holds(chars) && B::spec_str_holds(chars)
     }
 
-    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), Either<A::VerusErr, B::VerusErr>>) {
-        match A::verus_check_bytes(bytes) {
+    fn verus_check_str(s: &str) -> (out: Result<(), Either<A::VerusErr, B::VerusErr>>) {
+        match A::verus_check_str(s) {
             Ok(()) => {}
             Err(e) => return Err(Either::Left(e)),
         }
-        match B::verus_check_bytes(bytes) {
+        match B::verus_check_str(s) {
             Ok(()) => Ok(()),
             Err(e) => Err(Either::Right(e)),
         }

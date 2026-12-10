@@ -143,6 +143,8 @@ fn index_below_domain_and_derive_value() {
     let idx = TriIndex::const_new::<1>();
     let mut arr = [10, 20, 30];
     assert_eq!(*idx.get_from(&arr), 20);
+    idx.set_in(&mut arr, 42);
+    assert_eq!(arr[1], 42);
     *idx.get_mut_from(&mut arr) = 22;
     assert_eq!(arr[1], 22);
     assert_eq!(idx.checked_add(1), Some(TriIndex::const_new::<2>()));

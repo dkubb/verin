@@ -120,6 +120,7 @@ pub fn emit_numeric_verus(
     let inv_on_inner = bounds_expr(constraint, is_unsigned, &quote! { self.0.spec_inner() });
     let inv_on_refined = bounds_expr(constraint, is_unsigned, &quote! { refined.spec_inner() });
     let bounds_on_raw = bounds_expr(constraint, is_unsigned, &quote! { raw });
+    let bounds_on_n = bounds_expr(constraint, is_unsigned, &quote! { N });
     let bounds_on_ref_out = bounds_expr(constraint, is_unsigned, &quote! { *out });
     let bounds_on_val_out = bounds_expr(constraint, is_unsigned, &quote! { out });
 
@@ -183,6 +184,19 @@ pub fn emit_numeric_verus(
                         use_type_invariant(self);
                     }
                     self.0.get_from(array)
+                }
+
+                /// Verified panic-free in-place element update in `[T; N]`.
+                #[inline]
+                pub fn set_in<T>(&self, array: &mut [T; #n], value: T)
+                    ensures
+                        0 <= self@ && self@ < (#n as int),
+                        final(array)@ == old(array)@.update(self@, value),
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    self.0.set_in(array, value);
                 }
 
                 /// Verified checked addition preserving `0..N`.
@@ -315,8 +329,31 @@ pub fn emit_numeric_verus(
                                     res@ == (raw as int)
                                     && (#bounds_on_raw)
                                 ),
+                                out matches Err(_) #imp !(#bounds_on_raw),
                         {
                             #try_new_map
+                        }
+
+                        /// Verified compile-time constant constructor requiring `N` to
+                        /// satisfy the domain invariant at the call site.
+                        #[inline]
+                        #[must_use]
+                        pub fn const_new<const N: #inner_ty>() -> (out: Self)
+                            requires
+                                #bounds_on_n,
+                            ensures
+                                out@ == (N as int),
+                                #bounds_on_n,
+                        {
+                            match Self::try_new(N) {
+                                ::core::result::Result::Ok(value) => value,
+                                ::core::result::Result::Err(_) => {
+                                    proof {
+                                        assert(false);
+                                    }
+                                    ::verin::__private::vstd::pervasive::unreached()
+                                }
+                            }
                         }
 
                         /// Zero-cost shared borrow of the underlying value, exposing
@@ -681,8 +718,8 @@ pub enum VecVerusKind {
 }
 
 /// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Seq<u8>>`
-/// verification for byte/ASCII/path string domains (with optional verified normalizers).
-#[allow(clippy::too_many_lines)]
+/// verification for string domains (with optional verified normalizers and borrowed view).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_str_verus(
     vis: &Visibility,
     name: &Ident,
@@ -691,6 +728,7 @@ pub fn emit_str_verus(
     err_name: &Ident,
     map_arms: &[TokenStream],
     verus_norm_fns: &[TokenStream],
+    borrowed: Option<&Ident>,
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_str_{name}");
     let mvis = child_mod_vis(vis);
@@ -704,6 +742,7 @@ pub fn emit_str_verus(
                 fn clone(&self) -> (out: Self)
                     ensures
                         out@ == self@,
+                        out.spec_chars() == self.spec_chars(),
                 {
                     proof {
                         use_type_invariant(self);
@@ -720,11 +759,12 @@ pub fn emit_str_verus(
         (
             quote! {
                 out matches Ok(res) #imp (
-                    res@ == encode_utf8(raw@)
-                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@)
+                    res.spec_chars() == raw@
+                    && res@ == encode_utf8(raw@)
+                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
                 ),
                 out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                    encode_utf8(raw@)
+                    raw@
                 ),
             },
             quote! {},
@@ -732,7 +772,7 @@ pub fn emit_str_verus(
     } else {
         (
             quote! {
-                out matches Ok(res) #imp <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@),
+                out matches Ok(res) #imp <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars()),
             },
             quote! {
                 #(let raw = #verus_norm_fns(raw);)*
@@ -740,12 +780,105 @@ pub fn emit_str_verus(
         )
     };
 
+    let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) =
+        if let Some(ref_name) = borrowed {
+            (
+                quote! {
+                    /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+                    #[repr(transparent)]
+                    #vis struct #ref_name<'a>(
+                        ::verin::Refined<&'a str, ::verin::StrRule<#inner_pred_ty>>,
+                    );
+                },
+                quote! {
+                    impl View for #ref_name<'_> {
+                        type V = Seq<u8>;
+
+                        closed spec fn view(&self) -> Seq<u8> {
+                            encode_utf8(self.0.spec_inner()@)
+                        }
+                    }
+
+                    #[allow(clippy::same_name_method)]
+                    impl<'a> #ref_name<'a> {
+                        /// Mathematical sequence of Unicode scalar values carried by this borrowed view.
+                        pub closed spec fn spec_chars(&self) -> Seq<char> {
+                            self.0.spec_inner()@
+                        }
+
+                        #[verifier::type_invariant]
+                        spec fn verin_type_invariant(self) -> bool {
+                            <#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                                self.0.spec_inner()@
+                            )
+                        }
+
+                        /// Validate a borrowed `&str` directly with zero heap allocation.
+                        #[inline]
+                        #mvis fn try_new(raw: &'a str) -> (out: Result<Self, #err_name>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    res.spec_chars() == raw@
+                                    && res@ == encode_utf8(raw@)
+                                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
+                                ),
+                                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                                    raw@
+                                ),
+                        {
+                            match ::verin::Refined::<&'a str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
+                                ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                                ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
+                                    #(#map_arms)*
+                                }),
+                            }
+                        }
+
+                        /// Borrow the validated string slice, exposing the carried invariant to Z3.
+                        #[inline]
+                        #[must_use]
+                        #mvis const fn as_str(&self) -> (out: &'a str)
+                            ensures
+                                out@ == self.spec_chars(),
+                                out.spec_bytes() == self@,
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.verus_as_str_ref()
+                        }
+                    }
+                },
+                quote! {
+                    /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+                    #[inline]
+                    #[must_use]
+                    #mvis fn as_domain_ref(&self) -> (out: #ref_name<'_>)
+                        ensures
+                            out@ == self@,
+                            out.spec_chars() == self.spec_chars(),
+                    {
+                        proof {
+                            use_type_invariant(self);
+                        }
+                        #ref_name(self.0.verus_as_str_refined())
+                    }
+                },
+            )
+        } else {
+            (quote! {}, quote! {}, quote! {})
+        };
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
                 #(#verus_attrs)*
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>);
+
+                #borrowed_struct_def
             }
 
             #[allow(non_snake_case, unused_imports, unreachable_pub)]
@@ -763,6 +896,7 @@ pub fn emit_str_verus(
                     pub struct ExStrDomainErr(#err_name);
 
                     #verified_clone_impl
+                    #borrowed_verus_impl
 
                     impl View for #name {
                         type V = Seq<u8>;
@@ -774,10 +908,15 @@ pub fn emit_str_verus(
 
                     #[allow(clippy::same_name_method)]
                     impl #name {
+                        /// Mathematical sequence of Unicode scalar values carried by this string domain.
+                        pub closed spec fn spec_chars(&self) -> Seq<char> {
+                            self.0.spec_inner()@
+                        }
+
                         #[verifier::type_invariant]
                         spec fn verin_type_invariant(self) -> bool {
                             <#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                                encode_utf8(self.0.spec_inner()@)
+                                self.0.spec_inner()@
                             )
                         }
 
@@ -801,8 +940,9 @@ pub fn emit_str_verus(
                         #[must_use]
                         #mvis fn as_str(&self) -> (out: &str)
                             ensures
+                                out@ == self.spec_chars(),
                                 out.spec_bytes() == self@,
-                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out.spec_bytes()),
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(self);
@@ -815,8 +955,9 @@ pub fn emit_str_verus(
                         #[must_use]
                         #mvis const fn as_inner(&self) -> (out: &::verin::__private::String)
                             ensures
+                                out@ == self.spec_chars(),
                                 encode_utf8(out@) == self@,
-                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(encode_utf8(out@)),
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(self);
@@ -829,14 +970,17 @@ pub fn emit_str_verus(
                         #[must_use]
                         #mvis fn into_inner(self) -> (out: ::verin::__private::String)
                             ensures
+                                out@ == self.spec_chars(),
                                 encode_utf8(out@) == self@,
-                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(encode_utf8(out@)),
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(&self);
                             }
                             self.0.into_inner()
                         }
+
+                        #as_domain_ref_method
                     }
                 }
             }
@@ -1587,13 +1731,24 @@ mod tests {
             let attrs_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
 
-            let with_clone =
-                emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms, &[])
-                    .to_string();
+            let ref_name = format_ident!("CodeRef");
+            let with_clone = emit_str_verus(
+                &vis,
+                &name,
+                &attrs_clone,
+                &pred_ty,
+                &err_name,
+                &map_arms,
+                &[],
+                Some(&ref_name),
+            )
+            .to_string();
             assert!(with_clone.contains("impl :: core :: clone :: Clone for Code"));
             assert!(with_clone.contains("verus_clone"));
             assert!(with_clone.contains("verin_type_invariant"));
             assert!(with_clone.contains("pub fn as_str"));
+            assert!(with_clone.contains("pub fn as_domain_ref"));
+            assert!(with_clone.contains("struct CodeRef"));
             assert!(with_clone.contains("out matches Ok (res) ==> ("));
             assert!(with_clone.contains("out matches Err (_) ==> !"));
 
@@ -1607,9 +1762,11 @@ mod tests {
                 &err_name,
                 &map_arms,
                 &norm_fns,
+                None,
             )
             .to_string();
             assert!(!with_norm.contains("impl :: core :: clone :: Clone for Code"));
+            assert!(!with_norm.contains("as_domain_ref"));
             assert!(with_norm.contains("verus_ascii_uppercase_string"));
             assert!(with_norm.contains("derive (Debug)"));
         }
@@ -2128,12 +2285,22 @@ mod proptests {
                     vec![syn::parse_quote!(#[derive(Debug)])];
 
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
-                let with_clone =
-                    emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms, &[])
-                        .to_string();
+                let ref_name = format_ident!("Str{suffix}Ref");
+                let with_clone = emit_str_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &pred_ty,
+                    &err_name,
+                    &map_arms,
+                    &[],
+                    Some(&ref_name),
+                )
+                .to_string();
                 prop_assert!(with_clone.contains(&expected_clone));
                 prop_assert!(with_clone.contains("verus_clone"));
                 prop_assert!(with_clone.contains("pub fn as_str"));
+                prop_assert!(with_clone.contains("pub fn as_domain_ref"));
                 prop_assert!(with_clone.contains("out matches Ok (res) ==> ("));
 
                 let norm_fns =
@@ -2146,9 +2313,11 @@ mod proptests {
                     &err_name,
                     &map_arms,
                     &norm_fns,
+                    None,
                 )
                 .to_string();
                 prop_assert!(!with_norm.contains(&expected_clone));
+                prop_assert!(!with_norm.contains("as_domain_ref"));
                 prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
                 prop_assert!(with_norm.contains("verin_type_invariant"));
             }

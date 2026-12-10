@@ -365,17 +365,17 @@ vstd::prelude::verus! {
             ensures
                 out matches Ok(v) ==> (
                     v.spec_inner()@ == raw@
-                    && P::spec_str_holds(encode_utf8(raw@))
+                    && P::spec_str_holds(raw@)
                 ),
-                out matches Err(_) ==> !P::spec_str_holds(encode_utf8(raw@)),
+                out matches Err(_) ==> !P::spec_str_holds(raw@),
         {
-            match P::verus_check_bytes(raw.as_str().as_bytes()) {
+            match P::verus_check_str(raw.as_str()) {
                 Ok(()) => Ok(Self::from_proven(raw)),
                 Err(err) => Err(err),
             }
         }
 
-        /// Verified shared `&str` borrow exposing the carried UTF-8 bytes to Z3.
+        /// Verified shared `&str` borrow exposing both UTF-8 bytes and Unicode scalars to Z3.
         #[inline]
         #[must_use]
         pub fn verus_as_str(&self) -> (out: &str)
@@ -386,6 +386,16 @@ vstd::prelude::verus! {
             self.as_inner().as_str()
         }
 
+        /// Verified zero-cost conversion into a borrowed `Refined<&str, StrRule<P>>`.
+        #[inline]
+        #[must_use]
+        pub fn verus_as_str_refined(&self) -> (out: Refined<&str, StrRule<P>>)
+            ensures
+                out.spec_inner()@ == self.spec_inner()@,
+        {
+            Refined::from_proven(self.as_inner().as_str())
+        }
+
         /// Verified clone preserving the exact inner `String`.
         #[inline]
         #[must_use]
@@ -394,6 +404,35 @@ vstd::prelude::verus! {
                 out.spec_inner()@ == self.spec_inner()@,
         {
             Self::from_proven(self.as_inner().clone())
+        }
+    }
+
+    impl<'a, P: VerusStrPred> Refined<&'a str, StrRule<P>> {
+        /// Verified checked constructor for borrowed `Refined<&'a str, StrRule<P>>`.
+        #[inline]
+        pub fn verus_try_new_ref(raw: &'a str) -> (out: Result<Self, P::VerusErr>)
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && P::spec_str_holds(raw@)
+                ),
+                out matches Err(_) ==> !P::spec_str_holds(raw@),
+        {
+            match P::verus_check_str(raw) {
+                Ok(()) => Ok(Self::from_proven(raw)),
+                Err(err) => Err(err),
+            }
+        }
+
+        /// Verified zero-cost borrowed `&'a str` accessor exposing UTF-8 bytes and Unicode scalars.
+        #[inline]
+        #[must_use]
+        pub const fn verus_as_str_ref(&self) -> (out: &'a str)
+            ensures
+                out@ == self.spec_inner()@,
+                out.spec_bytes() == encode_utf8(self.spec_inner()@),
+        {
+            *self.as_inner()
         }
     }
 
