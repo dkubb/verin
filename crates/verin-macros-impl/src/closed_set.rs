@@ -9,7 +9,7 @@ use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
 use crate::serde_emit::emit_closed_set_serde;
-use crate::verus_emit::child_mod_vis;
+use crate::verus_emit::{child_mod_vis, verus_ext_eq, verus_implies};
 
 /// Expand `#[verin::closed_set]` on a unit-variant enum.
 ///
@@ -89,13 +89,34 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let name = &item_enum.ident;
     let idents: Vec<_> = entries.iter().map(|(id, _)| id).collect();
     let wires: Vec<_> = entries.iter().map(|(_, w)| w).collect();
+    let wire_byte_lits: Vec<TokenStream> = wires
+        .iter()
+        .map(|w| {
+            let bytes = w.as_bytes();
+            quote!(&[#(#bytes),*])
+        })
+        .collect();
+    let wire_seq_exprs: Vec<TokenStream> = wires
+        .iter()
+        .map(|w| {
+            let bytes = w.as_bytes();
+            quote!(seq![#(#bytes),*])
+        })
+        .collect();
     let indices: Vec<usize> = (0..count).collect();
+    let first_ident = idents[0];
+    let spec_member_body = idents.iter().zip(indices.iter()).rev().fold(
+        quote!(Self::#first_ident),
+        |acc, (id, idx)| quote!(if idx == (#idx as nat) { Self::#id } else { #acc }),
+    );
     let max_wire_bytes = wires.iter().map(|w| w.len()).max().unwrap_or(0);
     let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
     let schema_impls = emit_closed_set_json_schema(name);
     let arb_impls = emit_closed_set_arbitrary(name);
     let verus_mod = quote::format_ident!("__verin_verus_closed_{name}");
     let mvis = child_mod_vis(vis);
+    let imp = verus_implies();
+    let ext_eq = verus_ext_eq();
     let view_spec_vis =
         if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
 
@@ -113,6 +134,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             mod #verus_mod {
                 use super::*;
                 use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::__verus_internal::VerusClosedSet;
 
                 ::verin::__private::verus! {
                     impl View for #name {
@@ -125,7 +147,52 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         }
                     }
 
+                    impl VerusClosedSet for #name {
+                        #view_spec_vis spec fn spec_count() -> nat {
+                            #count as nat
+                        }
+
+                        #view_spec_vis spec fn spec_index(self) -> nat {
+                            match self {
+                                #(Self::#idents => #indices as nat,)*
+                            }
+                        }
+
+                        #view_spec_vis spec fn spec_member(idx: nat) -> Self {
+                            #spec_member_body
+                        }
+
+                        fn verus_count() -> (out: usize) {
+                            #count
+                        }
+
+                        fn verus_index(self) -> (out: usize) {
+                            match self {
+                                #(Self::#idents => #indices,)*
+                            }
+                        }
+
+                        fn verus_member(idx: usize) -> (out: Self) {
+                            match idx {
+                                #(#indices => Self::#idents,)*
+                                _ => {
+                                    proof {
+                                        assert(false);
+                                    }
+                                    vstd::pervasive::unreached()
+                                }
+                            }
+                        }
+                    }
+
                     impl #name {
+                        /// Mathematical wire byte sequence for this variant.
+                        #mvis #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
+                            match self {
+                                #(Self::#idents => #wire_seq_exprs,)*
+                            }
+                        }
+
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
@@ -138,6 +205,97 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 #(Self::#idents => #indices,)*
                             }
                         }
+
+                        /// Verified checked lookup from zero-based index to variant.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn verus_from_index(idx: usize) -> (out: Option<Self>)
+                            ensures
+                                out matches Some(v) #imp (v@ == idx as int && idx < #count),
+                                out.is_none() #imp idx >= #count,
+                        {
+                            match idx {
+                                #(#indices => ::core::option::Option::Some(Self::#idents),)*
+                                _ => ::core::option::Option::None,
+                            }
+                        }
+
+                        /// Verified canonical wire bytes for this variant.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn verus_as_bytes(&self) -> (out: &'static [u8])
+                            ensures
+                                out@ #ext_eq self.spec_wire_bytes(),
+                        {
+                            match self {
+                                #(Self::#idents => #wire_byte_lits,)*
+                            }
+                        }
+
+                        /// Verified canonical wire-byte parser matching [`Self::spec_wire_bytes`].
+                        #[inline]
+                        #[must_use]
+                        #mvis fn verus_parse_bytes(raw: &[u8]) -> (out: Option<Self>)
+                            ensures
+                                out matches Some(v) #imp raw@ #ext_eq v.spec_wire_bytes(),
+                                out.is_none() #imp forall|v: Self| raw@ != v.spec_wire_bytes(),
+                        {
+                            #(
+                                if ::verin::bytes_eq(raw, #wire_byte_lits) {
+                                    return ::core::option::Option::Some(Self::#idents);
+                                }
+                            )*
+                            proof {
+                                assert forall|v: Self| raw@ != v.spec_wire_bytes() by {
+                                    match v {
+                                        #(Self::#idents => {
+                                            assert(raw@ != (#wire_byte_lits)@);
+                                            assert((#wire_byte_lits)@ #ext_eq Self::#idents.spec_wire_bytes());
+                                        })*
+                                    }
+                                };
+                            }
+                            ::core::option::Option::None
+                        }
+                    }
+
+                    /// Auto-generated bijection proof: `spec_member(v.spec_index()) == v`.
+                    proof fn __verin_lemma_index_bijection(v: #name)
+                        ensures
+                            v.spec_index() < #name::spec_count(),
+                            #name::spec_member(v.spec_index()) == v,
+                    {
+                    }
+
+                    /// Auto-generated injectivity proof: distinct variants have distinct wire bytes.
+                    proof fn __verin_lemma_wire_injective(a: #name, b: #name)
+                        requires
+                            a.spec_wire_bytes() #ext_eq b.spec_wire_bytes(),
+                        ensures
+                            a == b,
+                    {
+                        match (a, b) {
+                            #((#name::#idents, #name::#idents) => {},)*
+                            _ => {
+                                assert(a.spec_wire_bytes() #ext_eq b.spec_wire_bytes());
+                            }
+                        }
+                    }
+
+                    /// Auto-generated round-trip proof: `verus_parse_bytes(v.verus_as_bytes()) == Some(v)`.
+                    fn __verin_proof_wire_roundtrip(v: #name) -> (out: Option<#name>)
+                        ensures
+                            out == Some(v),
+                    {
+                        let raw = v.verus_as_bytes();
+                        let parsed = #name::verus_parse_bytes(raw);
+                        proof {
+                            match parsed {
+                                Some(w) => __verin_lemma_wire_injective(v, w),
+                                None => assert(raw@ != v.spec_wire_bytes()),
+                            }
+                        }
+                        parsed
                     }
                 }
             }
@@ -173,6 +331,26 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 match raw {
                     #(#wires => ::core::result::Result::Ok(Self::#idents),)*
                     _ => ::core::result::Result::Err(::verin::ClosedSetError::new(raw)),
+                }
+            }
+        }
+
+        ::verin::__verin_if_not_verus! {
+            impl #name {
+                /// Proof-carrying zero-based index in `0..COUNT`.
+                #[inline]
+                #[must_use]
+                #vis const fn refined_index(self) -> ::verin::Refined<usize, ::verin::IndexBelow<#count>> {
+                    match self {
+                        #(Self::#idents => {
+                            const IDX: ::verin::Refined<usize, ::verin::IndexBelow<#count>> =
+                                match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(#indices) {
+                                    ::core::result::Result::Ok(v) => v,
+                                    ::core::result::Result::Err(_) => ::core::panic!("closed_set index < COUNT"),
+                                };
+                            IDX
+                        })*
+                    }
                 }
             }
         }

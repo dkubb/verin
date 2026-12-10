@@ -716,6 +716,44 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         (core, all_body)
     };
 
+    let try_new_all_block = quote! {
+        impl #name {
+            /// Bounded multi-error constructor collecting up to
+            /// [`verin::DEFAULT_MAX_REPORT_ERRORS`] failures for user-facing
+            /// validation responses.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`verin::ValidationReport`] listing failing fields or
+            /// violated cross-field invariants.
+            #[inline]
+            #vis fn try_new_all(
+                #(#field_idents: #field_tys),*
+            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
+                Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#field_idents),*)
+            }
+
+            /// Bounded multi-error constructor with an explicit error cap.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
+            #[inline]
+            #vis fn try_new_all_capped(
+                max_errors: usize,
+                #(#field_idents: #field_tys),*
+            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
+                let mut __collector = ::verin::ValidationCollector::with_limit(max_errors);
+                #try_new_all_body
+            }
+        }
+    };
+    let try_new_all_impl = if any_verus_spec {
+        quote! { ::verin::__verin_if_not_verus! { #try_new_all_block } }
+    } else {
+        try_new_all_block
+    };
+
     Ok(quote! {
         #(#gates)*
 
@@ -748,36 +786,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         impl ::verin::Value for #name {}
 
-        impl #name {
-            /// Bounded multi-error constructor collecting up to
-            /// [`verin::DEFAULT_MAX_REPORT_ERRORS`] failures for user-facing
-            /// validation responses.
-            ///
-            /// # Errors
-            ///
-            /// Returns a [`verin::ValidationReport`] listing failing fields or
-            /// violated cross-field invariants.
-            #[inline]
-            #vis fn try_new_all(
-                #(#field_idents: #field_tys),*
-            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#field_idents),*)
-            }
-
-            /// Bounded multi-error constructor with an explicit error cap.
-            ///
-            /// # Errors
-            ///
-            /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
-            #[inline]
-            #vis fn try_new_all_capped(
-                max_errors: usize,
-                #(#field_idents: #field_tys),*
-            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                let mut __collector = ::verin::ValidationCollector::with_limit(max_errors);
-                #try_new_all_body
-            }
-        }
+        #try_new_all_impl
 
         #serde_impls
         #arb_impls

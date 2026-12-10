@@ -220,7 +220,14 @@ fn char_atom_tokens(atom: &CharAtom) -> TokenStream {
         CharAtom::AsciiHexDigit => quote!(::verin::AsciiHexDigit),
         CharAtom::AsciiHexLower => quote!(::verin::AsciiHexLower),
         CharAtom::AsciiHexUpper => quote!(::verin::AsciiHexUpper),
-        CharAtom::Literal(c) => quote!(::verin::CharLiteral<#c>),
+        CharAtom::Literal(c) => {
+            if c.is_ascii() {
+                let b = *c as u8;
+                quote!(::verin::AsciiByte<#b>)
+            } else {
+                quote!(::verin::CharLiteral<#c>)
+            }
+        }
     }
 }
 
@@ -706,19 +713,35 @@ pub fn expand_string_domain(
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
     };
 
-    let verus_eligible = args.normalizers.is_empty()
-        && args.predicates.iter().all(|pred| match pred {
-            StrPredSpec::Bytes(_, _)
-            | StrPredSpec::BytesEither(_, _)
-            | StrPredSpec::NonEmpty
-            | StrPredSpec::PrintableLine
-            | StrPredSpec::NormalRelativePath => true,
-            StrPredSpec::EachChar(first, rest) => {
-                let is_verus_atom = |atom: &CharAtom| !matches!(atom, CharAtom::Literal(_));
-                is_verus_atom(first) && rest.iter().all(is_verus_atom)
+    let verus_norm_fns: Vec<TokenStream> = args
+        .normalizers
+        .iter()
+        .map(|norm| match norm {
+            StrNorm::Trim => quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+            StrNorm::AsciiUppercase => {
+                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)
             }
-            StrPredSpec::Chars(_, _) | StrPredSpec::Custom(_, _) => false,
-        });
+            StrNorm::AsciiLowercase => {
+                quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string)
+            }
+        })
+        .collect();
+
+    let verus_eligible = args.predicates.iter().all(|pred| match pred {
+        StrPredSpec::Bytes(_, _)
+        | StrPredSpec::BytesEither(_, _)
+        | StrPredSpec::NonEmpty
+        | StrPredSpec::PrintableLine
+        | StrPredSpec::NormalRelativePath => true,
+        StrPredSpec::EachChar(first, rest) => {
+            let is_verus_atom = |atom: &CharAtom| match atom {
+                CharAtom::Literal(c) => c.is_ascii(),
+                _ => true,
+            };
+            is_verus_atom(first) && rest.iter().all(is_verus_atom)
+        }
+        StrPredSpec::Chars(_, _) | StrPredSpec::Custom(_, _) => false,
+    });
 
     let plain_struct_and_impl = quote! {
         #(#attrs)*
@@ -766,7 +789,8 @@ pub fn expand_string_domain(
     };
 
     let (struct_and_impl, verus_block) = if verus_eligible {
-        let verus_tokens = emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms);
+        let verus_tokens =
+            emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms, &verus_norm_fns);
         (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
         (plain_struct_and_impl, TokenStream::new())
@@ -1113,6 +1137,7 @@ mod tests {
                 ":: verin :: CharOr < ",
                 ":: verin :: CharOr < ",
                 ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
                 ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
                 ":: verin :: AsciiDigit > , ",
                 ":: verin :: AsciiAlphabetic > , ",
@@ -1120,7 +1145,8 @@ mod tests {
                 ":: verin :: AsciiHexDigit > , ",
                 ":: verin :: AsciiHexLower > , ",
                 ":: verin :: AsciiHexUpper > , ",
-                ":: verin :: CharLiteral < '-' > >"
+                ":: verin :: AsciiByte < 45u8 > > , ",
+                ":: verin :: CharLiteral < 'é' > >"
             );
             let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
             let expected_charset =
@@ -1151,6 +1177,7 @@ mod tests {
                                 CharAtom::AsciiHexLower,
                                 CharAtom::AsciiHexUpper,
                                 CharAtom::Literal('-'),
+                                CharAtom::Literal('é'),
                             ],
                         ),
                         StrPredSpec::PrintableLine,
@@ -1283,13 +1310,20 @@ mod tests {
                 &name,
                 &[],
                 &StrDomainArgs {
-                    normalizers: vec![],
+                    normalizers: vec![
+                        StrNorm::Trim,
+                        StrNorm::AsciiUppercase,
+                        StrNorm::AsciiLowercase,
+                    ],
                     predicates: vec![
                         StrPredSpec::Bytes(1, 8),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::PrintableLine,
                         StrPredSpec::NormalRelativePath,
-                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![CharAtom::AsciiDigit]),
+                        StrPredSpec::EachChar(
+                            CharAtom::AsciiUppercase,
+                            vec![CharAtom::AsciiDigit, CharAtom::Literal('-')],
+                        ),
                     ],
                     borrowed: None,
                     no_proptest: true,
@@ -1298,15 +1332,11 @@ mod tests {
             )
             .to_string();
             assert!(eligible.contains("__verin_verus_str_Token"));
+            assert!(eligible.contains("verus_trim_ascii_string"));
+            assert!(eligible.contains("verus_ascii_uppercase_string"));
+            assert!(eligible.contains("verus_ascii_lowercase_string"));
 
             for ineligible_args in [
-                StrDomainArgs {
-                    normalizers: vec![StrNorm::Trim],
-                    predicates: vec![StrPredSpec::NonEmpty],
-                    borrowed: None,
-                    no_proptest: true,
-                    error_copy: false,
-                },
                 StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![StrPredSpec::Chars(1, 4)],
@@ -1316,7 +1346,7 @@ mod tests {
                 },
                 StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('-'), vec![])],
+                    predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                     borrowed: None,
                     no_proptest: true,
                     error_copy: false,
@@ -1325,7 +1355,7 @@ mod tests {
                     normalizers: vec![],
                     predicates: vec![StrPredSpec::EachChar(
                         CharAtom::AsciiUppercase,
-                        vec![CharAtom::Literal('-')],
+                        vec![CharAtom::Literal('é')],
                     )],
                     borrowed: None,
                     no_proptest: true,
@@ -1614,6 +1644,7 @@ mod proptests {
                     ":: verin :: CharOr < ",
                     ":: verin :: CharOr < ",
                     ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
                     ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
                     ":: verin :: AsciiDigit > , ",
                     ":: verin :: AsciiAlphabetic > , ",
@@ -1621,7 +1652,8 @@ mod proptests {
                     ":: verin :: AsciiHexDigit > , ",
                     ":: verin :: AsciiHexLower > , ",
                     ":: verin :: AsciiHexUpper > , ",
-                    ":: verin :: CharLiteral < '-' > >"
+                    ":: verin :: AsciiByte < 45u8 > > , ",
+                    ":: verin :: CharLiteral < 'é' > >"
                 );
                 let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
                 let expected_charset =
@@ -1676,6 +1708,7 @@ mod proptests {
                                     CharAtom::AsciiHexLower,
                                     CharAtom::AsciiHexUpper,
                                     CharAtom::Literal('-'),
+                                    CharAtom::Literal('é'),
                                 ],
                             ),
                             StrPredSpec::PrintableLine,
@@ -1812,14 +1845,32 @@ mod proptests {
                 .to_string();
                 prop_assert!(verus_ok.contains(&expected_verus_mod));
 
-                for ineligible in [
-                    StrDomainArgs {
-                        normalizers: vec![StrNorm::Trim],
-                        predicates: vec![StrPredSpec::NonEmpty],
+                let normalized_verus = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![
+                            StrNorm::Trim,
+                            StrNorm::AsciiUppercase,
+                            StrNorm::AsciiLowercase,
+                        ],
+                        predicates: vec![
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::EachChar(
+                                CharAtom::AsciiUppercase,
+                                vec![CharAtom::Literal('-')],
+                            ),
+                        ],
                         borrowed: None,
                         no_proptest: true,
                         error_copy: false,
                     },
+                )
+                .to_string();
+                prop_assert!(normalized_verus.contains(&expected_verus_mod));
+
+                for ineligible in [
                     StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![StrPredSpec::Chars(1, max_bytes)],
@@ -1829,7 +1880,7 @@ mod proptests {
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('-'), vec![])],
+                        predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                         borrowed: None,
                         no_proptest: true,
                         error_copy: false,
@@ -1838,7 +1889,7 @@ mod proptests {
                         normalizers: vec![],
                         predicates: vec![StrPredSpec::EachChar(
                             CharAtom::AsciiUppercase,
-                            vec![CharAtom::Literal('-')],
+                            vec![CharAtom::Literal('é')],
                         )],
                         borrowed: None,
                         no_proptest: true,

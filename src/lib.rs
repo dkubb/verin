@@ -38,18 +38,18 @@ pub use verin_core::TotalMap;
 #[doc(alias = "json_schema")]
 pub use verin_core::schema_to_schemars;
 pub use verin_core::{
-    AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
-    CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError, CharLiteral, CharOr, CharPredicate, CharSet,
-    CharSetOf, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct,
-    DistinctBy, DistinctChecker, DomainType, DuplicateError, DurationAtLeast, DurationAtMost,
-    DurationInRange, EachChar, Either, EmptyError, Finite, FiniteError, FloatCarrier, FloatInRange,
-    FloatRangeError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
-    LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize,
-    Numeric, Or, ParseError, PathError, Predicate, PredicateSchema, PrintableLine,
-    PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase,
-    ToAsciiUppercase, TotalMapError, Trim, ValidationCollector, ValidationReport, Value, Within,
-    bytes_eq, check_distinct_by,
+    AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin,
+    ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError, CharLiteral, CharOr,
+    CharPredicate, CharSet, CharSetOf, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
+    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
+    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, Finite,
+    FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange,
+    InvalidCharError, LenBytes, LenBytesEither, LenChars, LenEntries, LenError, LenItems, NonEmpty,
+    NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError, Predicate,
+    PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
+    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, ValidationCollector,
+    ValidationReport, Value, Within, bytes_eq, check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};

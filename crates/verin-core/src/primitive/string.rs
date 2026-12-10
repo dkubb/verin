@@ -210,6 +210,16 @@ impl<const C: char> CharPredicate for CharLiteral<C> {
     }
 }
 
+/// Exact single ASCII byte literal predicate (`0..128`, Verus-compatible `const B: u8`).
+pub struct AsciiByte<const B: u8>;
+
+impl<const B: u8> CharPredicate for AsciiByte<B> {
+    #[inline]
+    fn test(ch: char) -> bool {
+        (ch as u32) < 128 && (ch as u32) == u32::from(B)
+    }
+}
+
 /// ASCII uppercase letters (`'A'..='Z'`).
 pub struct AsciiUppercase;
 impl CharPredicate for AsciiUppercase {
@@ -630,6 +640,22 @@ mod tests {
                     assert!(CharOr::<AsciiUppercase, AsciiDigit>::test('7'));
                     assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test('a'));
                     assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test('é'));
+                }
+            }
+        }
+    }
+
+    mod ascii_byte {
+        mod char_predicate {
+            mod test {
+                use super::super::super::super::{AsciiByte, CharPredicate};
+
+                #[test]
+                fn matches_only_exact_ascii_byte_and_rejects_non_ascii_param() {
+                    assert!(AsciiByte::<b'-'>::test('-'));
+                    assert!(!AsciiByte::<b'-'>::test('+'));
+                    assert!(!AsciiByte::<b'-'>::test('é'));
+                    assert!(!AsciiByte::<0x80>::test('\u{0080}'));
                 }
             }
         }
@@ -1318,6 +1344,33 @@ mod proptests {
                         proptest::prop_assert!(!CharOr::<AsciiUppercase, AsciiDigit>::test(
                             char::from(lower)
                         ));
+                    }
+                }
+            }
+        }
+    }
+
+    mod ascii_byte {
+        mod char_predicate {
+            mod test {
+                use proptest::prelude::*;
+
+                use super::super::super::super::{AsciiByte, CharPredicate};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_only_exact_ascii_byte_for_arbitrary_chars(ch in any::<char>()) {
+                        prop_assert_eq!(AsciiByte::<b'-'>::test(ch), ch == '-');
+                        prop_assert!(AsciiByte::<b'-'>::test('-'));
+                        prop_assert!(!AsciiByte::<b'-'>::test('a'));
+                        prop_assert!(!AsciiByte::<b'-'>::test('é'));
+                        prop_assert!(!AsciiByte::<0x80>::test(ch));
                     }
                 }
             }

@@ -113,10 +113,10 @@ pub use primitive::path::spec_normal_relative_path;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use primitive::total_map::VerusClosedSet;
 pub use primitive::{
-    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
-    CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral, CharOr, CharPredicate, ClosedSet,
-    ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct, DistinctBy,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin,
+    ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral, CharOr, CharPredicate,
+    ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS, Distinct, DistinctBy,
     DistinctChecker, DuplicateError, DurationAtLeast, DurationAtMost, DurationInRange, EachChar,
     EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither, LenChars,
     LenEitherGate, LenEntries, LenError, LenItems, NonEmpty, NonEmptyGate, NonEmptyVec,

@@ -9,10 +9,11 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::old;
+use vstd::prelude::{nat, old};
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
@@ -33,6 +34,11 @@ pub struct Port(u16);
 #[verin::domain(1024..=65535, widens_to(Port))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserPort(u16);
+
+/// Ephemeral TCP port in `49152..=65535` widening into both [`Port`] and [`UserPort`].
+#[verin::domain(49152..=65535, widens_to(Port, UserPort))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EphemeralPort(u16);
 
 /// Closed set of airline cabin classes with verified `0..3` Verus `View`.
 #[verin::closed_set]
@@ -118,6 +124,21 @@ pub struct NonEmptyTags(Vec<String>);
 #[verin::domain(distinct)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniqueNums(Vec<u32>);
+
+/// Verified slug domain exercising ASCII `CharLiteral` (`'-'`) via `AsciiByte<45>`.
+#[verin::domain(bytes(1..=16), each_char(ascii_lowercase | '-'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlugCode(String);
+
+/// Verified normalized string domain (`trim`, `ascii_uppercase`).
+#[verin::domain(bytes(2..=4), each_char(ascii_uppercase), normalize(trim, ascii_uppercase))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedCode(String);
+
+/// Verified bounded `BTreeMap<u32, u64>` domain (`len_entries(1..=4)`).
+#[verin::domain(len_entries(1..=4))]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SmallMap(BTreeMap<u32, u64>);
 
 /// Non-trivial byte patch exercising `verin::bytes_eq` inside a Verus-verified
 /// `#[verin::model]` invariant over `Vec<u8>` fields.
@@ -398,6 +419,65 @@ verin::verus! {
             Some((v[0], v[1]))
         } else {
             None
+        }
+    }
+
+    /// Downstream proof exercising multi-target `widens_to(Port, UserPort)`.
+    pub fn widen_ephemeral_port(p: EphemeralPort) -> (out: (Port, UserPort))
+        ensures
+            out.0@ == p@,
+            out.1@ == p@,
+    {
+        (p.widen_to_port(), p.widen_to_user_port())
+    }
+
+    /// Downstream proof exercising ASCII `CharLiteral` (`'-'`) in `each_char(...)`.
+    pub fn first_slug_byte(slug: &SlugCode) -> (out: u8)
+        ensures
+            out == slug@[0],
+            (b'a' <= out && out <= b'z') || out == b'-',
+    {
+        slug.as_str().as_bytes()[0]
+    }
+
+    /// Downstream proof exercising verified normalization (`trim`, `ascii_uppercase`) on `NormalizedCode`.
+    pub fn normalize_and_read_first(raw: String) -> (out: Option<u8>)
+        ensures
+            out matches Some(b) ==> (b'A' <= b && b <= b'Z'),
+    {
+        match NormalizedCode::try_new(raw) {
+            Ok(code) => Some(code.as_str().as_bytes()[0]),
+            Err(_) => None,
+        }
+    }
+
+    /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)`).
+    pub fn small_map_size(map: &SmallMap) -> (out: usize)
+        ensures
+            1 <= out && out <= 4,
+            out as nat == map@.len(),
+    {
+        map.len()
+    }
+
+    /// Downstream proof exercising real verified `TotalMap<CabinClass, u32>` O(1) lookup.
+    pub fn lookup_cabin_price(prices: &verin::TotalMap<CabinClass, u32>, cabin: CabinClass) -> (out: u32)
+        ensures
+            out == prices@[cabin@],
+    {
+        *prices.get(cabin)
+    }
+
+    /// Downstream proof exercising verified `#[verin::model]` `try_new_all` returning
+    /// a proved-non-empty `ValidationReport` on rejection.
+    pub fn make_span_all(start: usize, end: usize) -> (out: Result<EditSpan, usize>)
+        ensures
+            out matches Ok(span) ==> (span.spec_start() == start && span.spec_end() == end && start < end),
+            out matches Err(count) ==> (count >= 1 && start >= end),
+    {
+        match EditSpan::try_new_all(start, end) {
+            Ok(span) => Ok(span),
+            Err(report) => Err(report.errors().len()),
         }
     }
 }

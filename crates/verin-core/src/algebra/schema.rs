@@ -11,11 +11,12 @@ use vstd::prelude::*;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::composition::And;
 use crate::primitive::{
-    AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower, AsciiHexUpper,
-    AsciiLowercase, AsciiUppercase, AtLeast, AtMost, CharLiteral, CharOr, CharPredicate, ClosedSet,
-    Distinct, DistinctBy, DistinctChecker, DurationAtLeast, DurationAtMost, DurationInRange,
-    EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems, NonEmpty,
-    NormalRelativePath, Numeric, PrintableLineChar, StrRule, Within,
+    AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
+    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, CharLiteral, CharOr,
+    CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
+    DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars,
+    LenEntries, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule,
+    Within,
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
@@ -805,6 +806,13 @@ impl CharSetOf for PrintableLineChar {
 }
 impl<const C: char> CharSetOf for CharLiteral<C> {
     const CHAR_SET: CharSet = CharSet::literal(C);
+}
+impl<const B: u8> CharSetOf for AsciiByte<B> {
+    const CHAR_SET: CharSet = if B < 128 {
+        CharSet { ascii_mask: 1u128 << B, allow_non_ascii: false }
+    } else {
+        CharSet::EMPTY
+    };
 }
 impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
     const CHAR_SET: CharSet = A::CHAR_SET.union(B::CHAR_SET);

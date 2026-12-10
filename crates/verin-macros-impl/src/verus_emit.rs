@@ -34,11 +34,22 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
 
 /// Build Verus's 3-character `==>` implication token with `Spacing::Joint`
 /// (plain `quote! { ==> }` splits into `==` (Alone) + `>`).
-fn verus_implies() -> TokenStream {
+pub(crate) fn verus_implies() -> TokenStream {
     [
         TokenTree::Punct(Punct::new('=', Spacing::Joint)),
         TokenTree::Punct(Punct::new('=', Spacing::Joint)),
         TokenTree::Punct(Punct::new('>', Spacing::Alone)),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Build Verus's 3-character `=~=` extensional equality token with `Spacing::Joint`.
+pub(crate) fn verus_ext_eq() -> TokenStream {
+    [
+        TokenTree::Punct(Punct::new('=', Spacing::Joint)),
+        TokenTree::Punct(Punct::new('~', Spacing::Joint)),
+        TokenTree::Punct(Punct::new('=', Spacing::Alone)),
     ]
     .into_iter()
     .collect()
@@ -76,6 +87,21 @@ fn bounds_expr(
     }
 }
 
+fn pascal_to_snake(name: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if idx > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_numeric_verus(
     vis: &Visibility,
@@ -98,6 +124,7 @@ pub fn emit_numeric_verus(
     let bounds_on_val_out = bounds_expr(constraint, is_unsigned, &quote! { out });
 
     let verus_widen = match widens_to {
+        [] => quote! {},
         [single] => quote! {
             /// Verified zero-cost widening into the declared target domain type.
             #[inline]
@@ -112,7 +139,32 @@ pub fn emit_numeric_verus(
                 <#single>::__verin_from_refined(self.0.weaken())
             }
         },
-        _ => quote! {},
+        many => {
+            let mut methods = Vec::new();
+            for target in many {
+                if let Type::Path(tp) = target {
+                    for seg in tp.path.segments.iter().rev().take(1) {
+                        let fn_name =
+                            format_ident!("widen_to_{}", pascal_to_snake(&seg.ident.to_string()));
+                        methods.push(quote! {
+                            /// Verified zero-cost widening into a declared target domain type.
+                            #[inline]
+                            #[must_use]
+                            pub fn #fn_name(self) -> (out: #target)
+                                ensures
+                                    out@ == self@,
+                            {
+                                proof {
+                                    use_type_invariant(&self);
+                                }
+                                <#target>::__verin_from_refined(self.0.weaken())
+                            }
+                        });
+                    }
+                }
+            }
+            quote! { #(#methods)* }
+        }
     };
 
     let extra_verus_methods = match *constraint {
@@ -432,6 +484,19 @@ pub fn emit_model_verus(
         })
         .collect();
 
+    let exec_checks_all: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let exec = c.exec_expr;
+            let variant = c.variant;
+            quote! {
+                if !(#exec)(#(&#field_idents),*) {
+                    collector.push(#err_name::#variant);
+                }
+            }
+        })
+        .collect();
+
     let verified_getters: Vec<TokenStream> = field_idents
         .iter()
         .zip(field_tys.iter())
@@ -529,6 +594,59 @@ pub fn emit_model_verus(
                             ::core::result::Result::Ok(Self { #(#field_idents),* })
                         }
 
+                        /// Exhaustive Z3-verified constructor collecting all failing
+                        /// cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
+                        #[inline]
+                        #mvis fn try_new_all(
+                            #(#field_idents: #field_tys),*
+                        ) -> (out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    #(res.#spec_getters() == #field_idents &&)*
+                                    #(#inv_on_args &&)*
+                                    true
+                                ),
+                                out matches Err(rep) #imp (
+                                    rep@.len() >= 1
+                                    && !(#(#inv_on_args &&)* true)
+                                ),
+                        {
+                            Self::try_new_all_capped(
+                                ::verin::DEFAULT_MAX_REPORT_ERRORS,
+                                #(#field_idents),*
+                            )
+                        }
+
+                        /// Exhaustive Z3-verified constructor with an explicit error cap.
+                        #[inline]
+                        #mvis fn try_new_all_capped(
+                            max_errors: usize,
+                            #(#field_idents: #field_tys),*
+                        ) -> (out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    #(res.#spec_getters() == #field_idents &&)*
+                                    #(#inv_on_args &&)*
+                                    true
+                                ),
+                                out matches Err(rep) #imp (
+                                    rep@.len() >= 1
+                                    && rep@.len() <= if max_errors >= 1 { max_errors as int } else { 1int }
+                                    && !(#(#inv_on_args &&)* true)
+                                ),
+                        {
+                            let mut collector = ::verin::ValidationCollector::<#err_name>::with_limit(
+                                max_errors,
+                            );
+                            #(#exec_checks_all)*
+                            match collector.into_report() {
+                                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
+                                ::core::option::Option::None => {
+                                    ::core::result::Result::Ok(Self { #(#field_idents),* })
+                                }
+                            }
+                        }
+
                         #(#verified_getters)*
 
                         /// Consume the model and return its validated fields in declaration order.
@@ -563,7 +681,7 @@ pub enum VecVerusKind {
 }
 
 /// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Seq<u8>>`
-/// verification for byte/ASCII/path string domains.
+/// verification for byte/ASCII/path string domains (with optional verified normalizers).
 #[allow(clippy::too_many_lines)]
 pub fn emit_str_verus(
     vis: &Visibility,
@@ -572,6 +690,7 @@ pub fn emit_str_verus(
     inner_pred_ty: &TokenStream,
     err_name: &Ident,
     map_arms: &[TokenStream],
+    verus_norm_fns: &[TokenStream],
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_str_{name}");
     let mvis = child_mod_vis(vis);
@@ -595,6 +714,30 @@ pub fn emit_str_verus(
         }
     } else {
         quote! {}
+    };
+
+    let (try_new_ensures, norm_stmts) = if verus_norm_fns.is_empty() {
+        (
+            quote! {
+                out matches Ok(res) #imp (
+                    res@ == encode_utf8(raw@)
+                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@)
+                ),
+                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                    encode_utf8(raw@)
+                ),
+            },
+            quote! {},
+        )
+    } else {
+        (
+            quote! {
+                out matches Ok(res) #imp <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@),
+            },
+            quote! {
+                #(let raw = #verus_norm_fns(raw);)*
+            },
+        )
     };
 
     quote! {
@@ -642,14 +785,9 @@ pub fn emit_str_verus(
                         #[inline]
                         #mvis fn try_new(raw: ::verin::__private::String) -> (out: Result<Self, #err_name>)
                             ensures
-                                out matches Ok(res) #imp (
-                                    res@ == encode_utf8(raw@)
-                                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@)
-                                ),
-                                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                                    encode_utf8(raw@)
-                                ),
+                                #try_new_ensures
                         {
+                            #norm_stmts
                             match ::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
@@ -983,9 +1121,176 @@ pub fn emit_vec_verus(
     }
 }
 
+/// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Map<K, V>>`
+/// verification for `BTreeMap<K, V>` `len(min..=max)` domains.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn emit_map_verus(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    key_ty: &Type,
+    val_ty: &Type,
+    min: usize,
+    max: usize,
+    err_name: &Ident,
+) -> TokenStream {
+    let mod_name = format_ident!("__verin_verus_map_{name}");
+    let mvis = child_mod_vis(vis);
+    let imp = verus_implies();
+    let (verus_attrs, _stripped_clone) = strip_non_copy_clone_derive(attrs);
+
+    quote! {
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #(#verus_attrs)*
+                #[repr(transparent)]
+                #vis struct #name(::verin::Refined<#inner_ty, ::verin::LenEntries<#min, #max>>);
+            }
+
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
+            mod #mod_name {
+                use super::*;
+                use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::vstd::std_specs::btree::{
+                    group_btree_axioms, key_obeys_cmp_spec,
+                };
+
+                ::verin::__private::verus! {
+                    #[verifier::external_type_specification]
+                    #[allow(missing_docs, unreachable_pub)]
+                    pub struct ExMapDomainErr(#err_name);
+
+                    impl View for #name {
+                        type V = Map<#key_ty, #val_ty>;
+
+                        closed spec fn view(&self) -> Map<#key_ty, #val_ty> {
+                            self.0.spec_inner()@
+                        }
+                    }
+
+                    #[allow(clippy::same_name_method)]
+                    impl #name {
+                        /// Mathematical invariant carried by this map domain type.
+                        #mvis open spec fn spec_invariant(m: Map<#key_ty, #val_ty>) -> bool {
+                            (#min as nat) <= m.len() && m.len() <= (#max as nat)
+                        }
+
+                        #[verifier::type_invariant]
+                        spec fn verin_type_invariant(self) -> bool {
+                            Self::spec_invariant(self.0.spec_inner()@)
+                        }
+
+                        /// Validate `raw` against the map entry-count invariant and construct `Self`.
+                        #[inline]
+                        #mvis fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
+                            requires
+                                key_obeys_cmp_spec::<#key_ty>(),
+                            ensures
+                                out matches Ok(res) #imp (
+                                    res@ == raw@
+                                    && Self::spec_invariant(res@)
+                                ),
+                                out matches Err(_) #imp !Self::spec_invariant(raw@),
+                        {
+                            broadcast use group_btree_axioms;
+                            match ::verin::Refined::<#inner_ty, ::verin::LenEntries<#min, #max>>::verus_try_new(raw) {
+                                ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                                ::core::result::Result::Err(::verin::LenError { actual }) => {
+                                    ::core::result::Result::Err(#err_name::Len { actual })
+                                }
+                            }
+                        }
+
+                        /// Entry count exposing the carried `min..=max` invariant to Z3.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn len(&self) -> (out: usize)
+                            requires
+                                key_obeys_cmp_spec::<#key_ty>(),
+                            ensures
+                                (out as nat) == self@.len(),
+                                Self::spec_invariant(self@),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.verus_len()
+                        }
+
+                        /// Returns `true` when the map has zero entries.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn is_empty(&self) -> (out: bool)
+                            requires
+                                key_obeys_cmp_spec::<#key_ty>(),
+                            ensures
+                                out == (self@.len() == 0),
+                                Self::spec_invariant(self@),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.verus_is_empty()
+                        }
+
+                        /// Zero-cost shared borrow of the underlying map.
+                        #[inline]
+                        #[must_use]
+                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
+                            ensures
+                                out@ == self@,
+                                Self::spec_invariant(out@),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.as_inner()
+                        }
+
+                        /// Consume this domain value and return the underlying map.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn into_inner(self) -> (out: #inner_ty)
+                            ensures
+                                out@ == self@,
+                                Self::spec_invariant(out@),
+                        {
+                            proof {
+                                use_type_invariant(&self);
+                            }
+                            self.0.into_inner()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod verus_ext_eq {
+        use super::super::verus_ext_eq;
+
+        #[test]
+        fn builds_joint_extensional_equality_token_sequence() {
+            let ts = verus_ext_eq();
+            assert_eq!(ts.to_string(), "=~=");
+        }
+    }
+
+    mod verus_implies {
+        use super::super::verus_implies;
+
+        #[test]
+        fn builds_joint_implication_token_sequence() {
+            let ts = verus_implies();
+            assert_eq!(ts.to_string(), "==>");
+        }
+    }
+
     mod child_mod_vis {
         use quote::quote;
 
@@ -1054,6 +1359,7 @@ mod tests {
             assert!(within_out.contains("doc = \"doc comment\""));
             assert!(within_out.contains("out matches Ok (res) ==> ("));
 
+            let non_path: syn::Type = syn::parse_quote!((u8,));
             let at_least_out = emit_numeric_verus(
                 &vis,
                 &name,
@@ -1064,11 +1370,12 @@ mod tests {
                 &NumericConstraint::AtLeast(-5),
                 false,
                 &try_new,
-                &[target_a, target_b],
+                &[target_a, target_b, non_path],
             )
             .to_string();
             assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
-            assert!(!at_least_out.contains("pub fn widen"));
+            assert!(at_least_out.contains("pub fn widen_to_wide_a"));
+            assert!(at_least_out.contains("pub fn widen_to_wide_b"));
             assert!(!at_least_out.contains("derive ("));
 
             let at_most_unsigned_out = emit_numeric_verus(
@@ -1259,7 +1566,7 @@ mod tests {
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
 
             let with_clone =
-                emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms)
+                emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms, &[])
                     .to_string();
             assert!(with_clone.contains("impl :: core :: clone :: Clone for Code"));
             assert!(with_clone.contains("verus_clone"));
@@ -1268,11 +1575,48 @@ mod tests {
             assert!(with_clone.contains("out matches Ok (res) ==> ("));
             assert!(with_clone.contains("out matches Err (_) ==> !"));
 
-            let without_clone =
-                emit_str_verus(&vis, &name, &attrs_plain, &pred_ty, &err_name, &map_arms)
+            let norm_fns =
+                [quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)];
+            let with_norm = emit_str_verus(
+                &vis,
+                &name,
+                &attrs_plain,
+                &pred_ty,
+                &err_name,
+                &map_arms,
+                &norm_fns,
+            )
+            .to_string();
+            assert!(!with_norm.contains("impl :: core :: clone :: Clone for Code"));
+            assert!(with_norm.contains("verus_ascii_uppercase_string"));
+            assert!(with_norm.contains("derive (Debug)"));
+        }
+    }
+
+    mod emit_map_verus {
+        use quote::format_ident;
+
+        use super::super::emit_map_verus;
+
+        #[test]
+        fn emits_verus_map_module_with_len_bounds_and_view() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("SmallMap");
+            let err_name = format_ident!("SmallMapError");
+            let inner_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
+            let key_ty: syn::Type = syn::parse_quote!(u32);
+            let val_ty: syn::Type = syn::parse_quote!(u64);
+            let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+
+            let out =
+                emit_map_verus(&vis, &name, &attrs, &inner_ty, &key_ty, &val_ty, 1, 4, &err_name)
                     .to_string();
-            assert!(!without_clone.contains("impl :: core :: clone :: Clone for Code"));
-            assert!(without_clone.contains("derive (Debug)"));
+            assert!(out.contains("verin_type_invariant"));
+            assert!(out.contains("type V = Map < u32 , u64 >"));
+            assert!(out.contains("pub fn try_new"));
+            assert!(out.contains("pub fn len"));
+            assert!(out.contains("pub fn is_empty"));
+            assert!(out.contains("verus_try_new"));
         }
     }
 
@@ -1381,6 +1725,48 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod verus_ext_eq {
+        use proptest::prelude::*;
+
+        use super::super::verus_ext_eq;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_three_punct_tokens_rendering_ext_eq(_seed in 0u8..16u8) {
+                let ts = verus_ext_eq();
+                prop_assert_eq!(ts.clone().into_iter().count(), 3);
+                prop_assert_eq!(ts.to_string(), "=~=");
+            }
+        }
+    }
+
+    mod verus_implies {
+        use proptest::prelude::*;
+
+        use super::super::verus_implies;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_three_punct_tokens_rendering_implies(_seed in 0u8..16u8) {
+                let ts = verus_implies();
+                prop_assert_eq!(ts.clone().into_iter().count(), 3);
+                prop_assert_eq!(ts.to_string(), "==>");
+            }
+        }
+    }
+
     mod child_mod_vis {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -1476,6 +1862,7 @@ mod proptests {
                 prop_assert!(w.contains("doc = \"doc\""));
                 prop_assert!(w.contains("out matches Ok (res) ==> ("));
 
+                let non_path: syn::Type = syn::parse_quote!((u8,));
                 let al = emit_numeric_verus(
                     &vis,
                     &name,
@@ -1486,11 +1873,12 @@ mod proptests {
                     &NumericConstraint::AtLeast(lo),
                     false,
                     &try_new,
-                    &[target_a, target_b],
+                    &[target_a, target_b, non_path],
                 )
                 .to_string();
                 prop_assert!(al.contains(&expected_clone));
-                prop_assert!(!al.contains("pub fn widen"));
+                prop_assert!(al.contains("pub fn widen_to_wide_a"));
+                prop_assert!(al.contains("pub fn widen_to_wide_b"));
                 prop_assert!(!al.contains("derive ("));
 
                 let am_u = emit_numeric_verus(
@@ -1703,18 +2091,69 @@ mod proptests {
 
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 let with_clone =
-                    emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms)
+                    emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms, &[])
                         .to_string();
                 prop_assert!(with_clone.contains(&expected_clone));
                 prop_assert!(with_clone.contains("verus_clone"));
                 prop_assert!(with_clone.contains("pub fn as_str"));
                 prop_assert!(with_clone.contains("out matches Ok (res) ==> ("));
 
-                let without_clone =
-                    emit_str_verus(&vis, &name, &attrs_plain, &pred_ty, &err_name, &map_arms)
-                        .to_string();
-                prop_assert!(!without_clone.contains(&expected_clone));
-                prop_assert!(without_clone.contains("verin_type_invariant"));
+                let norm_fns =
+                    [quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)];
+                let with_norm = emit_str_verus(
+                    &vis,
+                    &name,
+                    &attrs_plain,
+                    &pred_ty,
+                    &err_name,
+                    &map_arms,
+                    &norm_fns,
+                )
+                .to_string();
+                prop_assert!(!with_norm.contains(&expected_clone));
+                prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
+                prop_assert!(with_norm.contains("verin_type_invariant"));
+            }
+        }
+    }
+
+    mod emit_map_verus {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_map_verus;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_verus_map_module_for_arbitrary_bounds(
+                suffix in 1u32..500u32,
+                min in 0usize..=4usize,
+                extra in 0usize..=8usize,
+            ) {
+                let max = min + extra;
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("MapDom{suffix}");
+                let err_name = format_ident!("MapDom{suffix}Error");
+                let inner_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
+                let key_ty: syn::Type = syn::parse_quote!(u32);
+                let val_ty: syn::Type = syn::parse_quote!(u64);
+                let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+
+                let out = emit_map_verus(
+                    &vis, &name, &attrs, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                )
+                .to_string();
+                prop_assert!(out.contains("verin_type_invariant"));
+                prop_assert!(out.contains("type V = Map < u32 , u64 >"));
+                prop_assert!(out.contains("pub fn try_new"));
+                prop_assert!(out.contains("pub fn len"));
+                prop_assert!(out.contains("pub fn is_empty"));
             }
         }
     }

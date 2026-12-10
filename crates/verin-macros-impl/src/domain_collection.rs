@@ -7,7 +7,7 @@ use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visi
 
 use crate::schema_emit::{emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
-use crate::verus_emit::{VecVerusKind, emit_vec_verus};
+use crate::verus_emit::{VecVerusKind, emit_map_verus, emit_vec_verus};
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
@@ -87,42 +87,18 @@ pub fn expand_collection_domain(
         CollectionKind::Map { len_entries: (min, max) } => {
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+            let kv = extract_map_kv_types_opt(inner_ty);
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
-            } else if let Some((k, v)) = extract_map_kv_types_opt(inner_ty) {
+            } else if let Some((k, v)) = kv {
                 emit_map_arbitrary(name, k, v, *min, *max)
             } else {
                 TokenStream::new()
             };
-            Ok(quote! {
-                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
-
+            let plain_struct_and_impl = quote! {
                 #(#attrs)*
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
-
-                /// Domain validation error returned when constructing this map.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Map entry count fell outside the allowed range.
-                    Len {
-                        /// Observed entry count.
-                        actual: usize,
-                    },
-                }
-
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::Len { actual } => {
-                                ::core::write!(f, "collection length {actual} is out of allowed range")
-                            }
-                        }
-                    }
-                }
-
-                impl ::core::error::Error for #err_name {}
 
                 #[allow(clippy::same_name_method)]
                 impl #name {
@@ -155,6 +131,42 @@ pub fn expand_collection_domain(
                         self.0.into_inner()
                     }
                 }
+            };
+            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv {
+                let verus_tokens =
+                    emit_map_verus(vis, name, attrs, inner_ty, k, v, *min, *max, &err_name);
+                (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
+            } else {
+                (plain_struct_and_impl, TokenStream::new())
+            };
+            Ok(quote! {
+                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+
+                /// Domain validation error returned when constructing this map.
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
+                #vis enum #err_name {
+                    /// Map entry count fell outside the allowed range.
+                    Len {
+                        /// Observed entry count.
+                        actual: usize,
+                    },
+                }
+
+                impl ::core::fmt::Display for #err_name {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        match self {
+                            Self::Len { actual } => {
+                                ::core::write!(f, "collection length {actual} is out of allowed range")
+                            }
+                        }
+                    }
+                }
+
+                impl ::core::error::Error for #err_name {}
+
+                #struct_and_impl
+                #verus_block
 
                 impl ::verin::Value for #name {}
 

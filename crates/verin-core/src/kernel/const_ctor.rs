@@ -6,6 +6,8 @@
 //! proc-macros.
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
+use alloc::collections::BTreeMap;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::string::String;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::vec::Vec;
@@ -31,7 +33,9 @@ use crate::primitive::{
     RangeError, Within, WithinGate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
-use crate::primitive::{Distinct, DuplicateError, LenError, LenGate, LenItems, StrRule};
+use crate::primitive::{
+    Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems, StrRule,
+};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::verus_proofs::{VerusStrPred, spec_distinct};
 
@@ -659,6 +663,66 @@ vstd::prelude::verus! {
             let mut next = self.verus_clone_copy();
             next.verus_push_inner(item);
             Ok(next)
+        }
+    }
+
+    impl<K: Value, V: Value, const MIN: usize, const MAX: usize>
+        Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>
+    {
+        /// Verified checked constructor for `BTreeMap<K, V>` with `LenEntries<MIN, MAX>`.
+        #[inline]
+        pub fn verus_try_new(raw: BTreeMap<K, V>) -> (out: Result<Self, LenError>)
+            requires
+                vstd::std_specs::btree::key_obeys_cmp_spec::<K>(),
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner() == raw
+                    && (MIN as nat) <= raw@.len()
+                    && raw@.len() <= (MAX as nat)
+                ),
+                out matches Err(_) ==> (
+                    raw@.len() < (MIN as nat)
+                    || raw@.len() > (MAX as nat)
+                ),
+        {
+            proof {
+                broadcast use vstd::std_specs::btree::group_btree_axioms;
+            }
+            force_gate::<LenGate<MIN, MAX>>();
+            let actual = raw.len();
+            if actual < MIN || actual > MAX {
+                Err(LenError { actual })
+            } else {
+                Ok(Self::from_proven(raw))
+            }
+        }
+
+        /// Verified entry count of a `LenEntries` `BTreeMap` carrier.
+        #[inline]
+        pub fn verus_len(&self) -> (out: usize)
+            requires
+                vstd::std_specs::btree::key_obeys_cmp_spec::<K>(),
+            ensures
+                out as nat == self.spec_inner()@.len(),
+        {
+            proof {
+                broadcast use vstd::std_specs::btree::group_btree_axioms;
+            }
+            self.as_inner().len()
+        }
+
+        /// Verified emptiness check of a `LenEntries` `BTreeMap` carrier.
+        #[inline]
+        pub fn verus_is_empty(&self) -> (out: bool)
+            requires
+                vstd::std_specs::btree::key_obeys_cmp_spec::<K>(),
+            ensures
+                out == (self.spec_inner()@.len() == 0),
+        {
+            proof {
+                broadcast use vstd::std_specs::btree::group_btree_axioms;
+            }
+            self.as_inner().len() == 0
         }
     }
 }

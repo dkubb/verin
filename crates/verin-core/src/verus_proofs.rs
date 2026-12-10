@@ -13,12 +13,13 @@ use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Implies, Refined, Value};
 use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
 use crate::primitive::{
-    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost, AtMostGate,
-    BelowMin, ByteLenError, CharLiteral, CharOr, Distinct, DuplicateError, EachChar, EmptyError,
-    IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
-    LenEitherGate, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate, NormalRelativePath,
-    Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError, Within, WithinGate,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
+    AtMostGate, BelowMin, ByteLenError, CharLiteral, CharOr, Distinct, DuplicateError, EachChar,
+    EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
+    LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
+    NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError,
+    Within, WithinGate,
 };
 
 verus! {
@@ -177,6 +178,10 @@ pub struct ExCharOr<A, B>(CharOr<A, B>);
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
+pub struct ExAsciiByte<const B: u8>(AsciiByte<B>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
 pub struct ExCharLiteral<const C: char>(CharLiteral<C>);
 
 #[verifier::external_type_specification]
@@ -230,6 +235,10 @@ pub struct ExInvalidCharError(InvalidCharError);
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
 pub struct ExLenItems<const MIN: usize, const MAX: usize>(LenItems<MIN, MAX>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenEntries<const MIN: usize, const MAX: usize>(LenEntries<MIN, MAX>);
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
@@ -352,6 +361,16 @@ impl VerusAsciiCharPred for PrintableLineChar {
 
     fn verus_check_byte(b: u8) -> (ok: bool) {
         0x20 <= b && b <= 0x7E
+    }
+}
+
+impl<const B: u8> VerusAsciiCharPred for AsciiByte<B> {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        B < 128 && b == B
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        B < 128 && b == B
     }
 }
 

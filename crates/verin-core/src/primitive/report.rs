@@ -10,6 +10,7 @@ use crate::kernel::Refined;
 use crate::primitive::AtLeast;
 
 /// Default upper bound on errors collected by `try_new_all`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub const DEFAULT_MAX_REPORT_ERRORS: usize = 64;
 
 /// Bounded, non-empty list of validation errors returned by `try_new_all`.
@@ -111,6 +112,9 @@ impl<E> ValidationCollector<E> {
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
+    /// Default upper bound on errors collected by `try_new_all`.
+    pub const DEFAULT_MAX_REPORT_ERRORS: usize = 64;
+
     /// Bounded, non-empty list of validation errors returned by `try_new_all`.
     #[derive(Debug, PartialEq, Eq)]
     pub struct ValidationReport<E> {
