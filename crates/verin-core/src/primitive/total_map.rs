@@ -4,9 +4,9 @@
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
+use core::hash::{Hash, Hasher};
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 use core::marker::PhantomData;
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 use core::ops::Index;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
@@ -42,10 +42,43 @@ impl<K: Debug> Error for TotalMapError<K> {}
 /// Guarantees every variant of `K` is present exactly once, enabling O(1)
 /// panic-free lookups via [`TotalMap::get`] and `map[key]`.
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TotalMap<K: ClosedSet, V> {
     values: Vec<V>,
     _key: PhantomData<fn() -> K>,
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Clone> Clone for TotalMap<K, V> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self { values: self.values.clone(), _key: PhantomData }
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Debug> Debug for TotalMap<K, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotalMap").field("values", &self.values).finish()
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: PartialEq> PartialEq for TotalMap<K, V> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Eq> Eq for TotalMap<K, V> {}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Hash> Hash for TotalMap<K, V> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.values.hash(state);
+    }
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -66,6 +99,19 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         I: IntoIterator<Item = (K, V)>,
     {
         Self::try_from_iter(&mut entries.into_iter())
+    }
+
+    /// Construct a total map from an exact `Vec<(K, V)>` of pairs.
+    ///
+    /// Mirrors the Verus-verified [`TotalMap::verus_try_from_pairs`] entry point
+    /// so code inside `verin::verus!` compiles identically under plain `cargo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TotalMapError::DuplicateKey`] or [`TotalMapError::MissingKey`].
+    #[inline]
+    pub fn verus_try_from_pairs(pairs: Vec<(K, V)>) -> Result<Self, TotalMapError<K>> {
+        Self::try_new(pairs)
     }
 
     fn try_from_iter(entries: &mut dyn Iterator<Item = (K, V)>) -> Result<Self, TotalMapError<K>> {
@@ -215,11 +261,24 @@ vstd::prelude::verus! {
     /// Verified total mapping from every member of `K: VerusClosedSet` to `V`.
     #[verifier::reject_recursive_types(K)]
     pub struct TotalMap<K: VerusClosedSet, V> {
-        values: Vec<V>,
+        pub(crate) values: Vec<V>,
         _key: PredMarker<K>,
     }
 
     impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {}
+
+    impl<K: VerusClosedSet, V: Clone> Clone for TotalMap<K, V> {
+        #[inline]
+        fn clone(&self) -> (out: Self)
+            ensures
+                out@.len() == self@.len(),
+        {
+            proof {
+                use_type_invariant(self);
+            }
+            Self { values: self.values.clone(), _key: PredMarker::new() }
+        }
+    }
 
     impl<K: VerusClosedSet, V> View for TotalMap<K, V> {
         type V = Seq<V>;
@@ -404,6 +463,77 @@ vstd::prelude::verus! {
             let idx = key.verus_index();
             &self.values[idx]
         }
+
+        /// Construct a verified total map by evaluating `f` once for every member of `K`.
+        #[must_use]
+        pub fn from_fn<F: FnMut(K) -> V>(mut f: F) -> (out: Self)
+            requires
+                forall|k: K| f.requires((k,)),
+            ensures
+                out@.len() == K::spec_count() as int,
+        {
+            let count = K::verus_count();
+            let mut values: Vec<V> = Vec::new();
+            let mut i: usize = 0;
+            while i < count
+                invariant
+                    0 <= i <= count,
+                    count as nat == K::spec_count(),
+                    values@.len() == i as int,
+                    forall|k: K| f.requires((k,)),
+                decreases count - i,
+            {
+                let member = K::verus_member(i);
+                values.push(f(member));
+                i += 1;
+            }
+            Self { values, _key: PredMarker::new() }
+        }
+
+        /// Map every stored value while preserving totality.
+        #[must_use]
+        pub fn map<U, F: FnMut(V) -> U>(self, mut f: F) -> (out: TotalMap<K, U>)
+            requires
+                forall|v: V| f.requires((v,)),
+            ensures
+                out@.len() == K::spec_count() as int,
+        {
+            proof {
+                use_type_invariant(&self);
+            }
+            let count = K::verus_count();
+            let mut src = self.values;
+            let mut rev: Vec<V> = Vec::new();
+            let mut i: usize = 0;
+            while i < count
+                invariant
+                    0 <= i <= count,
+                    count as nat == K::spec_count(),
+                    src@.len() == (count - i) as int,
+                    rev@.len() == i as int,
+                decreases count - i,
+            {
+                let v = src.pop().unwrap();
+                rev.push(v);
+                i += 1;
+            }
+            let mut out_vals: Vec<U> = Vec::new();
+            let mut j: usize = 0;
+            while j < count
+                invariant
+                    0 <= j <= count,
+                    count as nat == K::spec_count(),
+                    rev@.len() == (count - j) as int,
+                    out_vals@.len() == j as int,
+                    forall|v: V| f.requires((v,)),
+                decreases count - j,
+            {
+                let v = rev.pop().unwrap();
+                out_vals.push(f(v));
+                j += 1;
+            }
+            TotalMap { values: out_vals, _key: PredMarker::new() }
+        }
     }
 }
 
@@ -522,6 +652,95 @@ mod tests {
                     TotalMap::<Axis, i32>::try_new([]),
                     Err(TotalMapError::MissingKey(Axis::X))
                 );
+            }
+        }
+        mod verus_try_from_pairs {
+            use alloc::vec;
+
+            use super::super::{Axis, TotalMap, TotalMapError};
+
+            #[test]
+            fn accepts_exact_pairs_vec_and_rejects_duplicate_or_missing() {
+                let ok =
+                    TotalMap::verus_try_from_pairs(vec![(Axis::Z, 3), (Axis::X, 1), (Axis::Y, 2)])
+                        .unwrap();
+                assert_eq!(ok[Axis::X], 1);
+                assert_eq!(ok[Axis::Y], 2);
+                assert_eq!(ok[Axis::Z], 3);
+
+                assert_eq!(
+                    TotalMap::verus_try_from_pairs(vec![(Axis::X, 1), (Axis::X, 2)]),
+                    Err(TotalMapError::DuplicateKey(Axis::X))
+                );
+                assert_eq!(
+                    TotalMap::verus_try_from_pairs(vec![(Axis::X, 1)]),
+                    Err(TotalMapError::MissingKey(Axis::Y))
+                );
+            }
+        }
+
+        mod clone {
+            use super::super::{Axis, TotalMap};
+
+            #[test]
+            fn clones_preserving_all_entries() {
+                let map = TotalMap::from_fn(|a: Axis| a as u8);
+                assert_eq!(map.clone(), map);
+            }
+        }
+
+        mod debug {
+            pub(super) mod fmt {
+                use super::super::super::{Axis, TotalMap, format};
+
+                #[test]
+                fn formats_total_map_values() {
+                    let map = TotalMap::from_fn(|a: Axis| a as u8);
+                    assert_eq!(format!("{map:?}"), "TotalMap { values: [0, 1, 2] }");
+                }
+            }
+        }
+
+        mod partial_eq {
+            pub(super) mod eq {
+                use super::super::super::{Axis, TotalMap};
+
+                #[test]
+                fn compares_entries_for_equality() {
+                    let a = TotalMap::from_fn(|k: Axis| k as u8);
+                    let b = TotalMap::from_fn(|k: Axis| k as u8);
+                    let c = TotalMap::from_fn(|k: Axis| (k as u8) + 1);
+                    assert_eq!(a, b);
+                    assert_ne!(a, c);
+                }
+            }
+        }
+
+        mod hash {
+            use core::hash::{Hash, Hasher};
+
+            use super::super::{Axis, TotalMap};
+
+            struct SumHasher(u64);
+            impl Hasher for SumHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, bytes: &[u8]) {
+                    for &b in bytes {
+                        self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+                    }
+                }
+            }
+
+            #[test]
+            fn hashes_equal_maps_identically() {
+                let a = TotalMap::from_fn(|k: Axis| k as u8);
+                let b = TotalMap::from_fn(|k: Axis| k as u8);
+                let (mut ha, mut hb) = (SumHasher(0), SumHasher(0));
+                a.hash(&mut ha);
+                b.hash(&mut hb);
+                assert_eq!(ha.finish(), hb.finish());
             }
         }
     }
@@ -722,6 +941,176 @@ mod proptests {
                         TotalMap::<Axis, i32>::try_new([]),
                         Err(TotalMapError::MissingKey(Axis::X))
                     );
+                }
+            }
+        }
+
+        mod verus_try_from_pairs {
+            use alloc::vec;
+            use proptest::prelude::*;
+
+            use super::super::{Axis, TotalMap, TotalMapError};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn validates_pairs_vec_completeness_and_uniqueness(
+                    x in any::<i32>(),
+                    y in any::<i32>(),
+                    z in any::<i32>(),
+                ) {
+                    let ok = TotalMap::verus_try_from_pairs(vec![
+                        (Axis::Y, y),
+                        (Axis::Z, z),
+                        (Axis::X, x),
+                    ])
+                    .unwrap();
+                    prop_assert_eq!(ok[Axis::X], x);
+                    prop_assert_eq!(ok[Axis::Y], y);
+                    prop_assert_eq!(ok[Axis::Z], z);
+
+                    prop_assert_eq!(
+                        TotalMap::verus_try_from_pairs(vec![(Axis::Y, y), (Axis::Y, x)]),
+                        Err(TotalMapError::DuplicateKey(Axis::Y))
+                    );
+                    prop_assert_eq!(
+                        TotalMap::verus_try_from_pairs(vec![(Axis::X, x), (Axis::Z, z)]),
+                        Err(TotalMapError::MissingKey(Axis::Y))
+                    );
+                }
+            }
+        }
+
+        mod clone {
+            use proptest::prelude::*;
+
+            use super::super::{Axis, TotalMap};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn clones_equal_map(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
+                    let map = TotalMap::from_fn(|k: Axis| match k {
+                        Axis::X => x,
+                        Axis::Y => y,
+                        Axis::Z => z,
+                    });
+                    prop_assert_eq!(map.clone(), map);
+                }
+            }
+        }
+
+        mod debug {
+            pub(super) mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{Axis, TotalMap, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn debug_includes_all_values(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
+                        let map = TotalMap::from_fn(|k: Axis| match k {
+                            Axis::X => x,
+                            Axis::Y => y,
+                            Axis::Z => z,
+                        });
+                        prop_assert_eq!(format!("{map:?}"), format!("TotalMap {{ values: [{x}, {y}, {z}] }}"));
+                    }
+                }
+            }
+        }
+
+        mod partial_eq {
+            pub(super) mod eq {
+                use proptest::prelude::*;
+
+                use super::super::super::{Axis, TotalMap};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn eq_matches_value_tuple(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
+                        let a = TotalMap::from_fn(|k: Axis| match k {
+                            Axis::X => x,
+                            Axis::Y => y,
+                            Axis::Z => z,
+                        });
+                        let b = TotalMap::from_fn(|k: Axis| match k {
+                            Axis::X => x,
+                            Axis::Y => y,
+                            Axis::Z => z,
+                        });
+                        let c = TotalMap::from_fn(|k: Axis| match k {
+                            Axis::X => x.wrapping_add(1),
+                            Axis::Y => y,
+                            Axis::Z => z,
+                        });
+                        prop_assert_eq!(&a, &b);
+                        prop_assert_ne!(&a, &c);
+                    }
+                }
+            }
+        }
+
+        mod hash {
+            use core::hash::{Hash, Hasher};
+
+            use proptest::prelude::*;
+
+            use super::super::{Axis, TotalMap};
+
+            struct SumHasher(u64);
+            impl Hasher for SumHasher {
+                fn finish(&self) -> u64 {
+                    self.0
+                }
+                fn write(&mut self, bytes: &[u8]) {
+                    for &b in bytes {
+                        self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+                    }
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn equal_maps_produce_equal_hashes(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
+                    let a = TotalMap::from_fn(|k: Axis| match k {
+                        Axis::X => x,
+                        Axis::Y => y,
+                        Axis::Z => z,
+                    });
+                    let b = a.clone();
+                    let (mut ha, mut hb) = (SumHasher(0), SumHasher(0));
+                    a.hash(&mut ha);
+                    b.hash(&mut hb);
+                    prop_assert_eq!(ha.finish(), hb.finish());
                 }
             }
         }

@@ -78,6 +78,15 @@ verus-core:
         printf '%s\n' "ERROR: verin-core emitted auto-chosen trigger notes" >&2
         exit 1
     fi
+    if ! out_all="$(cargo-verus verify --all-features --package verin-core 2>&1)"; then
+        printf '%s\n' "${out_all}"
+        exit 1
+    fi
+    printf '%s\n' "${out_all}"
+    if grep --quiet "automatically chose triggers" <<< "${out_all}"; then
+        printf '%s\n' "ERROR: verin-core (--all-features) emitted auto-chosen trigger notes" >&2
+        exit 1
+    fi
 
 # Run Verus formal verification on downstream verus_consumer
 verus-consumer:

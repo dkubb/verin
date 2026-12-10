@@ -206,6 +206,22 @@ pub struct LowerLine(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestHex(String);
 
+/// Wrapper struct proving `TotalMap<CabinClass, u32>` derives `Debug`, `Clone`,
+/// `PartialEq`, `Eq`, and `Hash` identically under plain `cargo` and `cargo-verus`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FareSheet(pub verin::TotalMap<CabinClass, u32>);
+
+/// Helper outside `verus!` proving `TotalMap::try_new` and `Index<CabinClass>`
+/// compile identically under both plain `cargo` and `cargo-verus`.
+#[must_use]
+pub fn try_fare_sheet_lookup(
+    entries: [(CabinClass, u32); 3],
+    cabin: CabinClass,
+) -> Option<u32> {
+    let sheet = FareSheet(verin::TotalMap::try_new(entries).ok()?);
+    Some(sheet.0[cabin])
+}
+
 /// Verified `#[verin::model]` whose field names collide with internal macro bindings.
 #[verin::model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -608,6 +624,38 @@ verin::verus! {
     {
         let _ = NormalizedCode::try_new;
         code.as_str().as_bytes()[0]
+    }
+
+    /// Downstream proof exercising verified `TotalMap<CabinClass, u32>` parity (`verus_try_from_pairs`, `from_fn`, `map`, `Clone`).
+    pub fn build_and_double_cabin_fares(
+        eco: u32,
+        biz: u32,
+        first: u32,
+    ) -> (out: Option<verin::TotalMap<CabinClass, u32>>) {
+        let mut pairs: Vec<(CabinClass, u32)> = Vec::new();
+        pairs.push((CabinClass::Economy, eco));
+        pairs.push((CabinClass::Business, biz));
+        pairs.push((CabinClass::First, first));
+        match verin::TotalMap::verus_try_from_pairs(pairs) {
+            Ok(tbl) => {
+                let cloned = tbl.clone();
+                let doubled = cloned.map(|v: u32| v.wrapping_mul(2));
+                Some(doubled)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Downstream proof exercising verified `TotalMap::from_fn`.
+    pub fn default_cabin_fares() -> (out: verin::TotalMap<CabinClass, u32>)
+        ensures
+            out@.len() == 3,
+    {
+        verin::TotalMap::from_fn(|cabin: CabinClass| match cabin {
+            CabinClass::Economy => 100u32,
+            CabinClass::Business => 300u32,
+            CabinClass::First => 900u32,
+        })
     }
 
     /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)` + verified `Clone`).

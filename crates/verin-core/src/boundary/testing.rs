@@ -612,6 +612,7 @@ impl Arbitrary for Schema {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K, V> Arbitrary for TotalMap<K, V>
 where
     K: ClosedSet + core::fmt::Debug + 'static,

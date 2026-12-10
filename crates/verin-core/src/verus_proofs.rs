@@ -1140,3 +1140,68 @@ pub fn proof_real_schema_interval_meet(a1: i128, b1: i128, a2: i128, b2: i128) -
 }
 
 } // verus!
+
+impl<K: crate::VerusClosedSet, V> crate::TotalMap<K, V> {
+    /// Construct a total map from an exact set of `(K, V)` pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::TotalMapError::DuplicateKey`] or [`crate::TotalMapError::MissingKey`].
+    #[inline]
+    pub fn try_new<I>(entries: I) -> Result<Self, crate::TotalMapError<K>>
+    where
+        I: IntoIterator<Item = (K, V)>,
+    {
+        Self::verus_try_from_pairs(entries.into_iter().collect())
+    }
+}
+
+impl<K: crate::VerusClosedSet, V> core::ops::Index<K> for crate::TotalMap<K, V> {
+    type Output = V;
+
+    #[inline]
+    fn index(&self, key: K) -> &Self::Output {
+        self.get(key)
+    }
+}
+
+impl<K: crate::VerusClosedSet, V: core::fmt::Debug> core::fmt::Debug for crate::TotalMap<K, V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TotalMap").field("values", &self.values).finish()
+    }
+}
+
+impl<K: crate::VerusClosedSet, V: PartialEq> PartialEq for crate::TotalMap<K, V> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl<K: crate::VerusClosedSet, V: Eq> Eq for crate::TotalMap<K, V> {}
+
+impl<K: crate::VerusClosedSet, V: core::hash::Hash> core::hash::Hash for crate::TotalMap<K, V> {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.values.hash(state);
+    }
+}
+
+#[cfg(feature = "proptest")]
+impl<K, V> proptest::arbitrary::Arbitrary for crate::TotalMap<K, V>
+where
+    K: crate::VerusClosedSet + crate::ClosedSet + core::fmt::Debug + 'static,
+    V: proptest::arbitrary::Arbitrary + core::fmt::Debug + 'static,
+{
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy;
+        proptest::collection::vec(proptest::arbitrary::any::<V>(), K::COUNT..=K::COUNT)
+            .prop_filter_map("admissible total map", |vals| {
+                Self::try_new(K::members().iter().copied().zip(vals)).ok()
+            })
+            .boxed()
+    }
+}
