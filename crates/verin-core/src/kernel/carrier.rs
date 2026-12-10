@@ -57,12 +57,12 @@ vstd::prelude::verus! {
     #[verifier::external_body]
     #[verifier::reject_recursive_types(P)]
     #[repr(transparent)]
-    struct PredMarker<P>(PhantomData<fn() -> P>);
+    pub(crate) struct PredMarker<P>(PhantomData<fn() -> P>);
 
     impl<P> PredMarker<P> {
         #[verifier::external_body]
         #[inline]
-        const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self(PhantomData)
         }
     }

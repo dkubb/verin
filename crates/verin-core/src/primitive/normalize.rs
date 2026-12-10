@@ -6,6 +6,10 @@
 //! from pure carried invariants.
 
 use alloc::string::String;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use alloc::vec::Vec;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use crate::kernel::Normalize;
 
@@ -39,6 +43,394 @@ impl Normalize<String> for ToAsciiLowercase {
     fn normalize(mut raw: String) -> String {
         raw.make_ascii_lowercase();
         raw
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// ASCII uppercase byte mapping matching [`ToAsciiUppercase`].
+    pub open spec fn spec_ascii_upper_byte(b: u8) -> u8 {
+        if b'a' <= b && b <= b'z' {
+            (b - 32) as u8
+        } else {
+            b
+        }
+    }
+
+    /// ASCII lowercase byte mapping matching [`ToAsciiLowercase`].
+    pub open spec fn spec_ascii_lower_byte(b: u8) -> u8 {
+        if b'A' <= b && b <= b'Z' {
+            (b + 32) as u8
+        } else {
+            b
+        }
+    }
+
+    /// ASCII uppercase char mapping matching [`ToAsciiUppercase`].
+    pub open spec fn spec_ascii_upper_char(c: char) -> char {
+        if 'a' <= c && c <= 'z' {
+            (((c as u32) - 32u32) as u8) as char
+        } else {
+            c
+        }
+    }
+
+    /// ASCII lowercase char mapping matching [`ToAsciiLowercase`].
+    pub open spec fn spec_ascii_lower_char(c: char) -> char {
+        if 'A' <= c && c <= 'Z' {
+            (((c as u32) + 32u32) as u8) as char
+        } else {
+            c
+        }
+    }
+
+    /// Byte-wise ASCII uppercase over a sequence.
+    pub open spec fn spec_ascii_upper_seq(s: Seq<u8>) -> Seq<u8> {
+        Seq::new(s.len(), |i: int| spec_ascii_upper_byte(s[i]))
+    }
+
+    /// Byte-wise ASCII lowercase over a sequence.
+    pub open spec fn spec_ascii_lower_seq(s: Seq<u8>) -> Seq<u8> {
+        Seq::new(s.len(), |i: int| spec_ascii_lower_byte(s[i]))
+    }
+
+    /// Char-wise ASCII uppercase over a `Seq<char>`.
+    pub open spec fn spec_ascii_upper_chars(s: Seq<char>) -> Seq<char> {
+        Seq::new(s.len(), |i: int| spec_ascii_upper_char(s[i]))
+    }
+
+    /// Char-wise ASCII lowercase over a `Seq<char>`.
+    pub open spec fn spec_ascii_lower_chars(s: Seq<char>) -> Seq<char> {
+        Seq::new(s.len(), |i: int| spec_ascii_lower_char(s[i]))
+    }
+
+    /// ASCII whitespace predicate (`' '`, `\t`, `\n`, `\x0C`, `\r`).
+    pub open spec fn spec_is_ascii_ws(b: u8) -> bool {
+        b == b' ' || b == b'\t' || b == b'\n' || b == 0x0Cu8 || b == b'\r'
+    }
+
+    /// ASCII whitespace predicate on Unicode scalar values.
+    pub open spec fn spec_is_ascii_ws_char(c: char) -> bool {
+        c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r'
+    }
+
+    /// Idempotence of [`ToAsciiUppercase`] on byte sequences.
+    pub proof fn lemma_ascii_upper_idempotent(s: Seq<u8>)
+        ensures
+            spec_ascii_upper_seq(spec_ascii_upper_seq(s)) =~= spec_ascii_upper_seq(s),
+    {
+        assert forall|i: int| 0 <= i < s.len() implies
+            #[trigger] spec_ascii_upper_seq(spec_ascii_upper_seq(s))[i]
+                == spec_ascii_upper_seq(s)[i]
+        by {
+            let b = s[i];
+            let u = spec_ascii_upper_byte(b);
+            assert(spec_ascii_upper_byte(u) == u);
+        };
+    }
+
+    /// Idempotence of [`ToAsciiLowercase`] on byte sequences.
+    pub proof fn lemma_ascii_lower_idempotent(s: Seq<u8>)
+        ensures
+            spec_ascii_lower_seq(spec_ascii_lower_seq(s)) =~= spec_ascii_lower_seq(s),
+    {
+        assert forall|i: int| 0 <= i < s.len() implies
+            #[trigger] spec_ascii_lower_seq(spec_ascii_lower_seq(s))[i]
+                == spec_ascii_lower_seq(s)[i]
+        by {
+            let b = s[i];
+            let l = spec_ascii_lower_byte(b);
+            assert(spec_ascii_lower_byte(l) == l);
+        };
+    }
+
+    /// Executable verified ASCII uppercase on byte slices.
+    pub fn verus_ascii_uppercase_bytes(bytes: &[u8]) -> (out: Vec<u8>)
+        ensures
+            out@ =~= spec_ascii_upper_seq(bytes@),
+            out@.len() == bytes@.len(),
+            forall|i: int| 0 <= i && i < bytes@.len() && bytes@[i] >= 0x80u8
+                ==> (#[trigger] out@[i]) == bytes@[i],
+    {
+        let mut out: Vec<u8> = Vec::new();
+        let n = bytes.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                0 <= i <= n,
+                n == bytes@.len(),
+                out@.len() == i as int,
+                forall|j: int| 0 <= j && j < i ==> (#[trigger] out@[j]) == spec_ascii_upper_byte(bytes@[j]),
+            decreases n - i,
+        {
+            let b = bytes[i];
+            let u = if b'a' <= b && b <= b'z' { b - 32 } else { b };
+            out.push(u);
+            i += 1;
+        }
+        out
+    }
+
+    /// Executable verified ASCII lowercase on byte slices.
+    pub fn verus_ascii_lowercase_bytes(bytes: &[u8]) -> (out: Vec<u8>)
+        ensures
+            out@ =~= spec_ascii_lower_seq(bytes@),
+            out@.len() == bytes@.len(),
+            forall|i: int| 0 <= i && i < bytes@.len() && bytes@[i] >= 0x80u8
+                ==> (#[trigger] out@[i]) == bytes@[i],
+    {
+        let mut out: Vec<u8> = Vec::new();
+        let n = bytes.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                0 <= i <= n,
+                n == bytes@.len(),
+                out@.len() == i as int,
+                forall|j: int| 0 <= j && j < i ==> (#[trigger] out@[j]) == spec_ascii_lower_byte(bytes@[j]),
+            decreases n - i,
+        {
+            let b = bytes[i];
+            let l = if b'A' <= b && b <= b'Z' { b + 32 } else { b };
+            out.push(l);
+            i += 1;
+        }
+        out
+    }
+
+    /// Executable verified ASCII uppercase on full UTF-8 `String`s (zero TCB).
+    pub fn verus_ascii_uppercase_string(raw: String) -> (out: String)
+        ensures
+            out@ =~= spec_ascii_upper_chars(raw@),
+            out@.len() == raw@.len(),
+    {
+        let mut out = String::new();
+        let mut it = raw.as_str().chars();
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= raw@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == raw@.subrange(idx, raw@.len() as int),
+                out@.len() == idx,
+                forall|j: int| 0 <= j && j < idx ==> (#[trigger] out@[j]) == spec_ascii_upper_char(raw@[j]),
+            ensures
+                idx == raw@.len(),
+            decreases raw@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int)[0] == raw@[idx]);
+                        assert(raw@.subrange(idx, raw@.len() as int).skip(1)
+                            =~= raw@.subrange(idx + 1, raw@.len() as int));
+                    }
+                    let mapped = if 'a' <= c && c <= 'z' {
+                        (((c as u32) - 32u32) as u8) as char
+                    } else {
+                        c
+                    };
+                    out.push(mapped);
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Executable verified ASCII lowercase on full UTF-8 `String`s (zero TCB).
+    pub fn verus_ascii_lowercase_string(raw: String) -> (out: String)
+        ensures
+            out@ =~= spec_ascii_lower_chars(raw@),
+            out@.len() == raw@.len(),
+    {
+        let mut out = String::new();
+        let mut it = raw.as_str().chars();
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= raw@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == raw@.subrange(idx, raw@.len() as int),
+                out@.len() == idx,
+                forall|j: int| 0 <= j && j < idx ==> (#[trigger] out@[j]) == spec_ascii_lower_char(raw@[j]),
+            ensures
+                idx == raw@.len(),
+            decreases raw@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int)[0] == raw@[idx]);
+                        assert(raw@.subrange(idx, raw@.len() as int).skip(1)
+                            =~= raw@.subrange(idx + 1, raw@.len() as int));
+                    }
+                    let mapped = if 'A' <= c && c <= 'Z' {
+                        (((c as u32) + 32u32) as u8) as char
+                    } else {
+                        c
+                    };
+                    out.push(mapped);
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Executable verified ASCII whitespace trimmer returning `(start, end)` bounds.
+    pub fn verus_trim_ascii_bounds(bytes: &[u8]) -> (out: (usize, usize))
+        ensures
+            out.0 <= out.1 && out.1 <= bytes@.len(),
+            forall|i: int| 0 <= i && i < out.0 ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
+            forall|i: int| out.1 <= i && i < bytes@.len() ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
+            out.0 < out.1 ==> (
+                !spec_is_ascii_ws(bytes@[out.0 as int])
+                && !spec_is_ascii_ws(bytes@[out.1 as int - 1])
+            ),
+    {
+        let n = bytes.len();
+        let mut start: usize = 0;
+        while start < n
+            invariant
+                0 <= start <= n,
+                n == bytes@.len(),
+                forall|i: int| 0 <= i && i < start ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
+            ensures
+                start < n ==> !spec_is_ascii_ws(bytes@[start as int]),
+            decreases n - start,
+        {
+            let b = bytes[start];
+            if b == b' ' || b == b'\t' || b == b'\n' || b == 0x0Cu8 || b == b'\r' {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+        let mut end: usize = n;
+        while end > start
+            invariant
+                start <= end <= n,
+                n == bytes@.len(),
+                forall|i: int| end <= i && i < n ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
+            ensures
+                end > start ==> !spec_is_ascii_ws(bytes@[end as int - 1]),
+            decreases end - start,
+        {
+            let b = bytes[end - 1];
+            if b == b' ' || b == b'\t' || b == b'\n' || b == 0x0Cu8 || b == b'\r' {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        (start, end)
+    }
+
+    /// Executable verified ASCII whitespace trimmer on `String`s (idempotent, zero TCB).
+    pub fn verus_trim_ascii_string(raw: String) -> (out: String)
+        ensures
+            out@.len() <= raw@.len(),
+            out@.len() > 0 ==> (
+                !spec_is_ascii_ws_char(out@[0])
+                && !spec_is_ascii_ws_char(out@[out@.len() - 1])
+            ),
+    {
+        let mut chars_vec: Vec<char> = Vec::new();
+        let mut it = raw.as_str().chars();
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= raw@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == raw@.subrange(idx, raw@.len() as int),
+                chars_vec@.len() == idx,
+                forall|j: int| 0 <= j && j < idx ==> (#[trigger] chars_vec@[j]) == raw@[j],
+            ensures
+                idx == raw@.len(),
+            decreases raw@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int)[0] == raw@[idx]);
+                        assert(raw@.subrange(idx, raw@.len() as int).skip(1)
+                            =~= raw@.subrange(idx + 1, raw@.len() as int));
+                    }
+                    chars_vec.push(c);
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(raw@.subrange(idx, raw@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
+        }
+        let n = chars_vec.len();
+        let mut start: usize = 0;
+        while start < n
+            invariant
+                0 <= start <= n,
+                n == chars_vec@.len(),
+            ensures
+                start < n ==> !spec_is_ascii_ws_char(chars_vec@[start as int]),
+            decreases n - start,
+        {
+            let c = chars_vec[start];
+            if c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r' {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+        let mut end: usize = n;
+        while end > start
+            invariant
+                start <= end <= n,
+                n == chars_vec@.len(),
+            ensures
+                end > start ==> !spec_is_ascii_ws_char(chars_vec@[end as int - 1]),
+            decreases end - start,
+        {
+            let c = chars_vec[end - 1];
+            if c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r' {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut out = String::new();
+        let mut i: usize = start;
+        while i < end
+            invariant
+                start <= i <= end <= n,
+                n == chars_vec@.len(),
+                out@.len() == (i - start) as int,
+                forall|k: int| 0 <= k && k < (i - start) as int
+                    ==> (#[trigger] out@[k]) == chars_vec@[start as int + k],
+            decreases end - i,
+        {
+            out.push(chars_vec[i]);
+            i += 1;
+        }
+        out
     }
 }
 

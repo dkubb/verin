@@ -695,284 +695,40 @@ pub proof fn lemma_schema_intersect_idempotent(a: SpecIntSchema)
 {
 }
 
-/// Bitvector soundness of `CharSet` 128-bit ASCII bitmap union and intersection.
-pub proof fn lemma_charset_bitmap_ops(a: u128, b: u128, bit: u128)
-    requires
-        bit < 128,
+/// Bitvector soundness of the real [`crate::CharSet`] `union` and `intersect` ops.
+pub fn proof_charset_ops_sound(a: crate::CharSet, b: crate::CharSet, ch: char) -> (out: (bool, bool))
     ensures
-        (((a | b) & (1u128 << bit)) != 0)
-            <==> (((a & (1u128 << bit)) != 0) || ((b & (1u128 << bit)) != 0)),
-        (((a & b) & (1u128 << bit)) != 0)
-            <==> (((a & (1u128 << bit)) != 0) && ((b & (1u128 << bit)) != 0)),
+        out.0 <==> (crate::algebra::schema::spec_charset_contains(a, ch)
+            || crate::algebra::schema::spec_charset_contains(b, ch)),
+        out.1 <==> (crate::algebra::schema::spec_charset_contains(a, ch)
+            && crate::algebra::schema::spec_charset_contains(b, ch)),
 {
-    assert((((a | b) & (1u128 << bit)) != 0)
-        <==> (((a & (1u128 << bit)) != 0) || ((b & (1u128 << bit)) != 0))) by (bit_vector)
-        requires
-            bit < 128,
-    ;
-    assert((((a & b) & (1u128 << bit)) != 0)
-        <==> (((a & (1u128 << bit)) != 0) && ((b & (1u128 << bit)) != 0))) by (bit_vector)
-        requires
-            bit < 128,
-    ;
+    let u = a.union(b);
+    let i = a.intersect(b);
+    (u.contains(ch), i.contains(ch))
 }
 
-/// Soundness of `ValidationReport` non-emptiness and bounded-cap accumulation:
-/// storing `first` plus `rest` (`rest_len <= cap - 1`) guarantees `total >= len >= 1`
-/// and `truncated == (total > len)`.
-pub proof fn lemma_validation_report_non_empty(cap: int, rest_len: int, total_count: int)
-    requires
-        0 <= rest_len,
-        rest_len <= cap - 1,
-        total_count >= 1 + rest_len,
+/// Real [`crate::ValidationCollector`] + [`crate::ValidationReport`] end-to-end
+/// verification: clamping `0` to `1`, capping at `limit`, setting `truncated`,
+/// and proving the emitted `ValidationReport` is non-empty.
+pub fn proof_validation_collector_real(limit: usize, e1: u8, e2: u8) -> (out: crate::ValidationReport<u8>)
     ensures
-        1 + rest_len >= 1,
-        1 + rest_len <= cap,
-        1 + rest_len <= total_count,
-        (total_count > 1 + rest_len) <==> (total_count - (1 + rest_len) > 0),
+        out@.len() >= 1,
+        out@.len() <= if limit >= 1 { limit as int } else { 1int },
+        limit <= 1 ==> (out@.len() == 1 && out.spec_is_truncated() && out@[0] == e1),
+        limit >= 2 ==> (out@.len() == 2 && !out.spec_is_truncated() && out@[0] == e1 && out@[1] == e2),
 {
-}
-
-/// Count how many `Some(_)` entries exist in `slots`.
-spec fn spec_count_some<V>(slots: Seq<Option<V>>) -> int
-    decreases slots.len(),
-{
-    if slots.len() == 0 {
-        0
-    } else {
-        spec_count_some(slots.drop_last()) + if slots.last().is_some() { 1int } else { 0int }
-    }
-}
-
-proof fn lemma_count_some_all_none<V>(slots: Seq<Option<V>>)
-    requires
-        forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_none(),
-    ensures
-        spec_count_some(slots) == 0,
-    decreases slots.len(),
-{
-    if slots.len() > 0 {
-        lemma_count_some_all_none(slots.drop_last());
-    }
-}
-
-proof fn lemma_count_some_all_some<V>(slots: Seq<Option<V>>)
-    requires
-        forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_some(),
-    ensures
-        spec_count_some(slots) == slots.len(),
-    decreases slots.len(),
-{
-    if slots.len() > 0 {
-        lemma_count_some_all_some(slots.drop_last());
-    }
-}
-
-proof fn lemma_count_some_set<V>(slots: Seq<Option<V>>, idx: int, val: V)
-    requires
-        0 <= idx && idx < slots.len(),
-        slots[idx].is_none(),
-    ensures
-        spec_count_some(slots.update(idx, Some(val))) == spec_count_some(slots) + 1,
-    decreases slots.len(),
-{
-    let next = slots.update(idx, Some(val));
-    if idx == slots.len() - 1 {
-        assert(next.drop_last() =~= slots.drop_last());
-    } else {
-        assert(next.drop_last() =~= slots.drop_last().update(idx, Some(val)));
-        assert(next.last() == slots.last());
-        lemma_count_some_set(slots.drop_last(), idx, val);
-    }
-}
-
-/// Executable verified total table mirroring `TotalMap::try_new` and `TotalMap::get`:
-/// proves duplicate rejection, missing-slot rejection, exact cardinality `len == count`,
-/// and panic-free O(1) lookup returning the exact stored value.
-pub struct VerifiedTotalTable<V> {
-    count: usize,
-    values: Vec<V>,
-}
-
-impl<V> VerifiedTotalTable<V> {
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool {
-        self.count > 0 && self.values@.len() == self.count as int
-    }
-
-    /// Ghost sequence view of the table's values indexed by `0..count`.
-    pub closed spec fn spec_values(self) -> Seq<V> {
-        self.values@
-    }
-
-    /// Ghost table cardinality.
-    pub closed spec fn spec_count(self) -> int {
-        self.count as int
-    }
-
-    /// Construct a verified total table from `(key_index, value)` pairs,
-    /// rejecting duplicate keys and missing keys.
-    pub fn try_from_pairs(count: usize, pairs: Vec<(usize, V)>) -> (out: Result<Self, TotalMapError<usize>>)
-        requires
-            count > 0,
-            forall|i: int| 0 <= i && i < pairs@.len() ==> (#[trigger] pairs@[i]).0 < count,
-        ensures
-            out matches Ok(tbl) ==> (
-                tbl.spec_count() == count as int
-                && tbl.spec_values().len() == count as int
-                && pairs@.len() == count as int
-                && (forall|k: int| 0 <= k && k < pairs@.len() ==>
-                    tbl.spec_values()[(#[trigger] pairs@[k]).0 as int] == pairs@[k].1)
-            ),
-    {
-        let mut slots: Vec<Option<V>> = Vec::new();
-        let mut i: usize = 0;
-        while i < count
-            invariant
-                0 <= i <= count,
-                slots@.len() == i as int,
-                forall|j: int| 0 <= j && j < i ==> (#[trigger] slots@[j]).is_none(),
-            decreases count - i,
-        {
-            slots.push(None);
-            i += 1;
-        }
-        proof {
-            lemma_count_some_all_none(slots@);
-        }
-
-        let mut filled: usize = 0;
-        let plen = pairs.len();
-        let mut p: usize = 0;
-        let mut pairs_mut = pairs;
-        let mut boxed_pairs: Vec<Option<(usize, V)>> = Vec::new();
-        while p < plen
-            invariant
-                0 <= p <= plen,
-                plen == pairs@.len(),
-                boxed_pairs@.len() == p as int,
-                pairs_mut@.len() == (plen - p) as int,
-                forall|j: int| 0 <= j && j < p ==>
-                    #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
-                forall|j: int| 0 <= j && j < pairs_mut@.len() ==>
-                    #[trigger] pairs_mut@[j] == pairs@[j],
-            decreases plen - p,
-        {
-            let pair = pairs_mut.pop().unwrap();
-            boxed_pairs.push(Some(pair));
-            p += 1;
-        }
-
-        let mut idx_p: usize = 0;
-        while idx_p < plen
-            invariant
-                0 <= idx_p <= plen,
-                plen == pairs@.len(),
-                slots@.len() == count as int,
-                boxed_pairs@.len() == plen as int,
-                filled <= count,
-                filled == idx_p,
-                spec_count_some(slots@) == filled as int,
-                forall|k: int| 0 <= k && k < plen ==> (#[trigger] pairs@[k]).0 < count,
-                forall|j: int| idx_p <= j && j < plen ==>
-                    #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
-                forall|j: int| 0 <= j && j < idx_p ==> {
-                    let orig = #[trigger] pairs@[plen - 1 - j];
-                    slots@[orig.0 as int] == Some(orig.1)
-                },
-            decreases plen - idx_p,
-        {
-            let ghost prev_slots = slots@;
-            let mut tmp_pair: Option<(usize, V)> = None;
-            boxed_pairs.set_and_swap(idx_p, &mut tmp_pair);
-            let (key, val) = tmp_pair.unwrap();
+    let mut c = crate::ValidationCollector::<u8>::with_limit(limit);
+    c.push(e1);
+    c.push(e2);
+    match c.into_report() {
+        Some(rep) => rep,
+        None => {
             proof {
-                let rev_idx = plen - 1 - idx_p as int;
-                assert(0 <= rev_idx && rev_idx < plen);
-                assert(pairs@[rev_idx].0 < count);
-                assert(key == pairs@[rev_idx].0);
+                assert(false);
             }
-            if slots[key].is_some() {
-                return Err(TotalMapError::DuplicateKey(key));
-            }
-            if filled == count {
-                return Err(TotalMapError::DuplicateKey(key));
-            }
-            slots.set(key, Some(val));
-            filled += 1;
-            proof {
-                lemma_count_some_set(prev_slots, key as int, val);
-                assert(slots@ =~= prev_slots.update(key as int, Some(val)));
-                assert forall|j: int| 0 <= j && j < idx_p + 1 implies ({
-                    let orig = #[trigger] pairs@[plen - 1 - j];
-                    slots@[orig.0 as int] == Some(orig.1)
-                }) by {
-                    let rev_j = plen - 1 - j;
-                    assert(0 <= rev_j && rev_j < plen);
-                    assert(pairs@[rev_j].0 < count);
-                    if j < idx_p {
-                        let orig = pairs@[rev_j];
-                        if orig.0 == key {
-                            assert(prev_slots[key as int] == Some(orig.1));
-                            assert(false);
-                        }
-                    }
-                };
-            }
-            idx_p += 1;
+            vstd::pervasive::unreached()
         }
-
-        let ghost final_slots = slots@;
-        let mut values: Vec<V> = Vec::new();
-        let mut k: usize = 0;
-        while k < count
-            invariant
-                0 <= k <= count,
-                slots@.len() == count as int,
-                final_slots.len() == count as int,
-                values@.len() == k as int,
-                forall|j: int| 0 <= j && j < k ==> Some(#[trigger] values@[j]) == final_slots[j],
-                forall|j: int| 0 <= j && j < k ==> (#[trigger] final_slots[j]).is_some(),
-                forall|j: int| k <= j && j < count ==> #[trigger] slots@[j] == final_slots[j],
-            decreases count - k,
-        {
-            let mut tmp_slot: Option<V> = None;
-            slots.set_and_swap(k, &mut tmp_slot);
-            match tmp_slot {
-                Some(v) => values.push(v),
-                None => return Err(TotalMapError::MissingKey(k)),
-            }
-            k += 1;
-        }
-        proof {
-            lemma_count_some_all_some(final_slots);
-            assert(spec_count_some(final_slots) == count as int);
-            assert(plen as int == count as int);
-            assert forall|p_idx: int| 0 <= p_idx && p_idx < pairs@.len() implies
-                values@[(#[trigger] pairs@[p_idx]).0 as int] == pairs@[p_idx].1
-            by {
-                let j = plen - 1 - p_idx;
-                assert(0 <= j && j < plen);
-                assert(pairs@[plen - 1 - j] == pairs@[p_idx]);
-                let orig = pairs@[p_idx];
-                assert(final_slots[orig.0 as int] == Some(orig.1));
-                assert(Some(values@[orig.0 as int]) == final_slots[orig.0 as int]);
-            };
-        }
-        Ok(Self { count, values })
-    }
-
-    /// Verified O(1) panic-free lookup for any `0 <= key < count`.
-    pub fn get(&self, key: usize) -> (out: &V)
-        requires
-            (key as int) < self.spec_count(),
-        ensures
-            *out == self.spec_values()[key as int],
-    {
-        proof {
-            use_type_invariant(self);
-        }
-        &self.values[key]
     }
 }
 
@@ -986,6 +742,12 @@ pub proof fn lemma_ce_days_epoch_anchors()
         spec_ce_days_to_ymd(719_163) == (1970int, 1int, 1int),
         spec_ce_days_to_ymd(730_179) == (2000int, 2int, 29int),
 {
+    assert(spec_ce_days(1, 1, 1) == 1) by (compute_only);
+    assert(spec_ce_days(1970, 1, 1) == 719_163) by (compute_only);
+    assert(spec_ce_days(2000, 2, 29) == 730_179) by (compute_only);
+    assert(spec_ce_days_to_ymd(1) == (1int, 1int, 1int)) by (compute_only);
+    assert(spec_ce_days_to_ymd(719_163) == (1970int, 1int, 1int)) by (compute_only);
+    assert(spec_ce_days_to_ymd(730_179) == (2000int, 2int, 29int)) by (compute_only);
 }
 
 proof fn lemma_yoe_doe_bounds(yoe: int, doy: int)
@@ -1126,10 +888,17 @@ proof fn lemma_ce_days_decompose(y: int, m: int, d: int)
     let doy = (153 * mp + 2) / 5 + d - 1;
     lemma_doy_to_mp(mp, d);
     if m == 2 && d == 29 {
-        assert(y == era * 400 + (yoe + 1));
-        assert(y % 4 == (yoe + 1) % 4);
-        assert(y % 100 == (yoe + 1) % 100);
-        assert(y % 400 == (yoe + 1) % 400);
+        assert(
+            y == era * 400 + (yoe + 1)
+                && y % 4 == (yoe + 1) % 4
+                && y % 100 == (yoe + 1) % 100
+                && y % 400 == (yoe + 1) % 400
+        ) by (nonlinear_arith)
+            requires
+                yy == y - 1,
+                era == yy / 400,
+                yoe == yy - era * 400,
+        ;
         assert(((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0));
     } else {
         assert(doy < 365);
@@ -1232,120 +1001,36 @@ pub fn proof_kernel_one_sided_bounds(a: u8, b: i32) -> (out: Option<(u8, i32)>)
     }
 }
 
-// ─── String Normalizer Idempotence Proofs ───────────────────────────────────
+// ─── Real Normalizer & Path Safety Proofs ───────────────────────────────────
 
-/// ASCII uppercase byte mapping matching `ToAsciiUppercase`.
-pub open spec fn spec_ascii_upper_byte(b: u8) -> u8 {
-    if b'a' <= b && b <= b'z' {
-        (b - 32) as u8
-    } else {
-        b
+/// Executable idempotence proof on the real [`crate::primitive::normalize::verus_ascii_uppercase_bytes`]
+/// and [`crate::primitive::normalize::verus_ascii_lowercase_bytes`] implementations.
+pub fn proof_real_normalizers_idempotent(bytes: &[u8])
+    ensures
+        crate::primitive::normalize::spec_ascii_upper_seq(
+            crate::primitive::normalize::spec_ascii_upper_seq(bytes@),
+        ) =~= crate::primitive::normalize::spec_ascii_upper_seq(bytes@),
+        crate::primitive::normalize::spec_ascii_lower_seq(
+            crate::primitive::normalize::spec_ascii_lower_seq(bytes@),
+        ) =~= crate::primitive::normalize::spec_ascii_lower_seq(bytes@),
+{
+    let u1 = crate::primitive::normalize::verus_ascii_uppercase_bytes(bytes);
+    let u2 = crate::primitive::normalize::verus_ascii_uppercase_bytes(u1.as_slice());
+    let l1 = crate::primitive::normalize::verus_ascii_lowercase_bytes(bytes);
+    let l2 = crate::primitive::normalize::verus_ascii_lowercase_bytes(l1.as_slice());
+    proof {
+        crate::primitive::normalize::lemma_ascii_upper_idempotent(bytes@);
+        crate::primitive::normalize::lemma_ascii_lower_idempotent(bytes@);
+        assert(u2@ =~= u1@);
+        assert(l2@ =~= l1@);
     }
 }
 
-/// ASCII lowercase byte mapping matching `ToAsciiLowercase`.
-pub open spec fn spec_ascii_lower_byte(b: u8) -> u8 {
-    if b'A' <= b && b <= b'Z' {
-        (b + 32) as u8
-    } else {
-        b
-    }
-}
-
-/// Byte-wise ASCII uppercase over a sequence.
-pub open spec fn spec_ascii_upper_seq(s: Seq<u8>) -> Seq<u8> {
-    Seq::new(s.len(), |i: int| spec_ascii_upper_byte(s[i]))
-}
-
-/// Byte-wise ASCII lowercase over a sequence.
-pub open spec fn spec_ascii_lower_seq(s: Seq<u8>) -> Seq<u8> {
-    Seq::new(s.len(), |i: int| spec_ascii_lower_byte(s[i]))
-}
-
-/// Idempotence of `ToAsciiUppercase`: `upper(upper(s)) == upper(s)`.
-pub proof fn lemma_ascii_upper_idempotent(s: Seq<u8>)
-    ensures
-        spec_ascii_upper_seq(spec_ascii_upper_seq(s)) =~= spec_ascii_upper_seq(s),
-{
-    assert forall|i: int| 0 <= i < s.len() implies
-        #[trigger] spec_ascii_upper_seq(spec_ascii_upper_seq(s))[i]
-            == spec_ascii_upper_seq(s)[i]
-    by {
-        let b = s[i];
-        let u = spec_ascii_upper_byte(b);
-        assert(spec_ascii_upper_byte(u) == u);
-    };
-}
-
-/// Idempotence of `ToAsciiLowercase`: `lower(lower(s)) == lower(s)`.
-pub proof fn lemma_ascii_lower_idempotent(s: Seq<u8>)
-    ensures
-        spec_ascii_lower_seq(spec_ascii_lower_seq(s)) =~= spec_ascii_lower_seq(s),
-{
-    assert forall|i: int| 0 <= i < s.len() implies
-        #[trigger] spec_ascii_lower_seq(spec_ascii_lower_seq(s))[i]
-            == spec_ascii_lower_seq(s)[i]
-    by {
-        let b = s[i];
-        let l = spec_ascii_lower_byte(b);
-        assert(spec_ascii_lower_byte(l) == l);
-    };
-}
-
-/// Executable ASCII uppercase byte check agreeing with `CharSet::ASCII_UPPERCASE`.
-pub fn exec_is_ascii_upper(b: u8) -> (ok: bool)
-    ensures
-        ok <==> (b'A' <= b && b <= b'Z'),
-{
-    b'A' <= b && b <= b'Z'
-}
-
-/// Executable ASCII lowercase byte check agreeing with `CharSet::ASCII_LOWERCASE`.
-pub fn exec_is_ascii_lower(b: u8) -> (ok: bool)
-    ensures
-        ok <==> (b'a' <= b && b <= b'z'),
-{
-    b'a' <= b && b <= b'z'
-}
-
-/// Executable ASCII digit check agreeing with `CharSet::ASCII_DIGIT`.
-pub fn exec_is_ascii_digit(b: u8) -> (ok: bool)
-    ensures
-        ok <==> (b'0' <= b && b <= b'9'),
-{
-    b'0' <= b && b <= b'9'
-}
-
-/// Executable printable-line ASCII check agreeing with `PrintableLineChar`.
-pub fn exec_is_printable_ascii(b: u8) -> (ok: bool)
-    ensures
-        ok <==> (0x20 <= b && b <= 0x7E),
-{
-    0x20 <= b && b <= 0x7E
-}
-
-// ─── Relative Path Security Invariant ───────────────────────────────────────
-
-/// Byte is allowed in a `NormalRelativePath` (not `\`, not control `< 0x20`, not DEL `0x7F`).
-pub open spec fn spec_path_byte_ok(b: u8) -> bool {
-    b != b'\\' && b >= 0x20 && b != 0x7F
-}
-
-/// Relative path byte-level safety predicate matching `NormalRelativePath`.
-pub open spec fn spec_relative_path_prefix_safe(bytes: Seq<u8>) -> bool {
-    bytes.len() > 0
-        && bytes[0] != b'/'
-        && !(bytes.len() >= 2
-            && ((b'A' <= bytes[0] && bytes[0] <= b'Z') || (b'a' <= bytes[0] && bytes[0] <= b'z'))
-            && bytes[1] == b':')
-        && (forall|i: int| 0 <= i < bytes.len() ==> spec_path_byte_ok(#[trigger] bytes[i]))
-}
-
-/// Proves any prefix-safe relative path is non-empty, non-rooted, drive-free,
-/// and contains no backslash or NUL/control bytes.
+/// Proves any path accepted by the real `NormalRelativePath` specification is
+/// non-empty, non-rooted, drive-free, and contains no backslash or NUL/control bytes.
 pub proof fn lemma_relative_path_forbids_roots_and_controls(bytes: Seq<u8>, idx: int)
     requires
-        spec_relative_path_prefix_safe(bytes),
+        crate::primitive::path::spec_normal_relative_path(bytes),
         0 <= idx < bytes.len(),
     ensures
         bytes[0] != b'/',
@@ -1354,142 +1039,56 @@ pub proof fn lemma_relative_path_forbids_roots_and_controls(bytes: Seq<u8>, idx:
         bytes[idx] != b'\n',
         bytes[idx] != b'\r',
 {
-    assert(spec_path_byte_ok(bytes[idx]));
+    assert(crate::primitive::path::spec_path_byte_ok(bytes[idx]));
 }
 
-// ─── Self-Hosted Type-Invariant Schema Interval ─────────────────────────────
-
-/// Self-hosted closed integer interval carrying `min <= max` as a Verus
-/// `#[verifier::type_invariant]`.
-pub struct VerifiedIntInterval {
-    min: i128,
-    max: i128,
-}
-
-impl VerifiedIntInterval {
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool {
-        self.min <= self.max
-    }
-
-    /// Mathematical model of this interval as `SpecIntSchema`.
-    pub closed spec fn spec_model(self) -> SpecIntSchema {
-        SpecIntSchema::Interval { min: self.min as int, max: self.max as int }
-    }
-
-    /// Checked constructor establishing `min <= max`.
-    pub fn try_new(min: i128, max: i128) -> (out: Option<Self>)
-        ensures
-            out matches Some(v) ==> (
-                v.spec_model() == (SpecIntSchema::Interval { min: min as int, max: max as int })
-                && spec_schema_wf(v.spec_model())
-            ),
-            out matches None ==> min > max,
-    {
-        if min <= max {
-            Some(Self { min, max })
-        } else {
-            None
+/// End-to-end proof over the real [`crate::algebra::schema::intersect_int_interval`]
+/// function, proving it agrees with `spec_schema_intersect`.
+pub fn proof_real_schema_interval_meet(a1: i128, b1: i128, a2: i128, b2: i128) -> (out: Option<(i128, i128)>)
+    ensures
+        out matches Some((lo, hi)) ==> (
+            lo <= hi
+            && spec_schema_intersect(
+                SpecIntSchema::Interval { min: a1 as int, max: b1 as int },
+                SpecIntSchema::Interval { min: a2 as int, max: b2 as int },
+            ) == (SpecIntSchema::Interval { min: lo as int, max: hi as int })
+        ),
+        out.is_none() ==> (
+            spec_schema_intersect(
+                SpecIntSchema::Interval { min: a1 as int, max: b1 as int },
+                SpecIntSchema::Interval { min: a2 as int, max: b2 as int },
+            ) == SpecIntSchema::Empty
+        ),
+{
+    let res = crate::algebra::schema::intersect_int_interval(a1, b1, a2, b2);
+    proof {
+        let s1 = SpecIntSchema::Interval { min: a1 as int, max: b1 as int };
+        let s2 = SpecIntSchema::Interval { min: a2 as int, max: b2 as int };
+        let lo = if a1 >= a2 { a1 as int } else { a2 as int };
+        let hi = if b1 <= b2 { b1 as int } else { b2 as int };
+        match res {
+            Some((rlo, rhi)) => {
+                assert(crate::algebra::schema::spec_in_interval(rlo as int, rlo as int, rhi as int));
+                assert(crate::algebra::schema::spec_in_interval(rhi as int, rlo as int, rhi as int));
+                assert(rlo as int >= lo && rhi as int <= hi);
+                assert(crate::algebra::schema::spec_in_interval(lo, a1 as int, b1 as int));
+                assert(crate::algebra::schema::spec_in_interval(lo, a2 as int, b2 as int));
+                assert(crate::algebra::schema::spec_in_interval(hi, a1 as int, b1 as int));
+                assert(crate::algebra::schema::spec_in_interval(hi, a2 as int, b2 as int));
+                assert(crate::algebra::schema::spec_in_interval(lo, rlo as int, rhi as int));
+                assert(crate::algebra::schema::spec_in_interval(hi, rlo as int, rhi as int));
+                assert(spec_schema_intersect(s1, s2) == SpecIntSchema::Interval { min: rlo as int, max: rhi as int });
+            }
+            None => {
+                if lo <= hi {
+                    assert(crate::algebra::schema::spec_in_interval(lo, a1 as int, b1 as int));
+                    assert(crate::algebra::schema::spec_in_interval(lo, a2 as int, b2 as int));
+                    assert(false);
+                }
+            }
         }
     }
-
-    /// Executable membership oracle proved equivalent to `spec_schema_denotes`.
-    pub fn denotes(&self, value: i128) -> (ok: bool)
-        ensures
-            ok == spec_schema_denotes(self.spec_model(), value as int),
-    {
-        proof {
-            use_type_invariant(self);
-        }
-        value >= self.min && value <= self.max
-    }
-
-    /// Executable interval meet proved equivalent to `spec_schema_intersect`.
-    pub fn intersect(&self, other: &Self) -> (out: Option<Self>)
-        ensures
-            out matches Some(res) ==> (
-                res.spec_model() == spec_schema_intersect(self.spec_model(), other.spec_model())
-                && spec_schema_wf(res.spec_model())
-            ),
-            out matches None ==> (
-                spec_schema_intersect(self.spec_model(), other.spec_model()) == SpecIntSchema::Empty
-            ),
-    {
-        proof {
-            use_type_invariant(self);
-            use_type_invariant(other);
-        }
-        let lo = if self.min >= other.min { self.min } else { other.min };
-        let hi = if self.max <= other.max { self.max } else { other.max };
-        if lo <= hi {
-            Some(Self { min: lo, max: hi })
-        } else {
-            None
-        }
-    }
-}
-
-// ─── Verified Bounded Validation Collector State ────────────────────────────
-
-/// Executable bounded-cap report counter carrying `1 <= stored <= cap` and
-/// `stored <= total` as a Verus `#[verifier::type_invariant]`.
-pub struct VerifiedReportBudget {
-    cap: usize,
-    stored: usize,
-    total: usize,
-}
-
-impl VerifiedReportBudget {
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool {
-        1 <= self.cap && 1 <= self.stored && self.stored <= self.cap && self.stored <= self.total
-    }
-
-    /// Create a non-empty budget after the first validation error.
-    pub fn new_first(cap: usize) -> (out: Self)
-        requires
-            cap >= 1,
-        ensures
-            out.spec_stored() == 1,
-            out.spec_total() == 1,
-            out.spec_cap() == cap as int,
-    {
-        Self { cap, stored: 1, total: 1 }
-    }
-
-    /// Ghost accessor for stored error count.
-    pub closed spec fn spec_stored(self) -> int {
-        self.stored as int
-    }
-
-    /// Ghost accessor for total error count.
-    pub closed spec fn spec_total(self) -> int {
-        self.total as int
-    }
-
-    /// Ghost accessor for configured cap.
-    pub closed spec fn spec_cap(self) -> int {
-        self.cap as int
-    }
-
-    /// Record another error while enforcing `stored <= cap` and `stored <= total`.
-    pub fn record_one(self) -> (out: Self)
-        requires
-            self.spec_total() < usize::MAX as int,
-        ensures
-            out.spec_cap() == self.spec_cap(),
-            out.spec_total() == self.spec_total() + 1,
-            out.spec_stored() <= out.spec_cap(),
-            out.spec_stored() >= 1,
-            out.spec_stored() <= out.spec_total(),
-    {
-        proof {
-            use_type_invariant(&self);
-        }
-        let next_total = self.total + 1;
-        let next_stored = if self.stored < self.cap { self.stored + 1 } else { self.stored };
-        Self { cap: self.cap, stored: next_stored, total: next_total }
-    }
+    res
 }
 
 } // verus!

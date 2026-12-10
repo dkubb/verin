@@ -4,10 +4,17 @@
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 use core::marker::PhantomData;
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 use core::ops::Index;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::kernel::PredMarker;
 use crate::kernel::Value;
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 use crate::primitive::ClosedSet;
 
 /// Structured rejection error returned by [`TotalMap::try_new`].
@@ -34,14 +41,17 @@ impl<K: Debug> Error for TotalMapError<K> {}
 ///
 /// Guarantees every variant of `K` is present exactly once, enabling O(1)
 /// panic-free lookups via [`TotalMap::get`] and `map[key]`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TotalMap<K: ClosedSet, V> {
     values: Vec<V>,
     _key: PhantomData<fn() -> K>,
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {}
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V> TotalMap<K, V> {
     /// Construct a total map from an exact set of `(K, V)` pairs.
     ///
@@ -104,12 +114,296 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
     type Output = V;
 
     #[inline]
     fn index(&self, key: K) -> &Self::Output {
         self.get(key)
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Verified finite closed-set trait automatically implemented by `#[verin::closed_set]`.
+    pub trait VerusClosedSet: Sized + Copy + Eq {
+        /// Total variant count (`>= 1`).
+        spec fn spec_count() -> nat;
+
+        /// Zero-based declaration index in `0..Self::spec_count()`.
+        spec fn spec_index(self) -> nat;
+
+        /// Inverse lookup from declaration index to variant.
+        spec fn spec_member(idx: nat) -> Self;
+
+        /// Executable total variant count.
+        fn verus_count() -> (out: usize)
+            ensures
+                out as nat == Self::spec_count(),
+                out > 0;
+
+        /// Executable zero-based declaration index.
+        fn verus_index(self) -> (out: usize)
+            ensures
+                out as nat == self.spec_index(),
+                (out as nat) < Self::spec_count(),
+                Self::spec_member(out as nat) == self;
+
+        /// Executable member lookup by index.
+        fn verus_member(idx: usize) -> (out: Self)
+            requires
+                (idx as nat) < Self::spec_count(),
+            ensures
+                out == Self::spec_member(idx as nat),
+                out.spec_index() == idx as nat;
+    }
+
+    /// Count how many `Some(_)` entries exist in `slots`.
+    spec fn spec_count_some<V>(slots: Seq<Option<V>>) -> int
+        decreases slots.len(),
+    {
+        if slots.len() == 0 {
+            0
+        } else {
+            spec_count_some(slots.drop_last()) + if slots.last().is_some() { 1int } else { 0int }
+        }
+    }
+
+    proof fn lemma_count_some_all_none<V>(slots: Seq<Option<V>>)
+        requires
+            forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_none(),
+        ensures
+            spec_count_some(slots) == 0,
+        decreases slots.len(),
+    {
+        if slots.len() > 0 {
+            lemma_count_some_all_none(slots.drop_last());
+        }
+    }
+
+    proof fn lemma_count_some_all_some<V>(slots: Seq<Option<V>>)
+        requires
+            forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_some(),
+        ensures
+            spec_count_some(slots) == slots.len(),
+        decreases slots.len(),
+    {
+        if slots.len() > 0 {
+            lemma_count_some_all_some(slots.drop_last());
+        }
+    }
+
+    proof fn lemma_count_some_set<V>(slots: Seq<Option<V>>, idx: int, val: V)
+        requires
+            0 <= idx && idx < slots.len(),
+            slots[idx].is_none(),
+        ensures
+            spec_count_some(slots.update(idx, Some(val))) == spec_count_some(slots) + 1,
+        decreases slots.len(),
+    {
+        let next = slots.update(idx, Some(val));
+        if idx == slots.len() - 1 {
+            assert(next.drop_last() =~= slots.drop_last());
+        } else {
+            assert(next.drop_last() =~= slots.drop_last().update(idx, Some(val)));
+            assert(next.last() == slots.last());
+            lemma_count_some_set(slots.drop_last(), idx, val);
+        }
+    }
+
+    /// Verified total mapping from every member of `K: VerusClosedSet` to `V`.
+    #[verifier::reject_recursive_types(K)]
+    pub struct TotalMap<K: VerusClosedSet, V> {
+        values: Vec<V>,
+        _key: PredMarker<K>,
+    }
+
+    impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {}
+
+    impl<K: VerusClosedSet, V> View for TotalMap<K, V> {
+        type V = Seq<V>;
+
+        closed spec fn view(&self) -> Seq<V> {
+            self.values@
+        }
+    }
+
+    impl<K: VerusClosedSet, V> TotalMap<K, V> {
+        #[verifier::type_invariant]
+        spec fn inv(self) -> bool {
+            self.values@.len() == K::spec_count() as int
+        }
+
+        /// Construct a verified total map from `(K, V)` pairs, rejecting
+        /// duplicate keys and missing keys with a pigeonhole cardinality proof.
+        pub fn verus_try_from_pairs(pairs: Vec<(K, V)>) -> (out: Result<Self, TotalMapError<K>>)
+            ensures
+                out matches Ok(tbl) ==> (
+                    tbl@.len() == K::spec_count() as int
+                    && pairs@.len() == K::spec_count() as int
+                    && (forall|k: int| 0 <= k && k < pairs@.len() ==> (
+                        (#[trigger] pairs@[k]).0.spec_index() < K::spec_count()
+                        && tbl@[pairs@[k].0.spec_index() as int] == pairs@[k].1
+                    ))
+                ),
+        {
+            let count = K::verus_count();
+            let mut slots: Vec<Option<V>> = Vec::new();
+            let mut i: usize = 0;
+            while i < count
+                invariant
+                    0 <= i <= count,
+                    count as nat == K::spec_count(),
+                    slots@.len() == i as int,
+                    forall|j: int| 0 <= j && j < i ==> (#[trigger] slots@[j]).is_none(),
+                decreases count - i,
+            {
+                slots.push(None);
+                i += 1;
+            }
+            proof {
+                lemma_count_some_all_none(slots@);
+            }
+
+            let mut filled: usize = 0;
+            let plen = pairs.len();
+            let mut p: usize = 0;
+            let mut pairs_mut = pairs;
+            let mut boxed_pairs: Vec<Option<(K, V)>> = Vec::new();
+            while p < plen
+                invariant
+                    0 <= p <= plen,
+                    plen == pairs@.len(),
+                    boxed_pairs@.len() == p as int,
+                    pairs_mut@.len() == (plen - p) as int,
+                    forall|j: int| 0 <= j && j < p ==>
+                        #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
+                    forall|j: int| 0 <= j && j < pairs_mut@.len() ==>
+                        #[trigger] pairs_mut@[j] == pairs@[j],
+                decreases plen - p,
+            {
+                let pair = pairs_mut.pop().unwrap();
+                boxed_pairs.push(Some(pair));
+                p += 1;
+            }
+
+            let mut idx_p: usize = 0;
+            while idx_p < plen
+                invariant
+                    0 <= idx_p <= plen,
+                    plen == pairs@.len(),
+                    count as nat == K::spec_count(),
+                    slots@.len() == count as int,
+                    boxed_pairs@.len() == plen as int,
+                    filled <= count,
+                    filled == idx_p,
+                    spec_count_some(slots@) == filled as int,
+                    forall|j: int| idx_p <= j && j < plen ==>
+                        #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
+                    forall|j: int| 0 <= j && j < idx_p ==> {
+                        let orig = #[trigger] pairs@[plen - 1 - j];
+                        orig.0.spec_index() < K::spec_count()
+                            && slots@[orig.0.spec_index() as int] == Some(orig.1)
+                    },
+                decreases plen - idx_p,
+            {
+                let ghost prev_slots = slots@;
+                let mut tmp_pair: Option<(K, V)> = None;
+                boxed_pairs.set_and_swap(idx_p, &mut tmp_pair);
+                let (key, val) = tmp_pair.unwrap();
+                let idx = key.verus_index();
+                proof {
+                    let rev_idx = plen - 1 - idx_p as int;
+                    assert(0 <= rev_idx && rev_idx < plen);
+                    assert(key == pairs@[rev_idx].0);
+                }
+                if slots[idx].is_some() {
+                    return Err(TotalMapError::DuplicateKey(key));
+                }
+                if filled == count {
+                    return Err(TotalMapError::DuplicateKey(key));
+                }
+                slots.set(idx, Some(val));
+                filled += 1;
+                proof {
+                    lemma_count_some_set(prev_slots, idx as int, val);
+                    assert(slots@ =~= prev_slots.update(idx as int, Some(val)));
+                    assert forall|j: int| 0 <= j && j < idx_p + 1 implies ({
+                        let orig = #[trigger] pairs@[plen - 1 - j];
+                        orig.0.spec_index() < K::spec_count()
+                            && slots@[orig.0.spec_index() as int] == Some(orig.1)
+                    }) by {
+                        let rev_j = plen - 1 - j;
+                        assert(0 <= rev_j && rev_j < plen);
+                        if j < idx_p {
+                            let orig = pairs@[rev_j];
+                            if orig.0.spec_index() == key.spec_index() {
+                                assert(prev_slots[idx as int] == Some(orig.1));
+                                assert(false);
+                            }
+                        }
+                    };
+                }
+                idx_p += 1;
+            }
+
+            let ghost final_slots = slots@;
+            let mut values: Vec<V> = Vec::new();
+            let mut k: usize = 0;
+            while k < count
+                invariant
+                    0 <= k <= count,
+                    count as nat == K::spec_count(),
+                    slots@.len() == count as int,
+                    final_slots.len() == count as int,
+                    values@.len() == k as int,
+                    forall|j: int| 0 <= j && j < k ==> Some(#[trigger] values@[j]) == final_slots[j],
+                    forall|j: int| 0 <= j && j < k ==> (#[trigger] final_slots[j]).is_some(),
+                    forall|j: int| k <= j && j < count ==> #[trigger] slots@[j] == final_slots[j],
+                decreases count - k,
+            {
+                let mut tmp_slot: Option<V> = None;
+                slots.set_and_swap(k, &mut tmp_slot);
+                match tmp_slot {
+                    Some(v) => values.push(v),
+                    None => return Err(TotalMapError::MissingKey(K::verus_member(k))),
+                }
+                k += 1;
+            }
+            proof {
+                lemma_count_some_all_some(final_slots);
+                assert(spec_count_some(final_slots) == count as int);
+                assert(plen as int == count as int);
+                assert forall|p_idx: int| 0 <= p_idx && p_idx < pairs@.len() implies (
+                    (#[trigger] pairs@[p_idx]).0.spec_index() < K::spec_count()
+                    && values@[pairs@[p_idx].0.spec_index() as int] == pairs@[p_idx].1
+                ) by {
+                    let j = plen - 1 - p_idx;
+                    assert(0 <= j && j < plen);
+                    assert(pairs@[plen - 1 - j] == pairs@[p_idx]);
+                    let orig = pairs@[p_idx];
+                    assert(orig.0.spec_index() < K::spec_count());
+                    assert(final_slots[orig.0.spec_index() as int] == Some(orig.1));
+                    assert(Some(values@[orig.0.spec_index() as int]) == final_slots[orig.0.spec_index() as int]);
+                };
+            }
+            Ok(Self { values, _key: PredMarker::new() })
+        }
+
+        /// O(1) panic-free verified lookup returning the exact stored value.
+        #[inline]
+        #[must_use]
+        pub fn get(&self, key: K) -> (out: &V)
+            ensures
+                *out == self@[key.spec_index() as int],
+        {
+            proof {
+                use_type_invariant(self);
+            }
+            let idx = key.verus_index();
+            &self.values[idx]
+        }
     }
 }
 

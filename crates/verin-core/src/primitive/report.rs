@@ -3,17 +3,24 @@
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
+
+use crate::kernel::Refined;
+use crate::primitive::AtLeast;
 
 /// Default upper bound on errors collected by `try_new_all`.
 pub const DEFAULT_MAX_REPORT_ERRORS: usize = 64;
 
 /// Bounded, non-empty list of validation errors returned by `try_new_all`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationReport<E> {
     errors: Vec<E>,
     truncated: bool,
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<E> ValidationReport<E> {
     /// Borrow the collected validation errors (always at least one, at most
     /// the configured cap).
@@ -39,44 +46,44 @@ impl<E> ValidationReport<E> {
     }
 }
 
-impl<E: Display> Display for ValidationReport<E> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "validation failed with {} error(s): ", self.errors.len())?;
-        for (idx, err) in self.errors.iter().enumerate() {
-            if idx > 0 {
-                f.write_str("; ")?;
-            }
-            Display::fmt(err, f)?;
-        }
-        if self.truncated {
-            f.write_str(" (truncated)")?;
-        }
-        Ok(())
-    }
-}
-
-impl<E: Error + 'static> Error for ValidationReport<E> {}
-
 /// Bounded collector used by `#[verin::model]` `try_new_all` implementations.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug)]
 pub struct ValidationCollector<E> {
     errors: Vec<E>,
-    limit: usize,
+    limit: Refined<usize, AtLeast<1>>,
     truncated: bool,
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<E> ValidationCollector<E> {
+    /// Create a collector with a pre-refined positive error limit (`>= 1`).
+    #[inline]
+    #[must_use]
+    pub const fn with_refined_limit(limit: Refined<usize, AtLeast<1>>) -> Self {
+        Self { errors: Vec::new(), limit, truncated: false }
+    }
+
     /// Create a collector storing at most `limit.max(1)` errors.
     #[inline]
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
-        Self { errors: Vec::new(), limit: limit.max(1), truncated: false }
+        const ONE: Refined<usize, AtLeast<1>> = match Refined::<usize, AtLeast<1>>::const_try_new(1)
+        {
+            Ok(v) => v,
+            Err(_) => panic!("1 >= 1"),
+        };
+        let refined = match Refined::<usize, AtLeast<1>>::const_try_new(limit) {
+            Ok(v) => v,
+            Err(_) => ONE,
+        };
+        Self::with_refined_limit(refined)
     }
 
     /// Record an error, marking the report truncated once `limit` is reached.
     #[inline]
     pub fn push(&mut self, err: E) {
-        if self.errors.len() < self.limit {
+        if self.errors.len() < *self.limit.as_inner() {
             self.errors.push(err);
         } else {
             self.truncated = true;
@@ -101,6 +108,251 @@ impl<E> ValidationCollector<E> {
         }
     }
 }
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Bounded, non-empty list of validation errors returned by `try_new_all`.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct ValidationReport<E> {
+        errors: Vec<E>,
+        truncated: bool,
+    }
+
+    impl<E: Clone> Clone for ValidationReport<E> {
+        fn clone(&self) -> (out: Self)
+            ensures
+                out@.len() == self@.len(),
+                out@.len() >= 1,
+                out.spec_is_truncated() == self.spec_is_truncated(),
+        {
+            proof {
+                use_type_invariant(self);
+            }
+            let mut cloned: Vec<E> = Vec::new();
+            let n = self.errors.len();
+            let mut i: usize = 0;
+            while i < n
+                invariant
+                    0 <= i <= n,
+                    n == self.errors@.len(),
+                    cloned@.len() == i as int,
+                decreases n - i,
+            {
+                cloned.push(self.errors[i].clone());
+                i += 1;
+            }
+            Self { errors: cloned, truncated: self.truncated }
+        }
+    }
+
+    impl<E> View for ValidationReport<E> {
+        type V = Seq<E>;
+
+        closed spec fn view(&self) -> Seq<E> {
+            self.errors@
+        }
+    }
+
+    impl<E> ValidationReport<E> {
+        #[verifier::type_invariant]
+        spec fn inv(self) -> bool {
+            self.errors@.len() >= 1
+        }
+
+        /// Ghost accessor for whether additional errors were truncated.
+        pub closed spec fn spec_is_truncated(self) -> bool {
+            self.truncated
+        }
+
+        /// Borrow the collected validation errors (proved non-empty).
+        #[inline]
+        #[must_use]
+        pub fn errors(&self) -> (out: &[E])
+            ensures
+                out@ == self@,
+                out@.len() >= 1,
+        {
+            proof {
+                use_type_invariant(self);
+            }
+            self.errors.as_slice()
+        }
+
+        /// Returns `true` if additional errors were omitted because the cap was
+        /// reached.
+        #[inline]
+        #[must_use]
+        pub const fn is_truncated(&self) -> (out: bool)
+            ensures
+                out == self.spec_is_truncated(),
+        {
+            self.truncated
+        }
+
+        /// Consume the report and return the underlying error vector (proved non-empty).
+        #[inline]
+        #[must_use]
+        pub fn into_errors(self) -> (out: Vec<E>)
+            ensures
+                out@ == self@,
+                out@.len() >= 1,
+        {
+            proof {
+                use_type_invariant(&self);
+            }
+            self.errors
+        }
+    }
+
+    /// Bounded collector used by `#[verin::model]` `try_new_all` implementations.
+    #[derive(Debug)]
+    pub struct ValidationCollector<E> {
+        errors: Vec<E>,
+        limit: Refined<usize, AtLeast<1>>,
+        truncated: bool,
+    }
+
+    impl<E> View for ValidationCollector<E> {
+        type V = Seq<E>;
+
+        closed spec fn view(&self) -> Seq<E> {
+            self.errors@
+        }
+    }
+
+    impl<E> ValidationCollector<E> {
+        /// Ghost positive capacity bound (`>= 1`).
+        pub closed spec fn spec_limit(self) -> int {
+            self.limit.spec_inner() as int
+        }
+
+        /// Ghost truncation flag.
+        pub closed spec fn spec_truncated(self) -> bool {
+            self.truncated
+        }
+
+        /// Well-formedness invariant maintained across every collector operation.
+        pub closed spec fn spec_wf(self) -> bool {
+            self.limit.spec_inner() >= 1
+                && self.errors@.len() <= self.limit.spec_inner() as int
+                && (self.truncated ==> self.errors@.len() == self.limit.spec_inner() as int)
+        }
+
+        /// Create a collector with a pre-refined positive error limit (`>= 1`).
+        #[inline]
+        #[must_use]
+        pub fn with_refined_limit(limit: Refined<usize, AtLeast<1>>) -> (out: Self)
+            requires
+                limit.spec_inner() >= 1,
+            ensures
+                out.spec_wf(),
+                out@ == Seq::<E>::empty(),
+                out.spec_limit() == limit.spec_inner() as int,
+                !out.spec_truncated(),
+        {
+            Self { errors: Vec::new(), limit, truncated: false }
+        }
+
+        /// Create a collector storing at most `limit.max(1)` errors.
+        #[inline]
+        #[must_use]
+        pub fn with_limit(limit: usize) -> (out: Self)
+            ensures
+                out.spec_wf(),
+                out@ == Seq::<E>::empty(),
+                out.spec_limit() == if limit >= 1 { limit as int } else { 1int },
+                !out.spec_truncated(),
+        {
+            let refined = match Refined::<usize, AtLeast<1>>::const_try_new(limit) {
+                Ok(v) => v,
+                Err(_) => match Refined::<usize, AtLeast<1>>::const_try_new(1) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        proof {
+                            assert(false);
+                        }
+                        vstd::pervasive::unreached()
+                    }
+                },
+            };
+            Self::with_refined_limit(refined)
+        }
+
+        /// Record an error, marking the report truncated once `limit` is reached.
+        #[inline]
+        pub fn push(&mut self, err: E)
+            requires
+                old(self).spec_wf(),
+            ensures
+                final(self).spec_wf(),
+                final(self).spec_limit() == old(self).spec_limit(),
+                old(self)@.len() < old(self).spec_limit() ==> (
+                    final(self)@ == old(self)@.push(err)
+                    && final(self).spec_truncated() == old(self).spec_truncated()
+                ),
+                old(self)@.len() == old(self).spec_limit() ==> (
+                    final(self)@ == old(self)@
+                    && final(self).spec_truncated()
+                ),
+        {
+            if self.errors.len() < *self.limit.as_inner() {
+                self.errors.push(err);
+            } else {
+                self.truncated = true;
+            }
+        }
+
+        /// Returns `true` if no errors have been collected yet.
+        #[inline]
+        #[must_use]
+        pub fn is_empty(&self) -> (out: bool)
+            ensures
+                out == (self@.len() == 0),
+        {
+            self.errors.len() == 0
+        }
+
+        /// Convert collected errors into a [`ValidationReport`] when non-empty.
+        #[inline]
+        #[must_use]
+        pub fn into_report(self) -> (out: Option<ValidationReport<E>>)
+            requires
+                self.spec_wf(),
+            ensures
+                out.is_none() <==> (self@.len() == 0),
+                out matches Some(r) ==> (
+                    r@ == self@
+                    && r@.len() >= 1
+                    && r@.len() <= self.spec_limit()
+                    && r.spec_is_truncated() == self.spec_truncated()
+                ),
+        {
+            if self.errors.len() == 0 {
+                None
+            } else {
+                Some(ValidationReport { errors: self.errors, truncated: self.truncated })
+            }
+        }
+    }
+}
+
+impl<E: Display> Display for ValidationReport<E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "validation failed with {} error(s): ", self.errors.len())?;
+        for (idx, err) in self.errors.iter().enumerate() {
+            if idx > 0 {
+                f.write_str("; ")?;
+            }
+            Display::fmt(err, f)?;
+        }
+        if self.truncated {
+            f.write_str(" (truncated)")?;
+        }
+        Ok(())
+    }
+}
+
+impl<E: Error + 'static> Error for ValidationReport<E> {}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -194,6 +446,22 @@ mod tests {
                 let report2 = positive.into_report().unwrap();
                 assert_eq!(report2.errors(), &[ItemErr(1), ItemErr(2)]);
                 assert!(!report2.is_truncated());
+            }
+        }
+
+        mod with_refined_limit {
+            use super::super::{AtLeast, ItemErr, Refined, ValidationCollector};
+
+            #[test]
+            fn uses_pre_refined_positive_limit_directly() {
+                let cap = Refined::<usize, AtLeast<1>>::const_try_new(2).unwrap();
+                let mut collector = ValidationCollector::<ItemErr>::with_refined_limit(cap);
+                collector.push(ItemErr(1));
+                collector.push(ItemErr(2));
+                collector.push(ItemErr(3));
+                let report = collector.into_report().unwrap();
+                assert_eq!(report.errors(), &[ItemErr(1), ItemErr(2)]);
+                assert!(report.is_truncated());
             }
         }
     }
@@ -418,7 +686,14 @@ mod proptests {
                 })]
 
                 #[test]
-                fn enforces_minimum_capacity_of_one(limit in 0_usize..6, v1 in any::<u8>(), v2 in any::<u8>()) {
+                fn enforces_minimum_capacity_of_one(limit in 1_usize..6, v1 in any::<u8>(), v2 in any::<u8>()) {
+                    let mut zero = ValidationCollector::<ItemErr>::with_limit(0);
+                    zero.push(ItemErr(v1));
+                    zero.push(ItemErr(v2));
+                    let zrep = zero.into_report().unwrap();
+                    prop_assert_eq!(zrep.errors(), &[ItemErr(v1)]);
+                    prop_assert!(zrep.is_truncated());
+
                     let mut collector = ValidationCollector::<ItemErr>::with_limit(limit);
                     collector.push(ItemErr(v1));
                     collector.push(ItemErr(v2));
@@ -426,6 +701,32 @@ mod proptests {
                     let expected_cap = limit.clamp(1, 2);
                     prop_assert_eq!(report.errors().len(), expected_cap);
                     prop_assert_eq!(report.is_truncated(), limit <= 1);
+                }
+            }
+        }
+
+        mod with_refined_limit {
+            use proptest::prelude::*;
+
+            use super::super::{AtLeast, ItemErr, Refined, ValidationCollector};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn respects_pre_refined_capacity(limit in 1_usize..6, values in proptest::collection::vec(any::<u8>(), 1..8)) {
+                    let cap = Refined::<usize, AtLeast<1>>::const_try_new(limit).unwrap();
+                    let mut collector = ValidationCollector::<ItemErr>::with_refined_limit(cap);
+                    for &v in &values {
+                        collector.push(ItemErr(v));
+                    }
+                    let report = collector.into_report().unwrap();
+                    prop_assert_eq!(report.errors().len(), values.len().min(limit));
+                    prop_assert_eq!(report.is_truncated(), values.len() > limit);
                 }
             }
         }

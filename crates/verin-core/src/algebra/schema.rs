@@ -19,6 +19,7 @@ use crate::primitive::{
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CharSet {
     /// Bit `b` (for `0 <= b < 128`) is `1` iff ASCII byte `b` is admissible.
@@ -39,9 +40,32 @@ pub(crate) const fn mask_range(start: u8, end: u8) -> u128 {
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
+    /// Compact character-class representation backed by a 128-bit ASCII bitmap.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct CharSet {
+        /// Bit `b` (for `0 <= b < 128`) is `1` iff ASCII byte `b` is admissible.
+        pub ascii_mask: u128,
+        /// Whether non-ASCII Unicode scalar values (`>= U+0080`) are admissible.
+        pub allow_non_ascii: bool,
+    }
+
     /// Spec bit-membership helper for 128-bit ASCII bitmaps.
     pub open spec fn spec_mask_has_bit(mask: u128, b: u8) -> bool {
         (mask & (1u128 << (b as u128))) != 0
+    }
+
+    /// Mathematical character-membership predicate for [`CharSet`].
+    pub open spec fn spec_charset_contains(cs: CharSet, ch: char) -> bool {
+        if (ch as u32) < 128 {
+            spec_mask_has_bit(cs.ascii_mask, ch as u8)
+        } else {
+            cs.allow_non_ascii
+        }
+    }
+
+    /// Mathematical emptiness predicate for [`CharSet`].
+    pub open spec fn spec_charset_is_empty(cs: CharSet) -> bool {
+        !cs.allow_non_ascii && forall|b: u8| b < 128 ==> !spec_mask_has_bit(cs.ascii_mask, b)
     }
 
     /// Verus-verified closed-form ASCII range bitmask builder (`by(bit_vector)`).
@@ -102,6 +126,206 @@ vstd::prelude::verus! {
         }
         out
     }
+
+    proof fn lemma_nonzero_u128_has_bit(m: u128, shift: u8) -> (b: u8)
+        requires
+            shift < 128u8,
+            (m >> (shift as u128)) != 0u128,
+        ensures
+            shift <= b && b < 128u8,
+            spec_mask_has_bit(m, b),
+        decreases 128u8 - shift,
+    {
+        if (m & (1u128 << (shift as u128))) != 0u128 {
+            shift
+        } else {
+            assert(shift < 127u8 && (m >> (add(shift, 1u8) as u128)) != 0u128) by (bit_vector)
+                requires
+                    shift < 128u8,
+                    (m >> (shift as u128)) != 0u128,
+                    (m & (1u128 << (shift as u128))) == 0u128,
+            ;
+            lemma_nonzero_u128_has_bit(m, (shift + 1) as u8)
+        }
+    }
+
+    impl CharSet {
+        /// Character set containing a single character literal.
+        #[must_use]
+        pub const fn literal(ch: char) -> (out: Self)
+            ensures
+                (ch as u32) < 128 ==> (
+                    !out.allow_non_ascii
+                    && forall|b: u8| b < 128 ==> (
+                        #[trigger] spec_mask_has_bit(out.ascii_mask, b) <==> (b as u32 == ch as u32)
+                    )
+                ),
+                (ch as u32) >= 128 ==> (
+                    out.allow_non_ascii
+                    && out.ascii_mask == 0u128
+                ),
+                spec_charset_contains(out, ch),
+        {
+            let code = ch as u32;
+            if code < 128 {
+                let mask = 1u128 << code;
+                let out = Self { ascii_mask: mask, allow_non_ascii: false };
+                proof {
+                    assert forall|b: u8| b < 128 implies
+                        #[trigger] spec_mask_has_bit(mask, b) <==> (b as u32 == code)
+                    by {
+                        assert((((1u128 << (code as u128)) & (1u128 << (b as u128))) != 0u128)
+                            <==> ((b as u32) == code)) by (bit_vector)
+                            requires
+                                code < 128u32,
+                                b < 128u8,
+                        ;
+                    };
+                }
+                out
+            } else {
+                Self { ascii_mask: 0, allow_non_ascii: true }
+            }
+        }
+
+        /// Set union (`self | other`).
+        #[must_use]
+        pub const fn union(self, other: Self) -> (out: Self)
+            ensures
+                out.ascii_mask == (self.ascii_mask | other.ascii_mask),
+                out.allow_non_ascii == (self.allow_non_ascii || other.allow_non_ascii),
+                forall|b: u8| b < 128 ==> (
+                    #[trigger] spec_mask_has_bit(out.ascii_mask, b)
+                        <==> (spec_mask_has_bit(self.ascii_mask, b)
+                            || spec_mask_has_bit(other.ascii_mask, b))
+                ),
+        {
+            let mask = self.ascii_mask | other.ascii_mask;
+            proof {
+                assert forall|b: u8| b < 128 implies
+                    #[trigger] spec_mask_has_bit(mask, b)
+                        <==> (spec_mask_has_bit(self.ascii_mask, b)
+                            || spec_mask_has_bit(other.ascii_mask, b))
+                by {
+                    let a = self.ascii_mask;
+                    let c = other.ascii_mask;
+                    assert((((a | c) & (1u128 << (b as u128))) != 0u128)
+                        <==> (((a & (1u128 << (b as u128))) != 0u128)
+                            || ((c & (1u128 << (b as u128))) != 0u128))) by (bit_vector)
+                        requires
+                            b < 128u8,
+                    ;
+                };
+            }
+            Self { ascii_mask: mask, allow_non_ascii: self.allow_non_ascii || other.allow_non_ascii }
+        }
+
+        /// Set intersection (`self & other`).
+        #[must_use]
+        pub const fn intersect(self, other: Self) -> (out: Self)
+            ensures
+                out.ascii_mask == (self.ascii_mask & other.ascii_mask),
+                out.allow_non_ascii == (self.allow_non_ascii && other.allow_non_ascii),
+                forall|b: u8| b < 128 ==> (
+                    #[trigger] spec_mask_has_bit(out.ascii_mask, b)
+                        <==> (spec_mask_has_bit(self.ascii_mask, b)
+                            && spec_mask_has_bit(other.ascii_mask, b))
+                ),
+        {
+            let mask = self.ascii_mask & other.ascii_mask;
+            proof {
+                assert forall|b: u8| b < 128 implies
+                    #[trigger] spec_mask_has_bit(mask, b)
+                        <==> (spec_mask_has_bit(self.ascii_mask, b)
+                            && spec_mask_has_bit(other.ascii_mask, b))
+                by {
+                    let a = self.ascii_mask;
+                    let c = other.ascii_mask;
+                    assert((((a & c) & (1u128 << (b as u128))) != 0u128)
+                        <==> (((a & (1u128 << (b as u128))) != 0u128)
+                            && ((c & (1u128 << (b as u128))) != 0u128))) by (bit_vector)
+                        requires
+                            b < 128u8,
+                    ;
+                };
+            }
+            Self { ascii_mask: mask, allow_non_ascii: self.allow_non_ascii && other.allow_non_ascii }
+        }
+
+        /// Returns `true` when no character is admissible.
+        #[must_use]
+        pub const fn is_empty(self) -> (out: bool)
+            ensures
+                out <==> spec_charset_is_empty(self),
+        {
+            let out = self.ascii_mask == 0 && !self.allow_non_ascii;
+            proof {
+                if self.ascii_mask == 0 {
+                    assert forall|b: u8| b < 128 implies !spec_mask_has_bit(0u128, b) by {
+                        assert((0u128 & (1u128 << (b as u128))) == 0u128) by (bit_vector);
+                    };
+                } else {
+                    let m = self.ascii_mask;
+                    assert((m >> 0u128) != 0u128) by (bit_vector)
+                        requires
+                            m != 0u128,
+                    ;
+                    let b = lemma_nonzero_u128_has_bit(m, 0);
+                    assert(spec_mask_has_bit(m, b));
+                }
+            }
+            out
+        }
+
+        /// Exact membership test for a Unicode scalar value.
+        #[must_use]
+        pub const fn contains(self, ch: char) -> (out: bool)
+            ensures
+                out == spec_charset_contains(self, ch),
+        {
+            let code = ch as u32;
+            if code < 128 {
+                let b = code as u8;
+                (self.ascii_mask & (1u128 << (b as u128))) != 0
+            } else {
+                self.allow_non_ascii
+            }
+        }
+
+        /// Enumerate all admissible ASCII characters in ascending code-point order.
+        #[must_use]
+        pub fn ascii_chars(self) -> (out: Vec<char>)
+            ensures
+                out@.len() <= 128,
+                forall|i: int| 0 <= i && i < out@.len() ==> (
+                    ((#[trigger] out@[i]) as u32) < 128
+                    && spec_mask_has_bit(self.ascii_mask, out@[i] as u8)
+                ),
+                forall|i: int, j: int| 0 <= i && i < j && j < out@.len()
+                    ==> (out@[i] as u32) < (out@[j] as u32),
+        {
+            let mut out: Vec<char> = Vec::new();
+            let mut b: u8 = 0;
+            while b < 128
+                invariant
+                    0 <= b <= 128,
+                    out@.len() <= b as int,
+                    forall|i: int| 0 <= i && i < out@.len() ==> (
+                        ((#[trigger] out@[i]) as u32) < (b as u32)
+                        && spec_mask_has_bit(self.ascii_mask, out@[i] as u8)
+                    ),
+                    forall|i: int, j: int| 0 <= i && i < j && j < out@.len()
+                        ==> (out@[i] as u32) < (out@[j] as u32),
+                decreases 128 - b,
+            {
+                if (self.ascii_mask & (1u128 << (b as u128))) != 0 {
+                    out.push(b as char);
+                }
+                b += 1;
+            }
+            out
+        }
+    }
 }
 
 impl CharSet {
@@ -145,6 +369,7 @@ impl CharSet {
         Self { ascii_mask: mask_range(0x20, 0x7E), allow_non_ascii: false };
 
     /// Character set containing a single character literal.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn literal(ch: char) -> Self {
         let code = ch as u32;
@@ -156,6 +381,7 @@ impl CharSet {
     }
 
     /// Set union (`self | other`).
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self {
@@ -165,6 +391,7 @@ impl CharSet {
     }
 
     /// Set intersection (`self & other`).
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn intersect(self, other: Self) -> Self {
         Self {
@@ -174,12 +401,14 @@ impl CharSet {
     }
 
     /// Returns `true` when no character is admissible.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.ascii_mask == 0 && !self.allow_non_ascii
     }
 
     /// Exact membership test for a Unicode scalar value.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn contains(self, ch: char) -> bool {
         let code = ch as u32;
@@ -187,6 +416,7 @@ impl CharSet {
     }
 
     /// Enumerate all admissible ASCII characters in ascending code-point order.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub fn ascii_chars(self) -> Vec<char> {
         let mut out = Vec::new();
@@ -296,11 +526,120 @@ pub enum Schema {
     Opaque,
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),
         (None, None) => None,
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+fn intersect_int_interval(a1: i128, b1: i128, a2: i128, b2: i128) -> Option<(i128, i128)> {
+    let min = a1.max(a2);
+    let max = b1.min(b2);
+    if min > max { None } else { Some((min, max)) }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+fn intersect_usize_bounds(
+    a1: usize,
+    b1: Option<usize>,
+    a2: usize,
+    b2: Option<usize>,
+) -> Option<(usize, Option<usize>)> {
+    let min = a1.max(a2);
+    let max = min_opt(b1, b2);
+    if max.is_some_and(|mx| min > mx) { None } else { Some((min, max)) }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Spec helper for optional inclusive upper bound membership (`x <= max`).
+    pub open spec fn spec_le_opt(x: int, max: Option<usize>) -> bool {
+        match max {
+            Some(m) => x <= m as int,
+            None => true,
+        }
+    }
+
+    /// Spec helper for closed integer interval membership (`lo <= x <= hi`).
+    pub open spec fn spec_in_interval(x: int, lo: int, hi: int) -> bool {
+        lo <= x && x <= hi
+    }
+
+    /// Spec helper for optional upper-bounded `usize` interval membership.
+    pub open spec fn spec_in_usize_bounds(x: int, lo: usize, hi: Option<usize>) -> bool {
+        lo as int <= x && spec_le_opt(x, hi)
+    }
+
+    pub(crate) fn min_opt(a: Option<usize>, b: Option<usize>) -> (out: Option<usize>)
+        ensures
+            forall|x: int| #[trigger] spec_le_opt(x, out)
+                <==> (spec_le_opt(x, a) && spec_le_opt(x, b)),
+    {
+        match (a, b) {
+            (Some(x), Some(y)) => Some(if x <= y { x } else { y }),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn intersect_int_interval(a1: i128, b1: i128, a2: i128, b2: i128) -> (out: Option<(i128, i128)>)
+        ensures
+            out matches Some((lo, hi)) ==> (
+                lo <= hi
+                && forall|x: int| #[trigger] spec_in_interval(x, lo as int, hi as int)
+                    <==> (spec_in_interval(x, a1 as int, b1 as int)
+                        && spec_in_interval(x, a2 as int, b2 as int))
+            ),
+            out.is_none() ==> (
+                forall|x: int| !(#[trigger] spec_in_interval(x, a1 as int, b1 as int)
+                    && spec_in_interval(x, a2 as int, b2 as int))
+            ),
+    {
+        let min = if a1 >= a2 { a1 } else { a2 };
+        let max = if b1 <= b2 { b1 } else { b2 };
+        if min > max { None } else { Some((min, max)) }
+    }
+
+    pub(crate) fn intersect_usize_bounds(
+        a1: usize,
+        b1: Option<usize>,
+        a2: usize,
+        b2: Option<usize>,
+    ) -> (out: Option<(usize, Option<usize>)>)
+        ensures
+            out matches Some((lo, hi)) ==> (
+                spec_le_opt(lo as int, hi)
+                && forall|x: int| #[trigger] spec_in_usize_bounds(x, lo, hi)
+                    <==> (spec_in_usize_bounds(x, a1, b1)
+                        && spec_in_usize_bounds(x, a2, b2))
+            ),
+            out.is_none() ==> (
+                forall|x: int| !(#[trigger] spec_in_usize_bounds(x, a1, b1)
+                    && spec_in_usize_bounds(x, a2, b2))
+            ),
+    {
+        let min = if a1 >= a2 { a1 } else { a2 };
+        let max = min_opt(b1, b2);
+        match max {
+            Some(mx) if min > mx => {
+                proof {
+                    assert forall|x: int|
+                        !(#[trigger] spec_in_usize_bounds(x, a1, b1)
+                            && spec_in_usize_bounds(x, a2, b2))
+                    by {
+                        if spec_in_usize_bounds(x, a1, b1) && spec_in_usize_bounds(x, a2, b2) {
+                            assert(spec_le_opt(x, max));
+                        }
+                    };
+                }
+                None
+            }
+            _ => Some((min, max)),
+        }
     }
 }
 
@@ -313,9 +652,10 @@ impl Schema {
         match (self, other) {
             (Self::Opaque, x) | (x, Self::Opaque) => x.clone(),
             (Self::IntInterval { min: a1, max: b1 }, Self::IntInterval { min: a2, max: b2 }) => {
-                let min = (*a1).max(*a2);
-                let max = (*b1).min(*b2);
-                if min > max { Self::Empty } else { Self::IntInterval { min, max } }
+                match intersect_int_interval(*a1, *b1, *a2, *b2) {
+                    Some((min, max)) => Self::IntInterval { min, max },
+                    None => Self::Empty,
+                }
             }
             (
                 Self::FloatInterval { min: a1, max: b1 },
@@ -375,27 +715,17 @@ impl Schema {
             (
                 Self::Seq { min_items: a1, max_items: b1 },
                 Self::Seq { min_items: a2, max_items: b2 },
-            ) => {
-                let min_items = (*a1).max(*a2);
-                let max_items = min_opt(*b1, *b2);
-                if max_items.is_some_and(|mx| min_items > mx) {
-                    Self::Empty
-                } else {
-                    Self::Seq { min_items, max_items }
-                }
-            }
+            ) => match intersect_usize_bounds(*a1, *b1, *a2, *b2) {
+                Some((min_items, max_items)) => Self::Seq { min_items, max_items },
+                None => Self::Empty,
+            },
             (
                 Self::Map { min_entries: a1, max_entries: b1 },
                 Self::Map { min_entries: a2, max_entries: b2 },
-            ) => {
-                let min_entries = (*a1).max(*a2);
-                let max_entries = min_opt(*b1, *b2);
-                if max_entries.is_some_and(|mx| min_entries > mx) {
-                    Self::Empty
-                } else {
-                    Self::Map { min_entries, max_entries }
-                }
-            }
+            ) => match intersect_usize_bounds(*a1, *b1, *a2, *b2) {
+                Some((min_entries, max_entries)) => Self::Map { min_entries, max_entries },
+                None => Self::Empty,
+            },
             _ => Self::Empty,
         }
     }

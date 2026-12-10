@@ -105,7 +105,13 @@ pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use primitive::normalize::{
+    verus_ascii_lowercase_string, verus_ascii_uppercase_string, verus_trim_ascii_string,
+};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use primitive::path::spec_normal_relative_path;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use primitive::total_map::VerusClosedSet;
 pub use primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
     AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
@@ -126,7 +132,13 @@ pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
 #[doc(hidden)]
 pub mod __verus_internal {
     #[cfg(verus_keep_ghost)]
+    pub use crate::primitive::normalize::{
+        verus_ascii_lowercase_string, verus_ascii_uppercase_string, verus_trim_ascii_string,
+    };
+    #[cfg(verus_keep_ghost)]
     pub use crate::primitive::path::spec_normal_relative_path;
+    #[cfg(verus_keep_ghost)]
+    pub use crate::primitive::total_map::VerusClosedSet;
     #[cfg(verus_keep_ghost)]
     pub use crate::verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
 }
