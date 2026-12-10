@@ -10,12 +10,14 @@ description  = "Standalone downstream plain-Rust consumer fixture verifying zero
 
 [dependencies]
 chrono       = { version = "0.4", default-features = false }
+regex        = { version = "1.11", default-features = false, features = ["std", "unicode-perl"] }
 rust_decimal = { version = "1.37", default-features = false }
 schemars     = { version = "1.2", default-features = false }
 serde        = { version = "1.0", default-features = false, features = ["alloc"] }
 serde_json   = "1.0"
 url          = { version = "2.5", default-features = false }
-verin        = { path = "../..", features = ["chrono", "decimal", "proptest", "schemars", "serde", "url"] }
+uuid         = { version = "1.16", default-features = false }
+verin        = { path = "../..", features = ["chrono", "chrono-serde", "decimal", "decimal-serde", "proptest", "regex", "schemars", "serde", "unicode", "url", "url-serde", "uuid", "uuid-serde"] }
 
 [lints.rust]
 unsafe_code                  = "forbid"

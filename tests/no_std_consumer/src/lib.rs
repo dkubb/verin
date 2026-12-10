@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use verin::{TotalMap, Value};
+use verin::{IsNfc, Normalize, NormalizeNfc, Refined, StrRule, TotalMap, Value};
 
 /// Bounded percentage domain in `#![no_std]`.
 #[verin::domain(0..=100)]
@@ -57,6 +57,11 @@ pub struct SmallIds(Vec<u16>);
 #[verin::domain(len_entries(1..=4))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmallHeaders(BTreeMap<String, String>);
+
+/// RFC 9562 `UUIDv7` domain in `#![no_std]` with `uuid-serde`.
+#[verin::domain(uuid_v7)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EventId(uuid::Uuid);
 
 /// Closed set of modes in `#![no_std]`.
 #[verin::closed_set]
@@ -107,6 +112,8 @@ verin::verus! {
     }
 }
 
+const fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
+
 /// Exercise every domain type, model, closed set, and `TotalMap` in `#![no_std]`.
 ///
 /// # Panics
@@ -114,6 +121,12 @@ verin::verus! {
 /// Panics only if a known-valid compile-time fixture unexpectedly fails.
 #[must_use]
 pub fn smoke_no_std() -> bool {
+    assert_serde::<Percent>();
+    assert_serde::<Code>();
+    assert_serde::<Mode>();
+    assert_serde::<Window>();
+    assert_serde::<EventId>();
+
     let pct = Percent::const_new::<25>();
     let slot = Slot::const_new::<2>();
     let backoff = Backoff::const_from_millis::<250>();
@@ -125,6 +138,13 @@ pub fn smoke_no_std() -> bool {
     let mut map = BTreeMap::new();
     let _ = map.insert(String::from("k"), String::from("v"));
     let headers = SmallHeaders::try_new(map);
+    let event_id = EventId::try_new(uuid::Uuid::from_bytes([
+        0x01, 0x94, 0xf3, 0xa0, 0x12, 0x34, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+    ]));
+    let bad_event_id = EventId::try_new(uuid::Uuid::nil());
+    let nfc_ok = Refined::<String, StrRule<IsNfc>>::try_new(String::from("\u{00e9}"));
+    let nfc_norm = NormalizeNfc::normalize(String::from("e\u{0301}"));
     let win = Window::try_new(10, 20);
     let total = TotalMap::try_new([(Mode::Fast, 1_u8), (Mode::Safe, 2_u8)]);
     let cfg = Config { pct, slot };
@@ -137,6 +157,10 @@ pub fn smoke_no_std() -> bool {
         && unit.is_ok()
         && ids.is_ok()
         && headers.is_ok()
+        && event_id.is_ok()
+        && bad_event_id.is_err()
+        && nfc_ok.is_ok()
+        && nfc_norm == "\u{00e9}"
         && win.is_ok()
         && total.is_ok()
 }

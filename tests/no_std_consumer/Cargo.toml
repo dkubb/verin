@@ -9,7 +9,9 @@ publish      = false
 description  = "Standalone #![no_std] + alloc downstream consumer fixture verifying zero std leakage across verin-core and all macro expansions."
 
 [dependencies]
-verin = { path = "../..", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["alloc"] }
+uuid  = { version = "1.16", default-features = false }
+verin = { path = "../..", default-features = false, features = ["serde", "unicode", "uuid", "uuid-serde"] }
 
 [lints.rust]
 unsafe_code                   = "forbid"

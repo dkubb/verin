@@ -73,6 +73,27 @@ pub struct WebhookUrl(url::Url);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Money(rust_decimal::Decimal);
 
+/// RFC 9562 `UUIDv7` event identifier.
+#[verin::domain(uuid_v7)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EventId(uuid::Uuid);
+
+/// Strict multi-boundary settlement payload exercising `chrono-serde`,
+/// `decimal-serde`, `url-serde`, and `uuid-serde`.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettlementEvent {
+    /// Settlement amount.
+    amount: Money,
+    /// Delivery callback URL.
+    callback: WebhookUrl,
+    /// Event identifier.
+    event_id: EventId,
+    /// Settlement date in `2020-01-01..=2099-12-31`.
+    #[verin(2020-01-01..=2099-12-31)]
+    settled_on: chrono::NaiveDate,
+}
+
 /// Finite unit-interval confidence score.
 #[verin::domain(0.0..=1.0)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -305,5 +326,74 @@ mod tests {
         assert_eq!(patch.replacement().as_slice(), b"new");
         assert!(BytePatch::try_new(b"same".to_vec(), b"same".to_vec()).is_err());
         assert!(exercise_private_fixtures());
+    }
+
+    #[test]
+    fn plain_consumer_boundary_adapters_and_serde() {
+        use std::sync::LazyLock;
+
+        use verin::{IsNfc, MatchesRegex, Normalize, NormalizeNfc, Refined, RegexPattern, StrRule};
+
+        let event_json = concat!(
+            r#"{"event_id":"0194f3a0-1234-7000-8000-000000000001","#,
+            r#""settled_on":"2026-06-15","#,
+            r#""amount":"125.50","#,
+            r#""callback":"https://hooks.example.com/settle"}"#
+        );
+        let event: SettlementEvent =
+            serde_json::from_str(event_json).expect("valid settlement event");
+        assert_eq!(event.event_id().as_inner().get_version_num(), 7);
+        assert_eq!(event.settled_on().to_string(), "2026-06-15");
+        assert_eq!(event.amount().as_inner().to_string(), "125.50");
+        assert_eq!(event.callback().as_inner().as_str(), "https://hooks.example.com/settle");
+
+        let roundtrip: SettlementEvent =
+            serde_json::from_str(&serde_json::to_string(&event).expect("serialize event"))
+                .expect("roundtrip settlement event");
+        assert_eq!(roundtrip, event);
+
+        // Wrong UUID version rejected by uuid-serde.
+        assert!(
+            serde_json::from_str::<EventId>("\"0194f3a0-1234-4000-8000-000000000001\"").is_err()
+        );
+        // Out-of-range date rejected by chrono-serde.
+        let bad_date = event_json.replace("2026-06-15", "2019-12-31");
+        assert!(serde_json::from_str::<SettlementEvent>(&bad_date).is_err());
+        // Excess scale rejected by decimal-serde.
+        let bad_scale = event_json.replace("125.50", "125.505");
+        assert!(serde_json::from_str::<SettlementEvent>(&bad_scale).is_err());
+        // Non-HTTP URL rejected by url-serde.
+        let bad_url = event_json.replace("https://hooks.example.com/settle", "ftp://example.com");
+        assert!(serde_json::from_str::<SettlementEvent>(&bad_url).is_err());
+
+        let event_schema = serde_json::to_value(schemars::schema_for!(SettlementEvent))
+            .expect("settlement schema json");
+        assert_eq!(event_schema["type"].as_str(), Some("object"));
+        assert_eq!(event_schema["additionalProperties"].as_bool(), Some(false));
+        let id_schema =
+            serde_json::to_value(schemars::schema_for!(EventId)).expect("event id schema json");
+        assert_eq!(id_schema["format"].as_str(), Some("uuid"));
+
+        struct SkuPattern;
+        impl RegexPattern for SkuPattern {
+            fn regex() -> &'static regex::Regex {
+                static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+                    regex::Regex::new("^[A-Z]{2}-[0-9]{4}$").expect("valid regex")
+                });
+                &RE
+            }
+        }
+        assert!(
+            Refined::<String, StrRule<MatchesRegex<SkuPattern>>>::try_new("AB-1234".to_owned())
+                .is_ok()
+        );
+        assert!(
+            Refined::<String, StrRule<MatchesRegex<SkuPattern>>>::try_new("ab-1234".to_owned())
+                .is_err()
+        );
+
+        assert!(Refined::<String, StrRule<IsNfc>>::try_new("\u{00e9}".to_owned()).is_ok());
+        assert!(Refined::<String, StrRule<IsNfc>>::try_new("e\u{0301}".to_owned()).is_err());
+        assert_eq!(NormalizeNfc::normalize("e\u{0301}".to_owned()), "\u{00e9}");
     }
 }
