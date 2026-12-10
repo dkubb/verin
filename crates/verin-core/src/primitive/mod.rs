@@ -31,9 +31,10 @@ pub use numeric::{
 pub use path::{NormalRelativePath, PathError};
 pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};
 pub use string::{
-    AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, ByteLenError, CharLenError, CharLiteral, CharOr,
-    CharPredicate, EachChar, EmptyError, InvalidCharError, LenBytes, LenBytesEither, LenChars,
-    LenEitherGate, LenGate, NonEmpty, PrintableLine, PrintableLineChar, StrCarrier, StrRule,
+    AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit, AsciiHexDigit,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, ByteLenError, CharLenError,
+    CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError, LenBytes,
+    LenBytesEither, LenChars, LenEitherGate, LenGate, NonEmpty, PrintableLine, PrintableLineChar,
+    StrCarrier, StrRule,
 };
 pub use total_map::{TotalMap, TotalMapError};

@@ -15,13 +15,13 @@ use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
 use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
 use crate::primitive::{
-    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
-    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
-    AtMostGate, BelowMin, ByteLenError, CharLenError, CharOr, Distinct, DuplicateError, EachChar,
-    EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
-    LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
-    NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError,
-    Within, WithinGate,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit,
+    AsciiHexDigit, AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast,
+    AtLeastGate, AtMost, AtMostGate, BelowMin, ByteLenError, CharLenError, CharOr, Distinct,
+    DuplicateError, EachChar, EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError,
+    LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems,
+    NonEmpty, NonEmptyGate, NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError,
+    StrRule, TotalMapError, Within, WithinGate,
 };
 
 verus! {
@@ -185,6 +185,10 @@ pub struct ExCharOr<A, B>(CharOr<A, B>);
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
 pub struct ExAsciiByte<const B: u8>(AsciiByte<B>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiByteGate<const B: u8>(AsciiByteGate<B>);
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
@@ -376,6 +380,7 @@ impl<const B: u8> VerusAsciiCharPred for AsciiByte<B> {
     }
 
     fn verus_check_byte(b: u8) -> (ok: bool) {
+        force_gate::<AsciiByteGate<B>>();
         B < 128 && b == B
     }
 }

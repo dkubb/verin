@@ -34,13 +34,13 @@ use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, UuidVersionGate};
 use crate::composition::And;
 use crate::kernel::force_gate;
 use crate::primitive::{
-    AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost, AtMostGate,
-    CharLiteral, CharOr, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
-    DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange, DurationRangeGate,
-    EachChar, IndexBelow, IndexGate, LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries,
-    LenGate, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule, Within,
-    WithinGate,
+    AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit, AsciiHexDigit,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
+    AtMostGate, CharLiteral, CharOr, CharPredicate, ClosedSet, Distinct, DistinctBy,
+    DistinctChecker, DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange,
+    DurationRangeGate, EachChar, IndexBelow, IndexGate, LenBytes, LenBytesEither, LenChars,
+    LenEitherGate, LenEntries, LenGate, LenItems, NonEmpty, NormalRelativePath, Numeric,
+    PrintableLineChar, StrRule, Within, WithinGate,
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
@@ -840,10 +840,9 @@ impl<const C: char> CharSetOf for CharLiteral<C> {
     const CHAR_SET: CharSet = CharSet::literal(C);
 }
 impl<const B: u8> CharSetOf for AsciiByte<B> {
-    const CHAR_SET: CharSet = if B < 128 {
+    const CHAR_SET: CharSet = {
+        let () = <AsciiByteGate<B> as crate::kernel::Gate>::VALID;
         CharSet { ascii_mask: 1u128 << B, allow_non_ascii: false }
-    } else {
-        CharSet::EMPTY
     };
 }
 impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
@@ -1878,8 +1877,8 @@ mod tests {
         mod str_schema_of {
             mod str_schema {
                 use super::super::super::super::{
-                    AsciiDigit, AsciiUppercase, CharLiteral, CharOr, CharSet, EachChar, Schema,
-                    StrSchemaOf,
+                    AsciiByte, AsciiDigit, AsciiUppercase, CharLiteral, CharOr, CharSet, EachChar,
+                    Schema, StrSchemaOf,
                 };
 
                 #[test]
@@ -1903,6 +1902,17 @@ mod tests {
                             min_bytes: 0,
                             max_bytes: None,
                             charset: CharSet::ASCII_UPPERCASE.union(CharSet::literal('-')),
+                            opaque: false,
+                        }
+                    );
+                    assert_eq!(
+                        EachChar::<AsciiByte<b'-'>>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::literal('-'),
                             opaque: false,
                         }
                     );

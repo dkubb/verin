@@ -210,13 +210,25 @@ impl<const C: char> CharPredicate for CharLiteral<C> {
     }
 }
 
+/// Compile-time gate validating `B < 128` for [`AsciiByte`].
+pub struct AsciiByteGate<const B: u8>;
+
+impl<const B: u8> Sealed for AsciiByteGate<B> {}
+
+impl<const B: u8> Gate for AsciiByteGate<B> {
+    const VALID: () = {
+        assert!(B < 128, "AsciiByte<B> requires an ASCII byte (0..128)");
+    };
+}
+
 /// Exact single ASCII byte literal predicate (`0..128`, Verus-compatible `const B: u8`).
 pub struct AsciiByte<const B: u8>;
 
 impl<const B: u8> CharPredicate for AsciiByte<B> {
     #[inline]
     fn test(ch: char) -> bool {
-        (ch as u32) < 128 && (ch as u32) == u32::from(B)
+        force_gate::<AsciiByteGate<B>>();
+        (ch as u32) == u32::from(B)
     }
 }
 
@@ -655,7 +667,9 @@ mod tests {
                     assert!(AsciiByte::<b'-'>::test('-'));
                     assert!(!AsciiByte::<b'-'>::test('+'));
                     assert!(!AsciiByte::<b'-'>::test('é'));
-                    assert!(!AsciiByte::<0x80>::test('\u{0080}'));
+                    assert!(AsciiByte::<0x00>::test('\0'));
+                    assert!(AsciiByte::<0x7F>::test('\x7F'));
+                    assert!(!AsciiByte::<0x7F>::test('\u{0080}'));
                 }
             }
         }
@@ -1370,7 +1384,8 @@ mod proptests {
                         prop_assert!(AsciiByte::<b'-'>::test('-'));
                         prop_assert!(!AsciiByte::<b'-'>::test('a'));
                         prop_assert!(!AsciiByte::<b'-'>::test('é'));
-                        prop_assert!(!AsciiByte::<0x80>::test(ch));
+                        prop_assert_eq!(AsciiByte::<0x00>::test(ch), ch == '\0');
+                        prop_assert_eq!(AsciiByte::<0x7F>::test(ch), ch == '\x7F');
                     }
                 }
             }
