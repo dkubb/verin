@@ -163,7 +163,7 @@ vstd::prelude::verus! {
         }
 
         let mut seg_start: usize = 0;
-        let mut pos: usize = 0;
+        let mut pos: usize = seg_start;
         while pos < len
             invariant
                 len == bytes@.len(),
@@ -273,7 +273,7 @@ impl Predicate<str> for NormalRelativePath {
         }
 
         let mut seg_start: usize = 0;
-        let mut pos: usize = 0;
+        let mut pos: usize = seg_start;
         while pos < len {
             if bytes[pos] == b'/' {
                 check_path_segment(bytes, seg_start, pos)?;

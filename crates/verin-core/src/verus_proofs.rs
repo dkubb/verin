@@ -535,7 +535,6 @@ pub proof fn lemma_implies_within_within(
     x: int,
 )
     requires
-        spec_interval_wf(min1, max1),
         min2 <= min1,
         max1 <= max2,
         spec_within(min1, max1, x),
@@ -548,7 +547,6 @@ pub proof fn lemma_implies_within_within(
 /// Soundness of `Within<MIN1, MAX1> => AtLeast<MIN2>` widening edge.
 pub proof fn lemma_implies_within_at_least(min1: int, max1: int, min2: int, x: int)
     requires
-        spec_interval_wf(min1, max1),
         min2 <= min1,
         spec_within(min1, max1, x),
     ensures
@@ -559,7 +557,6 @@ pub proof fn lemma_implies_within_at_least(min1: int, max1: int, min2: int, x: i
 /// Soundness of `Within<MIN1, MAX1> => AtMost<MAX2>` widening edge.
 pub proof fn lemma_implies_within_at_most(min1: int, max1: int, max2: int, x: int)
     requires
-        spec_interval_wf(min1, max1),
         max1 <= max2,
         spec_within(min1, max1, x),
     ensures
@@ -590,7 +587,6 @@ pub proof fn lemma_implies_at_most_at_most(max1: int, max2: int, x: int)
 /// Soundness of `IndexBelow<N> => IndexBelow<M>` widening edge (`0 < N <= M`).
 pub proof fn lemma_implies_index_index(n: int, m: int, x: int)
     requires
-        0 < n,
         n <= m,
         spec_index_below(n, x),
     ensures
@@ -602,7 +598,6 @@ pub proof fn lemma_implies_index_index(n: int, m: int, x: int)
 /// Soundness of `IndexBelow<N> => AtMost<MAX>` widening edge (`0 < N`, `N - 1 <= MAX`).
 pub proof fn lemma_implies_index_at_most(n: int, max: int, x: int)
     requires
-        0 < n,
         n - 1 <= max,
         spec_index_below(n, x),
     ensures
@@ -619,9 +614,6 @@ pub proof fn lemma_implies_duration_range(
     nanos: int,
 )
     requires
-        0 <= min1,
-        min1 <= max1,
-        0 <= min2,
         min2 <= min1,
         max1 <= max2,
         min1 <= nanos && nanos <= max1,
@@ -680,9 +672,6 @@ pub open spec fn spec_schema_intersect(a: SpecIntSchema, b: SpecIntSchema) -> Sp
 /// Soundness of `Schema::intersect`: preserves well-formedness and agrees
 /// pointwise with logical conjunction of denotations.
 pub proof fn lemma_schema_intersect_sound(a: SpecIntSchema, b: SpecIntSchema, x: int)
-    requires
-        spec_schema_wf(a),
-        spec_schema_wf(b),
     ensures
         spec_schema_wf(spec_schema_intersect(a, b)),
         spec_schema_denotes(spec_schema_intersect(a, b), x)
@@ -692,9 +681,6 @@ pub proof fn lemma_schema_intersect_sound(a: SpecIntSchema, b: SpecIntSchema, x:
 
 /// Commutativity of `Schema::intersect`.
 pub proof fn lemma_schema_intersect_commutative(a: SpecIntSchema, b: SpecIntSchema)
-    requires
-        spec_schema_wf(a),
-        spec_schema_wf(b),
     ensures
         spec_schema_intersect(a, b) == spec_schema_intersect(b, a),
 {
@@ -736,7 +722,6 @@ pub proof fn lemma_charset_bitmap_ops(a: u128, b: u128, bit: u128)
 /// and `truncated == (total > len)`.
 pub proof fn lemma_validation_report_non_empty(cap: int, rest_len: int, total_count: int)
     requires
-        cap >= 1,
         0 <= rest_len,
         rest_len <= cap - 1,
         total_count >= 1 + rest_len,
@@ -1003,6 +988,62 @@ pub proof fn lemma_ce_days_epoch_anchors()
 {
 }
 
+proof fn lemma_yoe_doe_bounds(yoe: int, doy: int)
+    requires
+        0 <= yoe && yoe < 400,
+        0 <= doy && doy <= 365,
+        doy == 365 ==> (((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0)),
+    ensures
+        ({
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            0 <= doe && doe < 146_097
+                && (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365 == yoe
+        }),
+{
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let c = yoe / 100;
+    assert(0 <= c && c <= 3);
+    assert(0 <= doe && doe < 146_097);
+    let d1460 = doe / 1460;
+    let d36524 = doe / 36_524;
+    let d146096 = doe / 146_096;
+    assert(d146096 == if doe == 146_096 { 1int } else { 0int });
+    // Narrow `d36524` using the 4 century buckets `0..4`.
+    if doe < 36_524 {
+        assert(d36524 == 0);
+    } else if doe < 73_048 {
+        assert(d36524 == 1);
+    } else if doe < 109_572 {
+        assert(d36524 == 2);
+    } else if doe < 146_096 {
+        assert(d36524 == 3);
+    } else {
+        assert(doe == 146_096 && yoe == 399 && d36524 == 4);
+    }
+    assert(doe - d1460 + d36524 - d146096 >= yoe * 365);
+    assert(doe - d1460 + d36524 - d146096 < (yoe + 1) * 365);
+}
+
+proof fn lemma_doy_to_mp(mp: int, day: int)
+    requires
+        0 <= mp && mp < 12,
+        1 <= day && day <= if mp == 11 {
+            29int
+        } else if mp == 1 || mp == 3 || mp == 6 || mp == 8 {
+            30int
+        } else {
+            31int
+        },
+    ensures
+        ({
+            let doy = (153 * mp + 2) / 5 + day - 1;
+            0 <= doy && doy <= 365
+                && (5 * doy + 2) / 153 == mp
+                && doy - (153 * mp + 2) / 5 + 1 == day
+        }),
+{
+}
+
 /// Verified round-trip bijection between `spec_ce_days` and `spec_ce_days_to_ymd`
 /// for every valid proleptic Gregorian date `(year, month, day)`.
 pub proof fn lemma_ce_days_roundtrip(year: int, month: int, day: int)
@@ -1011,6 +1052,7 @@ pub proof fn lemma_ce_days_roundtrip(year: int, month: int, day: int)
     ensures
         spec_ce_days_to_ymd(spec_ce_days(year, month, day)) == (year, month, day),
 {
+    lemma_ce_days_decompose(year, month, day);
     let y = year - if month <= 2 { 1int } else { 0int };
     let era = y / 400;
     let yoe = y - era * 400;
@@ -1018,25 +1060,10 @@ pub proof fn lemma_ce_days_roundtrip(year: int, month: int, day: int)
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let ce = era * 146_097 + doe - 305;
-    assert(ce == spec_ce_days(year, month, day));
-    assert(0 <= yoe && yoe < 400);
-    assert(0 <= mp && mp < 12);
-    assert(0 <= doy && doy < 366);
-    // Leap day `Feb 29` only occurs when `year` is leap, i.e. `yoe` is `3, 7, ..., 399` (except 99, 199, 299).
-    if month == 2 && day == 29 {
-        assert((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0));
-        assert(((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0));
-        assert(doy == 365);
-    } else {
-        assert(doy < 365);
-    }
-    assert(0 <= doe && doe < 146_097);
+    lemma_doy_to_mp(mp, day);
+    lemma_yoe_doe_bounds(yoe, doy);
     assert((ce + 305) / 146_097 == era);
     assert((ce + 305) - era * 146_097 == doe);
-    assert((doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365 == yoe);
-    assert(doe - (365 * yoe + yoe / 4 - yoe / 100) == doy);
-    assert((5 * doy + 2) / 153 == mp);
-    assert(doy - (153 * mp + 2) / 5 + 1 == day);
 }
 
 proof fn lemma_yoe_days_monotone(yoe1: int, doy1: int, yoe2: int, doy2: int)
@@ -1059,6 +1086,57 @@ proof fn lemma_yoe_days_monotone(yoe1: int, doy1: int, yoe2: int, doy2: int)
     }
 }
 
+proof fn lemma_mp_doy_monotone(mp1: int, d1: int, mp2: int, d2: int)
+    requires
+        0 <= mp1 && mp1 < mp2 && mp2 < 12,
+        1 <= d1 && d1 <= if mp1 == 1 || mp1 == 3 || mp1 == 6 || mp1 == 8 { 30int } else { 31int },
+        1 <= d2,
+    ensures
+        ((153 * mp1 + 2) / 5 + d1 - 1) < ((153 * mp2 + 2) / 5 + d2 - 1),
+{
+    assert((153 * (mp1 + 1) + 2) / 5 - (153 * mp1 + 2) / 5
+        == if mp1 == 1 || mp1 == 3 || mp1 == 6 || mp1 == 8 { 30int } else { 31int });
+    assert((153 * (mp1 + 1) + 2) / 5 <= (153 * mp2 + 2) / 5);
+}
+
+proof fn lemma_ce_days_decompose(y: int, m: int, d: int)
+    requires
+        spec_valid_ymd(y, m, d),
+    ensures
+        ({
+            let yy = y - if m <= 2 { 1int } else { 0int };
+            let era = yy / 400;
+            let yoe = yy - era * 400;
+            let mp = if m > 2 { m - 3 } else { m + 9 };
+            let doy = (153 * mp + 2) / 5 + d - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            0 <= yoe && yoe < 400
+                && 0 <= mp && mp < 12
+                && 0 <= doy && doy <= 365
+                && (doy == 365 ==> (((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0)))
+                && 0 <= doe && doe < 146_097
+                && (1 <= d && d <= if mp == 1 || mp == 3 || mp == 6 || mp == 8 { 30int } else { 31int })
+                && spec_ce_days(y, m, d) == era * 146_097 + doe - 305
+        }),
+{
+    let yy = y - if m <= 2 { 1int } else { 0int };
+    let era = yy / 400;
+    let yoe = yy - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    lemma_doy_to_mp(mp, d);
+    if m == 2 && d == 29 {
+        assert(y == era * 400 + (yoe + 1));
+        assert(y % 4 == (yoe + 1) % 4);
+        assert(y % 100 == (yoe + 1) % 100);
+        assert(y % 400 == (yoe + 1) % 400);
+        assert(((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0));
+    } else {
+        assert(doy < 365);
+    }
+    lemma_yoe_doe_bounds(yoe, doy);
+}
+
 /// Verified strict monotonicity of `spec_ce_days`: lexicographically earlier valid
 /// Gregorian dates map to strictly smaller CE day numbers.
 pub proof fn lemma_ce_days_monotone(y1: int, m1: int, d1: int, y2: int, m2: int, d2: int)
@@ -1069,34 +1147,20 @@ pub proof fn lemma_ce_days_monotone(y1: int, m1: int, d1: int, y2: int, m2: int,
     ensures
         spec_ce_days(y1, m1, d1) < spec_ce_days(y2, m2, d2),
 {
+    lemma_ce_days_decompose(y1, m1, d1);
+    lemma_ce_days_decompose(y2, m2, d2);
     let yy1 = y1 - if m1 <= 2 { 1int } else { 0int };
     let era1 = yy1 / 400;
     let yoe1 = yy1 - era1 * 400;
     let mp1 = if m1 > 2 { m1 - 3 } else { m1 + 9 };
     let doy1 = (153 * mp1 + 2) / 5 + d1 - 1;
-    let doe1 = yoe1 * 365 + yoe1 / 4 - yoe1 / 100 + doy1;
 
     let yy2 = y2 - if m2 <= 2 { 1int } else { 0int };
     let era2 = yy2 / 400;
     let yoe2 = yy2 - era2 * 400;
     let mp2 = if m2 > 2 { m2 - 3 } else { m2 + 9 };
     let doy2 = (153 * mp2 + 2) / 5 + d2 - 1;
-    let doe2 = yoe2 * 365 + yoe2 / 4 - yoe2 / 100 + doy2;
 
-    assert(0 <= doy1 && doy1 <= 365);
-    assert(0 <= doy2 && doy2 <= 365);
-    if m1 == 2 && d1 == 29 {
-        assert(((yoe1 + 1) % 4 == 0 && (yoe1 + 1) % 100 != 0) || ((yoe1 + 1) % 400 == 0));
-    } else {
-        assert(doy1 < 365);
-    }
-    if m2 == 2 && d2 == 29 {
-        assert(((yoe2 + 1) % 4 == 0 && (yoe2 + 1) % 100 != 0) || ((yoe2 + 1) % 400 == 0));
-    } else {
-        assert(doy2 < 365);
-    }
-    assert(0 <= doe1 && doe1 < 146_097);
-    assert(0 <= doe2 && doe2 < 146_097);
     if yy1 < yy2 {
         if era1 == era2 {
             assert(yoe1 < yoe2);
@@ -1105,10 +1169,9 @@ pub proof fn lemma_ce_days_monotone(y1: int, m1: int, d1: int, y2: int, m2: int,
             assert(era1 < era2);
         }
     } else {
-        assert(yy1 == yy2);
-        assert(era1 == era2 && yoe1 == yoe2);
+        assert(yy1 == yy2 && era1 == era2 && yoe1 == yoe2);
         if mp1 < mp2 {
-            assert(doy1 < doy2);
+            lemma_mp_doy_monotone(mp1, d1, mp2, d2);
         } else {
             assert(mp1 == mp2 && d1 < d2);
         }
