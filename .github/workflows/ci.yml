@@ -163,9 +163,11 @@ jobs:
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just@1.59.0
-      - name: Run workspace unit, integration, and doc tests
+      - name: Run workspace unit, integration, and doc tests (all-features)
         run: cargo test --all-features --workspace -- --skip compile_fail_guards
-      - name: Run examples
+      - name: Run workspace unit, integration, and doc tests (no-default-features)
+        run: cargo test --no-default-features --workspace -- --skip compile_fail_guards
+      - name: Run examples (minimal required-features and all-features)
         run: just examples
 
   ui-tests:

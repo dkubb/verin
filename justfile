@@ -14,22 +14,42 @@ fmt-check:
 # Clippy lint gate across workspace
 lint:
     cargo clippy --all-features --all-targets --workspace -- --deny warnings
-    cargo clippy --no-default-features --workspace -- --deny warnings
+    cargo clippy --all-targets --no-default-features --workspace -- --deny warnings
 
-# Run unit, integration, and doc tests
+# Run unit, integration, and doc tests across all-features and minimal features
 test:
     cargo test --all-features --workspace
+    cargo test --no-default-features --workspace -- --skip compile_fail_guards
 
-# Build and execute every registered example
+# Build and execute every registered example under minimal required-features and all-features
 examples:
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
-    example_names="$(awk '/^\[\[example\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; f=0}' Cargo.toml)"
-    while IFS= read -r ex; do
+    example_rows="$(awk '
+        /^\[\[example\]\]/ { if (name != "") printf "%s\t%s\n", name, req; name = ""; req = ""; in_ex = 1; next }
+        /^\[/ && !/^\[\[example\]\]/ { if (name != "") printf "%s\t%s\n", name, req; name = ""; req = ""; in_ex = 0; next }
+        in_ex && /^name =/ { gsub(/"/, "", $3); name = $3 }
+        in_ex && /^required-features =/ {
+            line = $0
+            sub(/^[^[]*\[/, "", line)
+            sub(/\].*$/, "", line)
+            gsub(/[" ]/, "", line)
+            req = line
+        }
+        END { if (name != "") printf "%s\t%s\n", name, req }
+    ' Cargo.toml)"
+    while IFS=$'\t' read -r ex req; do
         if [[ -n ${ex} ]]; then
-            printf 'Running example: %s\n' "${ex}"
+            if [[ -n ${req} ]]; then
+                printf 'Running example (minimal features %s): %s\n' "${req}" "${ex}"
+                cargo run --example "${ex}" --features "${req}" --no-default-features --quiet
+            else
+                printf 'Running example (no-default-features): %s\n' "${ex}"
+                cargo run --example "${ex}" --no-default-features --quiet
+            fi
+            printf 'Running example (all-features): %s\n' "${ex}"
             cargo run --all-features --example "${ex}" --quiet
         fi
-    done <<< "${example_names}"
+    done <<< "${example_rows}"
 
 # Check markdown documentation formatting
 docs:
