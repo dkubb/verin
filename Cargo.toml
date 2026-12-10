@@ -65,7 +65,7 @@ verin-macros = { version = "0.0.0", path = "crates/verin-macros" }
 
 [dev-dependencies]
 chrono       = { version = "0.4", default-features = false }
-jsonschema   = { version = "0.29", default-features = false }
+jsonschema   = { version = "0.65", default-features = false }
 proptest     = { version = "1.6", default-features = false, features = ["std"] }
 regex        = { version = "1.11", default-features = false, features = ["std", "unicode-perl"] }
 rust_decimal = { version = "1.37", default-features = false }
