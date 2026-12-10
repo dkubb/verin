@@ -502,3 +502,264 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
         assert_eq!(pulled_r.load(Ordering::SeqCst), 3);
     }
 }
+
+/// Non-human-readable binary deserializer emitting raw `&[u8]`.
+#[cfg(feature = "uuid-serde")]
+struct BinaryBytesDe<'a>(&'a [u8]);
+
+#[cfg(feature = "uuid-serde")]
+impl<'de> Deserializer<'de> for BinaryBytesDe<'de> {
+    type Error = TestErr;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_bytes(self.0)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Hostile non-human-readable byte-sequence deserializer advertising
+/// `size_hint = usize::MAX` and counting exact element reads.
+#[cfg(feature = "uuid-serde")]
+struct HostileBinarySeqDe<'a> {
+    total: usize,
+    pulled: &'a AtomicUsize,
+}
+
+#[cfg(feature = "uuid-serde")]
+struct HostileBinarySeqAccess<'a> {
+    remaining: usize,
+    pulled: &'a AtomicUsize,
+}
+
+#[cfg(feature = "uuid-serde")]
+impl<'de> SeqAccess<'de> for HostileBinarySeqAccess<'_> {
+    type Error = TestErr;
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(usize::MAX)
+    }
+
+    fn next_element_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Self::Error> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        self.remaining -= 1;
+        let idx = self.pulled.fetch_add(1, Ordering::SeqCst);
+        let byte: u8 = match idx {
+            6 => 0x70,
+            8 => 0x80,
+            _ => 0x11,
+        };
+        seed.deserialize(byte.into_deserializer()).map(Some)
+    }
+}
+
+#[cfg(feature = "uuid-serde")]
+impl<'de> Deserializer<'de> for HostileBinarySeqDe<'_> {
+    type Error = TestErr;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_seq(HostileBinarySeqAccess { remaining: self.total, pulled: self.pulled })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[cfg(feature = "uuid-serde")]
+struct CountingUuidSeqDe<'a> {
+    total: usize,
+    pulled: &'a AtomicUsize,
+    val: &'a str,
+}
+
+#[cfg(feature = "uuid-serde")]
+struct CountingUuidSeqAccess<'a> {
+    remaining: usize,
+    pulled: &'a AtomicUsize,
+    val: &'a str,
+}
+
+#[cfg(feature = "uuid-serde")]
+impl<'de> SeqAccess<'de> for CountingUuidSeqAccess<'de> {
+    type Error = TestErr;
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(usize::MAX)
+    }
+
+    fn next_element_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Self::Error> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        self.remaining -= 1;
+        self.pulled.fetch_add(1, Ordering::SeqCst);
+        seed.deserialize(self.val.into_deserializer()).map(Some)
+    }
+}
+
+#[cfg(feature = "uuid-serde")]
+impl<'de> Deserializer<'de> for CountingUuidSeqDe<'de> {
+    type Error = TestErr;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+        Err(de::Error::custom("unexpected deserialize_any"))
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_seq(CountingUuidSeqAccess {
+            remaining: self.total,
+            pulled: self.pulled,
+            val: self.val,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[cfg(feature = "uuid-serde")]
+#[test]
+fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
+    use uuid::Uuid;
+    use verin::{UUID_STR_LEN, UuidVersion};
+
+    #[verin::domain(uuid_v7)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct EventId(Uuid);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EventEnvelope {
+        id: EventId,
+        #[verin(1..=100)]
+        count: u16,
+    }
+
+    let valid_v7_str = "0195f1a2-0000-7000-8000-000000000007";
+    let valid_v4_str = "550e8400-e29b-41d4-a716-446655440000";
+
+    // 1. Human-readable OwnedStringDe accepts canonical v7 and rejects >36B DoS strings pre-parse.
+    let parsed_owned = EventId::deserialize(OwnedStringDe(valid_v7_str.to_owned())).unwrap();
+    assert_eq!(parsed_owned.as_inner().to_string(), valid_v7_str);
+
+    let over_37 = format!("{valid_v7_str}x");
+    assert_eq!(over_37.len(), UUID_STR_LEN + 1);
+    let err_37 = EventId::deserialize(OwnedStringDe(over_37)).unwrap_err();
+    assert!(err_37.to_string().contains("ingress cap"), "unexpected error: {err_37}");
+
+    let err_huge = EventId::deserialize(OwnedStringDe("a".repeat(10_000))).unwrap_err();
+    assert!(err_huge.to_string().contains("ingress cap"), "unexpected error: {err_huge}");
+
+    // Non-canonical and wrong-version strings rejected:
+    for bad in [
+        valid_v4_str,
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "0195f1a2000070008000000000000007",
+        "{0195f1a2-0000-7000-8000-000000000007}",
+    ] {
+        assert!(
+            EventId::deserialize(OwnedStringDe(bad.to_owned())).is_err(),
+            "should reject {bad}"
+        );
+    }
+
+    // 2. Binary wire format: exact 16-byte bytes & hostile CountingSeqDe cap at 17 bytes.
+    let valid_bytes = *parsed_owned.as_inner().as_bytes();
+    let from_bin =
+        Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&valid_bytes)).unwrap();
+    assert_eq!(*from_bin.as_inner(), *parsed_owned.as_inner());
+    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&[0u8; 16])).is_err());
+    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&[0xffu8; 16])).is_err());
+    assert!(
+        Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&valid_bytes[..15])).is_err()
+    );
+    let mut over_bin = [0u8; 17];
+    over_bin[..16].copy_from_slice(&valid_bytes);
+    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&over_bin)).is_err());
+
+    let pulled_seq = AtomicUsize::new(0);
+    assert!(
+        Refined::<Uuid, UuidVersion<7>>::deserialize(HostileBinarySeqDe {
+            total: 100_000,
+            pulled: &pulled_seq,
+        })
+        .is_err()
+    );
+    assert_eq!(
+        pulled_seq.load(Ordering::SeqCst),
+        0,
+        "binary UUID visitor must reject hostile sequences before reading any element"
+    );
+
+    // Hostile sequence of EventId values under LenItems<1, 3> aborts at MAX + 1 = 4:
+    let pulled_vec = AtomicUsize::new(0);
+    assert!(
+        Refined::<Vec<EventId>, LenItems<1, 3>>::deserialize(CountingUuidSeqDe {
+            total: 100_000,
+            pulled: &pulled_vec,
+            val: valid_v7_str,
+        })
+        .is_err()
+    );
+    assert_eq!(pulled_vec.load(Ordering::SeqCst), 4, "must abort at MAX + 1 = 4");
+
+    // 3. Strict #[verin::model] containing EventId:
+    let json_ok = format!(r#"{{"id":"{valid_v7_str}","count":3}}"#);
+    let env: EventEnvelope = serde_json::from_str(&json_ok).unwrap();
+    let roundtrip: EventEnvelope =
+        serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
+    assert_eq!(env, roundtrip);
+
+    // Unknown, duplicate, missing, wrong-version, and oversized id rejected:
+    assert!(
+        serde_json::from_str::<EventEnvelope>(&format!(
+            r#"{{"id":"{valid_v7_str}","count":3,"extra":1}}"#
+        ))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<EventEnvelope>(&format!(
+            r#"{{"id":"{valid_v7_str}","id":"{valid_v7_str}","count":3}}"#
+        ))
+        .is_err()
+    );
+    assert!(serde_json::from_str::<EventEnvelope>(r#"{"count":3}"#).is_err());
+    assert!(
+        serde_json::from_str::<EventEnvelope>(&format!(r#"{{"id":"{valid_v4_str}","count":3}}"#))
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<EventEnvelope>(&format!(
+            r#"{{"id":"{}","count":3}}"#,
+            "a".repeat(1_000)
+        ))
+        .is_err()
+    );
+}
