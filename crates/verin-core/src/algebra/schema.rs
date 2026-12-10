@@ -15,10 +15,12 @@ use url::Url;
 use vstd::prelude::*;
 
 #[cfg(feature = "chrono")]
-use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange};
+use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate};
 #[cfg(feature = "decimal")]
-use crate::boundary::decimal::{DecimalInRange, DecimalMaxScale};
-use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
+use crate::boundary::decimal::{
+    DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleGate,
+};
+use crate::boundary::float::{Finite, FloatCarrier, FloatInRange, FloatRangeGate};
 #[cfg(feature = "regex")]
 use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 #[cfg(feature = "unicode")]
@@ -26,13 +28,15 @@ use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url")]
 use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
 use crate::composition::And;
+use crate::kernel::force_gate;
 use crate::primitive::{
     AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
-    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, CharLiteral, CharOr,
-    CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
-    DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars,
-    LenEntries, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule,
-    Within,
+    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost, AtMostGate,
+    CharLiteral, CharOr, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
+    DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange, DurationRangeGate,
+    EachChar, IndexBelow, IndexGate, LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries,
+    LenGate, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule, Within,
+    WithinGate,
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
@@ -846,6 +850,7 @@ pub trait StrSchemaOf {
 
 impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenChars<MIN, MAX> {
     fn str_schema() -> Schema {
+        force_gate::<LenGate<MIN, MAX>>();
         Schema::Str {
             min_chars: MIN,
             max_chars: Some(MAX),
@@ -859,6 +864,7 @@ impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenChars<MIN, MAX> {
 
 impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenBytes<MIN, MAX> {
     fn str_schema() -> Schema {
+        force_gate::<LenGate<MIN, MAX>>();
         Schema::Str {
             min_chars: 0,
             max_chars: None,
@@ -872,6 +878,7 @@ impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenBytes<MIN, MAX> {
 
 impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
     fn str_schema() -> Schema {
+        force_gate::<LenEitherGate<A, B>>();
         Schema::Str {
             min_chars: 0,
             max_chars: None,
@@ -936,24 +943,28 @@ pub trait PredicateSchema<T: ?Sized> {
 
 impl<T: Numeric, const MIN: i128, const MAX: i128> PredicateSchema<T> for Within<MIN, MAX> {
     fn schema() -> Schema {
+        force_gate::<WithinGate<T, MIN, MAX>>();
         Schema::IntInterval { min: MIN, max: MAX }
     }
 }
 
 impl<T: Numeric, const MIN: i128> PredicateSchema<T> for AtLeast<MIN> {
     fn schema() -> Schema {
+        force_gate::<AtLeastGate<T, MIN>>();
         Schema::IntInterval { min: MIN, max: T::MAX_I128 }
     }
 }
 
 impl<T: Numeric, const MAX: i128> PredicateSchema<T> for AtMost<MAX> {
     fn schema() -> Schema {
+        force_gate::<AtMostGate<T, MAX>>();
         Schema::IntInterval { min: T::MIN_I128, max: MAX }
     }
 }
 
 impl<const N: usize> PredicateSchema<usize> for IndexBelow<N> {
     fn schema() -> Schema {
+        force_gate::<IndexGate<N>>();
         Schema::IntInterval { min: 0, max: (N - 1) as i128 }
     }
 }
@@ -974,6 +985,7 @@ impl<
 {
     #[allow(clippy::cast_precision_loss)]
     fn schema() -> Schema {
+        force_gate::<FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
         Schema::FloatInterval {
             min: (MIN_NUM as f64) / (MIN_DEN as f64),
             max: (MAX_NUM as f64) / (MAX_DEN as f64),
@@ -985,18 +997,21 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128> PredicateSchema<Duration>
     for DurationInRange<MIN_NANOS, MAX_NANOS>
 {
     fn schema() -> Schema {
+        force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
         Schema::Opaque
     }
 }
 
 impl<const MIN_NANOS: u128> PredicateSchema<Duration> for DurationAtLeast<MIN_NANOS> {
     fn schema() -> Schema {
+        force_gate::<DurationBoundGate<MIN_NANOS>>();
         Schema::Opaque
     }
 }
 
 impl<const MAX_NANOS: u128> PredicateSchema<Duration> for DurationAtMost<MAX_NANOS> {
     fn schema() -> Schema {
+        force_gate::<DurationBoundGate<MAX_NANOS>>();
         Schema::Opaque
     }
 }
@@ -1009,6 +1024,7 @@ impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
 
 impl<T, const MIN: usize, const MAX: usize> PredicateSchema<Vec<T>> for LenItems<MIN, MAX> {
     fn schema() -> Schema {
+        force_gate::<LenGate<MIN, MAX>>();
         Schema::Seq { min_items: MIN, max_items: Some(MAX), unique_items: false }
     }
 }
@@ -1030,6 +1046,7 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
     PredicateSchema<Decimal> for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
     fn schema() -> Schema {
+        force_gate::<DecimalRangeGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>>();
         Schema::Opaque
     }
 }
@@ -1037,6 +1054,7 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
 #[cfg(feature = "decimal")]
 impl<const MAX_SCALE: u32> PredicateSchema<Decimal> for DecimalMaxScale<MAX_SCALE> {
     fn schema() -> Schema {
+        force_gate::<DecimalScaleGate<MAX_SCALE>>();
         Schema::Opaque
     }
 }
@@ -1060,6 +1078,7 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
     fn schema() -> Schema {
+        force_gate::<DateRangeGate<MIN_DAYS, MAX_DAYS>>();
         Schema::Opaque
     }
 }
@@ -1110,6 +1129,7 @@ impl<K, V, const MIN: usize, const MAX: usize> PredicateSchema<BTreeMap<K, V>>
     for LenEntries<MIN, MAX>
 {
     fn schema() -> Schema {
+        force_gate::<LenGate<MIN, MAX>>();
         Schema::Map { min_entries: MIN, max_entries: Some(MAX) }
     }
 }

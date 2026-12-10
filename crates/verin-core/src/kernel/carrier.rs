@@ -130,6 +130,7 @@ vstd::prelude::verus! {
             ensures
                 out.spec_inner() == self.spec_inner(),
         {
+            force_gate::<P::EdgeGate>();
             Refined::<T, W>::from_proven(self.inner)
         }
     }

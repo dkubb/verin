@@ -12,7 +12,7 @@ use vstd::utf8::encode_utf8;
 use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
 use crate::kernel::sealed::Sealed;
-use crate::kernel::{Gate, Implies, Refined, Value};
+use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
 use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
 use crate::primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
@@ -446,6 +446,7 @@ impl<const MIN: usize, const MAX: usize> VerusStrPred for LenBytes<MIN, MAX> {
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
+        force_gate::<LenGate<MIN, MAX>>();
         let actual = s.as_bytes().len();
         if actual < MIN || actual > MAX {
             Err(ByteLenError { actual })
@@ -464,6 +465,7 @@ impl<const A: usize, const B: usize> VerusStrPred for LenBytesEither<A, B> {
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
+        force_gate::<LenEitherGate<A, B>>();
         let actual = s.as_bytes().len();
         if actual == A || actual == B {
             Ok(())
@@ -481,6 +483,7 @@ impl<const MIN: usize, const MAX: usize> VerusStrPred for LenChars<MIN, MAX> {
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), CharLenError>) {
+        force_gate::<LenGate<MIN, MAX>>();
         let actual = s.unicode_len();
         if actual < MIN || actual > MAX {
             Err(CharLenError { actual })
