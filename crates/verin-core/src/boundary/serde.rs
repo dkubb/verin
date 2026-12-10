@@ -82,7 +82,8 @@ impl CapPolicy {
             (Self::StrBytes(a), Self::StrBytes(b)) => Self::StrBytes(if a >= b { a } else { b }),
             (Self::StrChars(a), Self::StrChars(b)) => Self::StrChars(if a >= b { a } else { b }),
             (Self::StrBytes(b), Self::StrChars(c)) | (Self::StrChars(c), Self::StrBytes(b)) => {
-                if b >= c.saturating_mul(4) { Self::StrBytes(b) } else { Self::StrChars(c) }
+                let char_bytes = c.saturating_mul(4);
+                Self::StrBytes(if b >= char_bytes { b } else { char_bytes })
             }
             (Self::SeqItems(a), Self::SeqItems(b)) => Self::SeqItems(if a >= b { a } else { b }),
             (Self::MapEntries(a), Self::MapEntries(b)) => {
@@ -1107,11 +1108,11 @@ mod tests {
                 );
                 assert_eq!(
                     CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)),
-                    CapPolicy::StrChars(8)
+                    CapPolicy::StrBytes(32)
                 );
                 assert_eq!(
                     CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)),
-                    CapPolicy::StrChars(4)
+                    CapPolicy::StrBytes(16)
                 );
                 assert_eq!(
                     CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(40)),
@@ -2411,8 +2412,8 @@ mod proptests {
                     let larger_bytes = chars * 4;
                     prop_assert_eq!(CapPolicy::StrBytes(larger_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(larger_bytes));
                     prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(larger_bytes)), CapPolicy::StrBytes(larger_bytes));
-                    prop_assert_eq!(CapPolicy::StrBytes(smaller_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrChars(chars));
-                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(smaller_bytes)), CapPolicy::StrChars(chars));
+                    prop_assert_eq!(CapPolicy::StrBytes(smaller_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(larger_bytes));
+                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(smaller_bytes)), CapPolicy::StrBytes(larger_bytes));
 
                     prop_assert_eq!(CapPolicy::SeqItems(lo).widest(CapPolicy::SeqItems(hi)), CapPolicy::SeqItems(hi));
                     prop_assert_eq!(CapPolicy::SeqItems(hi).widest(CapPolicy::SeqItems(lo)), CapPolicy::SeqItems(hi));

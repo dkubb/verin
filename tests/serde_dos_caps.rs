@@ -241,6 +241,12 @@ fn counting_deserializer_proves_max_plus_one_stream_abort() {
     assert!(Chars2::deserialize(OwnedStringDe(String::from("abc"))).is_err());
     assert!(Chars2::deserialize(OwnedStringDe(String::from("123456789"))).is_err());
 
+    // Mixed `Or<LenBytes<0, 4>, LenChars<0, 2>>` must accept both 4-byte ASCII and 2-char 8-byte UTF-8:
+    type MixedOr = Refined<String, StrRule<verin::Or<LenBytes<0, 4>, LenChars<0, 2>>>>;
+    assert_eq!(serde_json::from_str::<MixedOr>(r#""abcd""#).unwrap().as_inner(), "abcd");
+    assert_eq!(serde_json::from_str::<MixedOr>(r#""🦀🦀""#).unwrap().as_inner(), "🦀🦀");
+    assert!(serde_json::from_str::<MixedOr>(r#""abcde""#).is_err());
+
     // Wrong wire types exercise `Visitor::expecting` on string, vec, and map visitors:
     assert!(serde_json::from_str::<Str4>("123").is_err());
     assert!(serde_json::from_str::<Cap3>("123").is_err());
@@ -308,7 +314,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
 
     // Symmetric StrChars / StrBytes CapPolicy combinations:
     assert_eq!(CapPolicy::StrChars(4).tightest(CapPolicy::StrBytes(10)), CapPolicy::StrBytes(10));
-    assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)), CapPolicy::StrChars(4));
+    assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)), CapPolicy::StrBytes(16));
 
     // Exercise every DeserializeRule impl on Refined:
     let within_val: Refined<u8, Within<1, 10>> = serde_json::from_str("5").unwrap();
@@ -377,7 +383,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
     assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrChars(8)), CapPolicy::StrChars(8));
     assert_eq!(CapPolicy::StrChars(8).widest(CapPolicy::StrChars(4)), CapPolicy::StrChars(8));
     assert_eq!(CapPolicy::StrBytes(40).widest(CapPolicy::StrChars(4)), CapPolicy::StrBytes(40));
-    assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)), CapPolicy::StrChars(8));
+    assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)), CapPolicy::StrBytes(32));
     assert_eq!(CapPolicy::SeqItems(2).widest(CapPolicy::SeqItems(5)), CapPolicy::SeqItems(5));
     assert_eq!(CapPolicy::SeqItems(5).widest(CapPolicy::SeqItems(2)), CapPolicy::SeqItems(5));
     assert_eq!(CapPolicy::MapEntries(2).widest(CapPolicy::MapEntries(5)), CapPolicy::MapEntries(5));
