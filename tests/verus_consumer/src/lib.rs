@@ -759,6 +759,18 @@ verin::verus! {
         let _ = rec.title();
         (score, tags_len, meta_len, first_note_byte)
     }
+
+    /// Downstream proof exercising verified `Clone::clone` postconditions on
+    /// `#[verin::model]` with scalar, `Vec`, `BTreeMap`, and `String` fields.
+    pub fn clone_verified_record(rec: &VerifiedRecord) -> (out: VerifiedRecord)
+        ensures
+            out.spec_score() == rec.spec_score(),
+            out.spec_tags()@ == rec.spec_tags()@,
+            out.spec_meta()@ == rec.spec_meta()@,
+            out.spec_code()@ == rec.spec_code()@,
+    {
+        rec.clone()
+    }
 }
 
 /// Regression module ensuring private and `pub(crate)` domains and models do not

@@ -631,6 +631,13 @@ pub fn emit_model_verus(
     let spec_getters: Vec<Ident> =
         field_idents.iter().map(|id| format_ident!("spec_{id}")).collect();
 
+    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let spec_vis = if emit_verified_clone {
+        quote! { pub }
+    } else {
+        mvis.clone()
+    };
+
     let spec_getter_fns: Vec<TokenStream> = field_idents
         .iter()
         .zip(field_tys.iter())
@@ -639,7 +646,7 @@ pub fn emit_model_verus(
             let doc = format!("Verus specification accessor for the `{ident}` field.");
             quote! {
                 #[doc = #doc]
-                #mvis closed spec fn #spec_fn(&self) -> #ty {
+                #spec_vis closed spec fn #spec_fn(&self) -> #ty {
                     self.#ident
                 }
             }
@@ -744,12 +751,17 @@ pub fn emit_model_verus(
         quote! { __verin_out == (#(self.#spec_getters()),*) }
     };
 
-    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
     let verified_clone_impl = if emit_verified_clone {
         quote! {
             impl ::core::clone::Clone for #name {
                 #[inline]
-                fn clone(&self) -> (__verin_out: Self) {
+                fn clone(&self) -> (__verin_out: Self)
+                    ensures
+                        #(::verin::__private::vstd::pervasive::cloned(
+                            self.#spec_getters(),
+                            __verin_out.#spec_getters()
+                        ),)*
+                {
                     proof {
                         use_type_invariant(self);
                     }
@@ -2054,6 +2066,9 @@ mod tests {
             )
             .to_string();
             assert!(single_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(single_out.contains(
+                "vstd :: pervasive :: cloned (self . spec_start () , __verin_out . spec_start ())"
+            ));
             assert!(single_out.contains("doc = \"doc\""));
             assert!(!single_out.contains("derive ("));
             assert!(single_out.contains("__verin_out == self . spec_start ()"));
@@ -2116,6 +2131,42 @@ mod tests {
             .to_string();
             assert!(!non_path_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(non_path_out.contains("derive (123)"));
+
+            let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+            let priv_no_clone = emit_model_verus(
+                &priv_vis,
+                &name,
+                &attrs_copy_clone,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &err_name,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(priv_no_clone.contains("pub (super) closed spec fn spec_start"));
+
+            let priv_clone = emit_model_verus(
+                &priv_vis,
+                &name,
+                &attrs_clone,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &err_name,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(priv_clone.contains("pub closed spec fn spec_start"));
+            assert!(priv_clone.contains(
+                "vstd :: pervasive :: cloned (self . spec_start () , __verin_out . spec_start ())"
+            ));
         }
     }
 
@@ -2834,8 +2885,12 @@ mod proptests {
                 )
                 .to_string();
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                let expected_cloned_field = format!(
+                    "vstd :: pervasive :: cloned (self . spec_{f1} () , __verin_out . spec_{f1} ())"
+                );
                 let expected_single_parts = format!("__verin_out == self . spec_{f1} ()");
                 prop_assert!(s_out.contains(&expected_clone));
+                prop_assert!(s_out.contains(&expected_cloned_field));
                 prop_assert!(s_out.contains("doc = \"doc\""));
                 prop_assert!(!s_out.contains("derive ("));
                 prop_assert!(s_out.contains(&expected_single_parts));
