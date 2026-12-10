@@ -1,22 +1,34 @@
 #!/usr/bin/env rust-script
 //! ```cargo
 //! [dependencies]
+//! proc-macro2 = "1.0"
 //! syn = { version = "3.0", features = ["full", "visit"] }
 //! walkdir = "2.5"
 //! ```
 //!
-//! AST hygiene verifier for `verin`:
-//! 1. Zero `#[coverage(off)]` annotations anywhere in the workspace.
-//! 2. Zero `from_proven` references outside `crates/verin-core/src/kernel/`.
-//! 3. Zero `unsafe` blocks, functions, traits, or impls anywhere in library/macro code.
+//! AST and token-stream hygiene verifier for `verin`:
+//! 1. Zero `#[coverage(...)]` or `#[cfg_attr(..., coverage(...))]` annotations
+//!    anywhere in workspace crates or downstream consumers (including macro bodies).
+//! 2. Zero `from_proven` references outside `crates/verin-core/src/kernel/`
+//!    (including inside `verus!` and other macro bodies).
+//! 3. Zero `unsafe` keywords, blocks, functions, traits, or impls anywhere in
+//!    library, macro, or consumer source code (including macro bodies).
 //! 4. Zero public `*Gate` exports at the `verin` crate root (`src/lib.rs`).
-//! 5. Zero `admit` / `assume` / `uninterp` anywhere; Verus TCB bridge attributes
-//!    (`external_body`, `external_type_specification`, `external_trait_specification`)
-//!    strictly confined to the audited manifest in `docs/verification.md`.
+//! 5. Zero `admit(...)`, `assume(...)`, `assume_specification`, `uninterp`,
+//!    `axiom fn`, or forbidden Verus directives (`external`,
+//!    `external_fn_specification`, `assume_termination`,
+//!    `exec_allows_no_decreases_clause`) anywhere; audited Verus TCB directives
+//!    (`external_body`, `external_type_specification`,
+//!    `external_trait_specification`) pinned by exact `(file, directive, count)`
+//!    to the manifest in `docs/verification.md`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::str::FromStr;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use walkdir::WalkDir;
 
@@ -43,8 +55,7 @@ fn collect_use_idents(tree: &syn::UseTree, out: &mut Vec<String>) {
 impl HygieneVisitor {
     fn check_attrs(&mut self, attrs: &[syn::Attribute]) {
         for attr in attrs {
-            let path = attr.path();
-            if path.is_ident("coverage") {
+            if attr.path().is_ident("coverage") {
                 self.errors.push(format!(
                     "{}: forbidden #[coverage(...)] attribute (verin enforces 0 coverage(off) sites)",
                     self.file
@@ -103,51 +114,440 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 }
 
-const TCB_ALLOWLIST: &[&str] = &[
-    "crates/verin-core/src/kernel/carrier.rs",
-    "crates/verin-core/src/kernel/traits.rs",
-    "crates/verin-core/src/verus_proofs.rs",
-    "crates/verin-macros-impl/src/verus_emit.rs",
+/// Exact audited Verus TCB directive manifest matching `docs/verification.md`.
+///
+/// Any addition, removal, or count drift fails verification until audited and
+/// updated in both this manifest and `docs/verification.md`.
+const TCB_MANIFEST: &[(&str, &str, usize)] = &[
+    ("crates/verin-core/src/kernel/carrier.rs", "external_body", 3),
+    ("crates/verin-core/src/kernel/traits.rs", "external_body", 1),
+    ("crates/verin-core/src/verus_proofs.rs", "external_body", 7),
+    ("crates/verin-core/src/verus_proofs.rs", "external_trait_specification", 5),
+    ("crates/verin-core/src/verus_proofs.rs", "external_type_specification", 47),
+    ("crates/verin-macros-impl/src/verus_emit.rs", "external_type_specification", 5),
 ];
 
-fn check_verus_tcb_tokens(file: &str, source: &str, errors: &mut Vec<String>) {
-    let allow_tcb = TCB_ALLOWLIST.contains(&file);
-    for (line_idx, raw_line) in source.lines().enumerate() {
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        let line_no = line_idx + 1;
-        for forbidden in ["admit(", "assume(", "uninterp spec"] {
-            if trimmed.contains(forbidden) {
+fn is_audited_tcb_directive(name: &str) -> bool {
+    matches!(
+        name,
+        "external_body" | "external_type_specification" | "external_trait_specification"
+    )
+}
+
+fn is_forbidden_verifier_directive(name: &str) -> bool {
+    matches!(
+        name,
+        "external"
+            | "external_fn_specification"
+            | "assume_termination"
+            | "exec_allows_no_decreases_clause"
+    )
+}
+
+fn record_verifier_directive(
+    file: &str,
+    directive: &str,
+    tcb_counts: &mut BTreeMap<(String, String), usize>,
+    errors: &mut Vec<String>,
+) {
+    if is_forbidden_verifier_directive(directive) {
+        errors.push(format!(
+            "{file}: forbidden Verus TCB/soundness directive `verifier::{directive}`"
+        ));
+    } else if is_audited_tcb_directive(directive) {
+        *tcb_counts
+            .entry((file.to_owned(), directive.to_owned()))
+            .or_insert(0) += 1;
+    }
+}
+
+fn scan_attr_tokens(
+    file: &str,
+    stream: TokenStream,
+    tcb_counts: &mut BTreeMap<(String, String), usize>,
+    errors: &mut Vec<String>,
+) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            TokenTree::Ident(id) if id == "coverage" => {
                 errors.push(format!(
-                    "{file}:{line_no}: forbidden Verus soundness escape `{forbidden}`"
+                    "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
                 ));
             }
+            TokenTree::Ident(id) if id == "verifier" => {
+                // Path form: `verifier::directive`
+                if let (
+                    Some(TokenTree::Punct(p1)),
+                    Some(TokenTree::Punct(p2)),
+                    Some(TokenTree::Ident(dir)),
+                ) = (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
+                {
+                    if p1.as_char() == ':' && p2.as_char() == ':' {
+                        record_verifier_directive(file, &dir.to_string(), tcb_counts, errors);
+                        i += 4;
+                        continue;
+                    }
+                }
+                // Parenthesized form: `verifier(directive, ...)`
+                if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
+                    if group.delimiter() == Delimiter::Parenthesis {
+                        for inner in group.stream() {
+                            if let TokenTree::Ident(dir) = inner {
+                                record_verifier_directive(
+                                    file,
+                                    &dir.to_string(),
+                                    tcb_counts,
+                                    errors,
+                                );
+                            }
+                        }
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+            TokenTree::Group(group) => {
+                scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+            }
+            _ => {}
         }
-        if !allow_tcb {
-            for tcb in [
-                "verifier::external_body",
-                "verifier::external_type_specification",
-                "verifier::external_trait_specification",
-            ] {
-                if trimmed.contains(tcb) {
-                    errors.push(format!(
-                        "{file}:{line_no}: unrecorded Verus TCB directive `{tcb}` outside docs/verification.md allowlist"
-                    ));
+        i += 1;
+    }
+}
+
+fn scan_code_tokens(
+    file: &str,
+    allow_from_proven: bool,
+    stream: TokenStream,
+    tcb_counts: &mut BTreeMap<(String, String), usize>,
+    errors: &mut Vec<String>,
+) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        // Outer attribute `#[...]` or inner attribute `#![...]`.
+        if let TokenTree::Punct(p) = &tokens[i] {
+            if p.as_char() == '#' {
+                if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
+                    if group.delimiter() == Delimiter::Bracket {
+                        scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                        i += 2;
+                        continue;
+                    }
+                }
+                if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) =
+                    (tokens.get(i + 1), tokens.get(i + 2))
+                {
+                    if bang.as_char() == '!' && group.delimiter() == Delimiter::Bracket {
+                        scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        match &tokens[i] {
+            TokenTree::Ident(id) => {
+                let name = id.to_string();
+                match name.as_str() {
+                    "unsafe" => {
+                        errors.push(format!(
+                            "{file}: forbidden `unsafe` keyword in code or macro body"
+                        ));
+                    }
+                    "from_proven" if !allow_from_proven => {
+                        errors.push(format!(
+                            "{file}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
+                        ));
+                    }
+                    "admit" => {
+                        if matches!(
+                            tokens.get(i + 1),
+                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                        ) {
+                            errors.push(format!(
+                                "{file}: forbidden Verus soundness escape `admit(...)`"
+                            ));
+                        }
+                    }
+                    "assume" => {
+                        if matches!(
+                            tokens.get(i + 1),
+                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                        ) {
+                            errors.push(format!(
+                                "{file}: forbidden Verus soundness escape `assume(...)`"
+                            ));
+                        }
+                    }
+                    "assume_specification" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus soundness escape `assume_specification`"
+                        ));
+                    }
+                    "uninterp" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus soundness escape `uninterp`"
+                        ));
+                    }
+                    "axiom" => {
+                        if matches!(
+                            tokens.get(i + 1),
+                            Some(TokenTree::Ident(next))
+                                if next == "fn" || next == "proof" || next == "spec"
+                        ) {
+                            errors.push(format!(
+                                "{file}: forbidden Verus soundness escape `axiom fn`"
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TokenTree::Group(group) => {
+                scan_code_tokens(
+                    file,
+                    allow_from_proven,
+                    group.stream(),
+                    tcb_counts,
+                    errors,
+                );
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn check_source(
+    path_str: &str,
+    source: &str,
+    tcb_counts: &mut BTreeMap<(String, String), usize>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let parsed = match syn::parse_file(source) {
+        Ok(f) => f,
+        Err(err) => {
+            errors.push(format!("{path_str}: failed to parse Rust AST: {err}"));
+            return errors;
+        }
+    };
+    let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
+    let check_public_gates = path_str == "src/lib.rs";
+    let mut visitor = HygieneVisitor {
+        file: path_str.to_owned(),
+        allow_from_proven,
+        errors: Vec::new(),
+    };
+    if check_public_gates {
+        for item in &parsed.items {
+            if let syn::Item::Use(item_use) = item {
+                if matches!(item_use.vis, syn::Visibility::Public(_)) {
+                    let mut idents = Vec::new();
+                    collect_use_idents(&item_use.tree, &mut idents);
+                    for name in idents {
+                        if name.ends_with("Gate") {
+                            visitor.errors.push(format!(
+                                "{path_str}: forbidden top-level public `*Gate` export `{name}` (keep inside `__private`)"
+                            ));
+                        }
+                    }
                 }
             }
         }
     }
+    visitor.visit_file(&parsed);
+    errors.extend(visitor.errors);
+
+    match TokenStream::from_str(source) {
+        Ok(stream) => {
+            scan_code_tokens(path_str, allow_from_proven, stream, tcb_counts, &mut errors);
+        }
+        Err(err) => {
+            errors.push(format!("{path_str}: failed to lex token stream: {err}"));
+        }
+    }
+    errors
+}
+
+fn check_tcb_manifest(
+    observed: &BTreeMap<(String, String), usize>,
+    errors: &mut Vec<String>,
+) {
+    let mut expected: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for &(file, directive, count) in TCB_MANIFEST {
+        expected.insert((file.to_owned(), directive.to_owned()), count);
+    }
+
+    for ((file, directive), &actual) in observed {
+        match expected.get(&(file.clone(), directive.clone())) {
+            None => {
+                errors.push(format!(
+                    "{file}: unrecorded Verus TCB directive `verifier::{directive}` ({actual} occurrence(s)) outside docs/verification.md manifest"
+                ));
+            }
+            Some(&pinned) if actual != pinned => {
+                errors.push(format!(
+                    "{file}: Verus TCB directive `verifier::{directive}` count drift (expected {pinned}, found {actual}; audit and update scripts/verify.rs + docs/verification.md)"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+
+    for ((file, directive), &pinned) in &expected {
+        if !observed.contains_key(&(file.clone(), directive.clone())) {
+            errors.push(format!(
+                "{file}: stale TCB manifest entry `verifier::{directive}` (expected {pinned}, found 0)"
+            ));
+        }
+    }
+}
+
+fn run_self_tests() -> Result<(), Vec<String>> {
+    let mut failures = Vec::new();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "cfg_attr_coverage_off",
+            "crates/verin-core/src/example.rs",
+            "#[cfg_attr(coverage_nightly, coverage(off))] fn f() {}",
+        ),
+        (
+            "nested_cfg_attr_coverage_off",
+            "crates/verin-core/src/example.rs",
+            "#[cfg_attr(a, cfg_attr(b, coverage(off)))] fn f() {}",
+        ),
+        (
+            "macro_body_coverage_off",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[coverage(off)] fn f() {} }",
+        ),
+        (
+            "macro_body_unsafe",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { fn f() { unsafe {} } }",
+        ),
+        (
+            "macro_body_from_proven",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { fn f() { let _ = Refined::from_proven(1); } }",
+        ),
+        (
+            "macro_body_assume",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { assume (false); } }",
+        ),
+        (
+            "macro_body_admit",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { admit(); } }",
+        ),
+        (
+            "assume_specification",
+            "crates/verin-core/src/example.rs",
+            "verus! { pub assume_specification [ core::mem::size_of::<u8> ] () -> usize; }",
+        ),
+        (
+            "axiom_fn",
+            "crates/verin-core/src/example.rs",
+            "verus! { pub axiom fn bad_axiom() ensures false; }",
+        ),
+        (
+            "uninterp_multiline",
+            "crates/verin-core/src/example.rs",
+            "verus! { pub uninterp\nspec fn magic(x: int) -> int; }",
+        ),
+        (
+            "verifier_paren_external_body",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[verifier(external_body)] fn f() {} }",
+        ),
+        (
+            "verifier_external_fn_specification",
+            "crates/verin-core/src/verus_proofs.rs",
+            "verus! { #[verifier::external_fn_specification] fn ex_f() {} }",
+        ),
+        (
+            "verifier_external",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[verifier(external)] fn f() {} }",
+        ),
+        (
+            "cfg_attr_verifier_external_body",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[cfg_attr(verus_keep_ghost, verifier(external_body))] fn f() {} }",
+        ),
+    ];
+
+    for &(label, file, snippet) in cases {
+        let mut counts = BTreeMap::new();
+        let mut errs = check_source(file, snippet, &mut counts);
+        if !counts.is_empty() {
+            // Unrecorded TCB directives in test cases are caught by manifest check.
+            check_tcb_manifest(&counts, &mut errs);
+        }
+        if errs.is_empty() {
+            failures.push(format!(
+                "self-test `{label}` failed: expected violation for `{snippet}`"
+            ));
+        }
+    }
+
+    // Verify exact TCB count drift inside an allowlisted file is caught.
+    let mut drift_counts = BTreeMap::new();
+    let mut drift_errs = check_source(
+        "crates/verin-core/src/kernel/traits.rs",
+        "verus! { #[verifier::external_body] fn a() {} #[verifier::external_body] fn b() {} }",
+        &mut drift_counts,
+    );
+    check_tcb_manifest(&drift_counts, &mut drift_errs);
+    if !drift_errs.iter().any(|e| e.contains("count drift")) {
+        failures.push(format!(
+            "self-test `tcb_count_drift` failed: expected count drift error, got {drift_errs:?}"
+        ));
+    }
+
+    // Verify clean code with comments/strings containing forbidden words produces 0 violations.
+    let mut clean_counts = BTreeMap::new();
+    let clean_errs = check_source(
+        "tests/verus_consumer/src/lib.rs",
+        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }",
+        &mut clean_counts,
+    );
+    if !clean_errs.is_empty() || !clean_counts.is_empty() {
+        failures.push(format!(
+            "self-test `clean_comments_and_strings` failed: unexpected errors {clean_errs:?} / counts {clean_counts:?}"
+        ));
+    }
+
+    if failures.is_empty() { Ok(()) } else { Err(failures) }
 }
 
 fn main() -> ExitCode {
-    let roots = ["src", "crates"];
+    if let Err(failures) = run_self_tests() {
+        for err in &failures {
+            eprintln!("VERIFY SELF-TEST ERROR: {err}");
+        }
+        return ExitCode::FAILURE;
+    }
+
+    let roots = [
+        "src",
+        "crates",
+        "tests/verus_consumer/src",
+        "tests/plain_consumer/src",
+        "tests/no_std_consumer/src",
+    ];
     let mut all_errors = Vec::new();
+    let mut tcb_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut checked_files = 0usize;
 
     for root in roots {
         if !Path::new(root).exists() {
+            all_errors.push(format!("missing required audit root `{root}`"));
             continue;
         }
         for entry in WalkDir::new(root)
@@ -164,44 +564,12 @@ fn main() -> ExitCode {
                     continue;
                 }
             };
-            let parsed = match syn::parse_file(&source) {
-                Ok(f) => f,
-                Err(err) => {
-                    all_errors.push(format!("{path_str}: failed to parse Rust AST: {err}"));
-                    continue;
-                }
-            };
-            let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
-            let check_public_gates = path_str == "src/lib.rs";
-            let mut visitor = HygieneVisitor {
-                file: path_str.clone(),
-                allow_from_proven,
-                errors: Vec::new(),
-            };
-            if check_public_gates {
-                for item in &parsed.items {
-                    if let syn::Item::Use(item_use) = item {
-                        if matches!(item_use.vis, syn::Visibility::Public(_)) {
-                            let mut idents = Vec::new();
-                            collect_use_idents(&item_use.tree, &mut idents);
-                            for name in idents {
-                                if name.ends_with("Gate") {
-                                    visitor.errors.push(format!(
-                                        "{}: forbidden top-level public `*Gate` export `{name}` (keep inside `__private`)",
-                                        path_str
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            visitor.visit_file(&parsed);
-            check_verus_tcb_tokens(&path_str, &source, &mut visitor.errors);
-            all_errors.extend(visitor.errors);
+            all_errors.extend(check_source(&path_str, &source, &mut tcb_counts));
             checked_files += 1;
         }
     }
+
+    check_tcb_manifest(&tcb_counts, &mut all_errors);
 
     if !all_errors.is_empty() {
         for err in &all_errors {
@@ -210,6 +578,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    println!("verify: {checked_files} Rust files checked — 0 hygiene violations");
+    let total_tcb: usize = tcb_counts.values().sum();
+    println!(
+        "verify: {checked_files} Rust files checked, {total_tcb} pinned TCB sites verified — 0 hygiene violations"
+    );
     ExitCode::SUCCESS
 }
