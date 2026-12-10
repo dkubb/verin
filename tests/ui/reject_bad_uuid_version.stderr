@@ -1,0 +1,5 @@
+error: unrecognized `#[verin::domain]` clause `uuid_v2`
+ --> tests/ui/reject_bad_uuid_version.rs:1:17
+  |
+1 | #[verin::domain(uuid_v2)]
+  |                 ^^^^^^^

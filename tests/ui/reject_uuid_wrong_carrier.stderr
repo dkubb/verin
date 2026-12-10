@@ -1,0 +1,23 @@
+error[E0277]: `UuidVersion<7>` is not a pure `verin::Predicate<u32>`
+ --> tests/ui/reject_uuid_wrong_carrier.rs:2:13
+  |
+2 |     let _ = verin::Refined::<u32, verin::UuidVersion<7>>::try_new(1);
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a pure predicate over `&u32`
+  |
+  = note: implement `verin::Predicate<u32>` for pure checks; put ingress normalizers inside `normalize(...)` or `try_new_normalized`
+help: the trait `Predicate<u32>` is not implemented for `UuidVersion<7>`
+      but trait `Predicate<uuid::Uuid>` is implemented for it
+ --> crates/verin-core/src/boundary/uuid.rs
+  |
+  | impl<const V: u8> Predicate<Uuid> for UuidVersion<V> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `uuid::Uuid`, found `u32`
+note: required by a bound in `Refined::<T, P>::try_new`
+ --> crates/verin-core/src/kernel/carrier.rs
+  |
+  | impl<T: Value, P> Refined<T, P> {
+...
+  |     pub fn try_new(raw: T) -> Result<Self, P::Error>
+  |     where
+  |         P: Predicate<T>,
+  |            ^^^^^^^^^^^^ required by this bound in `Refined::<T, P>::try_new`

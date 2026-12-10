@@ -1,0 +1,5 @@
+error: duplicate UUID version clause in `#[verin::domain]`
+ --> tests/ui/reject_uuid_duplicate_version.rs:1:26
+  |
+1 | #[verin::domain(uuid_v4, uuid_v7)]
+  |                          ^^^^^^^

@@ -1,0 +1,24 @@
+error[E0080]: evaluation panicked: verin: UuidVersion<V> requires an RFC 9562 version (1, 3, 4, 5, 6, 7, or 8)
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin::__private::UuidVersionGate<2> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/boundary/uuid.rs
+  |
+  | /         assert!(
+  | |             matches!(V, 1 | 3 | 4 | 5 | 6 | 7 | 8),
+  | |             "verin: UuidVersion<V> requires an RFC 9562 version (1, 3, 4, 5, 6, 7, or 8)"
+  | |         );
+  | |_________- in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^
+
+note: the above error was encountered while instantiating `fn verin::__private::force_gate::<verin::__private::UuidVersionGate<2>>`
+ --> crates/verin-core/src/boundary/uuid.rs
+  |
+  |     force_gate::<UuidVersionGate<V>>();
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
