@@ -153,9 +153,13 @@ msrv:
 [positional-arguments]
 mutants *args:
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
-    MUTANTS_TMP="${PWD}/target/mutants-tmp"
-    mkdir -p "${MUTANTS_TMP}"
-    exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --jobs 2 --workspace "$@"
+    mutants_tmp="${PWD}/target/mutants-tmp"
+    mkdir -p "${mutants_tmp}"
+    cleanup() {
+        rm -rf -- "${mutants_tmp}"
+    }
+    trap cleanup EXIT INT TERM
+    env -u CARGO_TARGET_DIR TMPDIR="${mutants_tmp}" cargo mutants --jobs 2 --workspace "$@"
 
 # Kani (CBMC) bit-precise model checking for IEEE-754 floats, Duration & RFC 9562 UUIDs (also runs in CI)
 kani:
