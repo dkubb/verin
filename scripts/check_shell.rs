@@ -3,23 +3,25 @@
 //! [dependencies]
 //! ```
 //!
-//! Strict shell linter and formatter check for `justfile` recipes and shell
-//! scripts in `scripts/`:
+//! Strict shell linter and formatter check for `justfile` recipes, shell
+//! scripts in `scripts/`, and GitHub Actions `run:` blocks in
+//! `.github/workflows/*.yml`:
 //! 1. Verifies `justfile` `set shell` options match the shebang of every
-//!    shebang recipe and every shell script in `scripts/`.
+//!    shebang recipe, every shell script in `scripts/`, and
+//!    `defaults.run.shell` in every GitHub Actions workflow.
 //! 2. Verifies zero `{{...}}` template interpolations inside shebang recipes
 //!    (use `[positional-arguments]` + `"$1"` so every block is pure bash).
 //! 3. Runs `shellcheck --enable=all --severity=style --shell=bash` on every
-//!    `justfile` recipe block and every shell script in `scripts/`.
-//! 4. Runs `shfmt -ln bash -s -i 4 -bn -ci -sr -d` on every `justfile` recipe
-//!    block and every shell script in `scripts/`.
+//!    block.
+//! 4. Runs `shfmt --binary-next-line --case-indent --diff --indent 4
+//!    --language-dialect bash --simplify --space-redirects` on every block.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-fn parse_set_shell(justfile: &str) -> Result<String, String> {
+fn parse_set_shell(justfile: &str) -> Result<(String, String), String> {
     let line = justfile
         .lines()
         .find(|l| l.trim_start().starts_with("set shell :="))
@@ -37,7 +39,9 @@ fn parse_set_shell(justfile: &str) -> Result<String, String> {
         let unquoted = trimmed
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
-            .ok_or_else(|| format!("justfile: expected quoted token in `set shell`, got `{trimmed}`"))?;
+            .ok_or_else(|| {
+                format!("justfile: expected quoted token in `set shell`, got `{trimmed}`")
+            })?;
         parts.push(unquoted.to_owned());
     }
     if parts.last().map(String::as_str) != Some("-c") {
@@ -47,7 +51,8 @@ fn parse_set_shell(justfile: &str) -> Result<String, String> {
     if parts.is_empty() {
         return Err("justfile: empty `set shell`".to_owned());
     }
-    Ok(format!("#!/usr/bin/env -S {}", parts.join(" ")))
+    let joined = parts.join(" ");
+    Ok((format!("#!/usr/bin/env -S {joined}"), format!("{joined} {{0}}")))
 }
 
 struct RecipeBlock {
@@ -135,6 +140,101 @@ fn extract_justfile_recipes(justfile: &str, expected_shebang: &str) -> Vec<Recip
     recipes
 }
 
+struct WorkflowBlock {
+    label: String,
+    body: String,
+}
+
+fn extract_workflow_runs(
+    path_label: &str,
+    yaml: &str,
+    expected_shebang: &str,
+    expected_workflow_shell: &str,
+    errors: &mut Vec<String>,
+) -> Vec<WorkflowBlock> {
+    let mut blocks = Vec::new();
+    let lines: Vec<&str> = yaml.lines().collect();
+    let mut saw_matching_default_shell = false;
+    let mut current_step = String::from("unnamed-step");
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+
+        if let Some(rest) = trimmed.strip_prefix("shell:") {
+            if rest.trim() == expected_workflow_shell {
+                saw_matching_default_shell = true;
+            }
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("- name:") {
+            current_step = rest.trim().to_owned();
+        } else if let Some(rest) = trimmed.strip_prefix("name:") {
+            if indent >= 6 {
+                current_step = rest.trim().to_owned();
+            }
+        }
+
+        let run_rest = trimmed
+            .strip_prefix("run:")
+            .or_else(|| trimmed.strip_prefix("- run:"));
+        if let Some(rest) = run_rest {
+            let after = rest.trim();
+            if after == "|" || after == "|-" {
+                i += 1;
+                let mut block_indent: Option<usize> = None;
+                let mut body_lines: Vec<String> = Vec::new();
+                while i < lines.len() {
+                    let l = lines[i];
+                    if l.trim().is_empty() {
+                        body_lines.push(String::new());
+                        i += 1;
+                        continue;
+                    }
+                    let l_indent = l.len() - l.trim_start().len();
+                    if l_indent <= indent {
+                        break;
+                    }
+                    let base = *block_indent.get_or_insert(l_indent);
+                    let dedented = if l.len() >= base { &l[base..] } else { l.trim_start() };
+                    body_lines.push(dedented.to_owned());
+                    i += 1;
+                }
+                while body_lines.last().is_some_and(String::is_empty) {
+                    body_lines.pop();
+                }
+                let mut text = String::from(expected_shebang);
+                text.push('\n');
+                text.push_str(&body_lines.join("\n"));
+                text.push('\n');
+                blocks.push(WorkflowBlock {
+                    label: format!("{path_label}::{current_step}"),
+                    body: text,
+                });
+                continue;
+            } else if !after.is_empty() {
+                let text = format!("{expected_shebang}\n{after}\n");
+                blocks.push(WorkflowBlock {
+                    label: format!("{path_label}::{current_step}"),
+                    body: text,
+                });
+            }
+        }
+
+        i += 1;
+    }
+
+    if !saw_matching_default_shell {
+        errors.push(format!(
+            "[workflow-shell] {path_label}: expected `defaults.run.shell: {expected_workflow_shell}`"
+        ));
+    }
+
+    blocks
+}
+
 fn run_stdin_tool(program: &str, args: &[&str], stdin_data: &str) -> Result<(), String> {
     let mut child = Command::new(program)
         .args(args)
@@ -213,8 +313,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let expected_shebang = match parse_set_shell(&justfile) {
-        Ok(s) => s,
+    let (expected_shebang, expected_workflow_shell) = match parse_set_shell(&justfile) {
+        Ok(pair) => pair,
         Err(e) => {
             eprintln!("check_shell: {e}");
             return ExitCode::FAILURE;
@@ -259,7 +359,10 @@ fn main() -> ExitCode {
             if !first_line.starts_with("#!") {
                 continue;
             }
-            if !first_line.contains("bash") && !first_line.ends_with("/sh") && !first_line.ends_with(" sh") {
+            if !first_line.contains("bash")
+                && !first_line.ends_with("/sh")
+                && !first_line.ends_with(" sh")
+            {
                 continue;
             }
             let label = path.display().to_string();
@@ -270,6 +373,33 @@ fn main() -> ExitCode {
             }
             check_script(&label, &content, &mut errors);
             checked_blocks += 1;
+        }
+    }
+
+    let workflows_dir = Path::new(".github/workflows");
+    if let Ok(entries) = fs::read_dir(workflows_dir) {
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if !path.is_file() || !matches!(ext, Some("yml" | "yaml")) {
+                continue;
+            }
+            let Ok(yaml) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let path_label = path.display().to_string();
+            let blocks = extract_workflow_runs(
+                &path_label,
+                &yaml,
+                &expected_shebang,
+                &expected_workflow_shell,
+                &mut errors,
+            );
+            for block in &blocks {
+                check_script(&block.label, &block.body, &mut errors);
+                checked_blocks += 1;
+            }
         }
     }
 

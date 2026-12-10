@@ -147,7 +147,7 @@ mutants *args:
     mkdir -p "${MUTANTS_TMP}"
     exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --jobs 2 --workspace "$@"
 
-# Opt-in Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (excluded from ci and pre-push)
+# Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (also runs in CI)
 kani:
     cargo kani --no-default-features --package verin-core
 
@@ -166,9 +166,16 @@ verus-mutants *args:
     (cd tests/verus_consumer && "${VM_BIN}" run --automatic-only --in-place)
     "${VM_BIN}" run --config .verus-mutants.toml --operator dead-refusal --operator drop-requires --redundancy "$@"
 
-# Opt-in per-function isolated unit + proptest coverage/mutation audit via RTI (excluded from ci and pre-push)
+# Opt-in diff-scoped per-function isolated unit + proptest coverage/mutation audit via RTI
 [positional-arguments]
 rti *args:
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    RTI_BIN="${RTI_BIN:-rti}"
+    exec "${RTI_BIN}" --coverage "$@"
+
+# Opt-in full-workspace per-function isolated unit + proptest coverage/mutation audit via RTI
+[positional-arguments]
+rti-all *args:
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     RTI_BIN="${RTI_BIN:-rti}"
     exec "${RTI_BIN}" --all-functions --coverage "$@"

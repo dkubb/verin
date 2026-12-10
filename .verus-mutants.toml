@@ -5,4 +5,4 @@
 include_packages = ["verin-core"]
 
 [verification]
-command = ["cargo-verus", "verify", "-p", "{package}", "--no-default-features", "--features", "verus"]
+command = ["cargo-verus", "verify", "--features", "verus", "--no-default-features", "--package", "{package}"]

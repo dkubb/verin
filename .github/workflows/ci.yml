@@ -361,7 +361,7 @@ jobs:
               printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "${tmp}/verus.zip" | sha256sum --check -
               unzip -q "${tmp}/verus.zip" -d .tools
           fi
-          printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH}"
+          printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
       - name: Run Verus proofs on verin-core
         run: just verus-core
 
@@ -402,6 +402,6 @@ jobs:
               printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "${tmp}/verus.zip" | sha256sum --check -
               unzip -q "${tmp}/verus.zip" -d .tools
           fi
-          printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH}"
+          printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
       - name: Run Verus proofs on verus_consumer
         run: just verus-consumer
