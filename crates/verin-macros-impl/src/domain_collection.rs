@@ -7,7 +7,9 @@ use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visi
 
 use crate::schema_emit::{emit_domain_json_schema, emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
-use crate::verus_emit::{VecVerusKind, emit_map_verus, emit_vec_verus};
+use crate::verus_emit::{
+    VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_scalar_type,
+};
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
@@ -147,7 +149,9 @@ pub fn expand_collection_domain(
                     }
                 }
             };
-            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv {
+            let (struct_and_impl, verus_block) = if let Some((k, v)) =
+                kv.filter(|(k, v)| is_verus_scalar_type(k) && is_verus_builtin_type(v))
+            {
                 let verus_tokens =
                     emit_map_verus(vis, name, attrs, inner_ty, k, v, *min, *max, &err_name);
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
@@ -454,11 +458,16 @@ fn expand_vec_domain(
     };
 
     let verus_kind = match spec {
-        VecSpec::Len(min, max, None) => Some(VecVerusKind::Len(min, max)),
-        VecSpec::Len(min, max, Some(VecDistinct::Ord)) => Some(VecVerusKind::LenDistinct(min, max)),
-        VecSpec::DistinctOnly(VecDistinct::Ord) => Some(VecVerusKind::Distinct),
-        VecSpec::Len(_, _, Some(VecDistinct::By(_)))
-        | VecSpec::DistinctOnly(VecDistinct::By(_)) => None,
+        VecSpec::Len(min, max, None) if is_verus_builtin_type(elem_ty) => {
+            Some(VecVerusKind::Len(min, max))
+        }
+        VecSpec::Len(min, max, Some(VecDistinct::Ord)) if is_verus_scalar_type(elem_ty) => {
+            Some(VecVerusKind::LenDistinct(min, max))
+        }
+        VecSpec::DistinctOnly(VecDistinct::Ord) if is_verus_scalar_type(elem_ty) => {
+            Some(VecVerusKind::Distinct)
+        }
+        VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
     };
 
     let plain_struct_and_impl = quote! {
@@ -718,10 +727,41 @@ mod tests {
             let name = format_ident!("Items");
             let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
             let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
+            let str_vec_ty: syn::Type = syn::parse_quote!(Vec<String>);
             let qual_vec_ty: syn::Type = syn::parse_quote!(alloc::vec::Vec<Item>);
+            let scalar_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
             let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, String>);
+            let map_bad_val_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, Item>);
             let alias_map_ty: syn::Type = syn::parse_quote!(MyMapAlias);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
+
+            let scalar_map_out = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &scalar_map_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: (1, 8) },
+                    no_proptest: false,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(scalar_map_out.contains("__verin_verus_map_Items"));
+
+            let map_bad_val_out = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &map_bad_val_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    no_proptest: false,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!map_bad_val_out.contains("__verin_verus_map_Items"));
 
             let map_out = expand_collection_domain(
                 &vis,
@@ -736,6 +776,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
+            assert!(!map_out.contains("__verin_verus_map_Items"));
 
             let map_no_prop = expand_collection_domain(
                 &vis,
@@ -848,6 +889,52 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(distinct_only_by.contains("DistinctBy"));
+
+            let vec_non_builtin = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &qual_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                    no_proptest: true,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!vec_non_builtin.contains("__verin_verus_vec_Items"));
+
+            let str_vec_len_distinct = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &str_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        min: 1,
+                        max: 4,
+                        distinct: Some(VecDistinct::Ord),
+                    },
+                    no_proptest: true,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!str_vec_len_distinct.contains("__verin_verus_vec_Items"));
+
+            let str_vec_distinct_only = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &str_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
+                    no_proptest: true,
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!str_vec_distinct_only.contains("__verin_verus_vec_Items"));
         }
 
         #[test]
@@ -1114,6 +1201,31 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 prop_assert!(d_by.contains("DistinctBy"));
+
+                let str_map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u8>);
+                let bad_val_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, Item>);
+                let str_vec_ty: syn::Type = syn::parse_quote!(Vec<String>);
+                for (ty, kind) in [
+                    (str_map_ty, CollectionKind::Map { len_entries: (min, max) }),
+                    (bad_val_map_ty, CollectionKind::Map { len_entries: (min, max) }),
+                    (qual_ty, CollectionKind::VecLen { min, max, distinct: None }),
+                    (
+                        str_vec_ty.clone(),
+                        CollectionKind::VecLen { min, max, distinct: Some(VecDistinct::Ord) },
+                    ),
+                    (str_vec_ty, CollectionKind::VecDistinctOnly(VecDistinct::Ord)),
+                ] {
+                    let out = expand_collection_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &ty,
+                        &CollectionDomainArgs { kind, no_proptest: true },
+                    )
+                    .unwrap()
+                    .to_string();
+                    prop_assert!(!out.contains("__verin_if_not_verus"));
+                }
 
                 let bad_args = CollectionDomainArgs {
                     kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },

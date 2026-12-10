@@ -32,6 +32,63 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
     }
 }
 
+/// Returns `true` when `ty` is one of the primitive scalar types for which
+/// `vstd::laws_eq::group_laws_eq` and `vstd::std_specs::btree::group_btree_axioms`
+/// provide built-in `obeys_concrete_eq`, `obeys_clone_eq`, and `key_obeys_cmp_spec`.
+#[must_use]
+pub fn is_verus_scalar_type(ty: &Type) -> bool {
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    if tp.qself.is_some() || tp.path.segments.len() != 1 {
+        return false;
+    }
+    let seg = &tp.path.segments[0];
+    seg.arguments.is_empty()
+        && matches!(
+            seg.ident.to_string().as_str(),
+            "bool"
+                | "char"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+        )
+}
+
+/// Returns `true` when `ty` is a Verus-known built-in type (`vstd` supplies
+/// `View`, `Clone`, and collection specs without user-provided `external_type_specification`):
+/// primitive scalars, `String`, `Vec<E>` (recursive), and `BTreeMap<K, V>` with scalar `K`.
+#[must_use]
+pub fn is_verus_builtin_type(ty: &Type) -> bool {
+    if is_verus_scalar_type(ty) {
+        return true;
+    }
+    if let Some(elem) = crate::domain_collection::extract_vec_elem_type_opt(ty) {
+        return is_verus_builtin_type(elem);
+    }
+    if let Some((k, v)) = crate::domain_collection::extract_map_kv_types_opt(ty) {
+        return is_verus_scalar_type(k) && is_verus_builtin_type(v);
+    }
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    tp.qself.is_none()
+        && tp
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "String" && seg.arguments.is_empty())
+}
+
 /// Build Verus's 3-character `==>` implication token with `Spacing::Joint`
 /// (plain `quote! { ==> }` splits into `==` (Alone) + `>`).
 pub(crate) fn verus_implies() -> TokenStream {
@@ -630,10 +687,17 @@ pub fn emit_model_verus(
             #[allow(non_snake_case, unused_imports, unreachable_pub)]
             mod #verus_mod {
                 use super::*;
+                use ::verin::__private::vstd::laws_eq::group_laws_eq;
                 use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
                 use ::verin::__private::__verus_internal::VerusStrPred;
 
                 ::verin::__private::verus! {
+                    broadcast use {
+                        group_laws_eq,
+                        group_btree_axioms,
+                    };
+
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExModelErr(#err_name);
@@ -1088,7 +1152,7 @@ pub fn emit_vec_verus(
                         proof {
                             use_type_invariant(self);
                         }
-                        Self(self.0.verus_clone_copy())
+                        Self(self.0.verus_clone_eq())
                     }
                 }
             }
@@ -1165,7 +1229,7 @@ pub fn emit_vec_verus(
                 proof {
                     use_type_invariant(&*self);
                 }
-                match self.0.verus_try_push_copy(item) {
+                match self.0.verus_try_push_cloned(item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -1472,6 +1536,67 @@ pub fn emit_map_verus(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod is_verus_scalar_type {
+        use super::super::is_verus_scalar_type;
+
+        #[test]
+        fn accepts_only_unqualified_primitive_scalar_types() {
+            for ty_str in [
+                "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
+                "u64", "u128", "usize",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(is_verus_scalar_type(&ty), "expected scalar: {ty_str}");
+            }
+            for ty_str in [
+                "String",
+                "f64",
+                "core::primitive::u8",
+                "<u8 as Into<u8>>::Output",
+                "u8<i32>",
+                "(u8,)",
+                "MyType",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(!is_verus_scalar_type(&ty), "expected non-scalar: {ty_str}");
+            }
+        }
+    }
+
+    mod is_verus_builtin_type {
+        use super::super::is_verus_builtin_type;
+
+        #[test]
+        fn accepts_scalars_strings_and_recursively_valid_collections() {
+            for ty_str in [
+                "u32",
+                "bool",
+                "String",
+                "std::string::String",
+                "Vec<u16>",
+                "Vec<String>",
+                "Vec<Vec<u8>>",
+                "BTreeMap<u32, u64>",
+                "std::collections::BTreeMap<u64, Vec<String>>",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(is_verus_builtin_type(&ty), "expected builtin: {ty_str}");
+            }
+            for ty_str in [
+                "CustomItem",
+                "Vec<CustomItem>",
+                "BTreeMap<String, u64>",
+                "BTreeMap<u32, CustomItem>",
+                "<String as ToOwned>::Owned",
+                "String<u8>",
+                "(u8, u8)",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(!is_verus_builtin_type(&ty), "expected non-builtin: {ty_str}");
+            }
+        }
+    }
+
     mod verus_ext_eq {
         use super::super::verus_ext_eq;
 
@@ -1931,8 +2056,8 @@ mod tests {
             )
             .to_string();
             assert!(distinct_only.contains("broadcast use group_laws_eq"));
-            assert!(distinct_only.contains("verus_clone_copy"));
-            assert!(distinct_only.contains("verus_try_push_copy"));
+            assert!(distinct_only.contains("verus_clone_eq"));
+            assert!(distinct_only.contains("verus_try_push_cloned"));
             assert!(!distinct_only.contains("pub fn first"));
 
             let len_distinct_empty = emit_vec_verus(
@@ -1965,7 +2090,7 @@ mod tests {
             assert!(len_distinct_non_empty.contains("spec_distinct"));
             assert!(len_distinct_non_empty.contains("pub fn first"));
             assert!(len_distinct_non_empty.contains("pub fn last"));
-            assert!(len_distinct_non_empty.contains("verus_clone_copy"));
+            assert!(len_distinct_non_empty.contains("verus_clone_eq"));
         }
     }
 }
@@ -1973,6 +2098,81 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod is_verus_scalar_type {
+        use proptest::prelude::*;
+
+        use super::super::is_verus_scalar_type;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn classifies_scalars_and_rejects_non_scalars(idx in 0usize..14usize) {
+                const SCALARS: [&str; 14] = [
+                    "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
+                    "u64", "u128", "usize",
+                ];
+                let scalar: syn::Type = syn::parse_str(SCALARS[idx]).unwrap();
+                prop_assert!(is_verus_scalar_type(&scalar));
+
+                for bad in [
+                    "String",
+                    "core::primitive::u8",
+                    "<u8 as Into<u8>>::Output",
+                    "u8<i32>",
+                    "(u8,)",
+                ] {
+                    let ty: syn::Type = syn::parse_str(bad).unwrap();
+                    prop_assert!(!is_verus_scalar_type(&ty));
+                }
+            }
+        }
+    }
+
+    mod is_verus_builtin_type {
+        use proptest::prelude::*;
+
+        use super::super::is_verus_builtin_type;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn classifies_builtin_and_non_builtin_types(idx in 0usize..5usize) {
+                const GOOD: [&str; 5] = [
+                    "u32",
+                    "String",
+                    "Vec<String>",
+                    "BTreeMap<u32, String>",
+                    "Vec<BTreeMap<u64, u8>>",
+                ];
+                const BAD: [&str; 5] = [
+                    "Custom",
+                    "Vec<Custom>",
+                    "BTreeMap<String, u64>",
+                    "<String as ToOwned>::Owned",
+                    "String<u8>",
+                ];
+                let good: syn::Type = syn::parse_str(GOOD[idx]).unwrap();
+                let bad: syn::Type = syn::parse_str(BAD[idx]).unwrap();
+                let tuple: syn::Type = syn::parse_str("(u8,)").unwrap();
+                let map_bad_val: syn::Type = syn::parse_str("BTreeMap<u32, Custom>").unwrap();
+                prop_assert!(is_verus_builtin_type(&good));
+                prop_assert!(!is_verus_builtin_type(&bad));
+                prop_assert!(!is_verus_builtin_type(&tuple));
+                prop_assert!(!is_verus_builtin_type(&map_bad_val));
+            }
+        }
+    }
+
     mod verus_ext_eq {
         use proptest::prelude::*;
 
@@ -2517,8 +2717,8 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(d.contains("broadcast use group_laws_eq"));
-                prop_assert!(d.contains("verus_clone_copy"));
-                prop_assert!(d.contains("verus_try_push_copy"));
+                prop_assert!(d.contains("verus_clone_eq"));
+                prop_assert!(d.contains("verus_try_push_cloned"));
                 prop_assert!(!d.contains("pub fn first"));
 
                 let ld0 = emit_vec_verus(

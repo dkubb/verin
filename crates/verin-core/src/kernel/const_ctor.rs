@@ -473,32 +473,24 @@ vstd::prelude::verus! {
         {
             Self::from_proven(self.as_inner().clone())
         }
-    }
 
-    impl<T: Value + Copy, P> Refined<Vec<T>, P> {
-        /// Verified element-preserving clone for `Copy` element `Vec<T>` domains.
+        /// Verified element-preserving clone for `Clone` element `Vec<T>` domains
+        /// whose element `Clone` obeys equality (`obeys_clone_eq::<T>()`).
         #[inline]
         #[must_use]
-        pub fn verus_clone_copy(&self) -> (out: Self)
+        pub fn verus_clone_eq(&self) -> (out: Self)
+            requires
+                vstd::pervasive::obeys_clone_eq::<T>(),
             ensures
                 out.spec_inner()@ =~= self.spec_inner()@,
         {
-            let src = self.as_inner();
-            let len = src.len();
-            let mut copy: Vec<T> = Vec::new();
-            let mut i: usize = 0;
-            while i < len
-                invariant
-                    0 <= i <= len,
-                    len == src@.len(),
-                    copy@.len() == i as int,
-                    forall|j: int| 0 <= j && j < i ==> #[trigger] copy@[j] == src@[j],
-                decreases len - i,
-            {
-                copy.push(src[i]);
-                i += 1;
+            let cloned = self.as_inner().clone();
+            proof {
+                assert forall|j: int| 0 <= j < cloned@.len() implies #[trigger] cloned@[j] == self.spec_inner()@[j] by {
+                    assert(vstd::pervasive::cloned(self.spec_inner()@[j], cloned@[j]));
+                }
             }
-            Self::from_proven(copy)
+            Self::from_proven(cloned)
         }
     }
 
@@ -573,11 +565,12 @@ vstd::prelude::verus! {
 
         /// Verified push returning an updated carrier while preserving pairwise distinctness.
         #[inline]
-        pub fn verus_try_push_copy(&self, item: T) -> (out: Result<Self, DuplicateError>)
+        pub fn verus_try_push_cloned(&self, item: T) -> (out: Result<Self, DuplicateError>)
             where
-                T: Copy,
+                T: Clone,
             requires
                 obeys_concrete_eq::<T>(),
+                vstd::pervasive::obeys_clone_eq::<T>(),
                 spec_distinct(self.spec_inner()@),
             ensures
                 out matches Ok(next) ==> (
@@ -611,7 +604,7 @@ vstd::prelude::verus! {
                 }
                 i += 1;
             }
-            let mut next = self.verus_clone_copy();
+            let mut next = self.verus_clone_eq();
             next.verus_push_inner(item);
             Ok(next)
         }
@@ -651,11 +644,12 @@ vstd::prelude::verus! {
 
         /// Verified push returning an updated carrier while preserving `MIN <= len <= MAX` and distinctness.
         #[inline]
-        pub fn verus_try_push_copy(&self, item: T) -> (out: Result<Self, Either<LenError, DuplicateError>>)
+        pub fn verus_try_push_cloned(&self, item: T) -> (out: Result<Self, Either<LenError, DuplicateError>>)
             where
-                T: Copy,
+                T: Clone,
             requires
                 obeys_concrete_eq::<T>(),
+                vstd::pervasive::obeys_clone_eq::<T>(),
                 (MIN as int) <= self.spec_inner()@.len(),
                 self.spec_inner()@.len() <= (MAX as int),
                 spec_distinct(self.spec_inner()@),
@@ -699,7 +693,7 @@ vstd::prelude::verus! {
                 }
                 i += 1;
             }
-            let mut next = self.verus_clone_copy();
+            let mut next = self.verus_clone_eq();
             next.verus_push_inner(item);
             Ok(next)
         }

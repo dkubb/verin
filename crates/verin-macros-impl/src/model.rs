@@ -13,7 +13,9 @@ use crate::schema_emit::{
     ModelArbField, ModelSchemaField, emit_model_arbitrary, emit_model_json_schema,
 };
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
-use crate::verus_emit::{ModelVerusCheck, ModelVerusField, emit_model_verus};
+use crate::verus_emit::{
+    ModelVerusCheck, ModelVerusField, emit_model_verus, is_verus_builtin_type, is_verus_scalar_type,
+};
 
 enum CheckMode {
     SelfRef(Box<Expr>),
@@ -571,10 +573,15 @@ fn verus_field_spec(
                 quote! { <#str_pred as VerusStrPred>::verus_check_str(#ident.as_str()) },
             ))
         }
-        FieldConstraint::LenItems(min, max) if extract_vec_elem_type_opt(field_ty).is_some() => {
+        FieldConstraint::LenItems(min, max)
+            if extract_vec_elem_type_opt(field_ty).is_some_and(is_verus_builtin_type) =>
+        {
             Some(mk_len_bounds(min, max))
         }
-        FieldConstraint::LenEntries(min, max) if extract_map_kv_types_opt(field_ty).is_some() => {
+        FieldConstraint::LenEntries(min, max)
+            if extract_map_kv_types_opt(field_ty)
+                .is_some_and(|(k, v)| is_verus_scalar_type(k) && is_verus_builtin_type(v)) =>
+        {
             Some(mk_len_bounds(min, max))
         }
         _ => None,
@@ -649,6 +656,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut schema_fields: Vec<ModelSchemaField> = Vec::new();
     let mut verus_field_checks: Vec<ModelVerusField> = Vec::new();
     let mut all_fields_verus_eligible = true;
+    let mut all_unconstrained_builtin = true;
     let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
@@ -741,6 +749,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
             });
         } else {
+            if !is_verus_builtin_type(ty) {
+                all_unconstrained_builtin = false;
+            }
             schema_fields.push(field_schema_spec(ident.clone(), ty, None));
             field_preds.push(None);
         }
@@ -755,7 +766,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             "`#[verin::model]` with `exec = ..., spec = ...` checks cannot mix plain `#[verin::check]` or non-Verus field constraints",
         ));
     }
-    let verus_eligible = !any_plain_check && all_fields_verus_eligible;
+    let verus_eligible = !any_plain_check
+        && all_fields_verus_eligible
+        && (any_verus_spec || all_unconstrained_builtin);
 
     let mut inv_fast_checks = Vec::new();
     let mut inv_all_checks = Vec::new();
@@ -1485,12 +1498,48 @@ mod tests {
                         arr: [u8; 1],
                         #[verin(non_empty)]
                         alias_str: MyStrAlias,
+                        #[verin(len(1..=4))]
+                        custom_vec: Vec<CustomItem>,
+                        #[verin(len_entries(1..=4))]
+                        str_map: BTreeMap<String, u64>,
+                        #[verin(len_entries(1..=4))]
+                        custom_val_map: BTreeMap<u32, CustomItem>,
                     }
                 ),
             )
             .unwrap()
             .to_string();
             assert!(!non_path.contains("__verin_verus_model_NonPathField"));
+
+            let mixed_unconstrained = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct MixedUnconstrained {
+                        #[verin(1..=10)]
+                        score: u16,
+                        extra: CustomItem,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!mixed_unconstrained.contains("__verin_verus_model_MixedUnconstrained"));
+
+            let explicit_spec_custom_field = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                    pub struct ExplicitSpecCustomField {
+                        inner: EditSpan,
+                        limit: usize,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                explicit_spec_custom_field.contains("__verin_verus_model_ExplicitSpecCustomField")
+            );
         }
 
         #[test]
@@ -2180,6 +2229,12 @@ mod proptests {
                             arr: [u8; 1],
                             #[verin(non_empty)]
                             alias_str: MyStrAlias,
+                            #[verin(len(1..=4))]
+                            custom_vec: Vec<CustomItem>,
+                            #[verin(len_entries(1..=4))]
+                            str_map: BTreeMap<String, u64>,
+                            #[verin(len_entries(1..=4))]
+                            custom_val_map: BTreeMap<u32, CustomItem>,
                         }
                     ),
                 )
@@ -2187,6 +2242,34 @@ mod proptests {
                 .to_string();
                 let expected_verus_mod = format!("__verin_verus_model_{name}");
                 prop_assert!(!ok_non_path.contains(&expected_verus_mod));
+
+                let ok_mixed_unconstrained = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            score: u16,
+                            extra: CustomItem,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!ok_mixed_unconstrained.contains(&expected_verus_mod));
+
+                let ok_explicit_custom = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
+                        pub struct #name {
+                            inner: EditSpan,
+                            limit: usize,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(ok_explicit_custom.contains(&expected_verus_mod));
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),

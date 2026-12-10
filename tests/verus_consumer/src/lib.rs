@@ -130,6 +130,34 @@ pub struct NonEmptyTags(Vec<String>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniqueNums(Vec<u32>);
 
+/// Plain-Rust fallback for `Vec<String>` with `distinct` (`String` lacks `obeys_concrete_eq`).
+#[verin::domain(len(1..=4), distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueTags(Vec<String>);
+
+/// Non-`Clone` custom value type exercising plain-Rust fallback for `Vec<T>` and `#[verin::model]`.
+#[derive(Debug, PartialEq, Eq, verin::Value)]
+pub struct NonCloneItem(pub u16);
+
+/// Plain-Rust fallback for `Vec<NonCloneItem>` (`NonCloneItem` is neither Verus-builtin nor `Clone`).
+#[verin::domain(len(1..=4), no_proptest)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct NonCloneItems(Vec<NonCloneItem>);
+
+/// Plain-Rust fallback for `BTreeMap<String, u64>` (`String` lacks `key_obeys_cmp_spec`).
+#[verin::domain(len_entries(1..=4))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StringKeyMap(BTreeMap<String, u64>);
+
+/// Plain-Rust fallback for a `#[verin::model]` mixing a Verus-eligible field with a non-Verus field.
+#[verin::model(no_proptest)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MixedModel {
+    #[verin(1..=100)]
+    score: u16,
+    extra: NonCloneItem,
+}
+
 /// Verified slug domain exercising ASCII `CharLiteral` (`'-'`) via `AsciiByte<45>`.
 #[verin::domain(bytes(1..=16), each_char(ascii_lowercase | '-'))]
 #[derive(Debug, Clone, PartialEq, Eq)]
