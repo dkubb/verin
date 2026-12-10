@@ -1,4 +1,4 @@
-//! Built-in ingress string normalizers (`Trim`, `ToAsciiUppercase`,
+//! Built-in ingress string normalizers (`Trim`, `TrimAscii`, `ToAsciiUppercase`,
 //! `ToAsciiLowercase`).
 //!
 //! Normalizers implement [`Normalize`] and intentionally do **not** implement
@@ -20,6 +20,22 @@ impl Normalize<String> for Trim {
     #[inline]
     fn normalize(raw: String) -> String {
         let trimmed = raw.trim();
+        if trimmed.len() == raw.len() { raw } else { String::from(trimmed) }
+    }
+}
+
+/// Strip leading and trailing ASCII whitespace (`str::trim_ascii`: `' '`,
+/// `'\t'`, `'\n'`, `'\x0C'`, `'\r'`).
+///
+/// Matches the Verus-verified `verus_trim_ascii_string` normalizer
+/// byte-for-byte on all UTF-8 inputs (preserving non-ASCII Unicode whitespace
+/// such as `\u{00A0}`).
+pub struct TrimAscii;
+
+impl Normalize<String> for TrimAscii {
+    #[inline]
+    fn normalize(raw: String) -> String {
+        let trimmed = raw.trim_ascii();
         if trimmed.len() == raw.len() { raw } else { String::from(trimmed) }
     }
 }
@@ -479,7 +495,33 @@ mod tests {
                     assert_eq!(Trim::normalize(String::new()), "");
                     assert_eq!(Trim::normalize(String::from("clean")), "clean");
                     assert_eq!(Trim::normalize(String::from("  \t hello \n ")), "hello");
+                    assert_eq!(Trim::normalize(String::from("\u{00A0}hi\u{2003}")), "hi");
                     assert_eq!(Trim::normalize(String::from("   ")), "");
+                }
+            }
+        }
+    }
+
+    mod trim_ascii {
+        mod normalize {
+            mod string {
+                use super::super::super::{Normalize, String, TrimAscii};
+
+                #[test]
+                fn strips_ascii_whitespace_and_preserves_unicode_whitespace() {
+                    assert_eq!(TrimAscii::normalize(String::new()), "");
+                    assert_eq!(TrimAscii::normalize(String::from("clean")), "clean");
+                    assert_eq!(
+                        TrimAscii::normalize(String::from(" \t\n\x0C\r hello \r\n\t ")),
+                        "hello"
+                    );
+                    // Non-ASCII Unicode whitespace (NBSP, em space) must be preserved
+                    // to match Verus `verus_trim_ascii_string` exactly.
+                    assert_eq!(
+                        TrimAscii::normalize(String::from("\u{00A0}hi\u{2003}")),
+                        "\u{00A0}hi\u{2003}"
+                    );
+                    assert_eq!(TrimAscii::normalize(String::from("   ")), "");
                 }
             }
         }
@@ -570,6 +612,36 @@ mod proptests {
                         // Slow path (padded with whitespace -> trimmed.len() != raw.len()):
                         let padded = format!(" \t{trimmed}\n ");
                         prop_assert_eq!(Trim::normalize(padded), trimmed);
+                    }
+                }
+            }
+        }
+    }
+
+    mod trim_ascii {
+        mod normalize {
+            mod string {
+                use proptest::prelude::*;
+
+                use super::super::super::{Normalize, String, TrimAscii, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn matches_str_trim_ascii_on_both_fast_and_trimming_paths(raw in ".*") {
+                        let expected = String::from(raw.trim_ascii());
+                        let trimmed = TrimAscii::normalize(raw);
+                        prop_assert_eq!(&trimmed, &expected);
+                        // Fast path (already ASCII-trimmed -> trimmed.len() == raw.len()):
+                        prop_assert_eq!(TrimAscii::normalize(trimmed.clone()), trimmed.clone());
+                        // Slow path (padded with ASCII whitespace):
+                        let padded = format!(" \t{trimmed}\r\n ");
+                        prop_assert_eq!(TrimAscii::normalize(padded), trimmed);
                     }
                 }
             }

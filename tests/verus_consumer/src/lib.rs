@@ -130,8 +130,8 @@ pub struct UniqueNums(Vec<u32>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlugCode(String);
 
-/// Verified normalized string domain (`trim`, `ascii_uppercase`).
-#[verin::domain(bytes(2..=4), each_char(ascii_uppercase), normalize(trim, ascii_uppercase))]
+/// Verified normalized string domain (`trim_ascii`, `ascii_uppercase`).
+#[verin::domain(bytes(2..=4), each_char(ascii_uppercase), normalize(trim_ascii, ascii_uppercase))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedCode(String);
 

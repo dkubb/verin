@@ -18,6 +18,7 @@ use crate::verus_emit::emit_str_verus;
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum StrNorm {
     Trim,
+    TrimAscii,
     AsciiUppercase,
     AsciiLowercase,
 }
@@ -63,6 +64,7 @@ pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
         let id: Ident = content.parse()?;
         let norm = match id.to_string().as_str() {
             "trim" => StrNorm::Trim,
+            "trim_ascii" => StrNorm::TrimAscii,
             "ascii_uppercase" => StrNorm::AsciiUppercase,
             "ascii_lowercase" => StrNorm::AsciiLowercase,
             other => {
@@ -241,6 +243,7 @@ fn char_pred_tokens(first: &CharAtom, rest: &[CharAtom]) -> TokenStream {
 fn norm_chain_tokens(norms: &[StrNorm]) -> Option<TokenStream> {
     let mut iter = norms.iter().map(|n| match n {
         StrNorm::Trim => quote!(::verin::Trim),
+        StrNorm::TrimAscii => quote!(::verin::TrimAscii),
         StrNorm::AsciiUppercase => quote!(::verin::ToAsciiUppercase),
         StrNorm::AsciiLowercase => quote!(::verin::ToAsciiLowercase),
     });
@@ -713,21 +716,24 @@ pub fn expand_string_domain(
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
     };
 
-    let verus_norm_fns: Vec<TokenStream> = args
+    let verus_norm_fns: Option<Vec<TokenStream>> = args
         .normalizers
         .iter()
         .map(|norm| match norm {
-            StrNorm::Trim => quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+            StrNorm::Trim => None,
+            StrNorm::TrimAscii => {
+                Some(quote!(::verin::__private::__verus_internal::verus_trim_ascii_string))
+            }
             StrNorm::AsciiUppercase => {
-                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)
+                Some(quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string))
             }
             StrNorm::AsciiLowercase => {
-                quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string)
+                Some(quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string))
             }
         })
         .collect();
 
-    let verus_eligible = args.predicates.iter().all(|pred| match pred {
+    let preds_verus_eligible = args.predicates.iter().all(|pred| match pred {
         StrPredSpec::Bytes(_, _)
         | StrPredSpec::BytesEither(_, _)
         | StrPredSpec::NonEmpty
@@ -788,13 +794,14 @@ pub fn expand_string_domain(
         }
     };
 
-    let (struct_and_impl, verus_block) = if verus_eligible {
-        let verus_tokens =
-            emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms, &verus_norm_fns);
-        (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
-    } else {
-        (plain_struct_and_impl, TokenStream::new())
-    };
+    let (struct_and_impl, verus_block) =
+        if let Some(norm_fns) = verus_norm_fns.filter(|_| preds_verus_eligible) {
+            let verus_tokens =
+                emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms, &norm_fns);
+            (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
+        } else {
+            (plain_struct_and_impl, TokenStream::new())
+        };
 
     quote! {
         #gate_asserts
@@ -928,14 +935,20 @@ mod tests {
 
         #[test]
         fn parses_valid_normalizers_and_rejects_malformed_inputs() {
-            let expected = [StrNorm::Trim, StrNorm::AsciiUppercase, StrNorm::AsciiLowercase];
+            let expected = [
+                StrNorm::Trim,
+                StrNorm::TrimAscii,
+                StrNorm::AsciiUppercase,
+                StrNorm::AsciiLowercase,
+            ];
             let trailing = parse_normalizers
-                .parse2(quote!((trim, ascii_uppercase, ascii_lowercase,)))
+                .parse2(quote!((trim, trim_ascii, ascii_uppercase, ascii_lowercase,)))
                 .unwrap();
             assert_eq!(trailing, expected);
 
-            let no_trailing =
-                parse_normalizers.parse2(quote!((trim, ascii_uppercase, ascii_lowercase))).unwrap();
+            let no_trailing = parse_normalizers
+                .parse2(quote!((trim, trim_ascii, ascii_uppercase, ascii_lowercase)))
+                .unwrap();
             assert_eq!(no_trailing, expected);
 
             for bad in [
@@ -1311,7 +1324,7 @@ mod tests {
                 &[],
                 &StrDomainArgs {
                     normalizers: vec![
-                        StrNorm::Trim,
+                        StrNorm::TrimAscii,
                         StrNorm::AsciiUppercase,
                         StrNorm::AsciiLowercase,
                     ],
@@ -1335,8 +1348,16 @@ mod tests {
             assert!(eligible.contains("verus_trim_ascii_string"));
             assert!(eligible.contains("verus_ascii_uppercase_string"));
             assert!(eligible.contains("verus_ascii_lowercase_string"));
+            assert!(eligible.contains(":: verin :: TrimAscii"));
 
             for ineligible_args in [
+                StrDomainArgs {
+                    normalizers: vec![StrNorm::Trim],
+                    predicates: vec![StrPredSpec::NonEmpty],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
                 StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![StrPredSpec::Chars(1, 4)],
@@ -1390,9 +1411,9 @@ mod proptests {
             fn accepts_valid_normalizers_and_rejects_unknown_ones(suffix in 1u32..500u32) {
                 let bad_id = format_ident!("norm_{suffix}");
                 let parsed = parse_normalizers
-                    .parse2(quote!((trim, ascii_uppercase, ascii_lowercase)))
+                    .parse2(quote!((trim, trim_ascii, ascii_uppercase, ascii_lowercase)))
                     .unwrap();
-                prop_assert_eq!(parsed.len(), 3);
+                prop_assert_eq!(parsed.len(), 4);
                 for bad in [
                     quote!(trim),
                     quote!(()),
@@ -1851,7 +1872,7 @@ mod proptests {
                     &[],
                     &StrDomainArgs {
                         normalizers: vec![
-                            StrNorm::Trim,
+                            StrNorm::TrimAscii,
                             StrNorm::AsciiUppercase,
                             StrNorm::AsciiLowercase,
                         ],
@@ -1869,8 +1890,16 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(normalized_verus.contains(&expected_verus_mod));
+                prop_assert!(normalized_verus.contains(":: verin :: TrimAscii"));
 
                 for ineligible in [
+                    StrDomainArgs {
+                        normalizers: vec![StrNorm::Trim],
+                        predicates: vec![StrPredSpec::NonEmpty],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
                     StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![StrPredSpec::Chars(1, max_bytes)],

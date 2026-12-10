@@ -48,8 +48,8 @@ pub use verin_core::{
     InvalidCharError, LenBytes, LenBytesEither, LenChars, LenEntries, LenError, LenItems, NonEmpty,
     NonEmptyVec, NormalRelativePath, Normalize, Numeric, Or, ParseError, PathError, Predicate,
     PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
-    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, ValidationCollector,
-    ValidationReport, Value, Within, bytes_eq, check_distinct_by,
+    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, TrimAscii,
+    ValidationCollector, ValidationReport, Value, Within, bytes_eq, check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
@@ -161,7 +161,7 @@ pub mod prelude {
         DurationAtMost, DurationInRange, Either, Finite, FloatInRange, IndexBelow, LenBytes,
         LenBytesEither, LenChars, LenEntries, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath,
         Normalize, Or, ParseError, Predicate, PrintableLine, Refined, Schema, ToAsciiLowercase,
-        ToAsciiUppercase, TotalMap, Trim, ValidationReport, Value, Within, closed_set, domain,
-        model, verus,
+        ToAsciiUppercase, TotalMap, Trim, TrimAscii, ValidationReport, Value, Within, closed_set,
+        domain, model, verus,
     };
 }

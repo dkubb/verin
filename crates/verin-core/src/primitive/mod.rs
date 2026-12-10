@@ -23,7 +23,7 @@ pub use duration::{
     DurationRangeGate,
 };
 pub use index::{IndexBelow, IndexGate, IndexOutOfRange};
-pub use normalize::{ToAsciiLowercase, ToAsciiUppercase, Trim};
+pub use normalize::{ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};
 pub use numeric::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, Numeric, ParseError, RangeError,
     Within, WithinGate,
