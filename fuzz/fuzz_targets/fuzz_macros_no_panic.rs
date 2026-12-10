@@ -15,7 +15,7 @@ struct MacroInput {
 }
 
 fn pick_inner_ty(selector: u8) -> &'static str {
-    match selector % 12 {
+    match selector % 13 {
         0 => "u8",
         1 => "i64",
         2 => "usize",
@@ -27,6 +27,7 @@ fn pick_inner_ty(selector: u8) -> &'static str {
         8 => "Vec<u16>",
         9 => "BTreeMap<String, u32>",
         10 => "NaiveDate",
+        11 => "Uuid",
         _ => "CustomCarrier",
     }
 }
@@ -104,7 +105,8 @@ fuzz_target!(|input: MacroInput| {
             if let Ok(tokens) = TokenStream::from_str(&input.body) {
                 let _ = verin_macros_impl::verus_attr::expand(&tokens);
             }
-            let fn_src = format!("pub fn fuzz_fn(x: u8) -> (out: u8) {} {{ {} }}", input.attr, input.body);
+            let fn_src =
+                format!("pub fn fuzz_fn(x: u8) -> (out: u8) {} {{ {} }}", input.attr, input.body);
             if let Ok(tokens) = TokenStream::from_str(&fn_src) {
                 let _ = verin_macros_impl::verus_attr::expand(&tokens);
             }
