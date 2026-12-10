@@ -106,6 +106,7 @@ pub use verin_core::{__verin_if_not_verus, __verin_if_verus};
 #[doc(hidden)]
 pub mod __private {
     extern crate alloc;
+    pub use alloc::borrow::Cow;
     pub use alloc::string::String;
     pub use alloc::vec::Vec;
     #[cfg(feature = "verus")]

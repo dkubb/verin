@@ -13,13 +13,13 @@ pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
     let schema_name = name.to_string();
     quote! {
         impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::String {
-                ::verin::__private::String::from(#schema_name)
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
             }
 
             fn json_schema(
                 _gen: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::schema::Schema {
+            ) -> ::verin::__private::schemars::Schema {
                 ::verin::__private::schema_to_schemars(&<Self as ::verin::DomainType>::schema())
             }
         }
@@ -37,13 +37,13 @@ pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
     let schema_name = name.to_string();
     quote! {
         impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::String {
-                ::verin::__private::String::from(#schema_name)
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
             }
 
             fn json_schema(
                 _gen: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::schema::Schema {
+            ) -> ::verin::__private::schemars::Schema {
                 ::verin::__private::schema_to_schemars(&::verin::Schema::of_closed_set::<Self>())
             }
         }

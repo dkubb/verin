@@ -322,8 +322,8 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
         }
     }
 
-    assert_eq!(schema_to_schemars(&Schema::Empty), schemars::schema::Schema::Bool(false));
-    assert_eq!(schema_to_schemars(&Schema::Opaque), schemars::schema::Schema::Bool(true));
+    assert_eq!(schema_to_schemars(&Schema::Empty), schemars::Schema::from(false));
+    assert_eq!(schema_to_schemars(&Schema::Opaque), schemars::Schema::from(true));
 
     // Exact boundary and mutation-killing tests for CharSet and Schema::intersect/denotes.
     let non_ascii_boundary = CharSet::literal('\u{80}');

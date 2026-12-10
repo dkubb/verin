@@ -69,7 +69,7 @@ jsonschema   = { version = "0.65", default-features = false }
 proptest     = { version = "1.6", default-features = false, features = ["std"] }
 regex        = { version = "1.11", default-features = false, features = ["std", "unicode-perl"] }
 rust_decimal = { version = "1.37", default-features = false }
-schemars     = { version = "0.8", default-features = false }
+schemars     = { version = "1.2", default-features = false }
 serde        = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json   = "1.0"
 trybuild     = "1.0"
