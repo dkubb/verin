@@ -210,6 +210,7 @@ pub fn emit_numeric_verus(
             #[allow(non_snake_case, unused_imports, unreachable_pub)]
             mod #mod_name {
                 use super::*;
+                use ::verin::__private::vstd::laws_eq::group_laws_eq;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
@@ -544,6 +545,438 @@ pub fn emit_model_verus(
     }
 }
 
+/// Collection-domain constraint kind supported by automatic Verus emission.
+#[derive(Clone, Copy)]
+pub enum VecVerusKind {
+    /// Bounded length `min..=max` without distinctness.
+    Len(usize, usize),
+    /// Pairwise distinct elements without length bounds.
+    Distinct,
+    /// Bounded length `min..=max` combined with pairwise distinct elements.
+    LenDistinct(usize, usize),
+}
+
+/// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Seq<u8>>`
+/// verification for byte/ASCII/path string domains.
+#[allow(clippy::too_many_lines)]
+pub fn emit_str_verus(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_pred_ty: &TokenStream,
+    err_name: &Ident,
+    map_arms: &[TokenStream],
+) -> TokenStream {
+    let mod_name = format_ident!("__verin_verus_str_{name}");
+    let mvis = child_mod_vis(vis);
+    let imp = verus_implies();
+    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+
+    let verified_clone_impl = if emit_verified_clone {
+        quote! {
+            impl ::core::clone::Clone for #name {
+                #[inline]
+                fn clone(&self) -> (out: Self)
+                    ensures
+                        out@ == self@,
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    Self(self.0.verus_clone())
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    quote! {
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #(#verus_attrs)*
+                #[repr(transparent)]
+                #vis struct #name(::verin::Refined<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>);
+            }
+
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
+            mod #mod_name {
+                use super::*;
+                use ::verin::__private::vstd::laws_eq::group_laws_eq;
+                use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::vstd::string::StringSliceAdditionalSpecFns;
+                use ::verin::__private::vstd::utf8::encode_utf8;
+                use ::verin::__private::verin_core::VerusStrPred;
+
+                ::verin::__private::verus! {
+                    #[verifier::external_type_specification]
+                    #[allow(missing_docs, unreachable_pub)]
+                    pub struct ExStrDomainErr(#err_name);
+
+                    #verified_clone_impl
+
+                    impl View for #name {
+                        type V = Seq<u8>;
+
+                        closed spec fn view(&self) -> Seq<u8> {
+                            encode_utf8(self.0.spec_inner()@)
+                        }
+                    }
+
+                    #[allow(clippy::same_name_method)]
+                    impl #name {
+                        #[verifier::type_invariant]
+                        spec fn verin_type_invariant(self) -> bool {
+                            <#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                                encode_utf8(self.0.spec_inner()@)
+                            )
+                        }
+
+                        /// Validate `raw` against the string domain invariant and construct `Self`.
+                        #[inline]
+                        #mvis fn try_new(raw: ::verin::__private::String) -> (out: Result<Self, #err_name>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    res@ == encode_utf8(raw@)
+                                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res@)
+                                ),
+                                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                                    encode_utf8(raw@)
+                                ),
+                        {
+                            match ::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw) {
+                                ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                                ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
+                                    #(#map_arms)*
+                                }),
+                            }
+                        }
+
+                        /// Zero-cost shared `&str` borrow exposing the carried string invariant to Z3.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn as_str(&self) -> (out: &str)
+                            ensures
+                                out.spec_bytes() == self@,
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out.spec_bytes()),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.verus_as_str()
+                        }
+
+                        /// Zero-cost shared borrow of the underlying `String`.
+                        #[inline]
+                        #[must_use]
+                        #mvis const fn as_inner(&self) -> (out: &::verin::__private::String)
+                            ensures
+                                encode_utf8(out@) == self@,
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(encode_utf8(out@)),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.as_inner()
+                        }
+
+                        /// Consume this domain value and return the underlying `String`.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn into_inner(self) -> (out: ::verin::__private::String)
+                            ensures
+                                encode_utf8(out@) == self@,
+                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(encode_utf8(out@)),
+                        {
+                            proof {
+                                use_type_invariant(&self);
+                            }
+                            self.0.into_inner()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Seq<T>>`
+/// verification for `Vec<T>` domains (`len(...)`, `distinct`, or both).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn emit_vec_verus(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    elem_ty: &Type,
+    pred_ty: &TokenStream,
+    err_name: &Ident,
+    kind: VecVerusKind,
+    map_err_expr: &TokenStream,
+) -> TokenStream {
+    let mod_name = format_ident!("__verin_verus_vec_{name}");
+    let mvis = child_mod_vis(vis);
+    let imp = verus_implies();
+    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+
+    let (inv_on_seq, needs_eq, is_non_empty) = match kind {
+        VecVerusKind::Len(min, max) => (
+            quote! {
+                (#min as int) <= seq.len() && seq.len() <= (#max as int)
+            },
+            false,
+            min >= 1,
+        ),
+        VecVerusKind::Distinct => (
+            quote! {
+                ::verin::__private::verin_core::spec_distinct(seq)
+            },
+            true,
+            false,
+        ),
+        VecVerusKind::LenDistinct(min, max) => (
+            quote! {
+                (#min as int) <= seq.len()
+                    && seq.len() <= (#max as int)
+                    && ::verin::__private::verin_core::spec_distinct(seq)
+            },
+            true,
+            min >= 1,
+        ),
+    };
+
+    let broadcast_eq = if needs_eq {
+        quote! {
+            broadcast use group_laws_eq;
+        }
+    } else {
+        quote! {}
+    };
+
+    let verified_clone_impl = if emit_verified_clone {
+        if needs_eq {
+            quote! {
+                impl ::core::clone::Clone for #name {
+                    #[inline]
+                    fn clone(&self) -> (out: Self)
+                        ensures
+                            out@ == self@,
+                    {
+                        proof {
+                            use_type_invariant(self);
+                        }
+                        Self(self.0.verus_clone_copy())
+                    }
+                }
+            }
+        } else {
+            quote! {
+                impl ::core::clone::Clone for #name {
+                    #[inline]
+                    fn clone(&self) -> (out: Self)
+                        ensures
+                            out@.len() == self@.len(),
+                    {
+                        proof {
+                            use_type_invariant(self);
+                        }
+                        Self(self.0.verus_clone_len())
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let non_empty_methods = if is_non_empty {
+        quote! {
+            /// Verified panic-free borrow of the first item (`len >= 1` is guaranteed).
+            #[inline]
+            #[must_use]
+            #mvis fn first(&self) -> (out: &#elem_ty)
+                ensures
+                    self@.len() >= 1,
+                    Self::spec_invariant(self@),
+                    *out == self@[0],
+            {
+                proof {
+                    use_type_invariant(self);
+                }
+                self.0.verus_first()
+            }
+
+            /// Verified panic-free borrow of the last item (`len >= 1` is guaranteed).
+            #[inline]
+            #[must_use]
+            #mvis fn last(&self) -> (out: &#elem_ty)
+                ensures
+                    self@.len() >= 1,
+                    Self::spec_invariant(self@),
+                    *out == self@[self@.len() - 1],
+            {
+                proof {
+                    use_type_invariant(self);
+                }
+                self.0.verus_last()
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let try_push_method = if needs_eq {
+        quote! {
+            /// Push `item` while preserving all collection invariants atomically.
+            #[inline]
+            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: Result<(), #err_name>)
+                ensures
+                    Self::spec_invariant(final(self)@),
+                    out matches Ok(()) #imp (
+                        final(self)@ == old(self)@.push(item)
+                    ),
+                    out matches Err(_) #imp (
+                        final(self)@ == old(self)@
+                    ),
+            {
+                proof {
+                    use_type_invariant(&*self);
+                }
+                match self.0.verus_try_push_copy(item) {
+                    ::core::result::Result::Ok(next) => {
+                        *self = Self(next);
+                        ::core::result::Result::Ok(())
+                    }
+                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                }
+            }
+        }
+    } else {
+        quote! {
+            /// Push `item` while preserving all collection invariants atomically.
+            #[inline]
+            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: Result<(), #err_name>)
+                ensures
+                    Self::spec_invariant(final(self)@),
+                    out matches Ok(()) #imp (
+                        final(self)@.len() == old(self)@.len() + 1
+                        && final(self)@[old(self)@.len() as int] == item
+                    ),
+                    out matches Err(_) #imp (
+                        final(self)@ == old(self)@
+                    ),
+            {
+                proof {
+                    use_type_invariant(&*self);
+                }
+                match self.0.verus_try_push_cloned(item) {
+                    ::core::result::Result::Ok(next) => {
+                        *self = Self(next);
+                        ::core::result::Result::Ok(())
+                    }
+                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                }
+            }
+        }
+    };
+
+    quote! {
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #(#verus_attrs)*
+                #[repr(transparent)]
+                #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+            }
+
+            #[allow(non_snake_case, unused_imports, unreachable_pub)]
+            mod #mod_name {
+                use super::*;
+                use ::verin::__private::vstd::laws_eq::group_laws_eq;
+                use ::verin::__private::vstd::prelude::*;
+
+                ::verin::__private::verus! {
+                    #broadcast_eq
+
+                    #[verifier::external_type_specification]
+                    #[allow(missing_docs, unreachable_pub)]
+                    pub struct ExVecDomainErr(#err_name);
+
+                    #verified_clone_impl
+
+                    impl View for #name {
+                        type V = Seq<#elem_ty>;
+
+                        closed spec fn view(&self) -> Seq<#elem_ty> {
+                            self.0.spec_inner()@
+                        }
+                    }
+
+                    #[allow(clippy::same_name_method)]
+                    impl #name {
+                        /// Specification predicate defining the collection domain invariant.
+                        pub open spec fn spec_invariant(seq: Seq<#elem_ty>) -> bool {
+                            #inv_on_seq
+                        }
+
+                        #[verifier::type_invariant]
+                        spec fn verin_type_invariant(self) -> bool {
+                            Self::spec_invariant(self.0.spec_inner()@)
+                        }
+
+                        /// Validate `raw` against the collection invariant and construct `Self`.
+                        #[inline]
+                        #mvis fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
+                            ensures
+                                out matches Ok(res) #imp (
+                                    res@ == raw@
+                                    && Self::spec_invariant(res@)
+                                ),
+                                out matches Err(_) #imp !Self::spec_invariant(raw@),
+                        {
+                            match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_new(raw) {
+                                ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                                ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                            }
+                        }
+
+                        #try_push_method
+
+                        /// Zero-cost shared borrow of the underlying vector.
+                        #[inline]
+                        #[must_use]
+                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
+                            ensures
+                                out@ == self@,
+                                Self::spec_invariant(out@),
+                        {
+                            proof {
+                                use_type_invariant(self);
+                            }
+                            self.0.as_inner()
+                        }
+
+                        /// Consume this domain value and return the underlying vector.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn into_inner(self) -> (out: #inner_ty)
+                            ensures
+                                out@ == self@,
+                                Self::spec_invariant(out@),
+                        {
+                            proof {
+                                use_type_invariant(&self);
+                            }
+                            self.0.into_inner()
+                        }
+
+                        #non_empty_methods
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -798,6 +1231,141 @@ mod tests {
             .to_string();
             assert!(!non_path_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(non_path_out.contains("derive (123)"));
+        }
+    }
+
+    mod emit_str_verus {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_str_verus;
+
+        #[test]
+        fn emits_str_verus_with_and_without_verified_clone() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Code");
+            let err_name = format_ident!("CodeError");
+            let pred_ty = quote!(::verin::NormalRelativePath);
+            let map_arms = [quote!(::verin::PathError::Empty => CodeError::Empty,)];
+
+            let attrs_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+            let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+
+            let with_clone =
+                emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms)
+                    .to_string();
+            assert!(with_clone.contains("impl :: core :: clone :: Clone for Code"));
+            assert!(with_clone.contains("verus_clone"));
+            assert!(with_clone.contains("verin_type_invariant"));
+            assert!(with_clone.contains("pub fn as_str"));
+            assert!(with_clone.contains("out matches Ok (res) ==> ("));
+            assert!(with_clone.contains("out matches Err (_) ==> !"));
+
+            let without_clone =
+                emit_str_verus(&vis, &name, &attrs_plain, &pred_ty, &err_name, &map_arms)
+                    .to_string();
+            assert!(!without_clone.contains("impl :: core :: clone :: Clone for Code"));
+            assert!(without_clone.contains("derive (Debug)"));
+        }
+    }
+
+    mod emit_vec_verus {
+        use quote::{format_ident, quote};
+
+        use super::super::{VecVerusKind, emit_vec_verus};
+
+        #[test]
+        fn emits_vec_verus_for_len_distinct_and_non_empty_variants() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Ids");
+            let err_name = format_ident!("IdsError");
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
+            let elem_ty: syn::Type = syn::parse_quote!(u16);
+            let pred_ty = quote!(::verin::LenItems<1, 4>);
+            let map_err = quote!(IdsError::Len { actual: err.actual });
+            let attrs_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+            let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+
+            let len_non_empty = emit_vec_verus(
+                &vis,
+                &name,
+                &attrs_clone,
+                &vec_ty,
+                &elem_ty,
+                &pred_ty,
+                &err_name,
+                VecVerusKind::Len(1, 4),
+                &map_err,
+            )
+            .to_string();
+            assert!(len_non_empty.contains("verus_clone_len"));
+            assert!(len_non_empty.contains("verus_try_push_cloned"));
+            assert!(len_non_empty.contains("pub fn first"));
+            assert!(len_non_empty.contains("pub fn last"));
+            assert!(!len_non_empty.contains("broadcast use group_laws_eq"));
+
+            let len_empty_ok = emit_vec_verus(
+                &vis,
+                &name,
+                &attrs_plain,
+                &vec_ty,
+                &elem_ty,
+                &pred_ty,
+                &err_name,
+                VecVerusKind::Len(0, 4),
+                &map_err,
+            )
+            .to_string();
+            assert!(!len_empty_ok.contains("pub fn first"));
+            assert!(!len_empty_ok.contains("impl :: core :: clone :: Clone for Ids"));
+
+            let distinct_only = emit_vec_verus(
+                &vis,
+                &name,
+                &attrs_clone,
+                &vec_ty,
+                &elem_ty,
+                &quote!(::verin::Distinct),
+                &err_name,
+                VecVerusKind::Distinct,
+                &map_err,
+            )
+            .to_string();
+            assert!(distinct_only.contains("broadcast use group_laws_eq"));
+            assert!(distinct_only.contains("verus_clone_copy"));
+            assert!(distinct_only.contains("verus_try_push_copy"));
+            assert!(!distinct_only.contains("pub fn first"));
+
+            let len_distinct_empty = emit_vec_verus(
+                &vis,
+                &name,
+                &attrs_plain,
+                &vec_ty,
+                &elem_ty,
+                &pred_ty,
+                &err_name,
+                VecVerusKind::LenDistinct(0, 4),
+                &map_err,
+            )
+            .to_string();
+            assert!(len_distinct_empty.contains("spec_distinct"));
+            assert!(!len_distinct_empty.contains("pub fn first"));
+
+            let len_distinct_non_empty = emit_vec_verus(
+                &vis,
+                &name,
+                &attrs_clone,
+                &vec_ty,
+                &elem_ty,
+                &pred_ty,
+                &err_name,
+                VecVerusKind::LenDistinct(1, 4),
+                &map_err,
+            )
+            .to_string();
+            assert!(len_distinct_non_empty.contains("spec_distinct"));
+            assert!(len_distinct_non_empty.contains("pub fn first"));
+            assert!(len_distinct_non_empty.contains("pub fn last"));
+            assert!(len_distinct_non_empty.contains("verus_clone_copy"));
         }
     }
 }
@@ -1091,6 +1659,164 @@ mod proptests {
                 .to_string();
                 prop_assert!(!n_out.contains("impl :: core :: clone :: Clone"));
                 prop_assert!(n_out.contains("derive (123)"));
+            }
+        }
+    }
+
+    mod emit_str_verus {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_str_verus;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_str_verus_modules_for_arbitrary_names(suffix in 1u32..500u32) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Str{suffix}");
+                let err_name = format_ident!("Str{suffix}Error");
+                let pred_ty = quote!(::verin::NonEmpty);
+                let map_arms = [quote!(::verin::EmptyError => #err_name::Empty,)];
+                let attrs_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+                let attrs_plain: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug)])];
+
+                let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                let with_clone =
+                    emit_str_verus(&vis, &name, &attrs_clone, &pred_ty, &err_name, &map_arms)
+                        .to_string();
+                prop_assert!(with_clone.contains(&expected_clone));
+                prop_assert!(with_clone.contains("verus_clone"));
+                prop_assert!(with_clone.contains("pub fn as_str"));
+                prop_assert!(with_clone.contains("out matches Ok (res) ==> ("));
+
+                let without_clone =
+                    emit_str_verus(&vis, &name, &attrs_plain, &pred_ty, &err_name, &map_arms)
+                        .to_string();
+                prop_assert!(!without_clone.contains(&expected_clone));
+                prop_assert!(without_clone.contains("verin_type_invariant"));
+            }
+        }
+    }
+
+    mod emit_vec_verus {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{VecVerusKind, emit_vec_verus};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_vec_verus_for_all_kinds_and_min_boundaries(
+                suffix in 1u32..500u32,
+                hi in 2usize..32usize,
+            ) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Vec{suffix}");
+                let err_name = format_ident!("Vec{suffix}Error");
+                let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
+                let elem_ty: syn::Type = syn::parse_quote!(u16);
+                let pred_ty = quote!(::verin::LenItems<1, #hi>);
+                let map_err = quote!(#err_name::Len { actual: err.actual });
+                let attrs_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+                let attrs_plain: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug)])];
+                let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+
+                let l1 = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &vec_ty,
+                    &elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    VecVerusKind::Len(1, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(l1.contains(&expected_clone));
+                prop_assert!(l1.contains("verus_clone_len"));
+                prop_assert!(l1.contains("verus_try_push_cloned"));
+                prop_assert!(l1.contains("pub fn first"));
+                prop_assert!(!l1.contains("broadcast use group_laws_eq"));
+
+                let l0 = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &attrs_plain,
+                    &vec_ty,
+                    &elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    VecVerusKind::Len(0, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(!l0.contains(&expected_clone));
+                prop_assert!(!l0.contains("pub fn first"));
+
+                let d = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &vec_ty,
+                    &elem_ty,
+                    &quote!(::verin::Distinct),
+                    &err_name,
+                    VecVerusKind::Distinct,
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(d.contains("broadcast use group_laws_eq"));
+                prop_assert!(d.contains("verus_clone_copy"));
+                prop_assert!(d.contains("verus_try_push_copy"));
+                prop_assert!(!d.contains("pub fn first"));
+
+                let ld0 = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &attrs_plain,
+                    &vec_ty,
+                    &elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    VecVerusKind::LenDistinct(0, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(ld0.contains("spec_distinct"));
+                prop_assert!(!ld0.contains("pub fn first"));
+
+                let ld1 = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &vec_ty,
+                    &elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    VecVerusKind::LenDistinct(1, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(ld1.contains("spec_distinct"));
+                prop_assert!(ld1.contains("pub fn first"));
+                prop_assert!(ld1.contains("pub fn last"));
             }
         }
     }

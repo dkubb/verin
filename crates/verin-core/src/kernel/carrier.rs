@@ -11,6 +11,8 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
@@ -129,6 +131,17 @@ vstd::prelude::verus! {
                 out.spec_inner() == self.spec_inner(),
         {
             Refined::<T, W>::from_proven(self.inner)
+        }
+    }
+
+    impl<T: Value, P> Refined<Vec<T>, P> {
+        /// Internal kernel-only `Vec::push` preserving exact sequence model.
+        #[inline]
+        pub(in crate::kernel) fn verus_push_inner(&mut self, item: T)
+            ensures
+                final(self).spec_inner()@ == old(self).spec_inner()@.push(item),
+        {
+            self.inner.push(item);
         }
     }
 }

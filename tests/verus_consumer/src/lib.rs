@@ -9,7 +9,10 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::old;
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
@@ -90,6 +93,31 @@ pub struct NonPositive(i32);
 #[verin::domain(..=100)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonCopyRate(u8);
+
+/// Verified ASCII flight code string domain (`bytes(2..=4)` + `each_char(...)`).
+#[verin::domain(bytes(2..=4), each_char(ascii_uppercase | ascii_digit))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightCode(String);
+
+/// Verified traversal-safe relative path string domain (`normal_relative_path`).
+#[verin::domain(normal_relative_path)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeRelPath(String);
+
+/// Verified bounded, pairwise-distinct `Vec<u16>` domain (`len(1..=4), distinct`).
+#[verin::domain(len(1..=4), distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmallIds(Vec<u16>);
+
+/// Verified bounded non-`Copy` `Vec<String>` domain (`len(1..=8)`).
+#[verin::domain(len(1..=8))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonEmptyTags(Vec<String>);
+
+/// Verified unbounded pairwise-distinct `Vec<u32>` domain (`distinct`).
+#[verin::domain(distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueNums(Vec<u32>);
 
 /// Non-trivial byte patch exercising `verin::bytes_eq` inside a Verus-verified
 /// `#[verin::model]` invariant over `Vec<u8>` fields.
@@ -295,5 +323,77 @@ verin::verus! {
         let o = offset.into_inner();
         let advanced = bucket.checked_add(1).is_some() || bucket.checked_sub(1).is_some();
         (p, c, o, advanced)
+    }
+
+    /// Downstream proof exercising automatic Verus `String` domain verification:
+    /// Z3 proves panic-free indexing of `as_str().as_bytes()[0]` and exact ASCII class
+    /// membership with ZERO `requires`.
+    pub fn first_flight_code_byte(code: &FlightCode) -> (out: u8)
+        ensures
+            (b'A' <= out && out <= b'Z') || (b'0' <= out && out <= b'9'),
+    {
+        let bytes = code.as_str().as_bytes();
+        bytes[0]
+    }
+
+    /// Downstream proof exercising automatic Verus `normal_relative_path` verification:
+    /// Z3 proves the path is non-empty, not rooted at `/`, has no backslash, and no control bytes
+    /// with ZERO `requires`.
+    pub fn first_safe_path_byte(path: &SafeRelPath) -> (out: u8)
+        ensures
+            out != b'/',
+            out != b'\\',
+            out >= 0x20,
+            out != 0x7F,
+    {
+        let bytes = path.as_str().as_bytes();
+        bytes[0]
+    }
+
+    /// Downstream proof exercising automatic Verus `Vec<T>` `len(1..=4), distinct` verification:
+    /// Z3 proves panic-free `first()` / `last()` and strict distinctness `first != last`
+    /// whenever `ids@.len() >= 2` with ZERO `requires`.
+    pub fn small_ids_endpoints(ids: &SmallIds) -> (out: (u16, u16))
+        ensures
+            out.0 == ids@[0],
+            out.1 == ids@[ids@.len() - 1],
+            ids@.len() >= 2 ==> out.0 != out.1,
+    {
+        let a = *ids.first();
+        let b = *ids.last();
+        (a, b)
+    }
+
+    /// Downstream proof exercising verified atomic `try_push` on `SmallIds` with ZERO `requires`.
+    pub fn append_small_id(ids: &mut SmallIds, id: u16) -> (out: bool)
+        ensures
+            1 <= final(ids)@.len() && final(ids)@.len() <= 4,
+            out ==> final(ids)@ == old(ids)@.push(id),
+            !out ==> final(ids)@ == old(ids)@,
+    {
+        ids.try_push(id).is_ok()
+    }
+
+    /// Downstream proof exercising verified `len(1..=8)` on non-`Copy` `Vec<String>` and `Clone`.
+    pub fn clone_first_tag(tags: &NonEmptyTags) -> (out: usize)
+        ensures
+            1 <= out && out <= 8,
+    {
+        let cloned = tags.clone();
+        let _first = cloned.first();
+        cloned.as_inner().len()
+    }
+
+    /// Downstream proof exercising verified `distinct` on `Vec<u32>`.
+    pub fn unique_nums_first_two_differ(nums: &UniqueNums) -> (out: Option<(u32, u32)>)
+        ensures
+            out matches Some((a, b)) ==> a != b,
+    {
+        let v = nums.as_inner();
+        if v.len() >= 2 {
+            Some((v[0], v[1]))
+        } else {
+            None
+        }
     }
 }

@@ -104,6 +104,8 @@ pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
 };
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use primitive::path::spec_normal_relative_path;
 pub use primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
     AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin, ByteLenError,
@@ -116,3 +118,5 @@ pub use primitive::{
     RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError,
     Trim, ValidationCollector, ValidationReport, Within, bytes_eq, check_distinct_by,
 };
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};

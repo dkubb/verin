@@ -5,17 +5,35 @@
 //! inside the kernel boundary without exposing `from_proven` to Layer 1–4 or
 //! proc-macros.
 
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use alloc::string::String;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use alloc::vec::Vec;
 use core::time::Duration;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::laws_eq::obeys_concrete_eq;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::string::StringSliceAdditionalSpecFns;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::utf8::encode_utf8;
 
 use super::carrier::Refined;
 use super::traits::force_gate;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use super::value::Value;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::composition::{And, Either};
 use crate::primitive::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, DurationAtLeast, DurationAtMost,
     DurationBoundGate, DurationInRange, DurationRangeGate, IndexBelow, IndexGate, IndexOutOfRange,
     RangeError, Within, WithinGate,
 };
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::primitive::{Distinct, DuplicateError, LenError, LenGate, LenItems, StrRule};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::verus_proofs::{VerusStrPred, spec_distinct};
 
 impl<const MIN_NANOS: u128, const MAX_NANOS: u128>
     Refined<Duration, DurationInRange<MIN_NANOS, MAX_NANOS>>
@@ -283,6 +301,367 @@ macro_rules! impl_numeric_const_ctors {
 }
 
 impl_numeric_const_ctors!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Verified O(n^2) pairwise distinctness checker for `Vec<T>` under Verus.
+    fn verus_check_distinct<T: PartialEq>(items: &[T]) -> (out: Result<(), DuplicateError>)
+        requires
+            obeys_concrete_eq::<T>(),
+        ensures
+            out.is_ok() <==> spec_distinct(items@),
+    {
+        proof {
+            reveal(obeys_concrete_eq);
+        }
+        let len = items.len();
+        let mut i: usize = 0;
+        while i < len
+            invariant
+                0 <= i <= len,
+                len == items@.len(),
+                obeys_concrete_eq::<T>(),
+                forall|a: int, b: int|
+                    0 <= a && a < b && b < i ==> #[trigger] items@[a] != #[trigger] items@[b],
+            decreases len - i,
+        {
+            let mut j: usize = 0;
+            while j < i
+                invariant
+                    0 <= j <= i,
+                    i < len,
+                    len == items@.len(),
+                    obeys_concrete_eq::<T>(),
+                    forall|a: int, b: int|
+                        0 <= a && a < b && b < i ==> #[trigger] items@[a] != #[trigger] items@[b],
+                    forall|a: int| 0 <= a && a < j ==> #[trigger] items@[a] != items@[i as int],
+                decreases i - j,
+            {
+                if items[j] == items[i] {
+                    proof {
+                        reveal(obeys_concrete_eq);
+                        assert(items@[j as int] == items@[i as int]);
+                    }
+                    return Err(DuplicateError { index: i });
+                }
+                proof {
+                    reveal(obeys_concrete_eq);
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    impl<P: VerusStrPred> Refined<String, StrRule<P>> {
+        /// Verified checked constructor for `Refined<String, StrRule<P>>`.
+        #[inline]
+        pub fn verus_try_new(raw: String) -> (out: Result<Self, P::VerusErr>)
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && P::spec_str_holds(encode_utf8(raw@))
+                ),
+                out matches Err(_) ==> !P::spec_str_holds(encode_utf8(raw@)),
+        {
+            match P::verus_check_bytes(raw.as_str().as_bytes()) {
+                Ok(()) => Ok(Self::from_proven(raw)),
+                Err(err) => Err(err),
+            }
+        }
+
+        /// Verified shared `&str` borrow exposing the carried UTF-8 bytes to Z3.
+        #[inline]
+        #[must_use]
+        pub fn verus_as_str(&self) -> (out: &str)
+            ensures
+                out@ == self.spec_inner()@,
+                out.spec_bytes() == encode_utf8(self.spec_inner()@),
+        {
+            self.as_inner().as_str()
+        }
+
+        /// Verified clone preserving the exact inner `String`.
+        #[inline]
+        #[must_use]
+        pub fn verus_clone(&self) -> (out: Self)
+            ensures
+                out.spec_inner()@ == self.spec_inner()@,
+        {
+            Self::from_proven(self.as_inner().clone())
+        }
+    }
+
+    impl<T: Value, P> Refined<Vec<T>, P> {
+        /// Verified panic-free first-element borrow for non-empty `Vec<T>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_first(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[0],
+        {
+            &self.as_inner()[0]
+        }
+
+        /// Verified panic-free last-element borrow for non-empty `Vec<T>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_last(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[self.spec_inner()@.len() - 1],
+        {
+            let v = self.as_inner();
+            &v[v.len() - 1]
+        }
+    }
+
+    impl<T: Value + Clone, P> Refined<Vec<T>, P> {
+        /// Verified length-preserving clone for any `Clone` element `Vec<T>` domain.
+        #[inline]
+        #[must_use]
+        pub fn verus_clone_len(&self) -> (out: Self)
+            ensures
+                out.spec_inner()@.len() == self.spec_inner()@.len(),
+        {
+            Self::from_proven(self.as_inner().clone())
+        }
+    }
+
+    impl<T: Value + Copy, P> Refined<Vec<T>, P> {
+        /// Verified element-preserving clone for `Copy` element `Vec<T>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_clone_copy(&self) -> (out: Self)
+            ensures
+                out.spec_inner()@ =~= self.spec_inner()@,
+        {
+            let src = self.as_inner();
+            let len = src.len();
+            let mut copy: Vec<T> = Vec::new();
+            let mut i: usize = 0;
+            while i < len
+                invariant
+                    0 <= i <= len,
+                    len == src@.len(),
+                    copy@.len() == i as int,
+                    forall|j: int| 0 <= j && j < i ==> #[trigger] copy@[j] == src@[j],
+                decreases len - i,
+            {
+                copy.push(src[i]);
+                i += 1;
+            }
+            Self::from_proven(copy)
+        }
+    }
+
+    impl<T: Value, const MIN: usize, const MAX: usize> Refined<Vec<T>, LenItems<MIN, MAX>> {
+        /// Verified checked constructor for `LenItems<MIN, MAX>`.
+        #[inline]
+        pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, LenError>)
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && (MIN as int) <= raw@.len()
+                    && raw@.len() <= (MAX as int)
+                ),
+                out matches Err(_) ==> (
+                    raw@.len() < (MIN as int) || raw@.len() > (MAX as int)
+                ),
+        {
+            force_gate::<LenGate<MIN, MAX>>();
+            let actual = raw.len();
+            if actual < MIN || actual > MAX {
+                Err(LenError { actual })
+            } else {
+                Ok(Self::from_proven(raw))
+            }
+        }
+
+        /// Verified push returning an updated carrier while preserving `MIN <= len <= MAX`.
+        #[inline]
+        pub fn verus_try_push_cloned(&self, item: T) -> (out: Result<Self, LenError>)
+            where
+                T: Clone,
+            requires
+                (MIN as int) <= self.spec_inner()@.len(),
+                self.spec_inner()@.len() <= (MAX as int),
+            ensures
+                out matches Ok(next) ==> (
+                    next.spec_inner()@.len() == self.spec_inner()@.len() + 1
+                    && next.spec_inner()@[self.spec_inner()@.len() as int] == item
+                    && (MIN as int) <= next.spec_inner()@.len()
+                    && next.spec_inner()@.len() <= (MAX as int)
+                ),
+                out matches Err(_) ==> self.spec_inner()@.len() == (MAX as int),
+        {
+            let cur_len = self.as_inner().len();
+            if cur_len >= MAX {
+                return Err(LenError { actual: cur_len.saturating_add(1) });
+            }
+            let mut next = self.as_inner().clone();
+            next.push(item);
+            Ok(Self::from_proven(next))
+        }
+    }
+
+    impl<T: Value + PartialEq> Refined<Vec<T>, Distinct> {
+        /// Verified checked constructor for `Distinct`.
+        #[inline]
+        pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, DuplicateError>)
+            requires
+                obeys_concrete_eq::<T>(),
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && spec_distinct(raw@)
+                ),
+                out matches Err(_) ==> !spec_distinct(raw@),
+        {
+            match verus_check_distinct(raw.as_slice()) {
+                Ok(()) => Ok(Self::from_proven(raw)),
+                Err(err) => Err(err),
+            }
+        }
+
+        /// Verified push returning an updated carrier while preserving pairwise distinctness.
+        #[inline]
+        pub fn verus_try_push_copy(&self, item: T) -> (out: Result<Self, DuplicateError>)
+            where
+                T: Copy,
+            requires
+                obeys_concrete_eq::<T>(),
+                spec_distinct(self.spec_inner()@),
+            ensures
+                out matches Ok(next) ==> (
+                    next.spec_inner()@ == self.spec_inner()@.push(item)
+                    && spec_distinct(next.spec_inner()@)
+                ),
+                out matches Err(_) ==> !spec_distinct(self.spec_inner()@.push(item)),
+        {
+            let slice = self.as_inner().as_slice();
+            let len = slice.len();
+            let mut i: usize = 0;
+            while i < len
+                invariant
+                    0 <= i <= len,
+                    len == slice@.len(),
+                    slice@ == self.spec_inner()@,
+                    obeys_concrete_eq::<T>(),
+                    forall|a: int| 0 <= a && a < i ==> #[trigger] slice@[a] != item,
+                decreases len - i,
+            {
+                if slice[i] == item {
+                    proof {
+                        reveal(obeys_concrete_eq);
+                        let pushed = self.spec_inner()@.push(item);
+                        assert(pushed[i as int] == pushed[len as int]);
+                    }
+                    return Err(DuplicateError { index: len });
+                }
+                proof {
+                    reveal(obeys_concrete_eq);
+                }
+                i += 1;
+            }
+            let mut next = self.verus_clone_copy();
+            next.verus_push_inner(item);
+            Ok(next)
+        }
+    }
+
+    impl<T: Value + PartialEq, const MIN: usize, const MAX: usize>
+        Refined<Vec<T>, And<LenItems<MIN, MAX>, Distinct>>
+    {
+        /// Verified checked constructor for `And<LenItems<MIN, MAX>, Distinct>`.
+        #[inline]
+        pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, Either<LenError, DuplicateError>>)
+            requires
+                obeys_concrete_eq::<T>(),
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && (MIN as int) <= raw@.len()
+                    && raw@.len() <= (MAX as int)
+                    && spec_distinct(raw@)
+                ),
+                out matches Err(_) ==> (
+                    raw@.len() < (MIN as int)
+                    || raw@.len() > (MAX as int)
+                    || !spec_distinct(raw@)
+                ),
+        {
+            force_gate::<LenGate<MIN, MAX>>();
+            let actual = raw.len();
+            if actual < MIN || actual > MAX {
+                return Err(Either::Left(LenError { actual }));
+            }
+            match verus_check_distinct(raw.as_slice()) {
+                Ok(()) => Ok(Self::from_proven(raw)),
+                Err(err) => Err(Either::Right(err)),
+            }
+        }
+
+        /// Verified push returning an updated carrier while preserving `MIN <= len <= MAX` and distinctness.
+        #[inline]
+        pub fn verus_try_push_copy(&self, item: T) -> (out: Result<Self, Either<LenError, DuplicateError>>)
+            where
+                T: Copy,
+            requires
+                obeys_concrete_eq::<T>(),
+                (MIN as int) <= self.spec_inner()@.len(),
+                self.spec_inner()@.len() <= (MAX as int),
+                spec_distinct(self.spec_inner()@),
+            ensures
+                out matches Ok(next) ==> (
+                    next.spec_inner()@ == self.spec_inner()@.push(item)
+                    && (MIN as int) <= next.spec_inner()@.len()
+                    && next.spec_inner()@.len() <= (MAX as int)
+                    && spec_distinct(next.spec_inner()@)
+                ),
+                out matches Err(_) ==> (
+                    self.spec_inner()@.len() == (MAX as int)
+                    || !spec_distinct(self.spec_inner()@.push(item))
+                ),
+        {
+            let cur_len = self.as_inner().len();
+            if cur_len >= MAX {
+                return Err(Either::Left(LenError { actual: cur_len.saturating_add(1) }));
+            }
+            let slice = self.as_inner().as_slice();
+            let mut i: usize = 0;
+            while i < cur_len
+                invariant
+                    0 <= i <= cur_len,
+                    cur_len == slice@.len(),
+                    slice@ == self.spec_inner()@,
+                    obeys_concrete_eq::<T>(),
+                    forall|a: int| 0 <= a && a < i ==> #[trigger] slice@[a] != item,
+                decreases cur_len - i,
+            {
+                if slice[i] == item {
+                    proof {
+                        reveal(obeys_concrete_eq);
+                        let pushed = self.spec_inner()@.push(item);
+                        assert(pushed[i as int] == pushed[cur_len as int]);
+                    }
+                    return Err(Either::Right(DuplicateError { index: cur_len }));
+                }
+                proof {
+                    reveal(obeys_concrete_eq);
+                }
+                i += 1;
+            }
+            let mut next = self.verus_clone_copy();
+            next.verus_push_inner(item);
+            Ok(next)
+        }
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

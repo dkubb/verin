@@ -5,6 +5,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::composition::And;
@@ -25,6 +27,7 @@ pub struct CharSet {
     pub allow_non_ascii: bool,
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn mask_range(start: u8, end: u8) -> u128 {
     if start > end {
         return 0;
@@ -32,6 +35,73 @@ pub(crate) const fn mask_range(start: u8, end: u8) -> u128 {
     let width = (end - start) as u32 + 1;
     let ones = if width == 128 { u128::MAX } else { (1u128 << width) - 1 };
     ones << start
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Spec bit-membership helper for 128-bit ASCII bitmaps.
+    pub open spec fn spec_mask_has_bit(mask: u128, b: u8) -> bool {
+        (mask & (1u128 << (b as u128))) != 0
+    }
+
+    /// Verus-verified closed-form ASCII range bitmask builder (`by(bit_vector)`).
+    pub(crate) const fn mask_range(start: u8, end: u8) -> (out: u128)
+        requires
+            end < 128,
+        ensures
+            forall|b: u8| b < 128 ==> (
+                #[trigger] spec_mask_has_bit(out, b) <==> (start <= b && b <= end)
+            ),
+    {
+        if start > end {
+            proof {
+                assert forall|b: u8| b < 128 implies
+                    #[trigger] spec_mask_has_bit(0u128, b) <==> (start <= b && b <= end)
+                by {
+                    assert((0u128 & (1u128 << (b as u128))) == 0u128) by (bit_vector);
+                };
+            }
+            return 0;
+        }
+        let width = (end - start) as u32 + 1;
+        let ones = if width == 128 {
+            u128::MAX
+        } else {
+            proof {
+                assert((1u128 << width) >= 1u128) by (bit_vector)
+                    requires
+                        1u32 <= width && width < 128u32,
+                ;
+            }
+            (1u128 << width) - 1
+        };
+        let out = ones << start;
+        proof {
+            assert forall|b: u8| b < 128 implies
+                #[trigger] spec_mask_has_bit(out, b) <==> (start <= b && b <= end)
+            by {
+                assert(
+                    (
+                        ((if width == 128 {
+                            u128::MAX
+                        } else {
+                            sub(1u128 << (width as u128), 1u128)
+                        }) << (start as u128))
+                        & (1u128 << (b as u128))
+                    ) != 0u128
+                    <==> (start <= b && b <= end)
+                ) by (bit_vector)
+                    requires
+                        start <= end,
+                        end < 128,
+                        b < 128,
+                        width == (sub(end, start) as u32) + 1u32,
+                ;
+                assert(out == (ones << start));
+            };
+        }
+        out
+    }
 }
 
 impl CharSet {

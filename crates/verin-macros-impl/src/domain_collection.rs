@@ -7,6 +7,7 @@ use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visi
 
 use crate::schema_emit::{emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
+use crate::verus_emit::{VecVerusKind, emit_vec_verus};
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
@@ -418,30 +419,18 @@ fn expand_vec_domain(
         emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_ord)
     };
 
-    Ok(quote! {
-        #(#gates)*
-        #(#helper_items)*
+    let verus_kind = match spec {
+        VecSpec::Len(min, max, None) => Some(VecVerusKind::Len(min, max)),
+        VecSpec::Len(min, max, Some(VecDistinct::Ord)) => Some(VecVerusKind::LenDistinct(min, max)),
+        VecSpec::DistinctOnly(VecDistinct::Ord) => Some(VecVerusKind::Distinct),
+        VecSpec::Len(_, _, Some(VecDistinct::By(_)))
+        | VecSpec::DistinctOnly(VecDistinct::By(_)) => None,
+    };
 
+    let plain_struct_and_impl = quote! {
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
-
-        /// Domain validation error returned when constructing or mutating this collection.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[allow(clippy::exhaustive_enums)]
-        #vis enum #err_name {
-            #(#err_variants)*
-        }
-
-        impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                match self {
-                    #(#display_arms)*
-                }
-            }
-        }
-
-        impl ::core::error::Error for #err_name {}
 
         #[allow(clippy::same_name_method)]
         impl #name {
@@ -488,6 +477,48 @@ fn expand_vec_domain(
 
             #non_empty_methods
         }
+    };
+
+    let (struct_and_impl, verus_block) = if let Some(vk) = verus_kind {
+        let verus_tokens = emit_vec_verus(
+            vis,
+            name,
+            attrs,
+            inner_ty,
+            elem_ty,
+            &pred_ty,
+            err_name,
+            vk,
+            &map_err_expr,
+        );
+        (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
+    } else {
+        (plain_struct_and_impl, TokenStream::new())
+    };
+
+    Ok(quote! {
+        #(#gates)*
+        #(#helper_items)*
+
+        /// Domain validation error returned when constructing or mutating this collection.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            #(#err_variants)*
+        }
+
+        impl ::core::fmt::Display for #err_name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                match self {
+                    #(#display_arms)*
+                }
+            }
+        }
+
+        impl ::core::error::Error for #err_name {}
+
+        #struct_and_impl
+        #verus_block
 
         impl ::verin::Value for #name {}
 

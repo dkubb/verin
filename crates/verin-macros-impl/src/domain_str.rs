@@ -13,6 +13,7 @@ use crate::schema_emit::{
     emit_str_arbitrary_with_lens,
 };
 use crate::serde_emit::emit_string_serde;
+use crate::verus_emit::emit_str_verus;
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum StrNorm {
@@ -705,29 +706,24 @@ pub fn expand_string_domain(
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
     };
 
-    quote! {
-        #gate_asserts
+    let verus_eligible = args.normalizers.is_empty()
+        && args.predicates.iter().all(|pred| match pred {
+            StrPredSpec::Bytes(_, _)
+            | StrPredSpec::BytesEither(_, _)
+            | StrPredSpec::NonEmpty
+            | StrPredSpec::PrintableLine
+            | StrPredSpec::NormalRelativePath => true,
+            StrPredSpec::EachChar(first, rest) => {
+                let is_verus_atom = |atom: &CharAtom| !matches!(atom, CharAtom::Literal(_));
+                is_verus_atom(first) && rest.iter().all(is_verus_atom)
+            }
+            StrPredSpec::Chars(_, _) | StrPredSpec::Custom(_, _) => false,
+        });
 
+    let plain_struct_and_impl = quote! {
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<::verin::__private::String, #rule_ty>);
-
-        /// Domain validation error returned when constructing this type.
-        #err_derives
-        #[allow(clippy::exhaustive_enums)]
-        #vis enum #err_name {
-            #(#err_variants)*
-        }
-
-        impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                match self {
-                    #(#display_arms)*
-                }
-            }
-        }
-
-        impl ::core::error::Error for #err_name {}
 
         #[allow(clippy::same_name_method)]
         impl #name {
@@ -746,6 +742,13 @@ pub fn expand_string_domain(
                 }
             }
 
+            /// Zero-cost shared `&str` borrow of the validated string.
+            #[inline]
+            #[must_use]
+            #vis fn as_str(&self) -> &str {
+                self.0.as_inner().as_str()
+            }
+
             /// Zero-cost shared borrow of the underlying `String`.
             #[inline]
             #[must_use]
@@ -760,6 +763,37 @@ pub fn expand_string_domain(
                 self.0.into_inner()
             }
         }
+    };
+
+    let (struct_and_impl, verus_block) = if verus_eligible {
+        let verus_tokens = emit_str_verus(vis, name, attrs, &str_pred_ty, &err_name, &map_arms);
+        (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
+    } else {
+        (plain_struct_and_impl, TokenStream::new())
+    };
+
+    quote! {
+        #gate_asserts
+
+        /// Domain validation error returned when constructing this type.
+        #err_derives
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            #(#err_variants)*
+        }
+
+        impl ::core::fmt::Display for #err_name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                match self {
+                    #(#display_arms)*
+                }
+            }
+        }
+
+        impl ::core::error::Error for #err_name {}
+
+        #struct_and_impl
+        #verus_block
 
         impl ::verin::Value for #name {}
 
@@ -1238,6 +1272,70 @@ mod tests {
             #[cfg(feature = "schemars")]
             assert!(plain_arb.contains("JsonSchema for Code"));
         }
+
+        #[test]
+        fn emits_verus_block_only_for_verus_eligible_string_domains() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+
+            let eligible = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Bytes(1, 8),
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::PrintableLine,
+                        StrPredSpec::NormalRelativePath,
+                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![CharAtom::AsciiDigit]),
+                    ],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(eligible.contains("__verin_verus_str_Token"));
+
+            for ineligible_args in [
+                StrDomainArgs {
+                    normalizers: vec![StrNorm::Trim],
+                    predicates: vec![StrPredSpec::NonEmpty],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+                StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::Chars(1, 4)],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+                StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('-'), vec![])],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+                StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::EachChar(
+                        CharAtom::AsciiUppercase,
+                        vec![CharAtom::Literal('-')],
+                    )],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+            ] {
+                let rendered = expand_string_domain(&vis, &name, &[], &ineligible_args).to_string();
+                assert!(!rendered.contains("__verin_verus_str_Token"));
+            }
+        }
     }
 }
 
@@ -1688,6 +1786,68 @@ mod proptests {
                 prop_assert!(plain.contains("str_domain_strategy :: < Self > ()"));
                 #[cfg(feature = "schemars")]
                 prop_assert!(plain.contains(&expected_json_schema));
+
+                let expected_verus_mod = format!("__verin_verus_str_{name}");
+                let verus_ok = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Bytes(1, max_bytes),
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::PrintableLine,
+                            StrPredSpec::NormalRelativePath,
+                            StrPredSpec::EachChar(
+                                CharAtom::AsciiUppercase,
+                                vec![CharAtom::AsciiDigit],
+                            ),
+                        ],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(verus_ok.contains(&expected_verus_mod));
+
+                for ineligible in [
+                    StrDomainArgs {
+                        normalizers: vec![StrNorm::Trim],
+                        predicates: vec![StrPredSpec::NonEmpty],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::Chars(1, max_bytes)],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('-'), vec![])],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::EachChar(
+                            CharAtom::AsciiUppercase,
+                            vec![CharAtom::Literal('-')],
+                        )],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                ] {
+                    let out = expand_string_domain(&vis, &name, &[], &ineligible).to_string();
+                    prop_assert!(!out.contains(&expected_verus_mod));
+                }
             }
         }
     }

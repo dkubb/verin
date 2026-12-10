@@ -5,6 +5,8 @@
 
 #[cfg(feature = "chrono")]
 use chrono::{Datelike, NaiveDate};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 #[cfg(feature = "chrono")]
 use crate::kernel::sealed::Sealed;
@@ -18,6 +20,7 @@ impl Value for NaiveDate {}
 
 /// Convert a Gregorian `(year, month, day)` triple to `chrono`'s CE day number
 /// (`0001-01-01 == 1`). Returns `None` if `month` or `day` is invalid.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[must_use]
 pub const fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> Option<i32> {
     if day < 1 {
@@ -48,6 +51,153 @@ pub const fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> Option<i32> {
     }
     #[allow(clippy::cast_possible_truncation)]
     Some(days as i32)
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Proleptic Gregorian leap-year specification.
+    pub open spec fn spec_is_leap(year: int) -> bool {
+        (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+    }
+
+    /// Number of calendar days in `(year, month)`, or `0` for invalid months.
+    pub open spec fn spec_days_in_month(year: int, month: int) -> int {
+        if month == 1 || month == 3 || month == 5 || month == 7
+            || month == 8 || month == 10 || month == 12
+        {
+            31
+        } else if month == 4 || month == 6 || month == 9 || month == 11 {
+            30
+        } else if month == 2 {
+            if spec_is_leap(year) { 29 } else { 28 }
+        } else {
+            0
+        }
+    }
+
+    /// Valid proleptic Gregorian `(year, month, day)` triple.
+    pub open spec fn spec_valid_ymd(year: int, month: int, day: int) -> bool {
+        1 <= month && month <= 12 && 1 <= day && day <= spec_days_in_month(year, month)
+    }
+
+    /// Mathematical CE day number (`0001-01-01 == 1`) using Euclidean floor division.
+    pub open spec fn spec_ce_days(year: int, month: int, day: int) -> int {
+        let y = year - if month <= 2 { 1int } else { 0int };
+        let era = y / 400;
+        let yoe = y - era * 400;
+        let mp = if month > 2 { month - 3 } else { month + 9 };
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 305
+    }
+
+    /// Mathematical inverse of [`spec_ce_days`] (Hinnant's days-to-civil algorithm).
+    pub open spec fn spec_ce_days_to_ymd(ce_days: int) -> (int, int, int) {
+        let z = ce_days + 305;
+        let era = z / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = y + if m <= 2 { 1int } else { 0int };
+        (year, m, d)
+    }
+
+    proof fn lemma_trunc_rem_zero_const(x: int, k: int)
+        requires
+            k == 4 || k == 100 || k == 400,
+        ensures
+            ((if x >= 0 { x % k } else { -((-x) % k) }) == 0) <==> (x % k == 0),
+    {
+        if k == 4 {
+            assert(((if x >= 0 { x % 4 } else { -((-x) % 4) }) == 0) <==> (x % 4 == 0));
+        } else if k == 100 {
+            assert(((if x >= 0 { x % 100 } else { -((-x) % 100) }) == 0) <==> (x % 100 == 0));
+        } else {
+            assert(((if x >= 0 { x % 400 } else { -((-x) % 400) }) == 0) <==> (x % 400 == 0));
+        }
+    }
+
+    proof fn lemma_floor_div_400(y: int, y_adj: int, era: int)
+        requires
+            y_adj == if y >= 0 { y } else { y - 399 },
+            era == if y_adj >= 0 { y_adj / 400 } else { -((-y_adj) / 400) },
+        ensures
+            era == y / 400,
+            0 <= y - era * 400 && y - era * 400 < 400,
+    {
+        let q = y / 400;
+        let r = y % 400;
+        assert(y == q * 400 + r && 0 <= r && r < 400);
+        if y < 0 {
+            assert(-y_adj == (-q) * 400 + (399 - r));
+            assert((-y_adj) / 400 == -q);
+        }
+    }
+
+    /// Verus-verified Gregorian `(year, month, day)` to CE day conversion,
+    /// proved overflow-free and exact for all `i32` / `u32` inputs.
+    #[must_use]
+    pub fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> (out: Option<i32>)
+        ensures
+            out.is_some() <==> (
+                spec_valid_ymd(year as int, month as int, day as int)
+                && i32::MIN as int <= spec_ce_days(year as int, month as int, day as int)
+                && spec_ce_days(year as int, month as int, day as int) <= i32::MAX as int
+            ),
+            out matches Some(d) ==> d as int == spec_ce_days(year as int, month as int, day as int),
+    {
+        if day < 1 {
+            return None;
+        }
+        let r4 = year % 4i32;
+        let r100 = year % 100i32;
+        let r400 = year % 400i32;
+        let is_leap = (r4 == 0 && r100 != 0) || (r400 == 0);
+        proof {
+            lemma_trunc_rem_zero_const(year as int, 4);
+            lemma_trunc_rem_zero_const(year as int, 100);
+            lemma_trunc_rem_zero_const(year as int, 400);
+            assert(is_leap == spec_is_leap(year as int));
+        }
+        let max_day: u32 = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if is_leap => 29,
+            2 => 28,
+            _ => return None,
+        };
+        if day > max_day {
+            return None;
+        }
+        let y: i64 = (year as i64) - if month <= 2 { 1i64 } else { 0i64 };
+        let y_adj: i64 = if y >= 0 { y } else { y - 399i64 };
+        let era: i64 = y_adj / 400i64;
+        proof {
+            lemma_floor_div_400(y as int, y_adj as int, era as int);
+        }
+        let yoe: i64 = y - era * 400i64;
+        let m: i64 = month as i64;
+        let mp: i64 = if m > 2 { m - 3i64 } else { m + 9i64 };
+        let doy_num: i64 = 153i64 * mp + 2i64;
+        let doy_q: i64 = doy_num / 5i64;
+        let doy: i64 = doy_q + (day as i64) - 1i64;
+        let yoe4: i64 = yoe / 4i64;
+        let yoe100: i64 = yoe / 100i64;
+        let doe: i64 = yoe * 365i64 + yoe4 - yoe100 + doy;
+        let days: i64 = era * 146_097i64 + doe - 719_468i64 + 719_163i64;
+        proof {
+            assert(days as int == spec_ce_days(year as int, month as int, day as int));
+        }
+        if days < i32::MIN as i64 || days > i32::MAX as i64 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Some(days as i32)
+    }
 }
 
 /// Compile-time gate enforcing `MIN_DAYS <= MAX_DAYS` for [`DateInRange`].

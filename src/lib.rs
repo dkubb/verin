@@ -108,6 +108,8 @@ pub mod __private {
     extern crate alloc;
     pub use alloc::string::String;
     pub use alloc::vec::Vec;
+    #[cfg(feature = "verus")]
+    pub use verin_core;
     #[cfg(feature = "chrono")]
     pub use verin_core::DateRangeGate;
     pub use verin_core::FloatRangeGate;

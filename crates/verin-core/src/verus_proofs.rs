@@ -4,13 +4,21 @@
 //! is active (`cargo verus verify -p verin-core --no-default-features --features verus`).
 //! Zero runtime cost and zero `vstd` dependency under plain `cargo`.
 
+use alloc::vec::Vec;
 use vstd::prelude::*;
 
+use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
+use crate::composition::{And, Either};
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Implies, Refined, Value};
+use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
 use crate::primitive::{
-    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, IndexBelow, IndexGate,
-    IndexOutOfRange, Numeric, RangeError, Within, WithinGate,
+    AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiHexDigit, AsciiHexLower,
+    AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost, AtMostGate,
+    BelowMin, ByteLenError, CharLiteral, CharOr, Distinct, DuplicateError, EachChar, EmptyError,
+    IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
+    LenEitherGate, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate, NormalRelativePath,
+    Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError, Within, WithinGate,
 };
 
 verus! {
@@ -102,6 +110,396 @@ pub struct ExAboveMax<T>(AboveMax<T>);
 #[verifier::reject_recursive_types(T)]
 #[allow(missing_docs)]
 pub struct ExRangeError<T>(RangeError<T>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExPathError(PathError);
+
+#[verifier::external_type_specification]
+#[verifier::reject_recursive_types(L)]
+#[verifier::reject_recursive_types(R)]
+#[allow(missing_docs)]
+pub struct ExEither<L, R>(Either<L, R>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(A)]
+#[verifier::reject_recursive_types(B)]
+#[allow(missing_docs)]
+pub struct ExAnd<A, B>(And<A, B>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(P)]
+#[allow(missing_docs)]
+pub struct ExStrRule<P>(StrRule<P>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenGate<const MIN: usize, const MAX: usize>(LenGate<MIN, MAX>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenEitherGate<const A: usize, const B: usize>(LenEitherGate<A, B>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExNonEmptyGate<const MIN: usize>(NonEmptyGate<MIN>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenBytes<const MIN: usize, const MAX: usize>(LenBytes<MIN, MAX>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenBytesEither<const A: usize, const B: usize>(LenBytesEither<A, B>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExNonEmpty(NonEmpty);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExNormalRelativePath(NormalRelativePath);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(C)]
+#[allow(missing_docs)]
+pub struct ExEachChar<C>(EachChar<C>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(A)]
+#[verifier::reject_recursive_types(B)]
+#[allow(missing_docs)]
+pub struct ExCharOr<A, B>(CharOr<A, B>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExCharLiteral<const C: char>(CharLiteral<C>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiUppercase(AsciiUppercase);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiLowercase(AsciiLowercase);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiDigit(AsciiDigit);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiAlphabetic(AsciiAlphabetic);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiAlphanumeric(AsciiAlphanumeric);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiHexDigit(AsciiHexDigit);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiHexLower(AsciiHexLower);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExAsciiHexUpper(AsciiHexUpper);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExPrintableLineChar(PrintableLineChar);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExByteLenError(ByteLenError);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExEmptyError(EmptyError);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExInvalidCharError(InvalidCharError);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenItems<const MIN: usize, const MAX: usize>(LenItems<MIN, MAX>);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExDistinct(Distinct);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExLenError(LenError);
+
+#[verifier::external_type_specification]
+#[allow(missing_docs)]
+pub struct ExDuplicateError(DuplicateError);
+
+#[verifier::external_type_specification]
+#[verifier::reject_recursive_types(K)]
+#[allow(missing_docs)]
+pub struct ExTotalMapError<K>(TotalMapError<K>);
+
+/// Sequence pairwise distinctness predicate with explicit triggers.
+pub open spec fn spec_distinct<T>(s: Seq<T>) -> bool {
+    forall|i: int, j: int|
+        0 <= i && i < j && j < s.len() ==> #[trigger] s[i] != #[trigger] s[j]
+}
+
+/// Verified ASCII byte-level character predicate for Verus string domains.
+pub trait VerusAsciiCharPred {
+    /// Mathematical byte-level admissibility predicate.
+    spec fn spec_byte_ok(b: u8) -> bool;
+
+    /// Verified executable check agreeing with [`Self::spec_byte_ok`].
+    fn verus_check_byte(b: u8) -> (ok: bool)
+        ensures
+            ok == Self::spec_byte_ok(b);
+}
+
+impl VerusAsciiCharPred for AsciiUppercase {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        b'A' <= b && b <= b'Z'
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        b'A' <= b && b <= b'Z'
+    }
+}
+
+impl VerusAsciiCharPred for AsciiLowercase {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        b'a' <= b && b <= b'z'
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        b'a' <= b && b <= b'z'
+    }
+}
+
+impl VerusAsciiCharPred for AsciiDigit {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        b'0' <= b && b <= b'9'
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        b'0' <= b && b <= b'9'
+    }
+}
+
+impl VerusAsciiCharPred for AsciiAlphabetic {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z')
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z')
+    }
+}
+
+impl VerusAsciiCharPred for AsciiAlphanumeric {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z') || (b'0' <= b && b <= b'9')
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z') || (b'0' <= b && b <= b'9')
+    }
+}
+
+impl VerusAsciiCharPred for AsciiHexDigit {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'f') || (b'A' <= b && b <= b'F')
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'f') || (b'A' <= b && b <= b'F')
+    }
+}
+
+impl VerusAsciiCharPred for AsciiHexLower {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'f')
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'f')
+    }
+}
+
+impl VerusAsciiCharPred for AsciiHexUpper {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (b'0' <= b && b <= b'9') || (b'A' <= b && b <= b'F')
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (b'0' <= b && b <= b'9') || (b'A' <= b && b <= b'F')
+    }
+}
+
+impl VerusAsciiCharPred for PrintableLineChar {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        0x20 <= b && b <= 0x7E
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        0x20 <= b && b <= 0x7E
+    }
+}
+
+impl<const C: char> VerusAsciiCharPred for CharLiteral<C> {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        (C as u32) < 128 && (b as u32) == (C as u32)
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        (C as u32) < 128 && (b as u32) == (C as u32)
+    }
+}
+
+impl<A: VerusAsciiCharPred, B: VerusAsciiCharPred> VerusAsciiCharPred for CharOr<A, B> {
+    open spec fn spec_byte_ok(b: u8) -> bool {
+        A::spec_byte_ok(b) || B::spec_byte_ok(b)
+    }
+
+    fn verus_check_byte(b: u8) -> (ok: bool) {
+        A::verus_check_byte(b) || B::verus_check_byte(b)
+    }
+}
+
+/// Verified byte-sequence string predicate enabling zero-TCB `#[verin::domain]`
+/// `String` invariants under Verus.
+pub trait VerusStrPred {
+    /// Structured error returned on rejection.
+    type VerusErr;
+
+    /// Mathematical specification over UTF-8 byte sequence.
+    spec fn spec_str_holds(bytes: Seq<u8>) -> bool;
+
+    /// Verified executable byte-slice validator agreeing with [`Self::spec_str_holds`].
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), Self::VerusErr>)
+        ensures
+            out.is_ok() <==> Self::spec_str_holds(bytes@);
+}
+
+impl VerusStrPred for NonEmpty {
+    type VerusErr = EmptyError;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        bytes.len() > 0
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), EmptyError>) {
+        if bytes.len() == 0 {
+            Err(EmptyError)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<const MIN: usize, const MAX: usize> VerusStrPred for LenBytes<MIN, MAX> {
+    type VerusErr = ByteLenError;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        (MIN as int) <= bytes.len() && bytes.len() <= (MAX as int)
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), ByteLenError>) {
+        let actual = bytes.len();
+        if actual < MIN || actual > MAX {
+            Err(ByteLenError { actual })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<const A: usize, const B: usize> VerusStrPred for LenBytesEither<A, B> {
+    type VerusErr = ByteLenError;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        bytes.len() == (A as int) || bytes.len() == (B as int)
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), ByteLenError>) {
+        let actual = bytes.len();
+        if actual == A || actual == B {
+            Ok(())
+        } else {
+            Err(ByteLenError { actual })
+        }
+    }
+}
+
+impl VerusStrPred for NormalRelativePath {
+    type VerusErr = PathError;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        spec_normal_relative_path(bytes)
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), PathError>) {
+        check_normal_relative_path_bytes(bytes)
+    }
+}
+
+impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
+    type VerusErr = InvalidCharError;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        forall|i: int| 0 <= i && i < bytes.len() ==> C::spec_byte_ok(#[trigger] bytes[i])
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), InvalidCharError>) {
+        let len = bytes.len();
+        let mut i: usize = 0;
+        while i < len
+            invariant
+                0 <= i <= len,
+                len == bytes@.len(),
+                forall|j: int| 0 <= j && j < i ==> C::spec_byte_ok(#[trigger] bytes@[j]),
+            decreases len - i,
+        {
+            let b = bytes[i];
+            if !C::verus_check_byte(b) {
+                proof {
+                    assert(!C::spec_byte_ok(bytes@[i as int]));
+                }
+                return Err(InvalidCharError { byte_offset: i, ch: b as char });
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+impl<A: VerusStrPred, B: VerusStrPred> VerusStrPred for And<A, B> {
+    type VerusErr = Either<A::VerusErr, B::VerusErr>;
+
+    open spec fn spec_str_holds(bytes: Seq<u8>) -> bool {
+        A::spec_str_holds(bytes) && B::spec_str_holds(bytes)
+    }
+
+    fn verus_check_bytes(bytes: &[u8]) -> (out: Result<(), Either<A::VerusErr, B::VerusErr>>) {
+        match A::verus_check_bytes(bytes) {
+            Ok(()) => {}
+            Err(e) => return Err(Either::Left(e)),
+        }
+        match B::verus_check_bytes(bytes) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(Either::Right(e)),
+        }
+    }
+}
 
 /// Mathematical denotation of `Within<MIN, MAX>`.
 pub open spec fn spec_within(min: int, max: int, x: int) -> bool {
@@ -350,16 +748,371 @@ pub proof fn lemma_validation_report_non_empty(cap: int, rest_len: int, total_co
 {
 }
 
-/// Soundness of `TotalMap` completeness: when every variant `0..count` is mapped
-/// strictly once into a table of length `count`, lookup is total and in-bounds.
-pub proof fn lemma_total_map_lookup_in_bounds(count: int, idx: int)
-    requires
-        count > 0,
-        0 <= idx && idx < count,
-    ensures
-        0 <= idx,
-        idx < count,
+/// Count how many `Some(_)` entries exist in `slots`.
+spec fn spec_count_some<V>(slots: Seq<Option<V>>) -> int
+    decreases slots.len(),
 {
+    if slots.len() == 0 {
+        0
+    } else {
+        spec_count_some(slots.drop_last()) + if slots.last().is_some() { 1int } else { 0int }
+    }
+}
+
+proof fn lemma_count_some_all_none<V>(slots: Seq<Option<V>>)
+    requires
+        forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_none(),
+    ensures
+        spec_count_some(slots) == 0,
+    decreases slots.len(),
+{
+    if slots.len() > 0 {
+        lemma_count_some_all_none(slots.drop_last());
+    }
+}
+
+proof fn lemma_count_some_all_some<V>(slots: Seq<Option<V>>)
+    requires
+        forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_some(),
+    ensures
+        spec_count_some(slots) == slots.len(),
+    decreases slots.len(),
+{
+    if slots.len() > 0 {
+        lemma_count_some_all_some(slots.drop_last());
+    }
+}
+
+proof fn lemma_count_some_set<V>(slots: Seq<Option<V>>, idx: int, val: V)
+    requires
+        0 <= idx && idx < slots.len(),
+        slots[idx].is_none(),
+    ensures
+        spec_count_some(slots.update(idx, Some(val))) == spec_count_some(slots) + 1,
+    decreases slots.len(),
+{
+    let next = slots.update(idx, Some(val));
+    if idx == slots.len() - 1 {
+        assert(next.drop_last() =~= slots.drop_last());
+    } else {
+        assert(next.drop_last() =~= slots.drop_last().update(idx, Some(val)));
+        assert(next.last() == slots.last());
+        lemma_count_some_set(slots.drop_last(), idx, val);
+    }
+}
+
+/// Executable verified total table mirroring `TotalMap::try_new` and `TotalMap::get`:
+/// proves duplicate rejection, missing-slot rejection, exact cardinality `len == count`,
+/// and panic-free O(1) lookup returning the exact stored value.
+pub struct VerifiedTotalTable<V> {
+    count: usize,
+    values: Vec<V>,
+}
+
+impl<V> VerifiedTotalTable<V> {
+    #[verifier::type_invariant]
+    spec fn inv(self) -> bool {
+        self.count > 0 && self.values@.len() == self.count as int
+    }
+
+    /// Ghost sequence view of the table's values indexed by `0..count`.
+    pub closed spec fn spec_values(self) -> Seq<V> {
+        self.values@
+    }
+
+    /// Ghost table cardinality.
+    pub closed spec fn spec_count(self) -> int {
+        self.count as int
+    }
+
+    /// Construct a verified total table from `(key_index, value)` pairs,
+    /// rejecting duplicate keys and missing keys.
+    pub fn try_from_pairs(count: usize, pairs: Vec<(usize, V)>) -> (out: Result<Self, TotalMapError<usize>>)
+        requires
+            count > 0,
+            forall|i: int| 0 <= i && i < pairs@.len() ==> (#[trigger] pairs@[i]).0 < count,
+        ensures
+            out matches Ok(tbl) ==> (
+                tbl.spec_count() == count as int
+                && tbl.spec_values().len() == count as int
+                && pairs@.len() == count as int
+                && (forall|k: int| 0 <= k && k < pairs@.len() ==>
+                    tbl.spec_values()[(#[trigger] pairs@[k]).0 as int] == pairs@[k].1)
+            ),
+    {
+        let mut slots: Vec<Option<V>> = Vec::new();
+        let mut i: usize = 0;
+        while i < count
+            invariant
+                0 <= i <= count,
+                slots@.len() == i as int,
+                forall|j: int| 0 <= j && j < i ==> (#[trigger] slots@[j]).is_none(),
+            decreases count - i,
+        {
+            slots.push(None);
+            i += 1;
+        }
+        proof {
+            lemma_count_some_all_none(slots@);
+        }
+
+        let mut filled: usize = 0;
+        let plen = pairs.len();
+        let mut p: usize = 0;
+        let mut pairs_mut = pairs;
+        let mut boxed_pairs: Vec<Option<(usize, V)>> = Vec::new();
+        while p < plen
+            invariant
+                0 <= p <= plen,
+                plen == pairs@.len(),
+                boxed_pairs@.len() == p as int,
+                pairs_mut@.len() == (plen - p) as int,
+                forall|j: int| 0 <= j && j < p ==>
+                    #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
+                forall|j: int| 0 <= j && j < pairs_mut@.len() ==>
+                    #[trigger] pairs_mut@[j] == pairs@[j],
+            decreases plen - p,
+        {
+            let pair = pairs_mut.pop().unwrap();
+            boxed_pairs.push(Some(pair));
+            p += 1;
+        }
+
+        let mut idx_p: usize = 0;
+        while idx_p < plen
+            invariant
+                0 <= idx_p <= plen,
+                plen == pairs@.len(),
+                slots@.len() == count as int,
+                boxed_pairs@.len() == plen as int,
+                filled <= count,
+                filled == idx_p,
+                spec_count_some(slots@) == filled as int,
+                forall|k: int| 0 <= k && k < plen ==> (#[trigger] pairs@[k]).0 < count,
+                forall|j: int| idx_p <= j && j < plen ==>
+                    #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
+                forall|j: int| 0 <= j && j < idx_p ==> {
+                    let orig = #[trigger] pairs@[plen - 1 - j];
+                    slots@[orig.0 as int] == Some(orig.1)
+                },
+            decreases plen - idx_p,
+        {
+            let ghost prev_slots = slots@;
+            let mut tmp_pair: Option<(usize, V)> = None;
+            boxed_pairs.set_and_swap(idx_p, &mut tmp_pair);
+            let (key, val) = tmp_pair.unwrap();
+            proof {
+                let rev_idx = plen - 1 - idx_p as int;
+                assert(0 <= rev_idx && rev_idx < plen);
+                assert(pairs@[rev_idx].0 < count);
+                assert(key == pairs@[rev_idx].0);
+            }
+            if slots[key].is_some() {
+                return Err(TotalMapError::DuplicateKey(key));
+            }
+            if filled == count {
+                return Err(TotalMapError::DuplicateKey(key));
+            }
+            slots.set(key, Some(val));
+            filled += 1;
+            proof {
+                lemma_count_some_set(prev_slots, key as int, val);
+                assert(slots@ =~= prev_slots.update(key as int, Some(val)));
+                assert forall|j: int| 0 <= j && j < idx_p + 1 implies ({
+                    let orig = #[trigger] pairs@[plen - 1 - j];
+                    slots@[orig.0 as int] == Some(orig.1)
+                }) by {
+                    let rev_j = plen - 1 - j;
+                    assert(0 <= rev_j && rev_j < plen);
+                    assert(pairs@[rev_j].0 < count);
+                    if j < idx_p {
+                        let orig = pairs@[rev_j];
+                        if orig.0 == key {
+                            assert(prev_slots[key as int] == Some(orig.1));
+                            assert(false);
+                        }
+                    }
+                };
+            }
+            idx_p += 1;
+        }
+
+        let ghost final_slots = slots@;
+        let mut values: Vec<V> = Vec::new();
+        let mut k: usize = 0;
+        while k < count
+            invariant
+                0 <= k <= count,
+                slots@.len() == count as int,
+                final_slots.len() == count as int,
+                values@.len() == k as int,
+                forall|j: int| 0 <= j && j < k ==> Some(#[trigger] values@[j]) == final_slots[j],
+                forall|j: int| 0 <= j && j < k ==> (#[trigger] final_slots[j]).is_some(),
+                forall|j: int| k <= j && j < count ==> #[trigger] slots@[j] == final_slots[j],
+            decreases count - k,
+        {
+            let mut tmp_slot: Option<V> = None;
+            slots.set_and_swap(k, &mut tmp_slot);
+            match tmp_slot {
+                Some(v) => values.push(v),
+                None => return Err(TotalMapError::MissingKey(k)),
+            }
+            k += 1;
+        }
+        proof {
+            lemma_count_some_all_some(final_slots);
+            assert(spec_count_some(final_slots) == count as int);
+            assert(plen as int == count as int);
+            assert forall|p_idx: int| 0 <= p_idx && p_idx < pairs@.len() implies
+                values@[(#[trigger] pairs@[p_idx]).0 as int] == pairs@[p_idx].1
+            by {
+                let j = plen - 1 - p_idx;
+                assert(0 <= j && j < plen);
+                assert(pairs@[plen - 1 - j] == pairs@[p_idx]);
+                let orig = pairs@[p_idx];
+                assert(final_slots[orig.0 as int] == Some(orig.1));
+                assert(Some(values@[orig.0 as int]) == final_slots[orig.0 as int]);
+            };
+        }
+        Ok(Self { count, values })
+    }
+
+    /// Verified O(1) panic-free lookup for any `0 <= key < count`.
+    pub fn get(&self, key: usize) -> (out: &V)
+        requires
+            (key as int) < self.spec_count(),
+        ensures
+            *out == self.spec_values()[key as int],
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        &self.values[key]
+    }
+}
+
+/// Verified Gregorian calendar epoch anchors for `ymd_to_ce_days`.
+pub proof fn lemma_ce_days_epoch_anchors()
+    ensures
+        spec_ce_days(1, 1, 1) == 1,
+        spec_ce_days(1970, 1, 1) == 719_163,
+        spec_ce_days(2000, 2, 29) == 730_179,
+        spec_ce_days_to_ymd(1) == (1int, 1int, 1int),
+        spec_ce_days_to_ymd(719_163) == (1970int, 1int, 1int),
+        spec_ce_days_to_ymd(730_179) == (2000int, 2int, 29int),
+{
+}
+
+/// Verified round-trip bijection between `spec_ce_days` and `spec_ce_days_to_ymd`
+/// for every valid proleptic Gregorian date `(year, month, day)`.
+pub proof fn lemma_ce_days_roundtrip(year: int, month: int, day: int)
+    requires
+        spec_valid_ymd(year, month, day),
+    ensures
+        spec_ce_days_to_ymd(spec_ce_days(year, month, day)) == (year, month, day),
+{
+    let y = year - if month <= 2 { 1int } else { 0int };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let ce = era * 146_097 + doe - 305;
+    assert(ce == spec_ce_days(year, month, day));
+    assert(0 <= yoe && yoe < 400);
+    assert(0 <= mp && mp < 12);
+    assert(0 <= doy && doy < 366);
+    // Leap day `Feb 29` only occurs when `year` is leap, i.e. `yoe` is `3, 7, ..., 399` (except 99, 199, 299).
+    if month == 2 && day == 29 {
+        assert((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0));
+        assert(((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0));
+        assert(doy == 365);
+    } else {
+        assert(doy < 365);
+    }
+    assert(0 <= doe && doe < 146_097);
+    assert((ce + 305) / 146_097 == era);
+    assert((ce + 305) - era * 146_097 == doe);
+    assert((doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365 == yoe);
+    assert(doe - (365 * yoe + yoe / 4 - yoe / 100) == doy);
+    assert((5 * doy + 2) / 153 == mp);
+    assert(doy - (153 * mp + 2) / 5 + 1 == day);
+}
+
+proof fn lemma_yoe_days_monotone(yoe1: int, doy1: int, yoe2: int, doy2: int)
+    requires
+        0 <= yoe1 && yoe1 < yoe2 && yoe2 < 400,
+        0 <= doy1 && doy1 <= 365,
+        0 <= doy2 && doy2 <= 365,
+        doy1 == 365 ==> (((yoe1 + 1) % 4 == 0 && (yoe1 + 1) % 100 != 0) || ((yoe1 + 1) % 400 == 0)),
+    ensures
+        (yoe1 * 365 + yoe1 / 4 - yoe1 / 100 + doy1) < (yoe2 * 365 + yoe2 / 4 - yoe2 / 100 + doy2),
+{
+    let base1 = yoe1 * 365 + yoe1 / 4 - yoe1 / 100;
+    let base2 = yoe2 * 365 + yoe2 / 4 - yoe2 / 100;
+    let next1 = (yoe1 + 1) * 365 + (yoe1 + 1) / 4 - (yoe1 + 1) / 100;
+    assert(next1 <= base2);
+    if doy1 == 365 {
+        assert(next1 - base1 == 366);
+    } else {
+        assert(next1 - base1 >= 365);
+    }
+}
+
+/// Verified strict monotonicity of `spec_ce_days`: lexicographically earlier valid
+/// Gregorian dates map to strictly smaller CE day numbers.
+pub proof fn lemma_ce_days_monotone(y1: int, m1: int, d1: int, y2: int, m2: int, d2: int)
+    requires
+        spec_valid_ymd(y1, m1, d1),
+        spec_valid_ymd(y2, m2, d2),
+        (y1 < y2) || (y1 == y2 && m1 < m2) || (y1 == y2 && m1 == m2 && d1 < d2),
+    ensures
+        spec_ce_days(y1, m1, d1) < spec_ce_days(y2, m2, d2),
+{
+    let yy1 = y1 - if m1 <= 2 { 1int } else { 0int };
+    let era1 = yy1 / 400;
+    let yoe1 = yy1 - era1 * 400;
+    let mp1 = if m1 > 2 { m1 - 3 } else { m1 + 9 };
+    let doy1 = (153 * mp1 + 2) / 5 + d1 - 1;
+    let doe1 = yoe1 * 365 + yoe1 / 4 - yoe1 / 100 + doy1;
+
+    let yy2 = y2 - if m2 <= 2 { 1int } else { 0int };
+    let era2 = yy2 / 400;
+    let yoe2 = yy2 - era2 * 400;
+    let mp2 = if m2 > 2 { m2 - 3 } else { m2 + 9 };
+    let doy2 = (153 * mp2 + 2) / 5 + d2 - 1;
+    let doe2 = yoe2 * 365 + yoe2 / 4 - yoe2 / 100 + doy2;
+
+    assert(0 <= doy1 && doy1 <= 365);
+    assert(0 <= doy2 && doy2 <= 365);
+    if m1 == 2 && d1 == 29 {
+        assert(((yoe1 + 1) % 4 == 0 && (yoe1 + 1) % 100 != 0) || ((yoe1 + 1) % 400 == 0));
+    } else {
+        assert(doy1 < 365);
+    }
+    if m2 == 2 && d2 == 29 {
+        assert(((yoe2 + 1) % 4 == 0 && (yoe2 + 1) % 100 != 0) || ((yoe2 + 1) % 400 == 0));
+    } else {
+        assert(doy2 < 365);
+    }
+    assert(0 <= doe1 && doe1 < 146_097);
+    assert(0 <= doe2 && doe2 < 146_097);
+    if yy1 < yy2 {
+        if era1 == era2 {
+            assert(yoe1 < yoe2);
+            lemma_yoe_days_monotone(yoe1, doy1, yoe2, doy2);
+        } else {
+            assert(era1 < era2);
+        }
+    } else {
+        assert(yy1 == yy2);
+        assert(era1 == era2 && yoe1 == yoe2);
+        if mp1 < mp2 {
+            assert(doy1 < doy2);
+        } else {
+            assert(mp1 == mp2 && d1 < d2);
+        }
+    }
 }
 
 /// End-to-end kernel proof: constructing `Refined<u16, Within<1024, 65535>>`

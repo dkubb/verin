@@ -3,6 +3,8 @@
 
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use crate::kernel::Predicate;
 
@@ -52,40 +54,234 @@ impl Error for PathError {}
 /// `.` segments, and `..` traversal segments.
 pub struct NormalRelativePath;
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> Result<(), PathError> {
+    let seg_len = end - start;
+    if seg_len == 0 {
+        return Err(PathError::EmptySegment);
+    }
+    if seg_len == 1 && bytes[start] == b'.' {
+        return Err(PathError::CurrentSegment);
+    }
+    if seg_len == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.' {
+        return Err(PathError::ParentSegment);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Byte is allowed in a `NormalRelativePath` (not `\`, not control `< 0x20`, not DEL `0x7F`).
+    pub open spec fn spec_path_byte_ok(b: u8) -> bool {
+        b != b'\\' && b >= 0x20 && b != 0x7F
+    }
+
+    /// Byte is an ASCII letter (`A..=Z` or `a..=z`).
+    pub open spec fn spec_ascii_alpha(b: u8) -> bool {
+        (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z')
+    }
+
+    /// `(start, end)` delimits a maximal `/`-separated segment inside `bytes`.
+    pub open spec fn spec_segment_bounds(bytes: vstd::prelude::Seq<u8>, start: int, end: int) -> bool {
+        0 <= start && start <= end && end <= bytes.len()
+            && (start == 0 || bytes[start - 1] == b'/')
+            && (end == bytes.len() || bytes[end] == b'/')
+            && (forall|k: int| start <= k && k < end ==> #[trigger] bytes[k] != b'/')
+    }
+
+    /// Segment `[start, end)` is non-empty and is neither `.` nor `..`.
+    pub open spec fn spec_segment_ok(bytes: vstd::prelude::Seq<u8>, start: int, end: int) -> bool {
+        let seg_len = end - start;
+        seg_len > 0
+            && !(seg_len == 1 && bytes[start] == b'.')
+            && !(seg_len == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.')
+    }
+
+    /// Complete mathematical specification of [`NormalRelativePath`].
+    pub open spec fn spec_normal_relative_path(bytes: vstd::prelude::Seq<u8>) -> bool {
+        bytes.len() > 0
+            && (forall|i: int| 0 <= i && i < bytes.len() ==> spec_path_byte_ok(#[trigger] bytes[i]))
+            && bytes[0] != b'/'
+            && !(bytes.len() >= 2 && spec_ascii_alpha(bytes[0]) && bytes[1] == b':')
+            && (forall|start: int, end: int|
+                #[trigger] spec_segment_bounds(bytes, start, end)
+                    ==> spec_segment_ok(bytes, start, end))
+    }
+
+    fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> (out: Result<(), PathError>)
+        requires
+            start <= end,
+            end <= bytes@.len(),
+        ensures
+            out.is_ok() <==> spec_segment_ok(bytes@, start as int, end as int),
+    {
+        let seg_len = end - start;
+        if seg_len == 0 {
+            return Err(PathError::EmptySegment);
+        }
+        if seg_len == 1 && bytes[start] == b'.' {
+            return Err(PathError::CurrentSegment);
+        }
+        if seg_len == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.' {
+            return Err(PathError::ParentSegment);
+        }
+        Ok(())
+    }
+
+    /// Verus-verified byte-slice validator for [`NormalRelativePath`].
+    pub(crate) fn check_normal_relative_path_bytes(bytes: &[u8]) -> (out: Result<(), PathError>)
+        ensures
+            out.is_ok() <==> spec_normal_relative_path(bytes@),
+    {
+        let len = bytes.len();
+        if len == 0 {
+            return Err(PathError::Empty);
+        }
+
+        let mut i: usize = 0;
+        while i < len
+            invariant
+                0 <= i <= len,
+                len == bytes@.len(),
+                forall|j: int| 0 <= j && j < i ==> spec_path_byte_ok(#[trigger] bytes@[j]),
+            decreases len - i,
+        {
+            let byte = bytes[i];
+            if byte == b'\\' || byte < 0x20 || byte == 0x7F {
+                proof {
+                    assert(!spec_path_byte_ok(bytes@[i as int]));
+                }
+                return Err(PathError::ForbiddenByte { byte_offset: i, byte });
+            }
+            i += 1;
+        }
+
+        let b0 = bytes[0];
+        let b0_alpha = (b'A' <= b0 && b0 <= b'Z') || (b'a' <= b0 && b0 <= b'z');
+        if b0 == b'/' || (len >= 2 && b0_alpha && bytes[1] == b':') {
+            return Err(PathError::AbsoluteRoot);
+        }
+
+        let mut seg_start: usize = 0;
+        let mut pos: usize = 0;
+        while pos < len
+            invariant
+                len == bytes@.len(),
+                len > 0,
+                bytes@[0] != b'/',
+                0 <= seg_start <= pos <= len,
+                seg_start == 0 || bytes@[seg_start as int - 1] == b'/',
+                forall|k: int| seg_start <= k && k < pos ==> #[trigger] bytes@[k] != b'/',
+                forall|s: int, e: int|
+                    #[trigger] spec_segment_bounds(bytes@, s, e) && e < pos
+                        ==> spec_segment_ok(bytes@, s, e),
+            decreases len - pos,
+        {
+            if bytes[pos] == b'/' {
+                proof {
+                    assert(spec_segment_bounds(bytes@, seg_start as int, pos as int));
+                }
+                match check_path_segment(bytes, seg_start, pos) {
+                    Ok(()) => {}
+                    Err(err) => {
+                        proof {
+                            assert(spec_segment_bounds(bytes@, seg_start as int, pos as int));
+                            assert(!spec_segment_ok(bytes@, seg_start as int, pos as int));
+                        }
+                        return Err(err);
+                    }
+                }
+                let prev_seg_start = seg_start;
+                seg_start = pos + 1;
+                proof {
+                    assert forall|s: int, e: int|
+                        #[trigger] spec_segment_bounds(bytes@, s, e) && e < pos + 1
+                            implies spec_segment_ok(bytes@, s, e)
+                    by {
+                        if e == pos {
+                            if s < prev_seg_start as int {
+                                assert(bytes@[prev_seg_start as int - 1] == b'/');
+                            }
+                            if s > prev_seg_start as int {
+                                assert(bytes@[s - 1] == b'/');
+                                assert(prev_seg_start as int <= s - 1 && s - 1 < pos as int);
+                            }
+                            assert(s == prev_seg_start as int);
+                        }
+                    };
+                }
+            }
+            pos += 1;
+        }
+
+        proof {
+            assert(spec_segment_bounds(bytes@, seg_start as int, len as int));
+        }
+        match check_path_segment(bytes, seg_start, len) {
+            Ok(()) => {
+                proof {
+                    assert forall|s: int, e: int|
+                        #[trigger] spec_segment_bounds(bytes@, s, e)
+                            implies spec_segment_ok(bytes@, s, e)
+                    by {
+                        if e == len {
+                            if s < seg_start as int {
+                                assert(bytes@[seg_start as int - 1] == b'/');
+                            }
+                            if s > seg_start as int {
+                                assert(bytes@[s - 1] == b'/');
+                                assert(seg_start as int <= s - 1 && s - 1 < len as int);
+                            }
+                            assert(s == seg_start as int);
+                        }
+                    };
+                }
+                Ok(())
+            }
+            Err(err) => {
+                proof {
+                    assert(spec_segment_bounds(bytes@, seg_start as int, len as int));
+                    assert(!spec_segment_ok(bytes@, seg_start as int, len as int));
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
 impl Predicate<str> for NormalRelativePath {
     type Error = PathError;
 
     fn check(value: &str) -> Result<(), Self::Error> {
         let bytes = value.as_bytes();
-        if bytes.is_empty() {
+        let len = bytes.len();
+        if len == 0 {
             return Err(PathError::Empty);
         }
 
-        for (byte_offset, &byte) in bytes.iter().enumerate() {
+        let mut i: usize = 0;
+        while i < len {
+            let byte = bytes[i];
             if byte == b'\\' || byte < 0x20 || byte == 0x7F {
-                return Err(PathError::ForbiddenByte { byte_offset, byte });
+                return Err(PathError::ForbiddenByte { byte_offset: i, byte });
             }
+            i += 1;
         }
 
-        if bytes[0] == b'/'
-            || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-        {
+        if bytes[0] == b'/' || (len >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
             return Err(PathError::AbsoluteRoot);
         }
 
-        for segment in value.split('/') {
-            if segment.is_empty() {
-                return Err(PathError::EmptySegment);
+        let mut seg_start: usize = 0;
+        let mut pos: usize = 0;
+        while pos < len {
+            if bytes[pos] == b'/' {
+                check_path_segment(bytes, seg_start, pos)?;
+                seg_start = pos + 1;
             }
-            if segment == "." {
-                return Err(PathError::CurrentSegment);
-            }
-            if segment == ".." {
-                return Err(PathError::ParentSegment);
-            }
+            pos += 1;
         }
-
-        Ok(())
+        check_path_segment(bytes, seg_start, len)
     }
 }
 
@@ -105,6 +301,8 @@ mod tests {
                     #[test]
                     fn accepts_valid_relative_paths() {
                         assert_eq!(NormalRelativePath::check("a"), Ok(()));
+                        assert_eq!(NormalRelativePath::check(".a"), Ok(()));
+                        assert_eq!(NormalRelativePath::check("a."), Ok(()));
                         assert_eq!(NormalRelativePath::check("1:file"), Ok(()));
                         assert_eq!(NormalRelativePath::check("ab"), Ok(()));
                         assert_eq!(NormalRelativePath::check("my dir/file.txt"), Ok(()));
@@ -268,10 +466,19 @@ mod proptests {
                                 Err(PathError::AbsoluteRoot)
                             );
 
+                            // Valid 2-byte dot-prefixed and trailing-dot segments:
+                            prop_assert_eq!(NormalRelativePath::check(&format!(".{drive}")), Ok(()));
+                            prop_assert_eq!(NormalRelativePath::check(&format!("{drive}.")), Ok(()));
+
                             // Empty, current, and parent segments:
                             let empty_seg = format!("{seg1}//{seg2}");
                             prop_assert_eq!(
                                 NormalRelativePath::check(&empty_seg),
+                                Err(PathError::EmptySegment)
+                            );
+                            let trailing_slash = format!("{seg1}/");
+                            prop_assert_eq!(
+                                NormalRelativePath::check(&trailing_slash),
                                 Err(PathError::EmptySegment)
                             );
                             let cur_seg = format!("{seg1}/./{seg2}");
