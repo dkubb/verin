@@ -12,11 +12,15 @@ cargo-fuzz = true
 
 [dependencies]
 arbitrary         = { version = "1.5", features = ["derive"] }
+jsonschema        = { version = "0.65", default-features = false }
 libfuzzer-sys     = "0.4"
 proc-macro2       = "1.0"
+schemars          = { version = "1.2", default-features = false }
+serde             = { version = "1.0", default-features = false, features = ["alloc"] }
 serde_json        = "1.0"
-verin             = { path = "..", features = ["serde", "schemars", "url"] }
-verin-macros-impl = { path = "../crates/verin-macros-impl", features = ["serde", "schemars", "proptest", "decimal-serde", "chrono-serde", "url-serde"] }
+uuid              = { version = "1.16", default-features = false }
+verin             = { path = "..", features = ["schemars", "serde", "url", "uuid", "uuid-serde"] }
+verin-macros-impl = { path = "../crates/verin-macros-impl", features = ["chrono-serde", "decimal-serde", "proptest", "schemars", "serde", "url-serde", "uuid-serde"] }
 
 [[bin]]
 name = "fuzz_serde_streaming"
