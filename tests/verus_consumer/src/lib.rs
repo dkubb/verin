@@ -137,7 +137,7 @@ pub struct NormalizedCode(String);
 
 /// Verified bounded `BTreeMap<u32, u64>` domain (`len_entries(1..=4)`).
 #[verin::domain(len_entries(1..=4))]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmallMap(BTreeMap<u32, u64>);
 
 /// Non-trivial byte patch exercising `verin::bytes_eq` inside a Verus-verified
@@ -450,13 +450,14 @@ verin::verus! {
         code.as_str().as_bytes()[0]
     }
 
-    /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)`).
+    /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)` + verified `Clone`).
     pub fn small_map_size(map: &SmallMap) -> (out: usize)
         ensures
             1 <= out && out <= 4,
             out as nat == map@.len(),
     {
-        map.len()
+        let cloned = map.clone();
+        cloned.len()
     }
 
     /// Downstream proof exercising real verified `TotalMap<CabinClass, u32>` O(1) lookup.

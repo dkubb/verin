@@ -725,6 +725,26 @@ vstd::prelude::verus! {
             self.as_inner().len() == 0
         }
     }
+
+    impl<K: Value + Clone, V: Value + Clone, const MIN: usize, const MAX: usize>
+        Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>
+    {
+        /// Verified clone of a `LenEntries` `BTreeMap` carrier preserving
+        /// domain equality and entry-count cardinality.
+        #[inline]
+        pub fn verus_clone_map(&self) -> (out: Self)
+            requires
+                vstd::pervasive::obeys_clone_eq::<K>(),
+            ensures
+                out.spec_inner()@.dom() == self.spec_inner()@.dom(),
+                out.spec_inner()@.len() == self.spec_inner()@.len(),
+        {
+            proof {
+                broadcast use vstd::std_specs::btree::group_btree_axioms;
+            }
+            Self::from_proven(self.as_inner().clone())
+        }
+    }
 }
 
 #[cfg(test)]

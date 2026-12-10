@@ -1138,7 +1138,27 @@ pub fn emit_map_verus(
     let mod_name = format_ident!("__verin_verus_map_{name}");
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
-    let (verus_attrs, _stripped_clone) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+
+    let verified_clone_impl = if emit_verified_clone {
+        quote! {
+            impl ::core::clone::Clone for #name {
+                #[inline]
+                fn clone(&self) -> (out: Self)
+                    ensures
+                        out@.dom() == self@.dom(),
+                        out@.len() == self@.len(),
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    Self(self.0.verus_clone_map())
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -1168,6 +1188,8 @@ pub fn emit_map_verus(
                             self.0.spec_inner()@
                         }
                     }
+
+                    #verified_clone_impl
 
                     #[allow(clippy::same_name_method)]
                     impl #name {
@@ -1617,6 +1639,22 @@ mod tests {
             assert!(out.contains("pub fn len"));
             assert!(out.contains("pub fn is_empty"));
             assert!(out.contains("verus_try_new"));
+            assert!(out.contains("verus_clone_map"));
+
+            let attrs_no_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+            let no_clone = emit_map_verus(
+                &vis,
+                &name,
+                &attrs_no_clone,
+                &inner_ty,
+                &key_ty,
+                &val_ty,
+                1,
+                4,
+                &err_name,
+            )
+            .to_string();
+            assert!(!no_clone.contains("verus_clone_map"));
         }
     }
 
@@ -2143,10 +2181,12 @@ mod proptests {
                 let inner_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
                 let key_ty: syn::Type = syn::parse_quote!(u32);
                 let val_ty: syn::Type = syn::parse_quote!(u64);
-                let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+                let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+                let attrs_clone: Vec<syn::Attribute> =
+                    vec![syn::parse_quote!(#[derive(Debug, Clone)])];
 
                 let out = emit_map_verus(
-                    &vis, &name, &attrs, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                    &vis, &name, &attrs_plain, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
                 )
                 .to_string();
                 prop_assert!(out.contains("verin_type_invariant"));
@@ -2154,6 +2194,13 @@ mod proptests {
                 prop_assert!(out.contains("pub fn try_new"));
                 prop_assert!(out.contains("pub fn len"));
                 prop_assert!(out.contains("pub fn is_empty"));
+                prop_assert!(!out.contains("verus_clone_map"));
+
+                let out_clone = emit_map_verus(
+                    &vis, &name, &attrs_clone, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                )
+                .to_string();
+                prop_assert!(out_clone.contains("verus_clone_map"));
             }
         }
     }
