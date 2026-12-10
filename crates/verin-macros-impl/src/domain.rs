@@ -40,7 +40,7 @@ pub(crate) enum NumericConstraint {
     Within(i128, i128),
     AtLeast(i128),
     AtMost(i128),
-    IndexBelow(usize),
+    IndexBelow(verin_core::Refined<usize, verin_core::AtLeast<1>>),
 }
 
 struct DomainArgs {
@@ -80,18 +80,20 @@ impl Parse for DomainArgs {
                         parenthesized!(content in input);
                         let lit: syn::LitInt = content.parse()?;
                         let n: usize = lit.base10_parse()?;
-                        if n == 0 {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "`index_below(0)` leaves no valid index; bound must be > 0",
-                            ));
-                        }
+                        let refined_n =
+                            verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(n)
+                                .map_err(|_| {
+                                    syn::Error::new(
+                                        lit.span(),
+                                        "`index_below(0)` leaves no valid index; bound must be > 0",
+                                    )
+                                })?;
                         if !content.is_empty() {
                             return Err(
                                 content.error("unexpected extra tokens inside `index_below(...)`")
                             );
                         }
-                        num_constraint = Some(NumericConstraint::IndexBelow(n));
+                        num_constraint = Some(NumericConstraint::IndexBelow(refined_n));
                     }
                     "widens_to" => {
                         let content;
@@ -189,13 +191,17 @@ impl Parse for DomainArgs {
                         let _: Token![=] = input.parse()?;
                         let lit: syn::LitInt = input.parse()?;
                         let scale: u32 = lit.base10_parse()?;
-                        if scale > 28 {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "`max_scale` must be <= 28 for `Decimal`",
-                            ));
-                        }
-                        max_scale = Some(scale);
+                        let refined_scale =
+                            verin_core::Refined::<u32, verin_core::AtMost<28>>::const_try_new(
+                                scale,
+                            )
+                            .map_err(|_| {
+                                syn::Error::new(
+                                    lit.span(),
+                                    "`max_scale` must be <= 28 for `Decimal`",
+                                )
+                            })?;
+                        max_scale = Some(*refined_scale.as_inner());
                     }
                     "finite" => {
                         finite = true;
@@ -583,77 +589,80 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             },
             quote! {},
         ),
-        NumericConstraint::IndexBelow(n) => (
-            quote! { ::verin::IndexBelow<#n> },
-            quote! { ::verin::__private::IndexGate<#n> },
-            quote! {
-                /// Domain validation error returned when constructing this index.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Index was greater than or equal to the upper bound.
-                    OutOfRange {
-                        /// Rejected index value.
-                        value: usize,
-                    },
-                }
+        NumericConstraint::IndexBelow(n) => {
+            let n = *n.as_inner();
+            (
+                quote! { ::verin::IndexBelow<#n> },
+                quote! { ::verin::__private::IndexGate<#n> },
+                quote! {
+                    /// Domain validation error returned when constructing this index.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Index was greater than or equal to the upper bound.
+                        OutOfRange {
+                            /// Rejected index value.
+                            value: usize,
+                        },
+                    }
 
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::OutOfRange { value } => {
-                                ::core::write!(f, "index {value} is out of range")
+                    impl ::core::fmt::Display for #err_name {
+                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                            match self {
+                                Self::OutOfRange { value } => {
+                                    ::core::write!(f, "index {value} is out of range")
+                                }
                             }
                         }
                     }
-                }
 
-                impl ::core::error::Error for #err_name {}
-            },
-            quote! {
-                match ::verin::Refined::<usize, ::verin::IndexBelow<#n>>::const_try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(::verin::IndexOutOfRange { value }) => {
-                        ::core::result::Result::Err(#err_name::OutOfRange { value })
+                    impl ::core::error::Error for #err_name {}
+                },
+                quote! {
+                    match ::verin::Refined::<usize, ::verin::IndexBelow<#n>>::const_try_new(raw) {
+                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                        ::core::result::Result::Err(::verin::IndexOutOfRange { value }) => {
+                            ::core::result::Result::Err(#err_name::OutOfRange { value })
+                        }
                     }
-                }
-            },
-            quote! {
-                /// Panic-free shared indexing into a fixed-size `[T; N]` array.
-                #[inline]
-                #[must_use]
-                #vis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> &'a T {
-                    self.0.get_from(array)
-                }
-
-                /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
-                #[inline]
-                #[must_use]
-                #vis const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
-                    self.0.get_mut_from(array)
-                }
-
-                /// Checked addition preserving the `0..N` bound.
-                #[inline]
-                #[must_use]
-                #vis const fn checked_add(self, rhs: usize) -> ::core::option::Option<Self> {
-                    match self.0.checked_add(rhs) {
-                        ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
-                        ::core::option::Option::None => ::core::option::Option::None,
+                },
+                quote! {
+                    /// Panic-free shared indexing into a fixed-size `[T; N]` array.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> &'a T {
+                        self.0.get_from(array)
                     }
-                }
 
-                /// Checked subtraction preserving the `0..N` bound.
-                #[inline]
-                #[must_use]
-                #vis const fn checked_sub(self, rhs: usize) -> ::core::option::Option<Self> {
-                    match self.0.checked_sub(rhs) {
-                        ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
-                        ::core::option::Option::None => ::core::option::Option::None,
+                    /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
+                        self.0.get_mut_from(array)
                     }
-                }
-            },
-        ),
+
+                    /// Checked addition preserving the `0..N` bound.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn checked_add(self, rhs: usize) -> ::core::option::Option<Self> {
+                        match self.0.checked_add(rhs) {
+                            ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
+                            ::core::option::Option::None => ::core::option::Option::None,
+                        }
+                    }
+
+                    /// Checked subtraction preserving the `0..N` bound.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn checked_sub(self, rhs: usize) -> ::core::option::Option<Self> {
+                        match self.0.checked_sub(rhs) {
+                            ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
+                            ::core::option::Option::None => ::core::option::Option::None,
+                        }
+                    }
+                },
+            )
+        }
     };
 
     let widen_impls: Vec<TokenStream> = widens_to
@@ -878,7 +887,7 @@ mod test_support {
                     NumericConstraint::AtMost(hi) => format!("AtMost({hi})"),
                     NumericConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
                     NumericConstraint::Within(lo, hi) => format!("Within({lo},{hi})"),
-                    NumericConstraint::IndexBelow(n) => format!("IndexBelow({n})"),
+                    NumericConstraint::IndexBelow(n) => format!("IndexBelow({})", n.as_inner()),
                 };
                 format!("Num:{c}:w={}:np={no_proptest}", widens_to.len())
             }

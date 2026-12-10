@@ -79,32 +79,6 @@ enum FieldConstraint {
     NumAtMost(i128),
 }
 
-fn ymd_to_ce_days_macro(year: i32, month: u32, day: u32) -> Option<i32> {
-    if day < 1 {
-        return None;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap => 29,
-        2 => 28,
-        _ => return None,
-    };
-    if day > max_day {
-        return None;
-    }
-    let y = i64::from(year) - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468 + 719_163;
-    i32::try_from(days).ok()
-}
-
 fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
     input.peek(LitInt) && input.peek2(Token![-]) && input.peek3(LitInt)
 }
@@ -119,7 +93,7 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(i32, Span)> {
     let _: Token![-] = input.parse()?;
     let day_lit: LitInt = input.parse()?;
     let day: u32 = day_lit.base10_parse()?;
-    let days = ymd_to_ce_days_macro(year, month, day).ok_or_else(|| {
+    let days = verin_core::ymd_to_ce_days(year, month, day).ok_or_else(|| {
         syn::Error::new(span, format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"))
     })?;
     Ok((days, span))

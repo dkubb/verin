@@ -4,11 +4,10 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Visibility};
+use verin_core::DURATION_MAX_NANOS;
 
 use crate::schema_emit::emit_duration_arbitrary;
 use crate::serde_emit::emit_refined_serde;
-
-const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000 + 999_999_999;
 
 #[cfg_attr(test, derive(Debug, Clone, Copy))]
 pub enum DurationConstraint {

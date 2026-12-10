@@ -67,9 +67,12 @@ fn bounds_expr(
                 }
             }
         }
-        NumericConstraint::IndexBelow(n) => quote! {
-            0 <= (#expr as int) && (#expr as int) < (#n as int)
-        },
+        NumericConstraint::IndexBelow(n) => {
+            let n = *n.as_inner();
+            quote! {
+                0 <= (#expr as int) && (#expr as int) < (#n as int)
+            }
+        }
     }
 }
 
@@ -113,67 +116,70 @@ pub fn emit_numeric_verus(
     };
 
     let extra_verus_methods = match *constraint {
-        NumericConstraint::IndexBelow(n) => quote! {
-            /// Verified panic-free shared indexing into `[T; N]`.
-            #[inline]
-            #[must_use]
-            pub fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
-                ensures
-                    0 <= self@ && self@ < (#n as int),
-                    *out == array[self@],
-            {
-                proof {
-                    use_type_invariant(self);
+        NumericConstraint::IndexBelow(n) => {
+            let n = *n.as_inner();
+            quote! {
+                /// Verified panic-free shared indexing into `[T; N]`.
+                #[inline]
+                #[must_use]
+                pub fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
+                    ensures
+                        0 <= self@ && self@ < (#n as int),
+                        *out == array[self@],
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    self.0.get_from(array)
                 }
-                self.0.get_from(array)
-            }
 
-            /// Verified checked addition preserving `0..N`.
-            #[inline]
-            #[must_use]
-            pub fn checked_add(self, rhs: usize) -> (out: Option<Self>)
-                ensures
-                    out matches Some(res) #imp (
-                        res@ == self@ + (rhs as int)
-                        && 0 <= res@
-                        && res@ < (#n as int)
-                    ),
-                    out matches None #imp (
-                        self@ + (rhs as int) >= (#n as int)
-                    ),
-            {
-                proof {
-                    use_type_invariant(&self);
+                /// Verified checked addition preserving `0..N`.
+                #[inline]
+                #[must_use]
+                pub fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+                    ensures
+                        out matches Some(res) #imp (
+                            res@ == self@ + (rhs as int)
+                            && 0 <= res@
+                            && res@ < (#n as int)
+                        ),
+                        out matches None #imp (
+                            self@ + (rhs as int) >= (#n as int)
+                        ),
+                {
+                    proof {
+                        use_type_invariant(&self);
+                    }
+                    match self.0.checked_add(rhs) {
+                        Some(idx) => Some(Self(idx)),
+                        None => None,
+                    }
                 }
-                match self.0.checked_add(rhs) {
-                    Some(idx) => Some(Self(idx)),
-                    None => None,
-                }
-            }
 
-            /// Verified checked subtraction preserving `0..N`.
-            #[inline]
-            #[must_use]
-            pub fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
-                ensures
-                    out matches Some(res) #imp (
-                        res@ == self@ - (rhs as int)
-                        && 0 <= res@
-                        && res@ < (#n as int)
-                    ),
-                    out matches None #imp (
-                        self@ < (rhs as int)
-                    ),
-            {
-                proof {
-                    use_type_invariant(&self);
-                }
-                match self.0.checked_sub(rhs) {
-                    Some(idx) => Some(Self(idx)),
-                    None => None,
+                /// Verified checked subtraction preserving `0..N`.
+                #[inline]
+                #[must_use]
+                pub fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
+                    ensures
+                        out matches Some(res) #imp (
+                            res@ == self@ - (rhs as int)
+                            && 0 <= res@
+                            && res@ < (#n as int)
+                        ),
+                        out matches None #imp (
+                            self@ < (rhs as int)
+                        ),
+                {
+                    proof {
+                        use_type_invariant(&self);
+                    }
+                    match self.0.checked_sub(rhs) {
+                        Some(idx) => Some(Self(idx)),
+                        None => None,
+                    }
                 }
             }
-        },
+        }
         NumericConstraint::Within(_, _)
         | NumericConstraint::AtLeast(_)
         | NumericConstraint::AtMost(_) => quote! {},
@@ -1116,7 +1122,9 @@ mod tests {
                 &usize_ty,
                 &quote!(::verin::IndexBelow<4>),
                 &err_name,
-                &NumericConstraint::IndexBelow(4),
+                &NumericConstraint::IndexBelow(
+                    verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
+                ),
                 true,
                 &try_new,
                 &[],
@@ -1527,7 +1535,12 @@ mod proptests {
                     &usize_ty,
                     &quote!(::verin::IndexBelow<#idx_bound>),
                     &err_name,
-                    &NumericConstraint::IndexBelow(idx_bound),
+                    &NumericConstraint::IndexBelow(
+                        verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(
+                            idx_bound,
+                        )
+                        .unwrap(),
+                    ),
                     true,
                     &try_new,
                     &[],

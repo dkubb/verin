@@ -57,7 +57,7 @@ serde         = ["verin-core/serde", "verin-macros/serde"]
 unicode       = ["verin-core/unicode"]
 url           = ["verin-core/url"]
 url-serde     = ["url", "serde", "verin-core/url-serde", "verin-macros/url-serde"]
-verus         = ["verin-core/verus"]
+verus         = ["verin-core/verus", "verin-macros/verus"]
 
 [dependencies]
 verin-core   = { version = "0.0.0", path = "crates/verin-core" }

@@ -34,14 +34,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             "`#[verin::closed_set]` does not support generic enums",
         ));
     }
-    if item_enum.variants.is_empty() {
-        return Err(syn::Error::new(
+    let variant_count = verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(
+        item_enum.variants.len(),
+    )
+    .map_err(|_| {
+        syn::Error::new(
             item_enum.ident.span(),
             "`#[verin::closed_set]` requires at least one unit variant",
-        ));
-    }
+        )
+    })?;
+    let count = *variant_count.as_inner();
 
-    let mut entries = Vec::with_capacity(item_enum.variants.len());
+    let mut entries = Vec::with_capacity(count);
     let mut seen_wires = BTreeSet::new();
 
     for variant in &mut item_enum.variants {
@@ -83,7 +87,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     item_enum.attrs.push(syn::parse_quote!(#[allow(clippy::exhaustive_enums)]));
     let vis = &item_enum.vis;
     let name = &item_enum.ident;
-    let count = entries.len();
     let idents: Vec<_> = entries.iter().map(|(id, _)| id).collect();
     let wires: Vec<_> = entries.iter().map(|(_, w)| w).collect();
     let indices: Vec<usize> = (0..count).collect();
