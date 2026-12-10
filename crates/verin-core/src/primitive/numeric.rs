@@ -221,6 +221,63 @@ impl<T: Numeric, const MAX: i128> Predicate<T> for AtMost<MAX> {
     }
 }
 
+/// Compile-time gates validating a constant integer `VAL` against `MIN..=MAX`.
+///
+/// Used by `#[verin::domain]` Verus `const_new::<N>()` expansions so out-of-range
+/// constants fail to compile for both verified and unverified callers.
+#[allow(non_camel_case_types)]
+pub mod const_value_gate {
+    use crate::kernel::Gate;
+    use crate::kernel::sealed::Sealed;
+
+    macro_rules! impl_const_value_gates {
+        ($($ty:ident),* $(,)?) => {
+            $(
+                /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`.
+                #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+                pub struct $ty<
+                    const VAL: core::primitive::$ty,
+                    const MIN: core::primitive::i128,
+                    const MAX: core::primitive::i128,
+                >;
+
+                #[cfg(all(feature = "verus", verus_keep_ghost))]
+                vstd::prelude::verus! {
+                    /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`.
+                    pub struct $ty<
+                        const VAL: core::primitive::$ty,
+                        const MIN: core::primitive::i128,
+                        const MAX: core::primitive::i128,
+                    >;
+                }
+
+                impl<
+                    const VAL: core::primitive::$ty,
+                    const MIN: core::primitive::i128,
+                    const MAX: core::primitive::i128,
+                > Sealed for $ty<VAL, MIN, MAX>
+                {}
+
+                impl<
+                    const VAL: core::primitive::$ty,
+                    const MIN: core::primitive::i128,
+                    const MAX: core::primitive::i128,
+                > Gate for $ty<VAL, MIN, MAX>
+                {
+                    #[allow(clippy::cast_lossless)]
+                    const VALID: () = {
+                        let v = VAL as core::primitive::i128;
+                        assert!(v >= MIN, "constant value is below the allowed minimum");
+                        assert!(v <= MAX, "constant value exceeds the allowed maximum");
+                    };
+                }
+            )*
+        };
+    }
+
+    impl_const_value_gates!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

@@ -159,6 +159,30 @@ fn bounds_expr(
     }
 }
 
+fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> TokenStream {
+    let Type::Path(tp) = inner_ty else {
+        return TokenStream::new();
+    };
+    let Some(ident) = tp.path.get_ident() else {
+        return TokenStream::new();
+    };
+    if !matches!(
+        ident.to_string().as_str(),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+    ) {
+        return TokenStream::new();
+    }
+    let (min, max) = match constraint {
+        NumericConstraint::Within(lo, hi) => (*lo, *hi),
+        NumericConstraint::AtLeast(lo) => (*lo, i128::MAX),
+        NumericConstraint::AtMost(hi) => (i128::MIN, *hi),
+        NumericConstraint::IndexBelow(n) => (0_i128, (*n.as_inner() - 1) as i128),
+    };
+    quote! {
+        ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
+    }
+}
+
 pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
     if let Type::Path(tp) = target {
         tp.path
@@ -389,6 +413,8 @@ pub fn emit_numeric_verus(
         quote! {}
     };
 
+    let const_gate_stmt = const_value_gate_stmt(inner_ty, constraint);
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
@@ -463,6 +489,7 @@ pub fn emit_numeric_verus(
                                 out@ == (N as int),
                                 #bounds_on_n,
                         {
+                            #const_gate_stmt
                             match Self::try_new(N) {
                                 ::core::result::Result::Ok(value) => value,
                                 ::core::result::Result::Err(_) => {
@@ -1797,6 +1824,7 @@ mod tests {
             assert!(!within_out.contains("derive (Debug , Clone)"));
             assert!(within_out.contains("doc = \"doc comment\""));
             assert!(within_out.contains("out matches Ok (res) ==> ("));
+            assert!(within_out.contains("const_value_gate :: u8 < N , 1i128 , 100i128 >"));
 
             let non_path: syn::Type = syn::parse_quote!((u8,));
             let at_least_out = emit_numeric_verus(
@@ -1881,6 +1909,28 @@ mod tests {
             assert!(idx_out.contains("pub fn checked_sub"));
             assert!(idx_out.contains("out matches Some (res) ==> ("));
             assert!(idx_out.contains("out matches None ==> ("));
+            assert!(idx_out.contains("const_value_gate :: usize < N , 0i128 , 3i128 >"));
+
+            for fallback_ty in [
+                syn::parse_quote!((u8,)),
+                syn::parse_quote!(crate::Alias),
+                syn::parse_quote!(CustomInt),
+            ] {
+                let fallback_out = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &fallback_ty,
+                    &quote!(::verin::Within<0, 10>),
+                    &err_name,
+                    &NumericConstraint::Within(0, 10),
+                    true,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                assert!(!fallback_out.contains("const_value_gate"));
+            }
         }
     }
 
@@ -2494,6 +2544,28 @@ mod proptests {
                 prop_assert!(!w.contains("derive (Debug , Clone)"));
                 prop_assert!(w.contains("doc = \"doc\""));
                 prop_assert!(w.contains("out matches Ok (res) ==> ("));
+                prop_assert!(w.contains("const_value_gate :: i8"));
+
+                for fallback_ty in [
+                    syn::parse_quote!((u8,)),
+                    syn::parse_quote!(crate::Alias),
+                    syn::parse_quote!(CustomInt),
+                ] {
+                    let fb = emit_numeric_verus(
+                        &vis,
+                        &name,
+                        &[],
+                        &fallback_ty,
+                        &quote!(::verin::Within<#lo, #hi>),
+                        &err_name,
+                        &NumericConstraint::Within(lo, hi),
+                        false,
+                        &try_new,
+                        &[],
+                    )
+                    .to_string();
+                    prop_assert!(!fb.contains("const_value_gate"));
+                }
 
                 let non_path: syn::Type = syn::parse_quote!((u8,));
                 let al = emit_numeric_verus(

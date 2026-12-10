@@ -137,7 +137,7 @@ pub mod __private {
     pub use verin_core::kernel::{Gate, Implies, force_gate};
     pub use verin_core::primitive::{
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenEitherGate,
-        LenGate, NonEmptyGate, WithinGate,
+        LenGate, NonEmptyGate, WithinGate, const_value_gate,
     };
     #[cfg(all(feature = "proptest", feature = "uuid"))]
     pub use verin_core::uuid_version_strategy;

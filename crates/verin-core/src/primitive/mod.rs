@@ -26,7 +26,7 @@ pub use index::{IndexBelow, IndexGate, IndexOutOfRange};
 pub use normalize::{ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};
 pub use numeric::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, Numeric, ParseError, RangeError,
-    Within, WithinGate,
+    Within, WithinGate, const_value_gate,
 };
 pub use path::{NormalRelativePath, PathError};
 pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};
