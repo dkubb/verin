@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Uses pinned nightly-2026-09-03 with `--branch` instrumentation and mechanically
 # verifies 0 missed regions, 0 missed functions, 0 missed lines, AND 0 missed
-# branches across both `verin-core` and `verin-macros` (0 #[coverage(off)]).
+# branches across `verin-core`, `verin-macros-impl`, and `verin-macros` (0 #[coverage(off)]).
 
 COVERAGE_TOOLCHAIN="${VERIN_COVERAGE_TOOLCHAIN:-nightly-2026-09-03}"
 

@@ -398,6 +398,11 @@ fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
 }
 
 /// Expand `#[verin::model]` on a named-field struct.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if the model attributes, struct shape, field
+/// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let no_proptest = parse_model_attr(attr)?;

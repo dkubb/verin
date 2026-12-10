@@ -386,6 +386,12 @@ fn is_unsigned_int_type(ty: &Type) -> bool {
         .is_some_and(|id| matches!(id.to_string().as_str(), "u8" | "u16" | "u32" | "u64" | "usize"))
 }
 
+/// Expand `#[verin::domain(...)]` on a single-field tuple struct.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if the attribute syntax, target struct shape, or
+/// domain constraint specification is invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let args: DomainArgs = syn::parse2(attr)?;

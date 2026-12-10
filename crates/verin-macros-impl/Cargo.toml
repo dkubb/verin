@@ -1,0 +1,29 @@
+[package]
+name          = "verin-macros-impl"
+version       = "0.0.0"
+description   = "Pure proc-macro2 expansion logic for verin procedural macros"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+
+[features]
+default       = []
+proptest      = []
+schemars      = []
+serde         = []
+chrono-serde  = ["serde"]
+decimal-serde = ["serde"]
+url-serde     = ["serde"]
+
+[dependencies]
+proc-macro2 = "1.0"
+quote       = "1.0"
+syn         = { version = "2.0", features = ["full", "extra-traits"] }
+
+[dev-dependencies]
+proptest    = { version = "1.6", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

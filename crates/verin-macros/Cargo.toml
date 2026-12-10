@@ -13,20 +13,17 @@ proc-macro = true
 
 [features]
 default       = []
-proptest      = []
-schemars      = []
-serde         = []
-chrono-serde  = ["serde"]
-decimal-serde = ["serde"]
-url-serde     = ["serde"]
+proptest      = ["verin-macros-impl/proptest"]
+schemars      = ["verin-macros-impl/schemars"]
+serde         = ["verin-macros-impl/serde"]
+chrono-serde  = ["serde", "verin-macros-impl/chrono-serde"]
+decimal-serde = ["serde", "verin-macros-impl/decimal-serde"]
+url-serde     = ["serde", "verin-macros-impl/url-serde"]
 
 [dependencies]
-proc-macro2 = "1.0"
-quote       = "1.0"
-syn         = { version = "2.0", features = ["full", "extra-traits"] }
-
-[dev-dependencies]
-proptest    = { version = "1.6", default-features = false, features = ["std"] }
+proc-macro2       = "1.0"
+syn               = { version = "2.0", default-features = false }
+verin-macros-impl = { version = "0.0.0", path = "../verin-macros-impl" }
 
 [lints]
 workspace = true

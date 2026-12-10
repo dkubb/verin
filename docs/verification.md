@@ -37,7 +37,7 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | Trait bridges for Layer 0–1 traits declared outside `verus!` |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`) | Zero-sized predicate marker and atomic error type bridges |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`) | Zero-sized compile-time gate markers holding `PhantomData<fn() -> T>` |
-| `crates/verin-macros/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
+| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
 
 ## Verified Proof Inventory
 

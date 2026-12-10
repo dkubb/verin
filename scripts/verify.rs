@@ -107,7 +107,7 @@ const TCB_ALLOWLIST: &[&str] = &[
     "crates/verin-core/src/kernel/carrier.rs",
     "crates/verin-core/src/kernel/traits.rs",
     "crates/verin-core/src/verus_proofs.rs",
-    "crates/verin-macros/src/verus_emit.rs",
+    "crates/verin-macros-impl/src/verus_emit.rs",
 ];
 
 fn check_verus_tcb_tokens(file: &str, source: &str, errors: &mut Vec<String>) {

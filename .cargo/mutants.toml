@@ -3,6 +3,7 @@
 
 examine_globs = [
     "crates/verin-core/src/**/*.rs",
+    "crates/verin-macros-impl/src/**/*.rs",
 ]
 
 exclude_globs = [

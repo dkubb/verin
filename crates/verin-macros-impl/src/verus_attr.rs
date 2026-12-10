@@ -188,6 +188,12 @@ fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
     Ok(plain_items)
 }
 
+/// Expand `verin::verus! { ... }` into dual plain-Rust and Verus-verified items.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if the input is empty or contains malformed Verus
+/// specification clauses.
 pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
     let tokens: Vec<TokenTree> = input.clone().into_iter().collect();
     if tokens.is_empty() {

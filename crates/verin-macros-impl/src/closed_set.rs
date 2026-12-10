@@ -11,6 +11,13 @@ use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema}
 use crate::serde_emit::emit_closed_set_serde;
 use crate::verus_emit::child_mod_vis;
 
+/// Expand `#[verin::closed_set]` on a unit-variant enum.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if attribute arguments are passed, the item is not
+/// a generic-free enum of unit variants, or `#[wire("...")]` tags are missing
+/// or duplicated.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     if !attr.is_empty() {

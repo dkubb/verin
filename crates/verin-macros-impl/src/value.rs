@@ -5,6 +5,12 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, WherePredicate, parse_quote};
 
+/// Expand `#[derive(verin::Value)]` for a struct or enum.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if the input cannot be parsed as a [`DeriveInput`]
+/// or targets a `union`.
 pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     let name = &input.ident;
