@@ -145,6 +145,14 @@ mod proptests {
                 let s_out = expand(quote!(struct #s_name { #(#field_names: u8),* })).unwrap().to_string();
                 let expected_s = format!(":: verin :: Value for {s_name}");
                 prop_assert!(s_out.contains(&expected_s));
+                prop_assert_eq!(s_out.matches("u8 : :: verin :: Value").count(), field_count);
+
+                let t_name = format_ident!("Tuple{suffix}");
+                let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();
+                let expected_t = format!(":: verin :: Value for {t_name}");
+                prop_assert!(t_out.contains(&expected_t));
+                prop_assert_eq!(t_out.matches("u8 : :: verin :: Value").count(), 1);
+                prop_assert_eq!(t_out.matches("u16 : :: verin :: Value").count(), 1);
 
                 let e_name = format_ident!("Enum{suffix}");
                 let e_out = expand(quote!(
@@ -158,6 +166,8 @@ mod proptests {
                 .to_string();
                 let expected_e = format!(":: verin :: Value for {e_name}");
                 prop_assert!(e_out.contains(&expected_e));
+                prop_assert_eq!(e_out.matches("u8 : :: verin :: Value").count(), 1);
+                prop_assert_eq!(e_out.matches("u16 : :: verin :: Value").count(), field_count);
 
                 let u_name = format_ident!("Union{suffix}");
                 let union_err = expand(quote!(union #u_name { a: u8, b: i8 })).is_err();

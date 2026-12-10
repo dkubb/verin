@@ -88,19 +88,17 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
         return Ok(TokenStream::new());
     }
 
-    let Some(params_rel) = header[fn_pos..]
-        .iter()
-        .position(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis))
-    else {
+    let Some(params_pos) = header.iter().enumerate().skip(fn_pos).find_map(|(idx, t)| {
+        matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis).then_some(idx)
+    }) else {
         return Err(syn::Error::new(
             Span::call_site(),
             "`verin::verus!` expected a parameter list `(...)` after `fn`",
         ));
     };
-    let after_params = fn_pos + params_rel + 1;
 
-    let mut plain_header: Vec<TokenTree> = header[..after_params].to_vec();
-    let mut i = after_params;
+    let mut plain_header: Vec<TokenTree> = header[..params_pos].to_vec();
+    let mut i = params_pos;
     while i < header.len() {
         if matches!(&header[i], TokenTree::Ident(id) if is_verus_clause(&id.to_string())) {
             break;
@@ -236,12 +234,13 @@ mod tests {
         use super::super::expand;
 
         #[test]
-        fn strips_verus_specs_proof_blocks_and_ghost_items() {
-            let rendered = expand(&quote! {
+        fn strips_free_fn_specs_named_returns_and_proof_blocks() {
+            let input = quote! {
                 fn f(a: u64) -> (out: u64)
                     requires a < 100,
                     ensures out <= 100,
                 {
+                    ;
                     proof { assert(a < 100); }
                     let _ = other_fn(a);
                     proof(a)
@@ -254,6 +253,7 @@ mod tests {
                 fn h(a: u64) -> [u64; 1] {
                     [a]
                 }
+                fn bracket_colon() -> [a: u64] {}
                 fn plain(a: u64) -> u64 {
                     a
                 }
@@ -270,26 +270,61 @@ mod tests {
                 fn unit_fn(a: u64) {
                     let _ = a;
                 }
+                #[inline]
+                pub(crate) fn attr_named(a: u64) -> (out: (u64, u64))
+                    requires a > 0,
+                {
+                    (a, a)
+                }
+                fn requires(a: u64) -> u64 {
+                    a
+                }
+            };
+            let rendered = expand(&input).unwrap().to_string();
+            let (plain_part, verus_part) =
+                rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+            let expected_plain = quote! {
+                ::verin::__verin_if_not_verus! {
+                    fn f(a: u64) -> u64 {
+                        ;
+                        let _ = other_fn(a);
+                        proof(a)
+                    }
+                    fn g(a: u64) -> (u64, u64) { (a, a) }
+                    fn h(a: u64) -> [u64; 1] { [a] }
+                    fn bracket_colon() -> [a: u64] {}
+                    fn plain(a: u64) -> u64 { a }
+                    fn empty_tuple() -> () {}
+                    fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
+                    fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 { a }
+                    fn dash_not_arrow() -+ {}
+                    fn unit_fn(a: u64) { let _ = a; }
+                    #[inline]
+                    pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
+                    fn requires(a: u64) -> u64 { a }
+                }
+            }
+            .to_string();
+            assert_eq!(plain_part.trim(), expected_plain);
+            assert!(verus_part.contains(&input.to_string()));
+        }
+
+        #[test]
+        fn strips_impl_items_clause_continuations_and_ghost_fns() {
+            let input = quote! {
                 impl Foo {
                     pub open spec fn s(a: u64) -> bool { a > 0 }
                     proof fn p(a: u64) {}
                     pub fn with_match_comma(a: u64) -> (out: u64)
-                        ensures
-                            match out { 0 => true, _ => true },
-                    {
-                        a
-                    }
+                        ensures match out { 0 => true, _ => true },
+                    { a }
                     pub fn with_match_brace(a: u64) -> (out: u64)
                         ensures match out { 0 => true, _ => true }
-                    {
-                        a
-                    }
+                    { a }
                     pub fn with_match_clause(a: u64) -> (out: u64)
                         ensures match out { 0 => true, _ => true }
                         decreases a
-                    {
-                        a
-                    }
+                    { a }
                     pub fn with_if_else_clause(a: u64) -> (out: u64)
                         recommends a < 50,
                         opens_invariants none,
@@ -297,6 +332,7 @@ mod tests {
                         ensures if a > 0 { out > 0 } else { out == 0 } == true
                     {
                         if a > 0 {
+                            ;
                             proof { assert(a > 0); }
                             a
                         } else {
@@ -304,32 +340,35 @@ mod tests {
                         }
                     }
                     #[inline]
-                    pub fn with_path_tuple() -> (core::option::Option<u8>, bool) {
-                        (None, true)
-                    }
-                    pub fn with_impl_ret() -> impl Copy {
-                        0u8
-                    }
+                    pub fn with_path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
+                    pub fn with_impl_ret() -> impl Copy { 0u8 }
                     pub fn with_ensures_eof(a: u64) -> (out: u64)
                         ensures true
-                    {
-                        a
+                    { a }
+                }
+            };
+            let rendered = expand(&input).unwrap().to_string();
+            let (plain_part, verus_part) =
+                rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+            let expected_plain = quote! {
+                ::verin::__verin_if_not_verus! {
+                    impl Foo {
+                        pub fn with_match_comma(a: u64) -> u64 { a }
+                        pub fn with_match_brace(a: u64) -> u64 { a }
+                        pub fn with_match_clause(a: u64) -> u64 { a }
+                        pub fn with_if_else_clause(a: u64) -> u64 {
+                            if a > 0 { ; a } else { 0 }
+                        }
+                        #[inline]
+                        pub fn with_path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
+                        pub fn with_impl_ret() -> impl Copy { 0u8 }
+                        pub fn with_ensures_eof(a: u64) -> u64 { a }
                     }
                 }
-            })
-            .unwrap()
+            }
             .to_string();
-
-            assert!(rendered.contains("__verin_if_verus"));
-            assert!(rendered.contains("fn f (a : u64) -> u64"));
-            assert!(rendered.contains("fn g (a : u64) -> (u64 , u64)"));
-            assert!(rendered.contains("fn plain (a : u64) -> u64"));
-            assert!(rendered.contains("impl Foo"));
-            assert!(rendered.contains("core :: option :: Option < u8 >"));
-            let plain_part = rendered.split("__verin_if_verus").next().unwrap();
-            assert!(!plain_part.contains("assert (a > 0)"));
-            assert!(!plain_part.contains("spec fn s"));
-            assert!(!plain_part.contains("proof fn p"));
+            assert_eq!(plain_part.trim(), expected_plain);
+            assert!(verus_part.contains(&input.to_string()));
         }
 
         #[test]
@@ -345,6 +384,8 @@ mod tests {
                     }
                 ),
                 quote!(fn missing_params {}),
+                quote!(fn missing_params_bracket<[u8; 1]> {}),
+                quote!(pub(crate) fn missing_params_after_vis {}),
                 quote!(fn trailing_no_body(x: u64)),
             ] {
                 assert!(expand(&bad).is_err());
@@ -376,11 +417,12 @@ mod proptests {
             ) {
                 let fn_name = format_ident!("fn_{suffix}");
                 let ty_name = format_ident!("Ty{suffix}");
-                let rendered = expand(&quote! {
+                let input = quote! {
                     fn #fn_name(a: u64) -> (out: u64)
                         requires a < #bound,
                         ensures out <= #bound,
                     {
+                        ;
                         proof { assert(a < #bound); }
                         let _ = other_fn(a);
                         proof(a)
@@ -389,12 +431,18 @@ mod proptests {
                         ensures true,
                     { (a, a) }
                     fn arr(a: u64) -> [u64; 1] { [a] }
+                    fn bracket_colon() -> [a: u64] {}
                     fn plain(a: u64) -> u64 { a }
                     fn empty_ret() -> () {}
                     fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
                     fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
                     fn dash_non_arrow() -+ {}
                     fn unit_fn(a: u64) { let _ = a; }
+                    #[inline]
+                    pub(crate) fn attr_named(a: u64) -> (out: (u64, u64))
+                        requires a > 0,
+                    { (a, a) }
+                    fn requires(a: u64) -> u64 { a }
                     impl #ty_name {
                         pub open spec fn s(a: u64) -> bool { a > 0 }
                         proof fn p(a: u64) {}
@@ -414,30 +462,62 @@ mod proptests {
                             no_unwind,
                             ensures if a > 0 { out > 0 } else { out == 0 } == true
                         {
-                            if a > 0 { proof { assert(a > 0); } a } else { 0 }
+                            if a > 0 { ; proof { assert(a > 0); } a } else { 0 }
                         }
                         #[inline]
                         pub fn path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
                         pub fn impl_ret() -> impl Copy { 0u8 }
                         pub fn ensures_eof(a: u64) -> (out: u64) ensures true { a }
                     }
-                })
-                .unwrap()
-                .to_string();
+                };
+                let rendered = expand(&input).unwrap().to_string();
 
-                let plain_part = rendered.split("__verin_if_verus").next().unwrap();
-                let expected_fn = format!("fn {fn_name} (a : u64) -> u64");
-                prop_assert!(plain_part.contains(&expected_fn));
-                prop_assert!(!plain_part.contains("requires"));
-                prop_assert!(!plain_part.contains("spec fn s"));
-                let expected_impl = format!("impl {ty_name}");
-                prop_assert!(rendered.contains(&expected_impl));
+                let (plain_part, verus_part) =
+                    rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected_plain = quote! {
+                    ::verin::__verin_if_not_verus! {
+                        fn #fn_name(a: u64) -> u64 {
+                            ;
+                            let _ = other_fn(a);
+                            proof(a)
+                        }
+                        fn tup(a: u64) -> (u64, u64) { (a, a) }
+                        fn arr(a: u64) -> [u64; 1] { [a] }
+                        fn bracket_colon() -> [a: u64] {}
+                        fn plain(a: u64) -> u64 { a }
+                        fn empty_ret() -> () {}
+                        fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
+                        fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
+                        fn dash_non_arrow() -+ {}
+                        fn unit_fn(a: u64) { let _ = a; }
+                        #[inline]
+                        pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
+                        fn requires(a: u64) -> u64 { a }
+                        impl #ty_name {
+                            pub fn m_comma(a: u64) -> u64 { a }
+                            pub fn m_brace(a: u64) -> u64 { a }
+                            pub fn m_clause(a: u64) -> u64 { a }
+                            pub fn if_else(a: u64) -> u64 {
+                                if a > 0 { ; a } else { 0 }
+                            }
+                            #[inline]
+                            pub fn path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
+                            pub fn impl_ret() -> impl Copy { 0u8 }
+                            pub fn ensures_eof(a: u64) -> u64 { a }
+                        }
+                    }
+                }
+                .to_string();
+                prop_assert_eq!(plain_part.trim(), expected_plain);
+                prop_assert!(verus_part.contains(&input.to_string()));
 
                 for bad in [
                     quote!(),
                     quote!(struct #ty_name {}),
                     quote!(impl #ty_name { struct Bad {} }),
                     quote!(fn #fn_name {}),
+                    quote!(fn #fn_name<[u8; 1]> {}),
+                    quote!(pub(crate) fn #fn_name {}),
                     quote!(fn #fn_name(x: u64)),
                 ] {
                     prop_assert!(expand(&bad).is_err());

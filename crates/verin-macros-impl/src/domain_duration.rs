@@ -399,10 +399,10 @@ mod tests {
                 DurationConstraint::AtMost(hi) => ("at_most", 0, hi),
             };
 
-            let r1: ExprRange = syn::parse2(quote!(1ns..=2us)).unwrap();
+            let r1: ExprRange = syn::parse2(quote!(2ns..=3us)).unwrap();
             assert_eq!(
                 unwrap_constraint(parse_duration_range(&r1).unwrap()),
-                ("in_range", 1, 2_000)
+                ("in_range", 2, 3_000)
             );
 
             let r2: ExprRange = syn::parse2(quote!(250ms..=30s)).unwrap();
@@ -411,16 +411,28 @@ mod tests {
                 ("in_range", 250_000_000, 30_000_000_000)
             );
 
-            let r3: ExprRange = syn::parse2(quote!(1m..=2h)).unwrap();
+            let r3: ExprRange = syn::parse2(quote!(2m..=3h)).unwrap();
             assert_eq!(
                 unwrap_constraint(parse_duration_range(&r3).unwrap()),
-                ("in_range", 60_000_000_000, 7_200_000_000_000)
+                ("in_range", 120_000_000_000, 10_800_000_000_000)
             );
 
-            let r4: ExprRange = syn::parse2(quote!(..=1d)).unwrap();
+            let r_eq: ExprRange = syn::parse2(quote!(5s..=5s)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r_eq).unwrap()),
+                ("in_range", 5_000_000_000, 5_000_000_000)
+            );
+
+            let r4: ExprRange = syn::parse2(quote!(..=2d)).unwrap();
             assert_eq!(
                 unwrap_constraint(parse_duration_range(&r4).unwrap()),
-                ("at_most", 0, 86_400_000_000_000)
+                ("at_most", 0, 172_800_000_000_000)
+            );
+
+            let r_max: ExprRange = syn::parse2(quote!(..=18446744073709551615999999999ns)).unwrap();
+            assert_eq!(
+                unwrap_constraint(parse_duration_range(&r_max).unwrap()),
+                ("at_most", 0, 18_446_744_073_709_551_615_999_999_999)
             );
 
             let r5: ExprRange = syn::parse2(quote!(10ms..)).unwrap();
@@ -435,6 +447,7 @@ mod tests {
             for bad in [
                 quote!(30s..=250ms),
                 quote!(1s..10s),
+                quote!(..10s),
                 quote!(..),
                 quote!(1foo..=2s),
                 quote!(..=1foo),
@@ -442,6 +455,7 @@ mod tests {
                 quote!("bad"..=1s),
                 quote!(99999999999999999999999999999999999999999s..=1d),
                 quote!(18446744073709551616s..),
+                quote!(..=18446744073709551616000000000ns),
             ] {
                 let range: ExprRange = syn::parse2(bad).unwrap();
                 assert!(parse_duration_range(&range).is_err());
@@ -552,39 +566,78 @@ mod proptests {
 
             #[test]
             fn parses_valid_units_and_rejects_invalid_ranges(
-                a in 0u64..100u64,
-                b in 0u64..100u64,
+                a in 2u64..100u64,
+                b in 2u64..100u64,
             ) {
                 let lo = a.min(b);
-                let hi = a.max(b);
+                let hi_gt = a.max(b) + 1;
                 let ns_lo = syn::LitInt::new(&format!("{lo}ns"), proc_macro2::Span::call_site());
-                let us_hi = syn::LitInt::new(&format!("{}us", hi + 1), proc_macro2::Span::call_site());
+                let us_hi = syn::LitInt::new(&format!("{hi_gt}us"), proc_macro2::Span::call_site());
                 let ms_lo = syn::LitInt::new(&format!("{lo}ms"), proc_macro2::Span::call_site());
-                let s_hi = syn::LitInt::new(&format!("{}s", hi + 1), proc_macro2::Span::call_site());
+                let s_lo = syn::LitInt::new(&format!("{lo}s"), proc_macro2::Span::call_site());
+                let s_hi = syn::LitInt::new(&format!("{hi_gt}s"), proc_macro2::Span::call_site());
                 let m_lo = syn::LitInt::new(&format!("{lo}m"), proc_macro2::Span::call_site());
-                let h_hi = syn::LitInt::new(&format!("{}h", hi + 1), proc_macro2::Span::call_site());
-                let d_hi = syn::LitInt::new(&format!("{}d", hi + 1), proc_macro2::Span::call_site());
+                let h_hi = syn::LitInt::new(&format!("{hi_gt}h"), proc_macro2::Span::call_site());
+                let d_hi = syn::LitInt::new(&format!("{hi_gt}d"), proc_macro2::Span::call_site());
 
-                let kind_of = |c: DurationConstraint| match c {
-                    DurationConstraint::InRange(..) => 0u8,
-                    DurationConstraint::AtMost(_) => 1u8,
-                    DurationConstraint::AtLeast(_) => 2u8,
+                let unwrap_constraint = |c: DurationConstraint| match c {
+                    DurationConstraint::InRange(min, max) => ("in_range", min, max),
+                    DurationConstraint::AtLeast(min) => ("at_least", min, 0),
+                    DurationConstraint::AtMost(max) => ("at_most", 0, max),
                 };
 
                 let r1: ExprRange = syn::parse2(quote!(#ns_lo..=#us_hi)).unwrap();
-                prop_assert_eq!(kind_of(parse_duration_range(&r1).unwrap()), 0);
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r1).unwrap()),
+                    ("in_range", u128::from(lo), u128::from(hi_gt) * 1_000)
+                );
+
                 let r2: ExprRange = syn::parse2(quote!(#ms_lo..=#s_hi)).unwrap();
-                prop_assert_eq!(kind_of(parse_duration_range(&r2).unwrap()), 0);
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r2).unwrap()),
+                    ("in_range", u128::from(lo) * 1_000_000, u128::from(hi_gt) * 1_000_000_000)
+                );
+
                 let r3: ExprRange = syn::parse2(quote!(#m_lo..=#h_hi)).unwrap();
-                prop_assert_eq!(kind_of(parse_duration_range(&r3).unwrap()), 0);
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r3).unwrap()),
+                    (
+                        "in_range",
+                        u128::from(lo) * 60_000_000_000,
+                        u128::from(hi_gt) * 3_600_000_000_000,
+                    )
+                );
+
+                let r_eq: ExprRange = syn::parse2(quote!(#s_lo..=#s_lo)).unwrap();
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r_eq).unwrap()),
+                    ("in_range", u128::from(lo) * 1_000_000_000, u128::from(lo) * 1_000_000_000)
+                );
+
                 let r4: ExprRange = syn::parse2(quote!(..=#d_hi)).unwrap();
-                prop_assert_eq!(kind_of(parse_duration_range(&r4).unwrap()), 1);
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r4).unwrap()),
+                    ("at_most", 0, u128::from(hi_gt) * 86_400_000_000_000)
+                );
+
+                let r_max: ExprRange =
+                    syn::parse2(quote!(..=18446744073709551615999999999ns)).unwrap();
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r_max).unwrap()),
+                    ("at_most", 0, 18_446_744_073_709_551_615_999_999_999)
+                );
+
                 let r5: ExprRange = syn::parse2(quote!(#ms_lo..)).unwrap();
-                prop_assert_eq!(kind_of(parse_duration_range(&r5).unwrap()), 2);
+                prop_assert_eq!(
+                    unwrap_constraint(parse_duration_range(&r5).unwrap()),
+                    ("at_least", u128::from(lo) * 1_000_000, 0)
+                );
 
                 for bad in [
+                    quote!(#s_hi..=#s_lo),
                     quote!(30s..=250ms),
                     quote!(1s..10s),
+                    quote!(..10s),
                     quote!(..),
                     quote!(1foo..=2s),
                     quote!(..=1foo),
@@ -592,6 +645,7 @@ mod proptests {
                     quote!("bad"..=1s),
                     quote!(99999999999999999999999999999999999999999s..=1d),
                     quote!(18446744073709551616s..),
+                    quote!(..=18446744073709551616000000000ns),
                 ] {
                     let r: ExprRange = syn::parse2(bad).unwrap();
                     prop_assert!(parse_duration_range(&r).is_err());

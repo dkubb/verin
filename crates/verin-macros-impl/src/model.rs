@@ -811,6 +811,27 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 }
 
 #[cfg(test)]
+mod test_support {
+    use super::FieldConstraint;
+
+    pub(super) fn summarize(fc: &FieldConstraint) -> String {
+        match fc {
+            FieldConstraint::DateRange(a, b) => format!("DateRange({a},{b})"),
+            FieldConstraint::DateAtLeast(a) => format!("DateAtLeast({a})"),
+            FieldConstraint::DateAtMost(b) => format!("DateAtMost({b})"),
+            FieldConstraint::LenItems(a, b) => format!("LenItems({a},{b})"),
+            FieldConstraint::LenEntries(a, b) => format!("LenEntries({a},{b})"),
+            FieldConstraint::Bytes(a, b) => format!("Bytes({a},{b})"),
+            FieldConstraint::Chars(a, b) => format!("Chars({a},{b})"),
+            FieldConstraint::NonEmpty => "NonEmpty".to_owned(),
+            FieldConstraint::NumWithin(a, b) => format!("NumWithin({a},{b})"),
+            FieldConstraint::NumAtLeast(a) => format!("NumAtLeast({a})"),
+            FieldConstraint::NumAtMost(b) => format!("NumAtMost({b})"),
+        }
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod check_spec {
@@ -872,51 +893,131 @@ mod tests {
             use quote::quote;
 
             use super::super::super::FieldConstraint;
+            use super::super::super::test_support::summarize;
 
             #[test]
             fn parses_all_valid_field_constraints() {
-                for ok in [
-                    quote!(2024 - 02 - 29..=2035 - 04 - 30),
-                    quote!(0000 - 01 - 01..=2026 - 01 - 01),
-                    quote!(2000 - 02 - 29..=2025 - 11 - 30),
-                    quote!(2025 - 02 - 28..=2025 - 03 - 31),
-                    quote!(2025 - 01 - 01..),
-                    quote!(..=2035 - 12 - 31),
-                    quote!(len(1..=3)),
-                    quote!(len_entries(0..=8)),
-                    quote!(bytes(1..=16)),
-                    quote!(chars(1..=16)),
-                    quote!(non_empty),
-                    quote!(-5..=5),
-                    quote!(1..),
-                    quote!(..=10),
-                    quote!(..=-5),
-                ] {
-                    assert!(syn::parse2::<FieldConstraint>(ok).is_ok());
-                }
+                let parse = |ts| summarize(&syn::parse2::<FieldConstraint>(ts).unwrap());
+                assert_eq!(parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)), "DateRange(-365,1)");
+                assert_eq!(parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)), "DateRange(59,145791)");
+                assert_eq!(
+                    parse(quote!(1600 - 03 - 01..=1900 - 02 - 28)),
+                    "DateRange(584083,693654)"
+                );
+                assert_eq!(
+                    parse(quote!(1970 - 01 - 01..=2000 - 02 - 29)),
+                    "DateRange(719163,730179)"
+                );
+                assert_eq!(
+                    parse(quote!(2023 - 02 - 28..=2024 - 01 - 31)),
+                    "DateRange(738579,738916)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 02 - 29..=2024 - 03 - 01)),
+                    "DateRange(738945,738946)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 04 - 30..=2024 - 05 - 31)),
+                    "DateRange(739006,739037)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 06 - 30..=2024 - 07 - 31)),
+                    "DateRange(739067,739098)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 08 - 31..=2024 - 09 - 30)),
+                    "DateRange(739129,739159)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 10 - 31..=2024 - 11 - 30)),
+                    "DateRange(739190,739220)"
+                );
+                assert_eq!(
+                    parse(quote!(2024 - 12 - 31..=2035 - 04 - 30)),
+                    "DateRange(739251,743023)"
+                );
+                assert_eq!(
+                    parse(quote!(2400 - 02 - 29..=9999 - 12 - 31)),
+                    "DateRange(876276,3652059)"
+                );
+                assert_eq!(
+                    parse(quote!(2025 - 01 - 01..=2025 - 01 - 01)),
+                    "DateRange(739252,739252)"
+                );
+                assert_eq!(parse(quote!(2025 - 01 - 01..)), "DateAtLeast(739252)");
+                assert_eq!(parse(quote!(..=2035 - 12 - 31)), "DateAtMost(743268)");
+                assert_eq!(parse(quote!(len(1..=3))), "LenItems(1,3)");
+                assert_eq!(parse(quote!(len_entries(0..=8))), "LenEntries(0,8)");
+                assert_eq!(parse(quote!(bytes(1..=16))), "Bytes(1,16)");
+                assert_eq!(parse(quote!(chars(2..=17))), "Chars(2,17)");
+                assert_eq!(parse(quote!(non_empty)), "NonEmpty");
+                assert_eq!(parse(quote!(-5..=5)), "NumWithin(-5,5)");
+                assert_eq!(parse(quote!(1..=5)), "NumWithin(1,5)");
+                assert_eq!(parse(quote!(1..)), "NumAtLeast(1)");
+                assert_eq!(parse(quote!(-7..)), "NumAtLeast(-7)");
+                assert_eq!(parse(quote!(..=10)), "NumAtMost(10)");
+                assert_eq!(parse(quote!(..=-5)), "NumAtMost(-5)");
             }
 
             #[test]
             fn rejects_all_invalid_field_constraints() {
+                for (bad, expected_msg) in [
+                    (quote!(bogus), "unrecognized `#[verin(...)]` field constraint `bogus`"),
+                    (quote!(non_empty extra), "unexpected trailing tokens"),
+                    (quote!(1..=5 extra), "unexpected trailing tokens"),
+                    (quote!(..=10 extra), "unexpected trailing tokens"),
+                    (quote!(2025 - 01 - 01..=2025 - 01 - 02 extra), "unexpected trailing tokens"),
+                    (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
+                    (quote!(..=1 + 2), "unexpected trailing tokens"),
+                    (quote!(..=2025 - x), "unexpected trailing tokens"),
+                    (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
+                    (quote!(2025 - x), "expected `..=` or `..` after numeric bound"),
+                    (quote!(1), "expected `..=` or `..` after numeric bound"),
+                    (quote!(1..10), "use inclusive `..=` numeric ranges"),
+                    (quote!(2025 - 01 - 01), "expected `..=` or `..` after date literal"),
+                    (quote!(2025 - 01 - 01..2026 - 01 - 01), "use inclusive `..=` date ranges"),
+                    (
+                        quote!(2026 - 01 - 01..=2025 - 01 - 01),
+                        "date range minimum must be less than or equal to maximum",
+                    ),
+                    (quote!(2025 - 01 - 00..=2025 - 01 - 02), "invalid Gregorian date"),
+                    (quote!(2025 - 00 - 01..=2025 - 01 - 02), "invalid Gregorian date"),
+                    (quote!(2025 - 13 - 01..=2026 - 01 - 01), "invalid Gregorian date"),
+                    (quote!(1900 - 02 - 29..=2000 - 01 - 01), "invalid Gregorian date"),
+                    (quote!(2023 - 02 - 29..=2024 - 01 - 01), "invalid Gregorian date"),
+                    (quote!(2024 - 02 - 30..=2024 - 03 - 01), "invalid Gregorian date"),
+                    (quote!(2000 - 02 - 30..=2000 - 03 - 01), "invalid Gregorian date"),
+                    (quote!(2024 - 01 - 32..=2024 - 02 - 01), "invalid Gregorian date"),
+                    (quote!(2024 - 03 - 32..), "invalid Gregorian date"),
+                    (quote!(2024 - 04 - 31..), "invalid Gregorian date"),
+                    (quote!(2024 - 05 - 32..), "invalid Gregorian date"),
+                    (quote!(2024 - 06 - 31..), "invalid Gregorian date"),
+                    (quote!(2024 - 07 - 32..), "invalid Gregorian date"),
+                    (quote!(2024 - 08 - 32..), "invalid Gregorian date"),
+                    (quote!(2024 - 09 - 31..), "invalid Gregorian date"),
+                    (quote!(2024 - 10 - 32..), "invalid Gregorian date"),
+                    (quote!(2024 - 11 - 31..), "invalid Gregorian date"),
+                    (quote!(2024 - 12 - 32..), "invalid Gregorian date"),
+                    (quote!(2025 - 02 - 29..=2026 - 01 - 01), "invalid Gregorian date"),
+                    (quote!(2025 - 01 - 01..=2025 - 01 - 99), "invalid Gregorian date"),
+                    (quote!(999999999 - 01 - 01..=999999999 - 01 - 02), "invalid Gregorian date"),
+                    (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
+                    (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
+                    (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),
+                ] {
+                    let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
+                    assert!(
+                        err.to_string().contains(expected_msg),
+                        "expected `{expected_msg}` in `{err}`"
+                    );
+                }
+
                 for bad in [
-                    quote!(bogus),
                     quote!(len("x")),
                     quote!(len_entries("x")),
                     quote!(bytes("x")),
                     quote!(chars("x")),
-                    quote!(non_empty extra),
-                    quote!(2025 - 01 - 00..=2025 - 01 - 02),
-                    quote!(2025 - 13 - 01..=2026 - 01 - 01),
-                    quote!(2025 - 02 - 29..=2026 - 01 - 01),
-                    quote!(2025 - 01 - 01..=2025 - 01 - 99),
-                    quote!(999999999 - 01 - 01..=999999999 - 01 - 02),
-                    quote!(2026 - 01 - 01..=2025 - 01 - 01),
-                    quote!(2025 - 01 - 01..2026 - 01 - 01),
-                    quote!(2025 - 01 - 01),
-                    quote!(..=2025 - 02 - 29),
-                    quote!(2025 - 02 - 29..),
                     quote!(2025 - 01 - 01..="x"),
-                    quote!(2025 - 01 - 01..=2025 - 99 - 01),
                     quote!(9999999999999999999999999999999 - 01 - 01..=2026 - 01 - 01),
                     quote!(2025 - 01 - 01..=2026 + 01 - 01),
                     quote!(2025 - 01 - 01..=2026 - x - 01),
@@ -924,8 +1025,6 @@ mod tests {
                     quote!(2025 - 01 + 01..=2026 - 01 - 01),
                     quote!(2025 - 01 - x..=2026 - 01 - 01),
                     quote!(2025 - 01 - 9999999999999999999999999..=2026 - 01 - 01),
-                    quote!(1..10),
-                    quote!(1),
                     quote!(-999999999999999999999999999999999999999999..=0),
                     quote!("x"..=1),
                     quote!(-"x"..=1),
@@ -944,6 +1043,7 @@ mod tests {
         use super::super::expand;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn expands_plain_single_multi_and_verus_verified_models() {
             let multi = expand(
                 &quote!(),
@@ -956,7 +1056,7 @@ mod tests {
                         #[verin(2024-02-29..=2035-04-30)]
                         start_date: NaiveDate,
                         #[verin(2025-01-01..)]
-                        b: NaiveDate,
+                        _foo__bar: NaiveDate,
                         #[verin(..=2035-12-31)]
                         c: NaiveDate,
                         #[verin(len(1..=3))]
@@ -982,38 +1082,136 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(multi.contains("StartDate"));
-            assert!(multi.contains("BadOrder"));
+            for expected in [
+                "# [foo :: check]",
+                "# [verin :: other]",
+                "pub enum MultiError",
+                "StartDate (:: verin :: RangeError < NaiveDate >)",
+                "FooBar (:: verin :: BelowMin < NaiveDate >)",
+                "C (:: verin :: AboveMax < NaiveDate >)",
+                "D (:: verin :: LenError)",
+                "E (:: verin :: LenError)",
+                "F (:: verin :: ByteLenError)",
+                "G (:: verin :: CharLenError)",
+                "H (:: verin :: EmptyError)",
+                "I (:: verin :: RangeError < i8 >)",
+                "J (:: verin :: BelowMin < u8 >)",
+                "K (:: verin :: AboveMax < u8 >)",
+                "BadOrder ,",
+                "Self :: BadOrder => f . write_str (\"end before start\")",
+                ":: verin :: DateInRange < 738945i32 , 743023i32 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
+                ":: verin :: DateAtLeast < 739252i32 >",
+                ":: verin :: DateAtMost < 743268i32 >",
+                ":: verin :: LenItems < 1usize , 3usize >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 1usize , 3usize >> ()",
+                ":: verin :: LenEntries < 0usize , 8usize >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 0usize , 8usize >> ()",
+                ":: verin :: StrRule < :: verin :: LenBytes < 1usize , 16usize >>",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 1usize , 16usize >> ()",
+                ":: verin :: StrRule < :: verin :: LenChars < 1usize , 16usize >>",
+                ":: verin :: StrRule < :: verin :: NonEmpty >",
+                ":: verin :: Within < - 5i128 , 5i128 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: WithinGate < i8 , - 5i128 , 5i128 >> ()",
+                ":: verin :: AtLeast < 1i128 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: AtLeastGate < u8 , 1i128 >> ()",
+                ":: verin :: AtMost < 10i128 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: AtMostGate < u8 , 10i128 >> ()",
+                "pub fn try_new",
+                "pub fn try_new_all",
+                "pub fn try_new_all_capped",
+                "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
+                "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . plain) }",
+                "if ! (Self :: valid) (& __candidate)",
+                "if __collector . is_empty ()",
+                "impl :: verin :: Value for Multi",
+            ] {
+                assert!(multi.contains(expected), "missing `{expected}` in:\n{multi}");
+            }
+            assert!(!multi.contains("const _ : () = { } ;"));
+            assert!(!multi.contains("__verin_if_not_verus"));
+            #[cfg(feature = "proptest")]
+            {
+                assert!(multi.contains("Arbitrary"));
+                assert!(multi.contains("date_range_strategy"));
+                assert!(multi.contains("bounded_vec_strategy"));
+                assert!(multi.contains("bounded_map_strategy"));
+                assert!(multi.contains("bounded_str_strategy"));
+                assert!(multi.contains("bounded_int_strategy"));
+                assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
+            }
+            #[cfg(all(feature = "serde", feature = "chrono-serde"))]
+            {
+                assert!(multi.contains("Serialize"));
+                assert!(multi.contains("Deserialize"));
+            }
 
+            let single = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct Single {
+                        #[verin(0000-01-01..=2026-01-01)]
+                        only: NaiveDate,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!single.contains("Arbitrary"));
+            assert!(!single.contains("const _ : () = { } ;"));
+            assert!(single.contains(":: verin :: DateInRange < - 365i32 , 739617i32 >"));
             assert!(
-                expand(
-                    &quote!(no_proptest),
-                    quote!(
-                        pub struct Single {
-                            #[verin(0000-01-01..=2026-01-01)]
-                            only: NaiveDate,
-                        }
-                    ),
-                )
-                .is_ok()
+                single.contains("pub fn into_parts (self) -> NaiveDate { self . only }"),
+                "unexpected single into_parts in:\n{single}"
             );
 
-            assert!(
-                expand(
-                    &quote!(),
-                    quote!(
-                        pub struct AliasFields {
-                            #[verin(len(1..=3))]
-                            v: MyVecAlias,
-                            #[verin(len_entries(0..=4))]
-                            m: MyMapAlias,
-                        }
-                    ),
-                )
-                .is_ok()
-            );
+            let gateless = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct Gateless {
+                        #[verin(non_empty)]
+                        label: String,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(gateless.contains(":: verin :: StrRule < :: verin :: NonEmpty >"));
+            assert!(!gateless.contains("force_gate"));
+            assert!(!gateless.contains("const _ : () = { } ;"));
+            assert!(gateless.contains("pub fn into_parts (self) -> String { self . label }"));
+            #[cfg(feature = "serde")]
+            {
+                assert!(gateless.contains("Serialize"));
+                assert!(gateless.contains("Deserialize"));
+            }
 
-            for ok in [
+            let aliases = expand(
+                &quote!(),
+                quote!(
+                    pub struct AliasFields {
+                        #[verin(len(1..=3))]
+                        v: MyVecAlias,
+                        #[verin(len_entries(0..=4))]
+                        m: MyMapAlias,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(aliases.contains(":: verin :: LenItems < 1usize , 3usize >"));
+            assert!(aliases.contains(":: verin :: LenEntries < 0usize , 4usize >"));
+            assert!(aliases.contains(
+                "pub fn into_parts (self) -> (MyVecAlias , MyMapAlias) { (self . v , self . m) }"
+            ));
+            #[cfg(feature = "proptest")]
+            {
+                assert!(aliases.contains("proptest :: arbitrary :: any :: < MyVecAlias > ()"));
+                assert!(aliases.contains("proptest :: arbitrary :: any :: < MyMapAlias > ()"));
+            }
+
+            let verus_one = expand(
+                &quote!(),
                 quote!(
                     #[derive(Clone)]
                     #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
@@ -1021,6 +1219,16 @@ mod tests {
                         value: usize,
                     }
                 ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(verus_one.contains("__verin_if_not_verus !"));
+            assert!(verus_one.contains("if ! (Self :: check_ok) (& value)"));
+            assert!(verus_one.contains("Self :: spec_ok"));
+            assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
+
+            let verus_two = expand(
+                &quote!(),
                 quote!(
                     #[derive(Debug, Clone)]
                     #[verin::check(Empty, "start < end", exec = Self::check_span, spec = Self::spec_span)]
@@ -1029,9 +1237,15 @@ mod tests {
                         end: usize,
                     }
                 ),
-            ] {
-                assert!(expand(&quote!(), ok).is_ok());
-            }
+            )
+            .unwrap()
+            .to_string();
+            assert!(verus_two.contains("__verin_if_not_verus !"));
+            assert!(verus_two.contains("if ! (Self :: check_span) (& start , & end)"));
+            assert!(verus_two.contains("Self :: spec_span"));
+            assert!(verus_two.contains(
+                "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }"
+            ));
         }
 
         #[test]
@@ -1220,6 +1434,7 @@ mod proptests {
 
     mod field_constraint {
         mod parse {
+            use proc_macro2::Literal;
             use proptest::prelude::*;
             use quote::{format_ident, quote};
 
@@ -1233,64 +1448,229 @@ mod proptests {
                 })]
 
                 #[test]
+                #[allow(clippy::too_many_lines)]
                 fn parses_valid_constraints_and_rejects_invalid_ones(
                     lo in -50i128..=50i128,
                     span in 0i128..=50i128,
                     min_len in 0usize..=10usize,
                     extra_len in 0usize..=10usize,
                     suffix in 1u32..500u32,
+                    year in 1i32..=9999i32,
+                    month in 1u32..=12u32,
+                    day_raw in 0u32..=30u32,
                 ) {
                     let hi = lo + span;
                     let max_len = min_len + extra_len;
                     let unknown = format_ident!("bad_{suffix}");
 
-                    for ok in [
-                        quote!(2024-02-29..=2035-04-30),
-                        quote!(0000-01-01..=2026-01-01),
-                        quote!(2000-02-29..=2025-11-30),
-                        quote!(2025-02-28..=2025-03-31),
-                        quote!(2025-01-01..),
-                        quote!(..=2035-12-31),
-                        quote!(len(#min_len..=#max_len)),
-                        quote!(len_entries(#min_len..=#max_len)),
-                        quote!(bytes(#min_len..=#max_len)),
-                        quote!(chars(#min_len..=#max_len)),
-                        quote!(non_empty),
-                        quote!(#lo..=#hi),
-                        quote!(#lo..),
-                        quote!(..=#hi),
+                    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+                    let max_day = match month {
+                        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                        4 | 6 | 9 | 11 => 30,
+                        2 if is_leap => 29,
+                        _ => 28,
+                    };
+                    let day = (day_raw % max_day) + 1;
+                    let prev = year - 1;
+                    let month_offsets = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+                    let expected_days = prev * 365
+                        + prev / 4
+                        - prev / 100
+                        + prev / 400
+                        + month_offsets[(month - 1) as usize]
+                        + i32::from(is_leap && month > 2)
+                        + i32::try_from(day).unwrap();
+
+                    let y_lit = Literal::i32_unsuffixed(year);
+                    let m_lit = Literal::u32_unsuffixed(month);
+                    let d_lit = Literal::u32_unsuffixed(day);
+                    let bad_d_lit = Literal::u32_unsuffixed(max_day + 1);
+
+                    let parse = |ts| {
+                        super::super::super::test_support::summarize(
+                            &syn::parse2::<FieldConstraint>(ts).unwrap(),
+                        )
+                    };
+                    prop_assert_eq!(
+                        parse(quote!(..=#y_lit-#m_lit-#d_lit)),
+                        format!("DateAtMost({expected_days})")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(#y_lit-#m_lit-#d_lit..)),
+                        format!("DateAtLeast({expected_days})")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#d_lit)),
+                        format!("DateRange({expected_days},{expected_days})")
+                    );
+
+                    if day < max_day {
+                        let next_d_lit = Literal::u32_unsuffixed(day + 1);
+                        prop_assert_eq!(
+                            parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#next_d_lit)),
+                            format!("DateRange({expected_days},{})", expected_days + 1)
+                        );
+                        let inv_err = syn::parse2::<FieldConstraint>(quote!(
+                            #y_lit-#m_lit-#next_d_lit..=#y_lit-#m_lit-#d_lit
+                        ))
+                        .err()
+                        .unwrap()
+                        .to_string();
+                        prop_assert!(inv_err.contains(
+                            "date range minimum must be less than or equal to maximum"
+                        ));
+                    }
+
+                    let overflow_err = syn::parse2::<FieldConstraint>(quote!(
+                        #y_lit-#m_lit-#bad_d_lit..
+                    ))
+                    .err()
+                    .unwrap()
+                    .to_string();
+                    prop_assert!(overflow_err.contains("invalid Gregorian date"));
+
+                    prop_assert_eq!(
+                        parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)),
+                        "DateRange(-365,1)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)),
+                        "DateRange(59,145791)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(1600 - 03 - 01..=1900 - 02 - 28)),
+                        "DateRange(584083,693654)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(1970 - 01 - 01..=2000 - 02 - 29)),
+                        "DateRange(719163,730179)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2023 - 02 - 28..=2024 - 01 - 31)),
+                        "DateRange(738579,738916)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 02 - 29..=2024 - 03 - 01)),
+                        "DateRange(738945,738946)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 04 - 30..=2024 - 05 - 31)),
+                        "DateRange(739006,739037)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 06 - 30..=2024 - 07 - 31)),
+                        "DateRange(739067,739098)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 08 - 31..=2024 - 09 - 30)),
+                        "DateRange(739129,739159)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 10 - 31..=2024 - 11 - 30)),
+                        "DateRange(739190,739220)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2024 - 12 - 31..=2035 - 04 - 30)),
+                        "DateRange(739251,743023)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2400 - 02 - 29..=9999 - 12 - 31)),
+                        "DateRange(876276,3652059)"
+                    );
+                    prop_assert_eq!(parse(quote!(2025 - 01 - 01..)), "DateAtLeast(739252)");
+                    prop_assert_eq!(parse(quote!(..=2035 - 12 - 31)), "DateAtMost(743268)");
+
+                    prop_assert_eq!(
+                        parse(quote!(len(#min_len..=#max_len))),
+                        format!("LenItems({min_len},{max_len})")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(len_entries(#min_len..=#max_len))),
+                        format!("LenEntries({min_len},{max_len})")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(bytes(#min_len..=#max_len))),
+                        format!("Bytes({min_len},{max_len})")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(chars(#min_len..=#max_len))),
+                        format!("Chars({min_len},{max_len})")
+                    );
+                    prop_assert_eq!(parse(quote!(non_empty)), "NonEmpty");
+                    prop_assert_eq!(parse(quote!(#lo..=#hi)), format!("NumWithin({lo},{hi})"));
+                    prop_assert_eq!(parse(quote!(1..=5)), "NumWithin(1,5)");
+                    prop_assert_eq!(parse(quote!(#lo..)), format!("NumAtLeast({lo})"));
+                    prop_assert_eq!(parse(quote!(..=#hi)), format!("NumAtMost({hi})"));
+                    prop_assert_eq!(parse(quote!(..=-5)), "NumAtMost(-5)");
+
+                    let unknown_msg =
+                        format!("unrecognized `#[verin(...)]` field constraint `{unknown}`");
+                    let unknown_err = syn::parse2::<FieldConstraint>(quote!(#unknown))
+                        .err()
+                        .unwrap()
+                        .to_string();
+                    prop_assert!(unknown_err.contains(&unknown_msg));
+
+                    for (bad, expected_msg) in [
+                        (quote!(non_empty extra), "unexpected trailing tokens"),
+                        (quote!(#lo..=#hi extra), "unexpected trailing tokens"),
+                        (quote!(..=#hi extra), "unexpected trailing tokens"),
+                        (quote!(2025 - 01 - 01..=2025 - 01 - 02 extra), "unexpected trailing tokens"),
+                        (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
+                        (quote!(..=1 + 2), "unexpected trailing tokens"),
+                        (quote!(..=2025 - x), "unexpected trailing tokens"),
+                        (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
+                        (quote!(2025 - x), "expected `..=` or `..` after numeric bound"),
+                        (quote!(1), "expected `..=` or `..` after numeric bound"),
+                        (quote!(1..10), "use inclusive `..=` numeric ranges"),
+                        (quote!(2025 - 01 - 01), "expected `..=` or `..` after date literal"),
+                        (quote!(2025 - 01 - 01..2026 - 01 - 01), "use inclusive `..=` date ranges"),
+                        (
+                            quote!(2026 - 01 - 01..=2025 - 01 - 01),
+                            "date range minimum must be less than or equal to maximum",
+                        ),
+                        (quote!(2025 - 01 - 00..=2025 - 01 - 02), "invalid Gregorian date"),
+                        (quote!(2025 - 00 - 01..=2025 - 01 - 02), "invalid Gregorian date"),
+                        (quote!(2025 - 13 - 01..=2026 - 01 - 01), "invalid Gregorian date"),
+                        (quote!(1900 - 02 - 29..=2000 - 01 - 01), "invalid Gregorian date"),
+                        (quote!(2023 - 02 - 29..=2024 - 01 - 01), "invalid Gregorian date"),
+                        (quote!(2024 - 02 - 30..=2024 - 03 - 01), "invalid Gregorian date"),
+                        (quote!(2000 - 02 - 30..=2000 - 03 - 01), "invalid Gregorian date"),
+                        (quote!(2024 - 01 - 32..=2024 - 02 - 01), "invalid Gregorian date"),
+                        (quote!(2024 - 03 - 32..), "invalid Gregorian date"),
+                        (quote!(2024 - 04 - 31..), "invalid Gregorian date"),
+                        (quote!(2024 - 05 - 32..), "invalid Gregorian date"),
+                        (quote!(2024 - 06 - 31..), "invalid Gregorian date"),
+                        (quote!(2024 - 07 - 32..), "invalid Gregorian date"),
+                        (quote!(2024 - 08 - 32..), "invalid Gregorian date"),
+                        (quote!(2024 - 09 - 31..), "invalid Gregorian date"),
+                        (quote!(2024 - 10 - 32..), "invalid Gregorian date"),
+                        (quote!(2024 - 11 - 31..), "invalid Gregorian date"),
+                        (quote!(2024 - 12 - 32..), "invalid Gregorian date"),
+                        (quote!(2025 - 02 - 29..=2026 - 01 - 01), "invalid Gregorian date"),
+                        (quote!(2025 - 01 - 01..=2025 - 01 - 99), "invalid Gregorian date"),
+                        (quote!(999999999 - 01 - 01..=999999999 - 01 - 02), "invalid Gregorian date"),
+                        (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
+                        (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
+                        (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),
                     ] {
-                        prop_assert!(syn::parse2::<FieldConstraint>(ok).is_ok());
+                        let err = syn::parse2::<FieldConstraint>(bad).err().unwrap().to_string();
+                        prop_assert!(err.contains(expected_msg));
                     }
 
                     for bad in [
-                        quote!(#unknown),
                         quote!(len("x")),
                         quote!(len_entries("x")),
                         quote!(bytes("x")),
                         quote!(chars("x")),
-                        quote!(non_empty extra),
-                        quote!(2025-01-00..=2025-01-02),
-                        quote!(2025-13-01..=2026-01-01),
-                        quote!(2025-02-29..=2026-01-01),
-                        quote!(2025-01-01..=2025-01-99),
-                        quote!(999999999-01-01..=999999999-01-02),
-                        quote!(2026-01-01..=2025-01-01),
-                        quote!(2025-01-01..2026-01-01),
-                        quote!(2025-01-01),
-                        quote!(..=2025-02-29),
-                        quote!(2025-02-29..),
-                        quote!(2025-01-01..="x"),
-                        quote!(2025-01-01..=2025-99-01),
-                        quote!(9999999999999999999999999999999-01-01..=2026-01-01),
-                        quote!(2025-01-01..=2026+01-01),
-                        quote!(2025-01-01..=2026-x-01),
-                        quote!(2025-9999999999999999999999999-01..=2026-01-01),
-                        quote!(2025-01+01..=2026-01-01),
-                        quote!(2025-01-x..=2026-01-01),
-                        quote!(2025-01-9999999999999999999999999..=2026-01-01),
-                        quote!(1..10),
-                        quote!(1),
+                        quote!(2025 - 01 - 01..="x"),
+                        quote!(9999999999999999999999999999999 - 01 - 01..=2026 - 01 - 01),
+                        quote!(2025 - 01 - 01..=2026 + 01 - 01),
+                        quote!(2025 - 01 - 01..=2026 - x - 01),
+                        quote!(2025 - 9999999999999999999999999 - 01..=2026 - 01 - 01),
+                        quote!(2025 - 01 + 01..=2026 - 01 - 01),
+                        quote!(2025 - 01 - x..=2026 - 01 - 01),
+                        quote!(2025 - 01 - 9999999999999999999999999..=2026 - 01 - 01),
                         quote!(-999999999999999999999999999999999999999999..=0),
                         quote!("x"..=1),
                         quote!(-"x"..=1),
@@ -1318,13 +1698,14 @@ mod proptests {
             })]
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn expands_valid_models_and_rejects_invalid_ones_for_any_name(
                 suffix in 1u32..500u32,
             ) {
                 let name = format_ident!("Model{suffix}");
                 let field_a = format_ident!("first_field_{suffix}");
 
-                let ok_multi = expand(
+                let multi = expand(
                     &quote!(),
                     quote!(
                         /// Doc comment.
@@ -1335,7 +1716,7 @@ mod proptests {
                             #[verin(2024-02-29..=2035-04-30)]
                             #field_a: NaiveDate,
                             #[verin(2025-01-01..)]
-                            b: NaiveDate,
+                            _foo__bar: NaiveDate,
                             #[verin(..=2035-12-31)]
                             c: NaiveDate,
                             #[verin(len(1..=3))]
@@ -1359,8 +1740,85 @@ mod proptests {
                         }
                     ),
                 )
-                .is_ok();
-                prop_assert!(ok_multi);
+                .unwrap()
+                .to_string();
+
+                let expected_err_enum = format!("pub enum {name}Error");
+                let expected_pascal = format!(
+                    "FirstField{suffix} (:: verin :: RangeError < NaiveDate >)"
+                );
+                let expected_getter = format!(
+                    "pub const fn {field_a} (& self) -> & NaiveDate {{ & self . {field_a} }}"
+                );
+                let expected_into_parts = format!(
+                    "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8) {{ (self . {field_a} , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . plain) }}"
+                );
+                let expected_value_impl = format!("impl :: verin :: Value for {name}");
+
+                prop_assert!(multi.contains(&expected_err_enum));
+                prop_assert!(multi.contains(&expected_pascal));
+                prop_assert!(multi.contains(&expected_getter));
+                prop_assert!(multi.contains(&expected_into_parts));
+                prop_assert!(multi.contains(&expected_value_impl));
+                for expected in [
+                    "# [foo :: check]",
+                    "# [verin :: other]",
+                    "FooBar (:: verin :: BelowMin < NaiveDate >)",
+                    "C (:: verin :: AboveMax < NaiveDate >)",
+                    "D (:: verin :: LenError)",
+                    "E (:: verin :: LenError)",
+                    "F (:: verin :: ByteLenError)",
+                    "G (:: verin :: CharLenError)",
+                    "H (:: verin :: EmptyError)",
+                    "I (:: verin :: RangeError < i8 >)",
+                    "J (:: verin :: BelowMin < u8 >)",
+                    "K (:: verin :: AboveMax < u8 >)",
+                    "BadOrder ,",
+                    "Self :: BadOrder => f . write_str (\"end before start\")",
+                    ":: verin :: DateInRange < 738945i32 , 743023i32 >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
+                    ":: verin :: DateAtLeast < 739252i32 >",
+                    ":: verin :: DateAtMost < 743268i32 >",
+                    ":: verin :: LenItems < 1usize , 3usize >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 1usize , 3usize >> ()",
+                    ":: verin :: LenEntries < 0usize , 8usize >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 0usize , 8usize >> ()",
+                    ":: verin :: StrRule < :: verin :: LenBytes < 1usize , 16usize >>",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 1usize , 16usize >> ()",
+                    ":: verin :: StrRule < :: verin :: LenChars < 1usize , 16usize >>",
+                    ":: verin :: StrRule < :: verin :: NonEmpty >",
+                    ":: verin :: Within < - 5i128 , 5i128 >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: WithinGate < i8 , - 5i128 , 5i128 >> ()",
+                    ":: verin :: AtLeast < 1i128 >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: AtLeastGate < u8 , 1i128 >> ()",
+                    ":: verin :: AtMost < 10i128 >",
+                    ":: verin :: __private :: force_gate :: < :: verin :: __private :: AtMostGate < u8 , 10i128 >> ()",
+                    "pub fn try_new",
+                    "pub fn try_new_all",
+                    "pub fn try_new_all_capped",
+                    "if ! (Self :: valid) (& __candidate)",
+                    "if __collector . is_empty ()",
+                ] {
+                    prop_assert!(multi.contains(expected));
+                }
+                let empty_gate = "const _ : () = { } ;";
+                prop_assert!(!multi.contains(empty_gate));
+                prop_assert!(!multi.contains("__verin_if_not_verus"));
+                #[cfg(feature = "proptest")]
+                {
+                    prop_assert!(multi.contains("Arbitrary"));
+                    prop_assert!(multi.contains("date_range_strategy"));
+                    prop_assert!(multi.contains("bounded_vec_strategy"));
+                    prop_assert!(multi.contains("bounded_map_strategy"));
+                    prop_assert!(multi.contains("bounded_str_strategy"));
+                    prop_assert!(multi.contains("bounded_int_strategy"));
+                    prop_assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
+                }
+                #[cfg(all(feature = "serde", feature = "chrono-serde"))]
+                {
+                    prop_assert!(multi.contains("Serialize"));
+                    prop_assert!(multi.contains("Deserialize"));
+                }
 
                 let ok_single = expand(
                     &quote!(no_proptest),
@@ -1373,7 +1831,33 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
+                let single_into_parts = "pub fn into_parts (self) -> u8 { self . only }";
                 prop_assert!(!ok_single.contains("Arbitrary"));
+                prop_assert!(!ok_single.contains(empty_gate));
+                prop_assert!(ok_single.contains(":: verin :: Within < 1i128 , 10i128 >"));
+                prop_assert!(ok_single.contains(single_into_parts));
+                #[cfg(feature = "serde")]
+                {
+                    prop_assert!(ok_single.contains("Serialize"));
+                    prop_assert!(ok_single.contains("Deserialize"));
+                }
+
+                let ok_gateless = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            #[verin(non_empty)]
+                            label: String,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let gateless_into_parts = "pub fn into_parts (self) -> String { self . label }";
+                prop_assert!(ok_gateless.contains(":: verin :: StrRule < :: verin :: NonEmpty >"));
+                prop_assert!(!ok_gateless.contains("force_gate"));
+                prop_assert!(!ok_gateless.contains(empty_gate));
+                prop_assert!(ok_gateless.contains(gateless_into_parts));
 
                 let ok_aliases = expand(
                     &quote!(),
@@ -1386,8 +1870,21 @@ mod proptests {
                         }
                     ),
                 )
-                .is_ok();
-                prop_assert!(ok_aliases);
+                .unwrap()
+                .to_string();
+                let aliases_into_parts = "pub fn into_parts (self) -> (MyVecAlias , MyMapAlias) { (self . v , self . m) }";
+                prop_assert!(ok_aliases.contains(":: verin :: LenItems < 1usize , 3usize >"));
+                prop_assert!(ok_aliases.contains(":: verin :: LenEntries < 0usize , 4usize >"));
+                prop_assert!(ok_aliases.contains(aliases_into_parts));
+                #[cfg(feature = "proptest")]
+                {
+                    prop_assert!(
+                        ok_aliases.contains("proptest :: arbitrary :: any :: < MyVecAlias > ()")
+                    );
+                    prop_assert!(
+                        ok_aliases.contains("proptest :: arbitrary :: any :: < MyMapAlias > ()")
+                    );
+                }
 
                 let ok_verus_one = expand(
                     &quote!(),
@@ -1399,8 +1896,13 @@ mod proptests {
                         }
                     ),
                 )
-                .is_ok();
-                prop_assert!(ok_verus_one);
+                .unwrap()
+                .to_string();
+                let verus_one_into_parts = "pub fn into_parts (self) -> usize { self . value }";
+                prop_assert!(ok_verus_one.contains("__verin_if_not_verus !"));
+                prop_assert!(ok_verus_one.contains("if ! (Self :: check_ok) (& value)"));
+                prop_assert!(ok_verus_one.contains("Self :: spec_ok"));
+                prop_assert!(ok_verus_one.contains(verus_one_into_parts));
 
                 let ok_verus_two = expand(
                     &quote!(),
@@ -1413,8 +1915,14 @@ mod proptests {
                         }
                     ),
                 )
-                .is_ok();
-                prop_assert!(ok_verus_two);
+                .unwrap()
+                .to_string();
+                let verus_two_into_parts =
+                    "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }";
+                prop_assert!(ok_verus_two.contains("__verin_if_not_verus !"));
+                prop_assert!(ok_verus_two.contains("if ! (Self :: check_ok) (& start , & end)"));
+                prop_assert!(ok_verus_two.contains("Self :: spec_ok"));
+                prop_assert!(ok_verus_two.contains(verus_two_into_parts));
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),

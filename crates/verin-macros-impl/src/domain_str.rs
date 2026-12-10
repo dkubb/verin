@@ -1065,10 +1065,32 @@ mod tests {
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn expands_all_string_predicates_normalizers_borrowed_and_flags() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Code");
             let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
+            let expected_char_pred = concat!(
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
+                ":: verin :: AsciiDigit > , ",
+                ":: verin :: AsciiAlphabetic > , ",
+                ":: verin :: AsciiAlphanumeric > , ",
+                ":: verin :: AsciiHexDigit > , ",
+                ":: verin :: AsciiHexLower > , ",
+                ":: verin :: AsciiHexUpper > , ",
+                ":: verin :: CharLiteral < '-' > >"
+            );
+            let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
+            let expected_charset =
+                format!("< {expected_char_pred} as :: verin :: CharSetOf > :: CHAR_SET");
 
             let full = expand_string_domain(
                 &vis,
@@ -1107,10 +1129,28 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(full.contains("try_new_normalized"));
-            assert!(full.contains("pub struct CodeRef"));
+            assert!(full.contains(
+                "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
+            ));
+            assert!(full.contains("LenChars < 3usize , 8usize >"));
+            assert!(full.contains("LenBytes < 1usize , 16usize >"));
+            assert!(full.contains(&expected_each_char));
+            assert!(full.contains(&expected_charset));
+            assert!(full.contains("PrintableLine"));
             assert!(full.contains("NormalRelativePath"));
-            assert!(full.contains("# [derive (Debug , Clone , PartialEq , Eq)]"));
+            assert!(full.contains("pub struct CodeRef < 'a >"));
+            assert!(full.contains("pub fn as_domain_ref"));
+            assert!(full.contains(
+                "# [derive (Debug , Clone , PartialEq , Eq)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+            ));
+            #[cfg(feature = "serde")]
+            {
+                assert!(full.contains(":: verin :: __private :: CapPolicy :: StrChars (8usize)"));
+                assert!(full.contains(":: verin :: __private :: CapPolicy :: StrBytes (16usize)"));
+                assert!(full.contains("with_normalization_slack ()"));
+            }
+            #[cfg(feature = "proptest")]
+            assert!(full.contains("normal_relative_path_strategy :: < Self > ()"));
 
             let either = expand_string_domain(
                 &vis,
@@ -1125,8 +1165,25 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(either.contains("LenBytesEither"));
-            assert!(either.contains("# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)]"));
+            assert!(either.contains("LenBytesEither < 40usize , 64usize >"));
+            assert!(either.contains(":: try_new (raw)"));
+            assert!(!either.contains("try_new_normalized"));
+            assert!(!either.contains("as_domain_ref"));
+            assert!(either.contains(
+                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+            ));
+            #[cfg(feature = "serde")]
+            {
+                assert!(
+                    either.contains(":: verin :: __private :: CapPolicy :: StrBytes (64usize)")
+                );
+                assert!(!either.contains("with_normalization_slack"));
+            }
+            #[cfg(feature = "proptest")]
+            assert!(
+                either
+                    .contains("str_domain_strategy_with_lens :: < Self > (& [40usize , 64usize])")
+            );
 
             let no_prop = expand_string_domain(
                 &vis,
@@ -1145,7 +1202,10 @@ mod tests {
             )
             .to_string();
             assert!(!no_prop.contains("Arbitrary for Code"));
-            assert!(no_prop.contains("# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)]"));
+            assert!(!no_prop.contains("try_new_normalized"));
+            assert!(no_prop.contains(
+                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+            ));
 
             let plain_arb = expand_string_domain(
                 &vis,
@@ -1161,6 +1221,22 @@ mod tests {
             )
             .to_string();
             assert!(plain_arb.contains("StrRule < :: verin :: NonEmpty >"));
+            assert!(plain_arb.contains(":: try_new (raw)"));
+            assert!(!plain_arb.contains("try_new_normalized"));
+            assert!(!plain_arb.contains("as_domain_ref"));
+            assert!(plain_arb.contains(
+                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+            ));
+            #[cfg(feature = "serde")]
+            {
+                assert!(plain_arb.contains(":: verin :: __private :: CapPolicy :: Uncapped"));
+                assert!(!plain_arb.contains("with_normalization_slack"));
+                assert!(!plain_arb.contains("tightest"));
+            }
+            #[cfg(feature = "proptest")]
+            assert!(plain_arb.contains("str_domain_strategy :: < Self > ()"));
+            #[cfg(feature = "schemars")]
+            assert!(plain_arb.contains("JsonSchema for Code"));
         }
     }
 }
@@ -1419,16 +1495,63 @@ mod proptests {
             })]
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn expands_all_predicate_and_flag_combinations_for_arbitrary_names(
                 suffix in 1u32..500u32,
                 min in 1usize..=8usize,
                 extra in 0usize..=16usize,
             ) {
-                let max = min + extra;
+                let max_chars = min + extra;
+                let max_bytes = max_chars + 1;
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("StrDom{suffix}");
                 let ref_name = format_ident!("StrDom{suffix}Ref");
                 let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
+                let expected_char_pred = concat!(
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
+                    ":: verin :: AsciiDigit > , ",
+                    ":: verin :: AsciiAlphabetic > , ",
+                    ":: verin :: AsciiAlphanumeric > , ",
+                    ":: verin :: AsciiHexDigit > , ",
+                    ":: verin :: AsciiHexLower > , ",
+                    ":: verin :: AsciiHexUpper > , ",
+                    ":: verin :: CharLiteral < '-' > >"
+                );
+                let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
+                let expected_charset =
+                    format!("< {expected_char_pred} as :: verin :: CharSetOf > :: CHAR_SET");
+                let non_copy_err = format!(
+                    "# [derive (Debug , Clone , PartialEq , Eq)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
+                );
+                let copy_err = format!(
+                    "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
+                );
+
+                let expected_len_chars = format!("LenChars < {min}usize , {max_chars}usize >");
+                let expected_len_bytes = format!("LenBytes < {min}usize , {max_bytes}usize >");
+                let expected_ref_struct = format!("pub struct {ref_name} < 'a >");
+                let expected_len_either =
+                    format!("LenBytesEither < {min}usize , {max_bytes}usize >");
+                #[cfg(feature = "serde")]
+                let expected_cap_chars =
+                    format!(":: verin :: __private :: CapPolicy :: StrChars ({max_chars}usize)");
+                #[cfg(feature = "serde")]
+                let expected_cap_bytes =
+                    format!(":: verin :: __private :: CapPolicy :: StrBytes ({max_bytes}usize)");
+                #[cfg(feature = "proptest")]
+                let expected_lens_strat = format!(
+                    "str_domain_strategy_with_lens :: < Self > (& [{min}usize , {max_bytes}usize])"
+                );
+                #[cfg(feature = "schemars")]
+                let expected_json_schema = format!("JsonSchema for {name}");
 
                 let full = expand_string_domain(
                     &vis,
@@ -1441,8 +1564,8 @@ mod proptests {
                             StrNorm::AsciiLowercase,
                         ],
                         predicates: vec![
-                            StrPredSpec::Chars(min, max),
-                            StrPredSpec::Bytes(min, max),
+                            StrPredSpec::Chars(min, max_chars),
+                            StrPredSpec::Bytes(min, max_bytes),
                             StrPredSpec::NonEmpty,
                             StrPredSpec::EachChar(
                                 CharAtom::AsciiUppercase,
@@ -1470,7 +1593,26 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(full.contains("try_new_normalized"));
+                prop_assert!(full.contains(
+                    "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
+                ));
+                prop_assert!(full.contains(&expected_len_chars));
+                prop_assert!(full.contains(&expected_len_bytes));
+                prop_assert!(full.contains(&expected_each_char));
+                prop_assert!(full.contains(&expected_charset));
+                prop_assert!(full.contains("PrintableLine"));
+                prop_assert!(full.contains("NormalRelativePath"));
+                prop_assert!(full.contains(&expected_ref_struct));
+                prop_assert!(full.contains("pub fn as_domain_ref"));
+                prop_assert!(full.contains(&non_copy_err));
+                #[cfg(feature = "serde")]
+                {
+                    prop_assert!(full.contains(&expected_cap_chars));
+                    prop_assert!(full.contains(&expected_cap_bytes));
+                    prop_assert!(full.contains("with_normalization_slack ()"));
+                }
+                #[cfg(feature = "proptest")]
+                prop_assert!(full.contains("normal_relative_path_strategy :: < Self > ()"));
 
                 let either = expand_string_domain(
                     &vis,
@@ -1478,14 +1620,25 @@ mod proptests {
                     &[],
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::BytesEither(min, max)],
+                        predicates: vec![StrPredSpec::BytesEither(min, max_bytes)],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
                     },
                 )
                 .to_string();
-                prop_assert!(either.contains("LenBytesEither"));
+                prop_assert!(either.contains(&expected_len_either));
+                prop_assert!(either.contains(":: try_new (raw)"));
+                prop_assert!(!either.contains("try_new_normalized"));
+                prop_assert!(!either.contains("as_domain_ref"));
+                prop_assert!(either.contains(&copy_err));
+                #[cfg(feature = "serde")]
+                {
+                    prop_assert!(either.contains(&expected_cap_bytes));
+                    prop_assert!(!either.contains("with_normalization_slack"));
+                }
+                #[cfg(feature = "proptest")]
+                prop_assert!(either.contains(&expected_lens_strat));
 
                 let no_prop = expand_string_domain(
                     &vis,
@@ -1504,6 +1657,8 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!no_prop.contains("Arbitrary for"));
+                prop_assert!(!no_prop.contains("try_new_normalized"));
+                prop_assert!(no_prop.contains(&copy_err));
 
                 let plain = expand_string_domain(
                     &vis,
@@ -1518,7 +1673,21 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(plain.contains("NonEmpty"));
+                prop_assert!(plain.contains("StrRule < :: verin :: NonEmpty >"));
+                prop_assert!(plain.contains(":: try_new (raw)"));
+                prop_assert!(!plain.contains("try_new_normalized"));
+                prop_assert!(!plain.contains("as_domain_ref"));
+                prop_assert!(plain.contains(&copy_err));
+                #[cfg(feature = "serde")]
+                {
+                    prop_assert!(plain.contains(":: verin :: __private :: CapPolicy :: Uncapped"));
+                    prop_assert!(!plain.contains("with_normalization_slack"));
+                    prop_assert!(!plain.contains("tightest"));
+                }
+                #[cfg(feature = "proptest")]
+                prop_assert!(plain.contains("str_domain_strategy :: < Self > ()"));
+                #[cfg(feature = "schemars")]
+                prop_assert!(plain.contains(&expected_json_schema));
             }
         }
     }

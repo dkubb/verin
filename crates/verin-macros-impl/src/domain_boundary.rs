@@ -971,7 +971,7 @@ mod tests {
         use super::super::parse_decimal_or_float_range;
 
         #[test]
-        fn parses_positive_negative_mixed_and_underscored_bounds() {
+        fn parses_positive_negative_mixed_underscored_and_max_scale_bounds() {
             let r1: ExprRange = syn::parse2(quote!(0.01..=999_999.99)).unwrap();
             let (lo1, hi1) = parse_decimal_or_float_range(&r1).unwrap();
             assert_eq!((lo1.mantissa, lo1.scale), (1, 2));
@@ -986,24 +986,30 @@ mod tests {
             let (lo3, hi3) = parse_decimal_or_float_range(&r3).unwrap();
             assert_eq!((lo3.mantissa, lo3.scale), (-2, 0));
             assert_eq!((hi3.mantissa, hi3.scale), (15, 1));
+
+            let r28: ExprRange = syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
+            let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
+            assert_eq!((lo28.mantissa, lo28.scale), (1, 28));
+            assert_eq!((hi28.mantissa, hi28.scale), (10, 1));
         }
 
         #[test]
         fn rejects_non_closed_scientific_excess_scale_overflow_and_non_numeric_bounds() {
-            for bad in [
-                quote!(0.0..1.0),
-                quote!(..=1.0),
-                quote!(0.0..),
-                quote!(1e2..=2.0),
-                quote!(1E2..=2.0),
-                quote!(0.00000000000000000000000000001..=1.0),
-                quote!(999999999999999999999999999999999999999999.0..=1.0),
-                quote!(-"x"..=1.0),
-                quote!("x"..=1.0),
-                quote!(0.0..="x"),
+            for (bad, expected_msg) in [
+                (quote!(0.0..1.0), "closed inclusive range"),
+                (quote!(..=1.0), "closed inclusive range"),
+                (quote!(0.0..), "closed inclusive range"),
+                (quote!(1e2..=2.0), "scientific notation"),
+                (quote!(1E2..=2.0), "scientific notation"),
+                (quote!(0.00000000000000000000000000001..=1.0), "at most 28 fractional digits"),
+                (quote!(999999999999999999999999999999999999999999.0..=1.0), "invalid decimal"),
+                (quote!(-"x"..=1.0), "expected a numeric bound literal"),
+                (quote!("x"..=1.0), "expected a numeric bound literal"),
+                (quote!(0.0..="x"), "expected a numeric bound literal"),
             ] {
                 let range: ExprRange = syn::parse2(bad).unwrap();
-                assert!(parse_decimal_or_float_range(&range).is_err());
+                let err = parse_decimal_or_float_range(&range).err().unwrap().to_string();
+                assert!(err.contains(expected_msg), "expected `{expected_msg}` in `{err}`");
             }
         }
     }
@@ -1014,9 +1020,11 @@ mod tests {
         use super::super::{BoundaryDomainArgs, DecimalLit, expand_boundary_domain};
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn expands_float_decimal_and_http_url_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Bound");
+            let f32_ty: syn::Type = syn::parse_quote!(f32);
             let f64_ty: syn::Type = syn::parse_quote!(f64);
             let dec_ty: syn::Type = syn::parse_quote!(Decimal);
             let tuple_ty: syn::Type = syn::parse_quote!((f64,));
@@ -1033,8 +1041,25 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(finite.contains(":: verin :: Finite"));
+            assert!(finite.contains("FiniteError"));
+            assert!(finite.contains("struct Bound"));
+            #[cfg(feature = "proptest")]
+            assert!(finite.contains("float_finite_strategy"));
 
-            let url = expand_boundary_domain(
+            let finite_no_prop = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::Finite,
+                true,
+            )
+            .unwrap()
+            .to_string();
+            assert!(finite_no_prop.contains(":: verin :: Finite"));
+            assert!(!finite_no_prop.contains("Arbitrary"));
+
+            let url_no_prop = expand_boundary_domain(
                 &vis,
                 &name,
                 &[],
@@ -1044,11 +1069,26 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(url.contains(":: verin :: HttpUrl"));
-            assert!(url.contains("parse_http_url"));
-            assert!(!url.contains("Arbitrary"));
+            assert!(url_no_prop.contains(":: verin :: HttpUrl"));
+            assert!(url_no_prop.contains("parse_http_url"));
+            assert!(url_no_prop.contains("fn host_str"));
+            assert!(!url_no_prop.contains("Arbitrary"));
 
-            let float_range = expand_boundary_domain(
+            let url_with_prop = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &url_ty,
+                &BoundaryDomainArgs::HttpUrl,
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(url_with_prop.contains(":: verin :: HttpUrl"));
+            #[cfg(feature = "proptest")]
+            assert!(url_with_prop.contains("http_url_strategy"));
+
+            let float_reducible = expand_boundary_domain(
                 &vis,
                 &name,
                 &[],
@@ -1062,7 +1102,92 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(float_range.contains("FloatInRange"));
+            assert!(
+                float_reducible
+                    .contains(":: verin :: FloatInRange < 0i64 , 1u64 , 15i64 , 10u64 >")
+            );
+            assert!(float_reducible.contains("FloatRangeError"));
+            #[cfg(feature = "proptest")]
+            assert!(
+                float_reducible
+                    .contains("float_range_strategy :: < Self > (0i64 , 1u64 , 15i64 , 10u64)")
+            );
+
+            let float_irreducible = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { mantissa: 25, scale: 2 },
+                    max: DecimalLit { mantissa: 75, scale: 2 },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                float_irreducible
+                    .contains(":: verin :: FloatInRange < 25i64 , 100u64 , 75i64 , 100u64 >")
+            );
+
+            let float_small_and_reducible = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { mantissa: 5, scale: 2 },
+                    max: DecimalLit { mantissa: 120, scale: 2 },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                float_small_and_reducible
+                    .contains(":: verin :: FloatInRange < 5i64 , 100u64 , 12i64 , 10u64 >")
+            );
+
+            let float_int_tens = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { mantissa: -20, scale: 0 },
+                    max: DecimalLit { mantissa: 10, scale: 0 },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                float_int_tens
+                    .contains(":: verin :: FloatInRange < - 20i64 , 1u64 , 10i64 , 1u64 >")
+            );
+
+            let float_neg_reducible = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f32_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { mantissa: -250, scale: 2 },
+                    max: DecimalLit { mantissa: -10, scale: 2 },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                float_neg_reducible
+                    .contains(":: verin :: FloatInRange < - 25i64 , 10u64 , - 1i64 , 10u64 >")
+            );
 
             let dec_scale = expand_boundary_domain(
                 &vis,
@@ -1074,7 +1199,14 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(dec_scale.contains("DecimalMaxScale < 4u32 >"));
+            assert!(dec_scale.contains(":: verin :: DecimalMaxScale < 4u32 >"));
+            assert!(dec_scale.contains("ScaleExceedsMax"));
+            #[cfg(feature = "proptest")]
+            assert!(
+                dec_scale.contains(
+                    "decimal_domain_strategy :: < Self > (- 1000000i128 , 0u32 , 1000000i128 , 0u32 , 4u32 ,)"
+                )
+            );
 
             let dec_range = expand_boundary_domain(
                 &vis,
@@ -1090,7 +1222,14 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(dec_range.contains("DecimalInRange"));
+            assert!(
+                dec_range.contains(":: verin :: DecimalInRange < 0i128 , 1u32 , 1000i128 , 1u32 >")
+            );
+            assert!(!dec_range.contains("DecimalMaxScale"));
+            #[cfg(feature = "proptest")]
+            assert!(dec_range.contains(
+                "decimal_domain_strategy :: < Self > (0i128 , 1u32 , 1000i128 , 1u32 , 28u32 ,)"
+            ));
 
             let dec_both = expand_boundary_domain(
                 &vis,
@@ -1106,8 +1245,14 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(dec_both.contains("DecimalInRange"));
-            assert!(dec_both.contains("DecimalMaxScale"));
+            assert!(
+                dec_both.contains(
+                    ":: verin :: And < :: verin :: DecimalInRange < 1i128 , 2u32 , 99999999i128 , 2u32 > , :: verin :: DecimalMaxScale < 2u32 > >"
+                )
+            );
+            assert!(dec_both.contains("BelowMin"));
+            assert!(dec_both.contains("AboveMax"));
+            assert!(dec_both.contains("ScaleExceedsMax"));
         }
 
         #[test]
@@ -1257,30 +1402,51 @@ mod proptests {
                 let fb = syn::LitFloat::new(&format!("{b}.{frac:02}"), proc_macro2::Span::call_site());
                 let r_pos: ExprRange = syn::parse2(quote!(#fa..=#fb)).unwrap();
                 let (lo, hi) = parse_decimal_or_float_range(&r_pos).unwrap();
+                prop_assert_eq!(lo.mantissa, i128::from(a) * 100 + i128::from(frac));
                 prop_assert_eq!(lo.scale, 2);
+                prop_assert_eq!(hi.mantissa, i128::from(b) * 100 + i128::from(frac));
                 prop_assert_eq!(hi.scale, 2);
+
+                let r_underscore: ExprRange = syn::parse2(quote!(0.01..=1_000.50)).unwrap();
+                let (ulo, uhi) = parse_decimal_or_float_range(&r_underscore).unwrap();
+                prop_assert_eq!((ulo.mantissa, ulo.scale), (1, 2));
+                prop_assert_eq!((uhi.mantissa, uhi.scale), (100_050, 2));
 
                 let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
                 let (nlo, nhi) = parse_decimal_or_float_range(&r_neg).unwrap();
                 prop_assert_eq!(nlo.mantissa, -(i128::from(a) * 100 + i128::from(frac)));
+                prop_assert_eq!(nlo.scale, 2);
+                prop_assert_eq!(nhi.mantissa, i128::from(b));
                 prop_assert_eq!(nhi.scale, 0);
 
                 let r_neg_int: ExprRange = syn::parse2(quote!(-#a..=#fb)).unwrap();
-                let (ilo, _) = parse_decimal_or_float_range(&r_neg_int).unwrap();
+                let (ilo, ihi) = parse_decimal_or_float_range(&r_neg_int).unwrap();
                 prop_assert_eq!(ilo.mantissa, -i128::from(a));
+                prop_assert_eq!(ilo.scale, 0);
+                prop_assert_eq!(ihi.mantissa, i128::from(b) * 100 + i128::from(frac));
+                prop_assert_eq!(ihi.scale, 2);
 
-                for bad in [
-                    quote!(0.0..1.0),
-                    quote!(..=1.0),
-                    quote!(1e2..=2.0),
-                    quote!(0.00000000000000000000000000001..=1.0),
-                    quote!(999999999999999999999999999999999999999999.0..=1.0),
-                    quote!(-"x"..=1.0),
-                    quote!("x"..=1.0),
-                    quote!(0.0..="x"),
+                let r28: ExprRange =
+                    syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
+                let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
+                prop_assert_eq!((lo28.mantissa, lo28.scale), (1, 28));
+                prop_assert_eq!((hi28.mantissa, hi28.scale), (10, 1));
+
+                for (bad, expected_msg) in [
+                    (quote!(0.0..1.0), "closed inclusive range"),
+                    (quote!(..=1.0), "closed inclusive range"),
+                    (quote!(0.0..), "closed inclusive range"),
+                    (quote!(1e2..=2.0), "scientific notation"),
+                    (quote!(1E2..=2.0), "scientific notation"),
+                    (quote!(0.00000000000000000000000000001..=1.0), "at most 28 fractional digits"),
+                    (quote!(999999999999999999999999999999999999999999.0..=1.0), "invalid decimal"),
+                    (quote!(-"x"..=1.0), "expected a numeric bound literal"),
+                    (quote!("x"..=1.0), "expected a numeric bound literal"),
+                    (quote!(0.0..="x"), "expected a numeric bound literal"),
                 ] {
                     let r: ExprRange = syn::parse2(bad).unwrap();
-                    prop_assert!(parse_decimal_or_float_range(&r).is_err());
+                    let err = parse_decimal_or_float_range(&r).err().unwrap().to_string();
+                    prop_assert!(err.contains(expected_msg));
                 }
             }
         }
@@ -1288,7 +1454,7 @@ mod proptests {
 
     mod expand_boundary_domain {
         use proptest::prelude::*;
-        use quote::format_ident;
+        use quote::{format_ident, quote};
 
         use super::super::{BoundaryDomainArgs, DecimalLit, expand_boundary_domain};
 
@@ -1300,6 +1466,7 @@ mod proptests {
             })]
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn expands_all_boundary_variants_and_rejects_invalid_combinations(
                 suffix in 1u32..500u32,
                 scale in 0u32..=28u32,
@@ -1309,22 +1476,30 @@ mod proptests {
                 let hi = lo + span;
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Bound{suffix}");
+                let f32_ty: syn::Type = syn::parse_quote!(f32);
                 let f64_ty: syn::Type = syn::parse_quote!(f64);
                 let dec_ty: syn::Type = syn::parse_quote!(Decimal);
                 let tuple_ty: syn::Type = syn::parse_quote!((f64,));
                 let url_ty: syn::Type = syn::parse_quote!(Url);
 
-                prop_assert!(
-                    expand_boundary_domain(
-                        &vis,
-                        &name,
-                        &[],
-                        &f64_ty,
-                        &BoundaryDomainArgs::Finite,
-                        false,
-                    )
-                    .is_ok()
-                );
+                let struct_sig = format!("struct {name}");
+
+                let finite = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::Finite,
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(finite.contains(":: verin :: Finite"));
+                prop_assert!(finite.contains("FiniteError"));
+                prop_assert!(finite.contains(&struct_sig));
+                #[cfg(feature = "proptest")]
+                prop_assert!(finite.contains("float_finite_strategy"));
+
                 let url_no_prop = expand_boundary_domain(
                     &vis,
                     &name,
@@ -1335,8 +1510,26 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
+                prop_assert!(url_no_prop.contains(":: verin :: HttpUrl"));
+                prop_assert!(url_no_prop.contains("parse_http_url"));
+                prop_assert!(url_no_prop.contains("fn host_str"));
                 prop_assert!(!url_no_prop.contains("Arbitrary"));
-                let ok_float = expand_boundary_domain(
+
+                let url_with_prop = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &url_ty,
+                    &BoundaryDomainArgs::HttpUrl,
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(url_with_prop.contains(":: verin :: HttpUrl"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(url_with_prop.contains("http_url_strategy"));
+
+                let float_dyn = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
@@ -1348,10 +1541,113 @@ mod proptests {
                     },
                     false,
                 )
-                .is_ok();
-                prop_assert!(ok_float);
+                .unwrap()
+                .to_string();
+                let lo_i64 = i64::try_from(lo).unwrap();
+                let hi_i64 = i64::try_from(hi * 10 + 5).unwrap();
+                let expected_dyn =
+                    quote!(::verin::FloatInRange<#lo_i64, 1u64, #hi_i64, 10u64>).to_string();
+                prop_assert!(float_dyn.contains(&expected_dyn));
+                prop_assert!(float_dyn.contains("FloatRangeError"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(float_dyn.contains("float_range_strategy"));
 
-                let ok_dec_scale = expand_boundary_domain(
+                let float_reducible = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 0, scale: 2 },
+                        max: DecimalLit { mantissa: 150, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    float_reducible
+                        .contains(":: verin :: FloatInRange < 0i64 , 1u64 , 15i64 , 10u64 >")
+                );
+
+                let float_small_and_reducible = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 5, scale: 2 },
+                        max: DecimalLit { mantissa: 120, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    float_small_and_reducible
+                        .contains(":: verin :: FloatInRange < 5i64 , 100u64 , 12i64 , 10u64 >")
+                );
+
+                let float_irreducible = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 25, scale: 2 },
+                        max: DecimalLit { mantissa: 75, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    float_irreducible
+                        .contains(":: verin :: FloatInRange < 25i64 , 100u64 , 75i64 , 100u64 >")
+                );
+
+                let float_int_tens = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: -20, scale: 0 },
+                        max: DecimalLit { mantissa: 10, scale: 0 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    float_int_tens
+                        .contains(":: verin :: FloatInRange < - 20i64 , 1u64 , 10i64 , 1u64 >")
+                );
+
+                let float_neg_reducible = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f32_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: -250, scale: 2 },
+                        max: DecimalLit { mantissa: -10, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    float_neg_reducible
+                        .contains(":: verin :: FloatInRange < - 25i64 , 10u64 , - 1i64 , 10u64 >")
+                );
+
+                let dec_scale = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
@@ -1359,10 +1655,20 @@ mod proptests {
                     &BoundaryDomainArgs::DecimalScaleOnly(scale),
                     false,
                 )
-                .is_ok();
-                prop_assert!(ok_dec_scale);
+                .unwrap()
+                .to_string();
+                let expected_scale_pred = quote!(::verin::DecimalMaxScale<#scale>).to_string();
+                prop_assert!(dec_scale.contains(&expected_scale_pred));
+                prop_assert!(dec_scale.contains("ScaleExceedsMax"));
+                #[cfg(feature = "proptest")]
+                {
+                    let expected_scale_arb = format!(
+                        "decimal_domain_strategy :: < Self > (- 1000000i128 , 0u32 , 1000000i128 , 0u32 , {scale}u32 ,)"
+                    );
+                    prop_assert!(dec_scale.contains(&expected_scale_arb));
+                }
 
-                let ok_dec_both = expand_boundary_domain(
+                let dec_both = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
@@ -1374,10 +1680,17 @@ mod proptests {
                     },
                     false,
                 )
-                .is_ok();
-                prop_assert!(ok_dec_both);
+                .unwrap()
+                .to_string();
+                let rp = quote!(::verin::DecimalInRange<#lo, 0u32, #hi, 0u32>);
+                let sp = quote!(::verin::DecimalMaxScale<#scale>);
+                let expected_both_pred = quote!(::verin::And<#rp, #sp>).to_string();
+                prop_assert!(dec_both.contains(&expected_both_pred));
+                prop_assert!(dec_both.contains("BelowMin"));
+                prop_assert!(dec_both.contains("AboveMax"));
+                prop_assert!(dec_both.contains("ScaleExceedsMax"));
 
-                let ok_tuple = expand_boundary_domain(
+                let dec_tuple = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
@@ -1389,14 +1702,18 @@ mod proptests {
                     },
                     false,
                 )
-                .is_ok();
-                prop_assert!(ok_tuple);
+                .unwrap()
+                .to_string();
+                let expected_tuple_pred =
+                    quote!(::verin::DecimalInRange<#lo, 0u32, #hi, 0u32>).to_string();
+                prop_assert!(dec_tuple.contains(&expected_tuple_pred));
+                prop_assert!(!dec_tuple.contains("DecimalMaxScale"));
 
                 let err_float_scale_only = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
-                    &f64_ty,
+                    &f32_ty,
                     &BoundaryDomainArgs::DecimalScaleOnly(scale),
                     false,
                 )

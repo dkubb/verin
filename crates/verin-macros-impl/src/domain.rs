@@ -865,6 +865,76 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 }
 
 #[cfg(test)]
+mod test_support {
+    use super::{DomainKind, NumericConstraint};
+    use crate::domain_boundary::BoundaryDomainArgs;
+    use crate::domain_collection::{CollectionKind, VecDistinct};
+    use crate::domain_duration::DurationConstraint;
+
+    pub(super) fn summarize(kind: &DomainKind) -> String {
+        match kind {
+            DomainKind::Numeric { constraint, widens_to, no_proptest } => {
+                let c = match constraint {
+                    NumericConstraint::AtMost(hi) => format!("AtMost({hi})"),
+                    NumericConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
+                    NumericConstraint::Within(lo, hi) => format!("Within({lo},{hi})"),
+                    NumericConstraint::IndexBelow(n) => format!("IndexBelow({n})"),
+                };
+                format!("Num:{c}:w={}:np={no_proptest}", widens_to.len())
+            }
+            DomainKind::Duration { constraint, no_proptest } => {
+                let c = match constraint {
+                    DurationConstraint::AtMost(hi) => format!("AtMost({hi})"),
+                    DurationConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
+                    DurationConstraint::InRange(lo, hi) => format!("InRange({lo},{hi})"),
+                };
+                format!("Dur:{c}:np={no_proptest}")
+            }
+            DomainKind::String(s) => {
+                let bor = s.borrowed.as_ref().map_or_else(String::new, ToString::to_string);
+                format!(
+                    "Str:n={}:p={}:b={bor}:ec={}:np={}",
+                    s.normalizers.len(),
+                    s.predicates.len(),
+                    s.error_copy,
+                    s.no_proptest
+                )
+            }
+            DomainKind::Collection(c) => {
+                let k = match &c.kind {
+                    CollectionKind::VecLen { min, max, distinct } => {
+                        let d = match distinct {
+                            None => "None",
+                            Some(VecDistinct::Ord) => "Ord",
+                            Some(VecDistinct::By(_)) => "By",
+                        };
+                        format!("VecLen({min},{max},{d})")
+                    }
+                    CollectionKind::VecDistinctOnly(d) => match d {
+                        VecDistinct::Ord => "VecDist(Ord)".to_owned(),
+                        VecDistinct::By(_) => "VecDist(By)".to_owned(),
+                    },
+                    CollectionKind::Map { len_entries: (min, max) } => format!("Map({min},{max})"),
+                };
+                format!("Col:{k}:np={}", c.no_proptest)
+            }
+            DomainKind::Boundary { args, no_proptest } => {
+                let a = match args {
+                    BoundaryDomainArgs::DecimalRange { min, max, max_scale } => format!(
+                        "DecRange({},{}:{},{}:ms={max_scale:?})",
+                        min.mantissa, min.scale, max.mantissa, max.scale
+                    ),
+                    BoundaryDomainArgs::DecimalScaleOnly(s) => format!("DecScale({s})"),
+                    BoundaryDomainArgs::Finite => "Finite".to_owned(),
+                    BoundaryDomainArgs::HttpUrl => "HttpUrl".to_owned(),
+                };
+                format!("Bnd:{a}:np={no_proptest}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod domain_args {
@@ -872,20 +942,46 @@ mod tests {
             use quote::quote;
 
             use super::super::super::DomainArgs;
+            use super::super::super::test_support::summarize;
 
             #[test]
             fn parses_all_valid_domain_argument_families() {
-                for ok in [
-                    quote!(..=100),
-                    quote!(0..=100),
-                    quote!(-10..=10),
-                    quote!(5..),
-                    quote!(index_below(4)),
-                    quote!(1..=5, widens_to(A, B), no_proptest),
-                    quote!(250ms..=30s),
-                    quote!(..=1d),
-                    quote!(10ms..),
-                    quote!(
+                let parse = |ts| summarize(&syn::parse2::<DomainArgs>(ts).unwrap().kind);
+                assert_eq!(parse(quote!(..=100)), "Num:AtMost(100):w=0:np=false");
+                assert_eq!(parse(quote!(..=-5)), "Num:AtMost(-5):w=0:np=false");
+                assert_eq!(parse(quote!(0..=100)), "Num:Within(0,100):w=0:np=false");
+                assert_eq!(parse(quote!(5..=5)), "Num:Within(5,5):w=0:np=false");
+                assert_eq!(parse(quote!(-10..=10)), "Num:Within(-10,10):w=0:np=false");
+                assert_eq!(parse(quote!(5..)), "Num:AtLeast(5):w=0:np=false");
+                assert_eq!(parse(quote!(-5..)), "Num:AtLeast(-5):w=0:np=false");
+                assert_eq!(parse(quote!(index_below(4))), "Num:IndexBelow(4):w=0:np=false");
+                assert_eq!(
+                    parse(quote!(1..=5, widens_to(A, B), no_proptest)),
+                    "Num:Within(1,5):w=2:np=true"
+                );
+
+                assert_eq!(
+                    parse(quote!(250ms..=30s)),
+                    "Dur:InRange(250000000,30000000000):np=false"
+                );
+                assert_eq!(parse(quote!(..=1d)), "Dur:AtMost(86400000000000):np=false");
+                assert_eq!(parse(quote!(10ms..)), "Dur:AtLeast(10000000):np=false");
+                assert_eq!(
+                    parse(quote!(1s..=5s, no_proptest)),
+                    "Dur:InRange(1000000000,5000000000):np=true"
+                );
+
+                assert_eq!(parse(quote!(non_empty)), "Str:n=0:p=1:b=:ec=false:np=false");
+                assert_eq!(
+                    parse(quote!(normalize(trim), non_empty)),
+                    "Str:n=1:p=1:b=:ec=false:np=false"
+                );
+                assert_eq!(
+                    parse(quote!(non_empty, borrowed = CodeRef)),
+                    "Str:n=0:p=1:b=CodeRef:ec=false:np=false"
+                );
+                assert_eq!(
+                    parse(quote!(
                         normalize(trim, ascii_uppercase, ascii_lowercase),
                         chars(3..=8),
                         bytes(1..=16),
@@ -897,95 +993,120 @@ mod tests {
                         borrowed = CodeRef,
                         error_copy,
                         no_proptest,
-                    ),
-                    quote!(len(1..=64), distinct_by(Item::id)),
-                    quote!(len(0..=10)),
-                    quote!(len(1..=5), distinct),
-                    quote!(distinct),
-                    quote!(distinct_by(Item::id)),
-                    quote!(len_entries(0..=8)),
-                    quote!(0.01..=999_999.99, max_scale = 2),
-                    quote!(0.0..=1.0),
-                    quote!(max_scale = 4),
-                    quote!(finite),
-                    quote!(http_url),
-                ] {
-                    assert!(syn::parse2::<DomainArgs>(ok).is_ok());
-                }
+                    )),
+                    "Str:n=3:p=7:b=CodeRef:ec=true:np=true"
+                );
+
+                assert_eq!(
+                    parse(quote!(len(1..=64), distinct_by(Item::id))),
+                    "Col:VecLen(1,64,By):np=false"
+                );
+                assert_eq!(parse(quote!(len(0..=10))), "Col:VecLen(0,10,None):np=false");
+                assert_eq!(parse(quote!(len(1..=5), distinct)), "Col:VecLen(1,5,Ord):np=false");
+                assert_eq!(parse(quote!(len(1..=4), no_proptest)), "Col:VecLen(1,4,None):np=true");
+                assert_eq!(parse(quote!(distinct)), "Col:VecDist(Ord):np=false");
+                assert_eq!(parse(quote!(distinct_by(Item::id))), "Col:VecDist(By):np=false");
+                assert_eq!(parse(quote!(len_entries(0..=8))), "Col:Map(0,8):np=false");
+                assert_eq!(parse(quote!(len_entries(1..=4), no_proptest)), "Col:Map(1,4):np=true");
+
+                assert_eq!(
+                    parse(quote!(0.01..=999_999.99, max_scale = 2)),
+                    "Bnd:DecRange(1,2:99999999,2:ms=Some(2)):np=false"
+                );
+                assert_eq!(parse(quote!(0.0..=1.0)), "Bnd:DecRange(0,1:10,1:ms=None):np=false");
+                assert_eq!(parse(quote!(max_scale = 0)), "Bnd:DecScale(0):np=false");
+                assert_eq!(parse(quote!(max_scale = 28)), "Bnd:DecScale(28):np=false");
+                assert_eq!(parse(quote!(finite)), "Bnd:Finite:np=false");
+                assert_eq!(parse(quote!(finite, no_proptest)), "Bnd:Finite:np=true");
+                assert_eq!(parse(quote!(http_url)), "Bnd:HttpUrl:np=false");
+                assert_eq!(parse(quote!(http_url, no_proptest)), "Bnd:HttpUrl:np=true");
             }
 
             #[test]
             fn rejects_all_invalid_and_conflicting_domain_arguments() {
-                for bad in [
-                    quote!(),
-                    quote!(unknown_clause),
-                    quote!(0..10),
-                    quote!(..),
-                    quote!(42),
-                    quote!(0..=10, 1..=5),
-                    quote!(0..=10 1..=5),
-                    quote!(index_below(0)),
-                    quote!(index_below(4), index_below(8)),
-                    quote!(index_below(4 5)),
-                    quote!(index_below("x")),
-                    quote!(index_below(999999999999999999999999999999)),
-                    quote!(1..=5, widens_to()),
-                    quote!("bad"..=10),
-                    quote!(-"bad"..=10),
-                    quote!(-9999999999999999999999999999999999999999999..=0),
-                    quote!(0..="bad"),
-                    quote!(..="bad"),
-                    quote!("bad"..),
-                    quote!(normalize()),
-                    quote!(normalize(trim)),
-                    quote!(chars(1..8)),
-                    quote!(bytes("x")),
-                    quote!(each_char()),
-                    quote!(predicate(123)),
-                    quote!(non_empty, borrowed Foo),
-                    quote!(non_empty, borrowed = 123),
-                    quote!(len(1..=2), len(2..=4)),
-                    quote!(len("bad")),
-                    quote!(len_entries(0..=2), len_entries(1..=3)),
-                    quote!(len_entries("bad")),
-                    quote!(distinct, distinct),
-                    quote!(distinct, distinct_by(Item::id)),
-                    quote!(distinct_by(Item::id extra)),
-                    quote!(distinct_by(123)),
-                    quote!(max_scale = 29),
-                    quote!(max_scale = 2, max_scale = 3),
-                    quote!(max_scale 2),
-                    quote!(max_scale = "x"),
-                    quote!(max_scale = 99999999999999999),
-                    quote!(finite, http_url),
-                    quote!(0.0..=1.0, 0.5..=2.0),
-                    quote!(250ms..=30s, 1s..=5s),
-                    quote!(1s..10s),
-                    quote!(0.0..1.0),
-                    quote!(0..=10, non_empty),
-                    quote!(1s..=2s, non_empty),
-                    quote!(len(1..=4), len_entries(0..=2)),
-                    quote!(0.0..=1.0, non_empty),
-                    quote!(1..=10, error_copy),
-                    quote!(1s..=5s, widens_to(X)),
-                    quote!(1s..=5s, error_copy),
-                    quote!(non_empty, widens_to(X)),
-                    quote!(len(1..=4), widens_to(X)),
-                    quote!(len(1..=4), error_copy),
-                    quote!(len_entries(1..=4), widens_to(X)),
-                    quote!(len_entries(1..=4), error_copy),
-                    quote!(finite, widens_to(X)),
-                    quote!(finite, error_copy),
+                for (bad, expected_msg) in [
+                    (quote!(), "requires at least one constraint"),
+                    (quote!(unknown_clause), "unrecognized"),
+                    (quote!(0..10), "use inclusive"),
+                    (quote!(..10), "use inclusive"),
+                    (quote!(..), "unsupported unbounded range"),
+                    (quote!(42), ""),
+                    (quote!(0..=10, 1..=5), "duplicate range constraint"),
+                    (quote!(0..=10 1..=5), ""),
+                    (quote!(index_below(0)), "must be > 0"),
+                    (quote!(index_below(4), index_below(8)), "duplicate primary constraint"),
+                    (quote!(0..=10, index_below(4)), "duplicate primary constraint"),
+                    (quote!(index_below(4 5)), "unexpected extra tokens"),
+                    (quote!(index_below("x")), ""),
+                    (quote!(index_below(999999999999999999999999999999)), ""),
+                    (quote!(1..=5, widens_to()), ""),
+                    (quote!("bad"..=10), "expected an integer literal bound"),
+                    (quote!(-"bad"..=10), "expected an integer literal bound"),
+                    (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
+                    (quote!(0..="bad"), "expected an integer literal bound"),
+                    (quote!(..="bad"), "expected an integer literal bound"),
+                    (quote!("bad"..), "expected an integer literal bound"),
+                    (quote!(normalize()), ""),
+                    (quote!(normalize(trim)), "requires at least one predicate clause"),
+                    (quote!(borrowed = CodeRef), "requires at least one predicate clause"),
+                    (quote!(chars(1..8)), ""),
+                    (quote!(bytes("x")), ""),
+                    (quote!(each_char()), ""),
+                    (quote!(predicate(123)), ""),
+                    (quote!(non_empty, borrowed Foo), ""),
+                    (quote!(non_empty, borrowed = 123), ""),
+                    (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
+                    (quote!(len("bad")), ""),
+                    (
+                        quote!(len_entries(0..=2), len_entries(1..=3)),
+                        "duplicate `len_entries(...)`",
+                    ),
+                    (quote!(len_entries("bad")), ""),
+                    (quote!(distinct, distinct), "duplicate `distinct`"),
+                    (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
+                    (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
+                    (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
+                    (quote!(distinct_by(123)), ""),
+                    (quote!(max_scale = 29), "must be <= 28"),
+                    (quote!(max_scale = 2, max_scale = 3), "duplicate `max_scale`"),
+                    (quote!(max_scale 2), ""),
+                    (quote!(max_scale = "x"), ""),
+                    (quote!(max_scale = 99999999999999999), ""),
+                    (quote!(finite, http_url), "cannot mix incompatible boundary clauses"),
+                    (quote!(finite, max_scale = 2), "cannot mix incompatible boundary clauses"),
+                    (quote!(0.0..=1.0, 0.5..=2.0), "duplicate range constraint"),
+                    (quote!(250ms..=30s, 1s..=5s), "duplicate range constraint"),
+                    (quote!(1s..10s), ""),
+                    (quote!(0.0..1.0), ""),
+                    (quote!(0..=10, non_empty), "cannot mix incompatible constraint families"),
+                    (quote!(1s..=2s, non_empty), "cannot mix incompatible constraint families"),
+                    (
+                        quote!(len(1..=4), len_entries(0..=2)),
+                        "cannot mix incompatible constraint families",
+                    ),
+                    (quote!(0.0..=1.0, non_empty), "cannot mix incompatible constraint families"),
+                    (quote!(1..=10, error_copy), "`error_copy` is only valid on string"),
+                    (quote!(1s..=5s, widens_to(X)), "unsupported modifier clause on duration"),
+                    (quote!(1s..=5s, error_copy), "unsupported modifier clause on duration"),
+                    (
+                        quote!(non_empty, widens_to(X)),
+                        "`widens_to(...)` is only supported on numeric",
+                    ),
+                    (quote!(len(1..=4), widens_to(X)), "unsupported modifier clause on collection"),
+                    (quote!(len(1..=4), error_copy), "unsupported modifier clause on collection"),
+                    (
+                        quote!(len_entries(1..=4), widens_to(X)),
+                        "unsupported modifier clause on map",
+                    ),
+                    (quote!(len_entries(1..=4), error_copy), "unsupported modifier clause on map"),
+                    (quote!(finite, widens_to(X)), "unsupported modifier clause on boundary"),
+                    (quote!(finite, error_copy), "unsupported modifier clause on boundary"),
                 ] {
-                    assert!(syn::parse2::<DomainArgs>(bad).is_err());
-                }
-                for ok_no_prop in [
-                    quote!(1s..=5s, no_proptest),
-                    quote!(len(1..=4), no_proptest),
-                    quote!(len_entries(1..=4), no_proptest),
-                    quote!(finite, no_proptest),
-                ] {
-                    assert!(syn::parse2::<DomainArgs>(ok_no_prop).is_ok());
+                    let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
+                    assert!(
+                        err.contains(expected_msg),
+                        "expected `{expected_msg}` in error `{err}`"
+                    );
                 }
             }
         }
@@ -999,124 +1120,209 @@ mod tests {
         #[test]
         #[allow(clippy::too_many_lines)]
         fn expands_numeric_duration_string_collection_and_boundary_domains() {
-            for (attr, item) in [
-                (
-                    quote!(..=100),
-                    quote!(
-                        pub struct Pct(u8);
-                    ),
+            let pct = expand(
+                quote!(..=100),
+                quote!(
+                    pub struct Pct(u8);
                 ),
-                (
-                    quote!(..=0),
-                    quote!(
-                        pub struct NonPos(i32);
-                    ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(pct.contains(":: verin :: AtMost < 100i128 >"));
+            assert!(pct.contains("AboveMax"));
+            assert!(!pct.contains("BelowMin"));
+            assert!(!pct.contains("fn widen"));
+            #[cfg(feature = "proptest")]
+            assert!(pct.contains("Arbitrary"));
+
+            let non_pos = expand(
+                quote!(..=0),
+                quote!(
+                    pub struct NonPos(i32);
                 ),
-                (
-                    quote!(0..=100),
-                    quote!(
-                        pub struct AutoAtMost(u8);
-                    ),
-                ),
-                (
-                    quote!(0..=100),
-                    quote!(
-                        pub struct SignedZero(i32);
-                    ),
-                ),
-                (
-                    quote!(1..=100),
-                    quote!(
-                        pub struct PosU8(u8);
-                    ),
-                ),
-                (
-                    quote!(-10..=10),
-                    quote!(
-                        pub struct Off(i8);
-                    ),
-                ),
-                (
-                    quote!(5..),
-                    quote!(
-                        pub struct Min(u16);
-                    ),
-                ),
-                (
-                    quote!(index_below(4)),
-                    quote!(
-                        pub struct Idx(usize);
-                    ),
-                ),
-                (
-                    quote!(1..=5, widens_to(A)),
-                    quote!(
-                        pub struct One(u16);
-                    ),
-                ),
-                (
-                    quote!(1..=5, widens_to(A, B)),
-                    quote!(
-                        pub struct Two(u16);
-                    ),
-                ),
-                (
-                    quote!(1..=10, no_proptest),
-                    quote!(
-                        pub struct NoProp(u8);
-                    ),
-                ),
-                (
-                    quote!(0..=10),
-                    quote!(
-                        pub struct NonPath((u8, u8));
-                    ),
-                ),
-                (
-                    quote!(250ms..=30s),
-                    quote!(
-                        pub struct Dur(Duration);
-                    ),
-                ),
-                (
-                    quote!(non_empty),
-                    quote!(
-                        pub struct Str(String);
-                    ),
-                ),
-                (
-                    quote!(len(1..=4)),
-                    quote!(
-                        pub struct VecDom(Vec<u8>);
-                    ),
-                ),
-                (
-                    quote!(len_entries(0..=8)),
-                    quote!(
-                        pub struct MapDom(BTreeMap<u8, u8>);
-                    ),
-                ),
-                (
-                    quote!(0.0..=1.0),
-                    quote!(
-                        pub struct Prob(f64);
-                    ),
-                ),
-                (
-                    quote!(finite),
-                    quote!(
-                        pub struct Fin(f64);
-                    ),
-                ),
-                (
-                    quote!(http_url),
-                    quote!(
-                        pub struct Hook(Url);
-                    ),
-                ),
-            ] {
-                assert!(expand(attr, item).is_ok());
+            )
+            .unwrap()
+            .to_string();
+            assert!(non_pos.contains(":: verin :: AtMost < 0i128 >"));
+            assert!(!non_pos.contains("fn widen"));
+
+            for unsigned in [quote!(u8), quote!(u16), quote!(u32), quote!(u64), quote!(usize)] {
+                let auto_at_most =
+                    expand(quote!(0..=100), quote!(pub struct AutoAtMost(#unsigned);))
+                        .unwrap()
+                        .to_string();
+                assert!(auto_at_most.contains(":: verin :: AtMost < 100i128 >"));
+                assert!(!auto_at_most.contains(":: verin :: Within"));
+                assert!(!auto_at_most.contains("BelowMin"));
             }
+
+            for non_unsigned in
+                [quote!(i8), quote!(i32), quote!(core::primitive::u8), quote!((u8, u8))]
+            {
+                let kept_within =
+                    expand(quote!(0..=100), quote!(pub struct KeptWithin(#non_unsigned);))
+                        .unwrap()
+                        .to_string();
+                assert!(kept_within.contains(":: verin :: Within < 0i128 , 100i128 >"));
+                assert!(kept_within.contains("BelowMin"));
+                assert!(kept_within.contains("AboveMax"));
+                assert!(!kept_within.contains(":: verin :: AtMost"));
+            }
+
+            let pos_u8 = expand(
+                quote!(1..=100),
+                quote!(
+                    pub struct PosU8(u8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(pos_u8.contains(":: verin :: Within < 1i128 , 100i128 >"));
+            assert!(!pos_u8.contains("fn widen"));
+
+            let off = expand(
+                quote!(-10..=10),
+                quote!(
+                    pub struct Off(i8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(off.contains(":: verin :: Within < - 10i128 , 10i128 >"));
+
+            let min = expand(
+                quote!(5..),
+                quote!(
+                    pub struct Min(u16);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(min.contains(":: verin :: AtLeast < 5i128 >"));
+            assert!(min.contains("BelowMin"));
+            assert!(!min.contains("AboveMax"));
+
+            let idx = expand(
+                quote!(index_below(4)),
+                quote!(
+                    pub struct Idx(usize);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(idx.contains(":: verin :: IndexBelow < 4usize >"));
+            assert!(idx.contains("OutOfRange"));
+            assert!(idx.contains("fn get_from"));
+            assert!(idx.contains("fn get_mut_from"));
+            assert!(idx.contains("fn checked_add"));
+            assert!(idx.contains("fn checked_sub"));
+
+            let one = expand(
+                quote!(1..=5, widens_to(A)),
+                quote!(
+                    pub struct One(u16);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(one.contains("fn widen (self) -> A"));
+            assert!(!one.contains("fn widen <"));
+            assert!(one.contains("impl :: core :: convert :: From < One > for A"));
+
+            let two = expand(
+                quote!(1..=5, widens_to(A, B)),
+                quote!(
+                    pub struct Two(u16);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                two.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
+            );
+            assert!(two.contains("impl :: core :: convert :: From < Two > for A"));
+            assert!(two.contains("impl :: core :: convert :: From < Two > for B"));
+
+            let no_prop = expand(
+                quote!(1..=10, no_proptest),
+                quote!(
+                    pub struct NoProp(u8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(no_prop.contains("struct NoProp"));
+            assert!(!no_prop.contains("Arbitrary"));
+
+            let dur = expand(
+                quote!(250ms..=30s),
+                quote!(
+                    pub struct Dur(Duration);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(dur.contains("struct Dur"));
+
+            let str_dom = expand(
+                quote!(non_empty),
+                quote!(
+                    pub struct Str(String);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(str_dom.contains("struct Str"));
+
+            let vec_dom = expand(
+                quote!(len(1..=4)),
+                quote!(
+                    pub struct VecDom(Vec<u8>);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(vec_dom.contains("struct VecDom"));
+
+            let map_dom = expand(
+                quote!(len_entries(0..=8)),
+                quote!(
+                    pub struct MapDom(BTreeMap<u8, u8>);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(map_dom.contains("struct MapDom"));
+
+            let prob = expand(
+                quote!(0.0..=1.0),
+                quote!(
+                    pub struct Prob(f64);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(prob.contains("FloatInRange"));
+
+            let fin = expand(
+                quote!(finite),
+                quote!(
+                    pub struct Fin(f64);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(fin.contains(":: verin :: Finite"));
+
+            let hook = expand(
+                quote!(http_url),
+                quote!(
+                    pub struct Hook(Url);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(hook.contains(":: verin :: HttpUrl"));
         }
 
         #[test]
@@ -1209,6 +1415,7 @@ mod proptests {
                 })]
 
                 #[test]
+                #[allow(clippy::too_many_lines)]
                 fn parses_valid_clauses_and_rejects_conflicts_for_arbitrary_bounds(
                     lo in -50i128..=50i128,
                     span in 0i128..=50i128,
@@ -1224,14 +1431,56 @@ mod proptests {
                     let ref_ty = format_ident!("Ref{suffix}");
                     let unknown = format_ident!("bad_clause_{suffix}");
 
-                    for ok in [
-                        quote!(#lo_lit..=#hi_lit),
-                        quote!(..=#hi_lit),
-                        quote!(#lo_lit..),
-                        quote!(index_below(#idx)),
-                        quote!(#lo_lit..=#hi_lit, widens_to(#target_a, #target_b), no_proptest),
-                        quote!(250ms..=30s),
-                        quote!(
+                    let parse = |ts| {
+                        super::super::super::test_support::summarize(
+                            &syn::parse2::<DomainArgs>(ts).unwrap().kind,
+                        )
+                    };
+                    prop_assert_eq!(
+                        parse(quote!(#lo_lit..=#hi_lit)),
+                        format!("Num:Within({lo},{hi}):w=0:np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(#lo_lit..=#lo_lit)),
+                        format!("Num:Within({lo},{lo}):w=0:np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(..=#hi_lit)),
+                        format!("Num:AtMost({hi}):w=0:np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(#lo_lit..)),
+                        format!("Num:AtLeast({lo}):w=0:np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(index_below(#idx))),
+                        format!("Num:IndexBelow({idx}):w=0:np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(#lo_lit..=#hi_lit, widens_to(#target_a, #target_b), no_proptest)),
+                        format!("Num:Within({lo},{hi}):w=2:np=true")
+                    );
+
+                    prop_assert_eq!(
+                        parse(quote!(250ms..=30s)),
+                        "Dur:InRange(250000000,30000000000):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(..=1d)),
+                        "Dur:AtMost(86400000000000):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(10ms..)),
+                        "Dur:AtLeast(10000000):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(1s..=5s, no_proptest)),
+                        "Dur:InRange(1000000000,5000000000):np=true"
+                    );
+
+                    prop_assert_eq!(parse(quote!(non_empty)), "Str:n=0:p=1:b=:ec=false:np=false");
+                    prop_assert_eq!(
+                        parse(quote!(
                             normalize(trim, ascii_uppercase, ascii_lowercase),
                             chars(1..=8),
                             bytes(1..=16),
@@ -1243,91 +1492,119 @@ mod proptests {
                             borrowed = #ref_ty,
                             error_copy,
                             no_proptest,
-                        ),
-                        quote!(len(1..=64), distinct_by(Item::id)),
-                        quote!(len(0..=10)),
-                        quote!(len(1..=5), distinct),
-                        quote!(distinct),
-                        quote!(len_entries(0..=8)),
-                        quote!(0.01..=99.99, max_scale = #scale),
-                        quote!(0.0..=1.0),
-                        quote!(max_scale = #scale),
-                        quote!(finite),
-                        quote!(http_url),
-                    ] {
-                        prop_assert!(syn::parse2::<DomainArgs>(ok).is_ok());
-                    }
+                        )),
+                        format!("Str:n=3:p=7:b={ref_ty}:ec=true:np=true")
+                    );
 
-                    for bad in [
-                        quote!(),
-                        quote!(#unknown),
-                        quote!(0..10),
-                        quote!(..),
-                        quote!(42),
-                        quote!(0..=10, 1..=5),
-                        quote!(0..=10 1..=5),
-                        quote!(index_below(0)),
-                        quote!(index_below(4), index_below(8)),
-                        quote!(index_below(4 5)),
-                        quote!(index_below("x")),
-                        quote!(index_below(999999999999999999999999999999)),
-                        quote!(1..=5, widens_to()),
-                        quote!("bad"..=10),
-                        quote!(-"bad"..=10),
-                        quote!(-9999999999999999999999999999999999999999999..=0),
-                        quote!(0..="bad"),
-                        quote!(..="bad"),
-                        quote!("bad"..),
-                        quote!(normalize()),
-                        quote!(normalize(trim)),
-                        quote!(chars(1..8)),
-                        quote!(bytes("x")),
-                        quote!(each_char()),
-                        quote!(predicate(123)),
-                        quote!(non_empty, borrowed Foo),
-                        quote!(non_empty, borrowed = 123),
-                        quote!(len(1..=2), len(2..=4)),
-                        quote!(len("bad")),
-                        quote!(len_entries(0..=2), len_entries(1..=3)),
-                        quote!(len_entries("bad")),
-                        quote!(distinct, distinct),
-                        quote!(distinct, distinct_by(Item::id)),
-                        quote!(distinct_by(Item::id extra)),
-                        quote!(distinct_by(123)),
-                        quote!(max_scale = 29),
-                        quote!(max_scale = 2, max_scale = 3),
-                        quote!(max_scale 2),
-                        quote!(max_scale = "x"),
-                        quote!(max_scale = 99999999999999999),
-                        quote!(finite, http_url),
-                        quote!(0.0..=1.0, 0.5..=2.0),
-                        quote!(250ms..=30s, 1s..=5s),
-                        quote!(1s..10s),
-                        quote!(0.0..1.0),
-                        quote!(0..=10, non_empty),
-                        quote!(1s..=2s, non_empty),
-                        quote!(len(1..=4), len_entries(0..=2)),
-                        quote!(0.0..=1.0, non_empty),
-                        quote!(1..=10, error_copy),
-                        quote!(1s..=5s, widens_to(X)),
-                        quote!(1s..=5s, error_copy),
-                        quote!(non_empty, widens_to(X)),
-                        quote!(len(1..=4), widens_to(X)),
-                        quote!(len(1..=4), error_copy),
-                        quote!(len_entries(1..=4), widens_to(X)),
-                        quote!(len_entries(1..=4), error_copy),
-                        quote!(finite, widens_to(X)),
-                        quote!(finite, error_copy),
+                    prop_assert_eq!(
+                        parse(quote!(len(1..=64), distinct_by(Item::id))),
+                        "Col:VecLen(1,64,By):np=false"
+                    );
+                    prop_assert_eq!(parse(quote!(len(0..=10))), "Col:VecLen(0,10,None):np=false");
+                    prop_assert_eq!(
+                        parse(quote!(len(1..=5), distinct)),
+                        "Col:VecLen(1,5,Ord):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(len(1..=4), no_proptest)),
+                        "Col:VecLen(1,4,None):np=true"
+                    );
+                    prop_assert_eq!(parse(quote!(distinct)), "Col:VecDist(Ord):np=false");
+                    prop_assert_eq!(
+                        parse(quote!(distinct_by(Item::id))),
+                        "Col:VecDist(By):np=false"
+                    );
+                    prop_assert_eq!(parse(quote!(len_entries(0..=8))), "Col:Map(0,8):np=false");
+                    prop_assert_eq!(
+                        parse(quote!(len_entries(1..=4), no_proptest)),
+                        "Col:Map(1,4):np=true"
+                    );
+
+                    prop_assert_eq!(
+                        parse(quote!(0.01..=99.99, max_scale = #scale)),
+                        format!("Bnd:DecRange(1,2:9999,2:ms=Some({scale})):np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(0.0..=1.0)),
+                        "Bnd:DecRange(0,1:10,1:ms=None):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(max_scale = #scale)),
+                        format!("Bnd:DecScale({scale}):np=false")
+                    );
+                    prop_assert_eq!(parse(quote!(max_scale = 28)), "Bnd:DecScale(28):np=false");
+                    prop_assert_eq!(parse(quote!(finite)), "Bnd:Finite:np=false");
+                    prop_assert_eq!(parse(quote!(finite, no_proptest)), "Bnd:Finite:np=true");
+                    prop_assert_eq!(parse(quote!(http_url)), "Bnd:HttpUrl:np=false");
+
+                    for (bad, expected_msg) in [
+                        (quote!(), "requires at least one constraint"),
+                        (quote!(#unknown), "unrecognized"),
+                        (quote!(0..10), "use inclusive"),
+                        (quote!(..10), "use inclusive"),
+                        (quote!(..), "unsupported unbounded range"),
+                        (quote!(42), ""),
+                        (quote!(0..=10, 1..=5), "duplicate range constraint"),
+                        (quote!(0..=10 1..=5), ""),
+                        (quote!(index_below(0)), "must be > 0"),
+                        (quote!(index_below(4), index_below(8)), "duplicate primary constraint"),
+                        (quote!(0..=10, index_below(4)), "duplicate primary constraint"),
+                        (quote!(index_below(4 5)), "unexpected extra tokens"),
+                        (quote!(index_below("x")), ""),
+                        (quote!(index_below(999999999999999999999999999999)), ""),
+                        (quote!(1..=5, widens_to()), ""),
+                        (quote!("bad"..=10), "expected an integer literal bound"),
+                        (quote!(-"bad"..=10), "expected an integer literal bound"),
+                        (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
+                        (quote!(0..="bad"), "expected an integer literal bound"),
+                        (quote!(..="bad"), "expected an integer literal bound"),
+                        (quote!("bad"..), "expected an integer literal bound"),
+                        (quote!(normalize()), ""),
+                        (quote!(normalize(trim)), "requires at least one predicate clause"),
+                        (quote!(borrowed = #ref_ty), "requires at least one predicate clause"),
+                        (quote!(chars(1..8)), ""),
+                        (quote!(bytes("x")), ""),
+                        (quote!(each_char()), ""),
+                        (quote!(predicate(123)), ""),
+                        (quote!(non_empty, borrowed Foo), ""),
+                        (quote!(non_empty, borrowed = 123), ""),
+                        (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
+                        (quote!(len("bad")), ""),
+                        (quote!(len_entries(0..=2), len_entries(1..=3)), "duplicate `len_entries(...)`"),
+                        (quote!(len_entries("bad")), ""),
+                        (quote!(distinct, distinct), "duplicate `distinct`"),
+                        (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
+                        (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
+                        (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
+                        (quote!(distinct_by(123)), ""),
+                        (quote!(max_scale = 29), "must be <= 28"),
+                        (quote!(max_scale = 2, max_scale = 3), "duplicate `max_scale`"),
+                        (quote!(max_scale 2), ""),
+                        (quote!(max_scale = "x"), ""),
+                        (quote!(max_scale = 99999999999999999), ""),
+                        (quote!(finite, http_url), "cannot mix incompatible boundary clauses"),
+                        (quote!(finite, max_scale = 2), "cannot mix incompatible boundary clauses"),
+                        (quote!(0.0..=1.0, 0.5..=2.0), "duplicate range constraint"),
+                        (quote!(250ms..=30s, 1s..=5s), "duplicate range constraint"),
+                        (quote!(1s..10s), ""),
+                        (quote!(0.0..1.0), ""),
+                        (quote!(0..=10, non_empty), "cannot mix incompatible constraint families"),
+                        (quote!(1s..=2s, non_empty), "cannot mix incompatible constraint families"),
+                        (quote!(len(1..=4), len_entries(0..=2)), "cannot mix incompatible constraint families"),
+                        (quote!(0.0..=1.0, non_empty), "cannot mix incompatible constraint families"),
+                        (quote!(1..=10, error_copy), "`error_copy` is only valid on string"),
+                        (quote!(1s..=5s, widens_to(X)), "unsupported modifier clause on duration"),
+                        (quote!(1s..=5s, error_copy), "unsupported modifier clause on duration"),
+                        (quote!(non_empty, widens_to(X)), "`widens_to(...)` is only supported on numeric"),
+                        (quote!(len(1..=4), widens_to(X)), "unsupported modifier clause on collection"),
+                        (quote!(len(1..=4), error_copy), "unsupported modifier clause on collection"),
+                        (quote!(len_entries(1..=4), widens_to(X)), "unsupported modifier clause on map"),
+                        (quote!(len_entries(1..=4), error_copy), "unsupported modifier clause on map"),
+                        (quote!(finite, widens_to(X)), "unsupported modifier clause on boundary"),
+                        (quote!(finite, error_copy), "unsupported modifier clause on boundary"),
                     ] {
-                        prop_assert!(syn::parse2::<DomainArgs>(bad).is_err());
-                    }
-                    for ok_no_prop in [
-                        quote!(1s..=5s, no_proptest),
-                        quote!(len(1..=4), no_proptest),
-                        quote!(len_entries(1..=4), no_proptest),
-                        quote!(finite, no_proptest),
-                    ] {
-                        prop_assert!(syn::parse2::<DomainArgs>(ok_no_prop).is_ok());
+                        let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
+                        prop_assert!(err.contains(expected_msg));
                     }
                 }
             }
@@ -1348,6 +1625,7 @@ mod proptests {
             })]
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn expands_all_domain_kinds_and_rejects_malformed_structs(
                 suffix in 1u32..500u32,
                 hi in 1u8..=100u8,
@@ -1356,39 +1634,116 @@ mod proptests {
                 let name = format_ident!("Dom{suffix}");
                 let hi_lit = proc_macro2::Literal::u8_unsuffixed(hi);
 
-                let auto_at_most =
-                    expand(quote!(0..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();
-                prop_assert!(auto_at_most.contains("AtMost"));
+                for unsigned in [quote!(u8), quote!(u16), quote!(u32), quote!(u64), quote!(usize)] {
+                    let auto_at_most = expand(
+                        quote!(0..=#hi_lit),
+                        quote!(pub struct #name(#unsigned);),
+                    )
+                    .unwrap()
+                    .to_string();
+                    prop_assert!(auto_at_most.contains(":: verin :: AtMost"));
+                    prop_assert!(!auto_at_most.contains(":: verin :: Within"));
+                    prop_assert!(!auto_at_most.contains("fn widen"));
+                }
+
+                for non_unsigned in
+                    [quote!(i8), quote!(i16), quote!(core::primitive::u8), quote!((u8, u8))]
+                {
+                    let kept_within = expand(
+                        quote!(0..=#hi_lit),
+                        quote!(pub struct #name(#non_unsigned);),
+                    )
+                    .unwrap()
+                    .to_string();
+                    prop_assert!(kept_within.contains(":: verin :: Within"));
+                    prop_assert!(!kept_within.contains(":: verin :: AtMost"));
+                    prop_assert!(!kept_within.contains("fn widen"));
+                }
 
                 let signed_within = expand(quote!(-5..=#hi_lit), quote!(pub struct #name(i16);))
                     .unwrap()
                     .to_string();
-                prop_assert!(signed_within.contains("Within"));
+                prop_assert!(signed_within.contains(":: verin :: Within"));
+                prop_assert!(signed_within.contains("BelowMin"));
+                prop_assert!(signed_within.contains("AboveMax"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(signed_within.contains("Arbitrary"));
 
-                let non_path = expand(quote!(0..=#hi_lit), quote!(pub struct #name((u8, u8));))
+                let at_most =
+                    expand(quote!(..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();
+                prop_assert!(at_most.contains(":: verin :: AtMost"));
+                prop_assert!(!at_most.contains("fn widen"));
+
+                let at_least =
+                    expand(quote!(1..), quote!(pub struct #name(u16);)).unwrap().to_string();
+                prop_assert!(at_least.contains(":: verin :: AtLeast"));
+
+                let idx_dom = expand(quote!(index_below(#idx)), quote!(pub struct #name(usize);))
                     .unwrap()
                     .to_string();
-                prop_assert!(non_path.contains("Within"));
+                prop_assert!(idx_dom.contains(":: verin :: IndexBelow"));
+                prop_assert!(idx_dom.contains("fn get_from"));
 
-                for (attr, item) in [
-                    (quote!(..=#hi_lit), quote!(pub struct #name(u8);)),
-                    (quote!(1..), quote!(pub struct #name(u16);)),
-                    (quote!(index_below(#idx)), quote!(pub struct #name(usize);)),
-                    (quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);)),
-                    (quote!(1..=5, widens_to(A, B), no_proptest), quote!(pub struct #name(u16);)),
-                    (quote!(250ms..=30s), quote!(pub struct #name(Duration);)),
-                    (quote!(non_empty), quote!(pub struct #name(String);)),
-                    (quote!(len(1..=4)), quote!(pub struct #name(Vec<u8>);)),
-                    (quote!(0.0..=1.0), quote!(pub struct #name(f64);)),
-                ] {
-                    prop_assert!(expand(attr, item).is_ok());
-                }
+                let one_widen = expand(quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(one_widen.contains("fn widen (self) -> A"));
+                prop_assert!(!one_widen.contains("fn widen <"));
+
+                let two_widen = expand(
+                    quote!(1..=5, widens_to(A, B), no_proptest),
+                    quote!(pub struct #name(u16);),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(
+                    two_widen.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
+                );
+                prop_assert!(!two_widen.contains("Arbitrary"));
+
+                let struct_sig = format!("struct {name}");
+
+                let dur = expand(quote!(250ms..=30s), quote!(pub struct #name(Duration);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(dur.contains(&struct_sig));
+
+                let str_dom =
+                    expand(quote!(non_empty), quote!(pub struct #name(String);)).unwrap().to_string();
+                prop_assert!(str_dom.contains(&struct_sig));
+
+                let vec_dom = expand(quote!(len(1..=4)), quote!(pub struct #name(Vec<u8>);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(vec_dom.contains(&struct_sig));
+
+                let map_dom = expand(
+                    quote!(len_entries(0..=8)),
+                    quote!(pub struct #name(BTreeMap<u8, u8>);),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(map_dom.contains(&struct_sig));
+
+                let float_dom =
+                    expand(quote!(0.0..=1.0), quote!(pub struct #name(f64);)).unwrap().to_string();
+                prop_assert!(float_dom.contains("FloatInRange"));
+
+                let fin_dom =
+                    expand(quote!(finite), quote!(pub struct #name(f64);)).unwrap().to_string();
+                prop_assert!(fin_dom.contains(":: verin :: Finite"));
+
+                let url_dom =
+                    expand(quote!(http_url), quote!(pub struct #name(Url);)).unwrap().to_string();
+                prop_assert!(url_dom.contains(":: verin :: HttpUrl"));
 
                 for (attr, item) in [
                     (quote!(), quote!(pub struct #name(u8);)),
                     (quote!(..=10), quote!(fn #name() {})),
                     (quote!(..=10), quote!(pub struct #name<T>(T);)),
                     (quote!(..=10), quote!(pub struct #name { x: u8 })),
+                    (quote!(..=10), quote!(pub struct #name;)),
+                    (quote!(..=10), quote!(pub struct #name();)),
                     (quote!(..=10), quote!(pub struct #name(u8, u8);)),
                     (quote!(..=10), quote!(pub struct #name(pub u8);)),
                     (quote!(len(1..=4)), quote!(pub struct #name(String);)),

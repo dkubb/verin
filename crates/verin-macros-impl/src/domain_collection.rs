@@ -572,11 +572,26 @@ mod tests {
 
         #[test]
         fn extracts_vec_element_and_rejects_non_vec_shapes() {
-            let ok: syn::Type = syn::parse_quote!(alloc::vec::Vec<u16>);
-            assert!(extract_vec_elem_type_opt(&ok).is_some());
-            for bad in
-                [quote!((u8,)), quote!(String), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)]
-            {
+            for (ok_ts, expected) in [
+                (quote!(Vec<u16>), "u16"),
+                (quote!(std::vec::Vec<String>), "String"),
+                (quote!(alloc::vec::Vec<u16>), "u16"),
+            ] {
+                let ty: syn::Type = syn::parse2(ok_ts).unwrap();
+                let elem = extract_vec_elem_type_opt(&ty).unwrap();
+                assert_eq!(quote!(#elem).to_string(), expected);
+            }
+            for bad in [
+                quote!((u8,)),
+                quote!(String),
+                quote!(Option<u8>),
+                quote!(a::b::Foo<u8>),
+                quote!(Vec<u8>::Assoc),
+                quote!(alloc::vec::Vec<u8>::Assoc),
+                quote!(Vec),
+                quote!(Vec<u8, u8>),
+                quote!(Vec<'a>),
+            ] {
                 let ty: syn::Type = syn::parse2(bad).unwrap();
                 assert!(extract_vec_elem_type_opt(&ty).is_none());
             }
@@ -590,13 +605,25 @@ mod tests {
 
         #[test]
         fn extracts_btree_map_kv_and_rejects_non_map_shapes() {
-            let ok: syn::Type = syn::parse_quote!(alloc::collections::BTreeMap<u8, String>);
-            assert!(extract_map_kv_types_opt(&ok).is_some());
+            for (ok_ts, expected_k, expected_v) in [
+                (quote!(BTreeMap<u8, String>), "u8", "String"),
+                (quote!(alloc::collections::BTreeMap<u8, String>), "u8", "String"),
+            ] {
+                let ty: syn::Type = syn::parse2(ok_ts).unwrap();
+                let (k, v) = extract_map_kv_types_opt(&ty).unwrap();
+                assert_eq!(quote!(#k).to_string(), expected_k);
+                assert_eq!(quote!(#v).to_string(), expected_v);
+            }
             for bad in [
                 quote!((u8,)),
                 quote!(String),
+                quote!(HashMap<u8, String>),
+                quote!(a::b::Foo<u8, String>),
+                quote!(BTreeMap < u8, String > ::Assoc),
+                quote!(alloc::collections::BTreeMap < u8, String > ::Assoc),
                 quote!(BTreeMap),
                 quote!(BTreeMap<u8>),
+                quote!(BTreeMap<u8, String, u16>),
                 quote!(BTreeMap<'a, u8>),
                 quote!(BTreeMap<u8, 'a>),
             ] {
@@ -789,11 +816,23 @@ mod proptests {
             #[test]
             fn matches_vec_and_rejects_other_types(suffix in 1u32..500u32) {
                 let elem = format_ident!("Item{suffix}");
-                let ok: syn::Type = syn::parse_quote!(alloc::vec::Vec<#elem>);
-                prop_assert!(extract_vec_elem_type_opt(&ok).is_some());
+                let expected = elem.to_string();
+                for ok_ts in [
+                    quote!(Vec<#elem>),
+                    quote!(std::vec::Vec<#elem>),
+                    quote!(alloc::vec::Vec<#elem>),
+                ] {
+                    let ok: syn::Type = syn::parse2(ok_ts).unwrap();
+                    let got = extract_vec_elem_type_opt(&ok).unwrap();
+                    prop_assert_eq!(quote!(#got).to_string(), expected.as_str());
+                }
                 for bad in [
                     quote!((#elem,)),
                     quote!(#elem),
+                    quote!(Option<#elem>),
+                    quote!(a::b::Foo<#elem>),
+                    quote!(Vec<#elem>::Assoc),
+                    quote!(alloc::vec::Vec<#elem>::Assoc),
                     quote!(Vec),
                     quote!(Vec<#elem, #elem>),
                     quote!(Vec<'a>),
@@ -822,13 +861,27 @@ mod proptests {
             fn matches_btree_map_and_rejects_other_types(suffix in 1u32..500u32) {
                 let k = format_ident!("Key{suffix}");
                 let v = format_ident!("Val{suffix}");
-                let ok: syn::Type = syn::parse_quote!(alloc::collections::BTreeMap<#k, #v>);
-                prop_assert!(extract_map_kv_types_opt(&ok).is_some());
+                let expected_k = k.to_string();
+                let expected_v = v.to_string();
+                for ok_ts in [
+                    quote!(BTreeMap<#k, #v>),
+                    quote!(alloc::collections::BTreeMap<#k, #v>),
+                ] {
+                    let ok: syn::Type = syn::parse2(ok_ts).unwrap();
+                    let (got_k, got_v) = extract_map_kv_types_opt(&ok).unwrap();
+                    prop_assert_eq!(quote!(#got_k).to_string(), expected_k.as_str());
+                    prop_assert_eq!(quote!(#got_v).to_string(), expected_v.as_str());
+                }
                 for bad in [
                     quote!((#k,)),
                     quote!(#k),
+                    quote!(HashMap<#k, #v>),
+                    quote!(a::b::Foo<#k, #v>),
+                    quote!(BTreeMap<#k, #v>::Assoc),
+                    quote!(alloc::collections::BTreeMap<#k, #v>::Assoc),
                     quote!(BTreeMap),
                     quote!(BTreeMap<#k>),
+                    quote!(BTreeMap<#k, #v, #v>),
                     quote!(BTreeMap<'a, #v>),
                     quote!(BTreeMap<#k, 'a>),
                 ] {

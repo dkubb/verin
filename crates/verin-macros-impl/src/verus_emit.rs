@@ -576,13 +576,12 @@ mod tests {
         use crate::domain::NumericConstraint;
 
         #[test]
-        fn emits_verus_modules_for_all_numeric_constraints_widens_and_derives() {
+        fn emits_verus_modules_for_within_at_least_and_at_most_constraints() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Rate");
             let err_name = format_ident!("RateError");
             let u8_ty: syn::Type = syn::parse_quote!(u8);
             let i8_ty: syn::Type = syn::parse_quote!(i8);
-            let usize_ty: syn::Type = syn::parse_quote!(usize);
             let target_a: syn::Type = syn::parse_quote!(WideA);
             let target_b: syn::Type = syn::parse_quote!(WideB);
             let try_new = quote!(Ok(Self(refined)));
@@ -612,6 +611,9 @@ mod tests {
             assert!(within_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(within_out.contains("pub fn widen"));
             assert!(within_out.contains("derive (Debug)"));
+            assert!(!within_out.contains("derive (Debug , Clone)"));
+            assert!(within_out.contains("doc = \"doc comment\""));
+            assert!(within_out.contains("out matches Ok (res) ==> ("));
 
             let at_least_out = emit_numeric_verus(
                 &vis,
@@ -628,6 +630,7 @@ mod tests {
             .to_string();
             assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(!at_least_out.contains("pub fn widen"));
+            assert!(!at_least_out.contains("derive ("));
 
             let at_most_unsigned_out = emit_numeric_verus(
                 &vis,
@@ -643,6 +646,7 @@ mod tests {
             )
             .to_string();
             assert!(!at_most_unsigned_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(at_most_unsigned_out.contains("derive (Copy , Clone)"));
             assert!(at_most_unsigned_out.contains("0 <="));
 
             let at_most_signed_out = emit_numeric_verus(
@@ -658,7 +662,19 @@ mod tests {
                 &[],
             )
             .to_string();
+            assert!(!at_most_signed_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(at_most_signed_out.contains("derive (123)"));
+            assert!(!at_most_signed_out.contains("0 <="));
             assert!(at_most_signed_out.contains("as int) <= (0i128 as int)"));
+        }
+
+        #[test]
+        fn emits_index_below_verus_module_with_checked_ops() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Rate");
+            let err_name = format_ident!("RateError");
+            let usize_ty: syn::Type = syn::parse_quote!(usize);
+            let try_new = quote!(Ok(Self(refined)));
 
             let idx_out = emit_numeric_verus(
                 &vis,
@@ -676,6 +692,8 @@ mod tests {
             assert!(idx_out.contains("pub fn get_from"));
             assert!(idx_out.contains("pub fn checked_add"));
             assert!(idx_out.contains("pub fn checked_sub"));
+            assert!(idx_out.contains("out matches Some (res) ==> ("));
+            assert!(idx_out.contains("out matches None ==> ("));
         }
     }
 
@@ -725,7 +743,11 @@ mod tests {
             )
             .to_string();
             assert!(single_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(single_out.contains("doc = \"doc\""));
+            assert!(!single_out.contains("derive ("));
             assert!(single_out.contains("out == self . spec_start ()"));
+            assert!(single_out.contains("out matches Ok (res) ==> ("));
+            assert!(single_out.contains("out matches Err (_) ==> ! ("));
 
             let multi_out = emit_model_verus(
                 &vis,
@@ -740,7 +762,9 @@ mod tests {
                 &quote!((self.start, self.end)),
             )
             .to_string();
+            assert!(multi_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(multi_out.contains("derive (Debug)"));
+            assert!(!multi_out.contains("derive (Debug , Clone)"));
             assert!(multi_out.contains("out == (self . spec_start () , self . spec_end ())"));
 
             let copy_out = emit_model_verus(
@@ -757,6 +781,7 @@ mod tests {
             )
             .to_string();
             assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(copy_out.contains("derive (Copy , Clone)"));
 
             let non_path_out = emit_model_verus(
                 &vis,
@@ -772,6 +797,7 @@ mod tests {
             )
             .to_string();
             assert!(!non_path_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(non_path_out.contains("derive (123)"));
         }
     }
 }
@@ -869,6 +895,10 @@ mod proptests {
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 prop_assert!(w.contains("pub fn widen"));
                 prop_assert!(w.contains(&expected_clone));
+                prop_assert!(w.contains("derive (Debug)"));
+                prop_assert!(!w.contains("derive (Debug , Clone)"));
+                prop_assert!(w.contains("doc = \"doc\""));
+                prop_assert!(w.contains("out matches Ok (res) ==> ("));
 
                 let al = emit_numeric_verus(
                     &vis,
@@ -883,7 +913,9 @@ mod proptests {
                     &[target_a, target_b],
                 )
                 .to_string();
+                prop_assert!(al.contains(&expected_clone));
                 prop_assert!(!al.contains("pub fn widen"));
+                prop_assert!(!al.contains("derive ("));
 
                 let am_u = emit_numeric_verus(
                     &vis,
@@ -898,6 +930,8 @@ mod proptests {
                     &[],
                 )
                 .to_string();
+                prop_assert!(!am_u.contains(&expected_clone));
+                prop_assert!(am_u.contains("derive (Copy , Clone)"));
                 prop_assert!(am_u.contains("0 <="));
 
                 let am_i = emit_numeric_verus(
@@ -913,6 +947,9 @@ mod proptests {
                     &[],
                 )
                 .to_string();
+                prop_assert!(!am_i.contains(&expected_clone));
+                prop_assert!(am_i.contains("derive (123)"));
+                prop_assert!(!am_i.contains("0 <="));
                 prop_assert!(am_i.contains("verin_type_invariant"));
 
                 let idx = emit_numeric_verus(
@@ -931,6 +968,8 @@ mod proptests {
                 prop_assert!(idx.contains("pub fn get_from"));
                 prop_assert!(idx.contains("pub fn checked_add"));
                 prop_assert!(idx.contains("pub fn checked_sub"));
+                prop_assert!(idx.contains("out matches Some (res) ==> ("));
+                prop_assert!(idx.contains("out matches None ==> ("));
             }
         }
     }
@@ -991,7 +1030,13 @@ mod proptests {
                 )
                 .to_string();
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                let expected_single_parts = format!("out == self . spec_{f1} ()");
                 prop_assert!(s_out.contains(&expected_clone));
+                prop_assert!(s_out.contains("doc = \"doc\""));
+                prop_assert!(!s_out.contains("derive ("));
+                prop_assert!(s_out.contains(&expected_single_parts));
+                prop_assert!(s_out.contains("out matches Ok (res) ==> ("));
+                prop_assert!(s_out.contains("out matches Err (_) ==> ! ("));
 
                 let m_out = emit_model_verus(
                     &vis,
@@ -1007,7 +1052,13 @@ mod proptests {
                 )
                 .to_string();
                 let expected_mod = format!("__verin_verus_model_{name}");
+                let expected_multi_parts =
+                    format!("out == (self . spec_{f1} () , self . spec_{f2} ())");
                 prop_assert!(m_out.contains(&expected_mod));
+                prop_assert!(m_out.contains(&expected_clone));
+                prop_assert!(m_out.contains("derive (Debug)"));
+                prop_assert!(!m_out.contains("derive (Debug , Clone)"));
+                prop_assert!(m_out.contains(&expected_multi_parts));
 
                 let c_out = emit_model_verus(
                     &vis,
@@ -1023,6 +1074,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
+                prop_assert!(c_out.contains("derive (Copy , Clone)"));
 
                 let n_out = emit_model_verus(
                     &vis,
@@ -1038,6 +1090,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!n_out.contains("impl :: core :: clone :: Clone"));
+                prop_assert!(n_out.contains("derive (123)"));
             }
         }
     }
