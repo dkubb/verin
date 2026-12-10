@@ -7,7 +7,6 @@
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::collections::BTreeMap;
-#[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::string::String;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::vec::Vec;
@@ -30,14 +29,26 @@ use crate::composition::{And, Either};
 use crate::primitive::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, DurationAtLeast, DurationAtMost,
     DurationBoundGate, DurationInRange, DurationRangeGate, IndexBelow, IndexGate, IndexOutOfRange,
-    RangeError, Within, WithinGate,
+    LenChars, RangeError, StrRule, Within, WithinGate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
-use crate::primitive::{
-    Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems, StrRule,
-};
+use crate::primitive::{Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::verus_proofs::{VerusStrPred, spec_distinct};
+
+/// Construct a character-bounded `Refined<String, StrRule<LenChars<0, MAX>>>`
+/// by retaining at most `MAX` Unicode scalar values from `raw`.
+#[inline]
+#[must_use]
+pub(crate) fn refined_truncated_chars<const MAX: usize>(
+    raw: &str,
+) -> Refined<String, StrRule<LenChars<0, MAX>>> {
+    let mut out = String::new();
+    for ch in raw.chars().take(MAX) {
+        out.push(ch);
+    }
+    Refined::from_proven(out)
+}
 
 impl<const MIN_NANOS: u128, const MAX_NANOS: u128>
     Refined<Duration, DurationInRange<MIN_NANOS, MAX_NANOS>>
@@ -783,6 +794,19 @@ vstd::prelude::verus! {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod refined_truncated_chars {
+        use super::super::refined_truncated_chars;
+
+        #[test]
+        fn retains_up_to_max_unicode_scalars() {
+            assert_eq!(refined_truncated_chars::<4>("").as_inner(), "");
+            assert_eq!(refined_truncated_chars::<4>("abc").as_inner(), "abc");
+            assert_eq!(refined_truncated_chars::<4>("abcd").as_inner(), "abcd");
+            assert_eq!(refined_truncated_chars::<4>("abcdef").as_inner(), "abcd");
+            assert_eq!(refined_truncated_chars::<4>("ééééé").as_inner(), "éééé");
+        }
+    }
+
     mod refined {
         pub(super) mod duration {
             pub(super) mod duration_in_range {
@@ -912,6 +936,29 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod refined_truncated_chars {
+        use alloc::string::String;
+        use proptest::prelude::*;
+
+        use super::super::refined_truncated_chars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_chars_take_max_for_arbitrary_utf8(raw in "\\PC{0,32}") {
+                let bounded = refined_truncated_chars::<8>(&raw);
+                let expected: String = raw.chars().take(8).collect();
+                prop_assert_eq!(bounded.as_inner(), &expected);
+                prop_assert!(bounded.as_inner().chars().count() <= 8);
+            }
+        }
+    }
+
     mod refined {
         pub(super) mod duration {
             pub(super) mod duration_in_range {

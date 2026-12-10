@@ -12,5 +12,6 @@ mod value;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub(crate) use carrier::PredMarker;
 pub use carrier::Refined;
+pub(crate) use const_ctor::refined_truncated_chars;
 pub use traits::{AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, force_gate};
 pub use value::Value;

@@ -6,7 +6,8 @@ use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::marker::PhantomData;
 
-use crate::kernel::Value;
+use crate::kernel::{Refined, Value};
+use crate::primitive::string::{LenChars, StrRule};
 
 /// Maximum Unicode scalar characters retained in [`ClosedSetError::received`].
 pub const CLOSED_SET_ERROR_MAX_CHARS: usize = 64;
@@ -17,7 +18,7 @@ pub const CLOSED_SET_ERROR_MAX_CHARS: usize = 64;
 /// input so untrusted payloads cannot inflate error memory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClosedSetError<K> {
-    received: String,
+    received: Refined<String, StrRule<LenChars<0, CLOSED_SET_ERROR_MAX_CHARS>>>,
     _key: PhantomData<fn() -> K>,
 }
 
@@ -25,24 +26,20 @@ impl<K> ClosedSetError<K> {
     /// Create a bounded error retaining at most 64 chars of `raw`.
     #[must_use]
     pub fn new(raw: &str) -> Self {
-        let mut received = String::new();
-        for ch in raw.chars().take(CLOSED_SET_ERROR_MAX_CHARS) {
-            received.push(ch);
-        }
-        Self { received, _key: PhantomData }
+        Self { received: crate::kernel::refined_truncated_chars(raw), _key: PhantomData }
     }
 
     /// Borrow the bounded snippet of the rejected wire string.
     #[inline]
     #[must_use]
     pub fn received(&self) -> &str {
-        self.received.as_str()
+        self.received.as_inner().as_str()
     }
 }
 
 impl<K> Display for ClosedSetError<K> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "unrecognized closed-set wire value {:?}", self.received)
+        write!(f, "unrecognized closed-set wire value {:?}", self.received.as_inner())
     }
 }
 
