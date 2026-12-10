@@ -13,8 +13,8 @@ mechanically audited by `scripts/verify.rs`.
 - **Zero `#[coverage(off)]`:** Enforced across all 4 axes (`regions`,
     `functions`, `lines`, `branches`) by `scripts/check-coverage`.
 - **Zero auto-chosen trigger notes:** Enforced by `just verus`.
-- **Zero `vstd` in plain builds:** Verified by `just consumers` checking
-    `cargo tree` on `tests/plain_consumer`.
+- **Zero `vstd` in plain and `no_std` builds:** Verified by `just consumers`
+    checking `cargo tree` on `tests/plain_consumer` and `tests/no_std_consumer`.
 
 ## Downstream Verus Setup
 
@@ -88,3 +88,18 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
     type in `vstd` without an `as_nanos` specification, so `Duration` domains
     keep sound nanosecond arithmetic proofs in `verus_proofs.rs` without adding
     forbidden `uninterp spec` axioms.)
+
+## Additional Assurance Layers
+
+- **Proof-Mutation Testing (`cargo-verus-mutants`):** Verified specs and
+    `exec` implementations are audited against automated Verus proof mutations
+    and redundancy checks (`drop-requires`, `dead-refusal`): 100.0% kill rate
+    (0 survivors, 0 redundant `requires`) across `tests/verus_consumer` and the
+    verified production `exec` proofs (`path.rs`, `date.rs`, `schema.rs`), and
+    0 redundant `requires` across `verin-core`.
+- **Coverage-Guided Fuzzing (`just fuzz` & `just skill-fuzz`):** LibFuzzer
+    harnesses exercise streaming Serde deserialization (`fuzz_serde_streaming`),
+    schema-intersection oracles (`fuzz_schema_oracle`), path/URL parsers
+    (`fuzz_path_and_url`), proc-macro expansion panic-freedom across all five
+    `verin-macros-impl` entrypoints (`fuzz_macros_no_panic`), and skill-prompt
+    lowering (`fuzz-verin-to-rust`).

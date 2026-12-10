@@ -147,6 +147,7 @@ fuzz target="all" seconds="15":
         run_one fuzz_serde_streaming
         run_one fuzz_schema_oracle
         run_one fuzz_path_and_url
+        run_one fuzz_macros_no_panic
     else
         run_one "{{target}}"
     fi

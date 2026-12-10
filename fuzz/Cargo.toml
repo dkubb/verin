@@ -11,10 +11,12 @@ description  = "Opt-in differential cargo-fuzz harnesses for verin."
 cargo-fuzz = true
 
 [dependencies]
-arbitrary     = { version = "1.4", features = ["derive"] }
-libfuzzer-sys = "0.4"
-serde_json    = "1.0"
-verin         = { path = "..", features = ["serde", "schemars", "url"] }
+arbitrary         = { version = "1.4", features = ["derive"] }
+libfuzzer-sys     = "0.4"
+proc-macro2       = "1.0"
+serde_json        = "1.0"
+verin             = { path = "..", features = ["serde", "schemars", "url"] }
+verin-macros-impl = { path = "../crates/verin-macros-impl", features = ["serde", "schemars", "proptest", "decimal-serde", "chrono-serde", "url-serde"] }
 
 [[bin]]
 name = "fuzz_serde_streaming"
@@ -33,6 +35,13 @@ bench = false
 [[bin]]
 name = "fuzz_path_and_url"
 path = "fuzz_targets/fuzz_path_and_url.rs"
+test = false
+doc  = false
+bench = false
+
+[[bin]]
+name = "fuzz_macros_no_panic"
+path = "fuzz_targets/fuzz_macros_no_panic.rs"
 test = false
 doc  = false
 bench = false
