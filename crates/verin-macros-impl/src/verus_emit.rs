@@ -223,6 +223,7 @@ pub fn emit_numeric_verus(
     widens_to: &[Type],
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_{name}");
+    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let inv_on_inner = bounds_expr(constraint, is_unsigned, &quote! { self.0.spec_inner() });
     let inv_on_refined = bounds_expr(constraint, is_unsigned, &quote! { refined.spec_inner() });
@@ -237,7 +238,7 @@ pub fn emit_numeric_verus(
             /// Verified zero-cost widening into the declared target domain type.
             #[inline]
             #[must_use]
-            pub fn widen(self) -> (out: #single)
+            #mvis fn widen(self) -> (out: #single)
                 ensures
                     out@ == self@,
             {
@@ -255,7 +256,7 @@ pub fn emit_numeric_verus(
                         /// Verified zero-cost widening into a declared target domain type.
                         #[inline]
                         #[must_use]
-                        pub fn #fn_name(self) -> (out: #target)
+                        #mvis fn #fn_name(self) -> (out: #target)
                             ensures
                                 out@ == self@,
                         {
@@ -278,7 +279,7 @@ pub fn emit_numeric_verus(
                 /// Verified panic-free shared indexing into `[T; N]`.
                 #[inline]
                 #[must_use]
-                pub fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
+                #mvis fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
                     ensures
                         0 <= self@ && self@ < (#n as int),
                         *out == array[self@],
@@ -291,7 +292,7 @@ pub fn emit_numeric_verus(
 
                 /// Verified panic-free in-place element update in `[T; N]`.
                 #[inline]
-                pub fn set_in<T>(&self, array: &mut [T; #n], value: T)
+                #mvis fn set_in<T>(&self, array: &mut [T; #n], value: T)
                     ensures
                         0 <= self@ && self@ < (#n as int),
                         final(array)@ == old(array)@.update(self@, value),
@@ -305,7 +306,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked addition preserving `0..N`.
                 #[inline]
                 #[must_use]
-                pub fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+                #mvis fn checked_add(self, rhs: usize) -> (out: Option<Self>)
                     ensures
                         out matches Some(res) #imp (
                             res@ == self@ + (rhs as int)
@@ -328,7 +329,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked subtraction preserving `0..N`.
                 #[inline]
                 #[must_use]
-                pub fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
+                #mvis fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
                     ensures
                         out matches Some(res) #imp (
                             res@ == self@ - (rhs as int)
@@ -454,7 +455,7 @@ pub fn emit_numeric_verus(
                         /// Internal Z3-checked constructor for zero-cost `widens_to`.
                         #[doc(hidden)]
                         #[inline]
-                        pub fn __verin_from_refined(
+                        #mvis fn __verin_from_refined(
                             refined: ::verin::Refined<#inner_ty, #pred_ty>,
                         ) -> (out: Self)
                             requires
@@ -467,7 +468,7 @@ pub fn emit_numeric_verus(
 
                         /// Validate `raw` against the domain invariant and construct `Self`.
                         #[inline]
-                        pub const fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
+                        #mvis const fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
                             ensures
                                 out matches Ok(res) #imp (
                                     res@ == (raw as int)
@@ -482,7 +483,7 @@ pub fn emit_numeric_verus(
                         /// satisfy the domain invariant at the call site.
                         #[inline]
                         #[must_use]
-                        pub const fn const_new<const N: #inner_ty>() -> (out: Self)
+                        #mvis const fn const_new<const N: #inner_ty>() -> (out: Self)
                             requires
                                 #bounds_on_n,
                             ensures
@@ -509,7 +510,7 @@ pub fn emit_numeric_verus(
                         /// the carried `#[verifier::type_invariant]` bounds to Z3.
                         #[inline]
                         #[must_use]
-                        pub const fn as_inner(&self) -> (out: &#inner_ty)
+                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
                             ensures
                                 (*out as int) == self@,
                                 #bounds_on_ref_out,
@@ -523,7 +524,7 @@ pub fn emit_numeric_verus(
                         /// Consume this domain value and return the underlying carrier.
                         #[inline]
                         #[must_use]
-                        pub fn into_inner(self) -> (out: #inner_ty)
+                        #mvis fn into_inner(self) -> (out: #inner_ty)
                             ensures
                                 (out as int) == self@,
                                 #bounds_on_val_out,
@@ -989,7 +990,7 @@ pub fn emit_str_verus(
                 #[allow(clippy::same_name_method)]
                 impl<'a> #ref_name<'a> {
                     /// Mathematical sequence of Unicode scalar values carried by this borrowed view.
-                    pub closed spec fn spec_chars(&self) -> Seq<char> {
+                    #mvis closed spec fn spec_chars(&self) -> Seq<char> {
                         self.0.spec_inner()@
                     }
 
@@ -1095,6 +1096,9 @@ pub fn emit_str_verus(
                     #[allow(clippy::same_name_method)]
                     impl #name {
                         /// Mathematical sequence of Unicode scalar values carried by this string domain.
+                        ///
+                        /// Kept `pub` (inherent to `#name`, ghost-only) because `Clone::clone`
+                        /// is a public trait method whose `ensures` clause cites `spec_chars`.
                         pub closed spec fn spec_chars(&self) -> Seq<char> {
                             self.0.spec_inner()@
                         }
@@ -1388,7 +1392,7 @@ pub fn emit_vec_verus(
                     #[allow(clippy::same_name_method)]
                     impl #name {
                         /// Specification predicate defining the collection domain invariant.
-                        pub open spec fn spec_invariant(seq: Seq<#elem_ty>) -> bool {
+                        #mvis open spec fn spec_invariant(seq: Seq<#elem_ty>) -> bool {
                             #inv_on_seq
                         }
 
@@ -1837,7 +1841,7 @@ mod tests {
                 &NumericConstraint::AtLeast(-5),
                 false,
                 &try_new,
-                &[target_a, target_b, non_path],
+                &[target_a.clone(), target_b, non_path],
             )
             .to_string();
             assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
@@ -1879,6 +1883,63 @@ mod tests {
             assert!(at_most_signed_out.contains("derive (123)"));
             assert!(!at_most_signed_out.contains("0 <="));
             assert!(at_most_signed_out.contains("as int) <= (0i128 as int)"));
+        }
+
+        #[test]
+        fn preserves_private_and_crate_visibilities_without_pub_leaks() {
+            let name = format_ident!("Rate");
+            let err_name = format_ident!("RateError");
+            let u8_ty: syn::Type = syn::parse_quote!(u8);
+            let target_a: syn::Type = syn::parse_quote!(WideA);
+            let try_new = quote!(Ok(Self(refined)));
+            let attrs_debug_clone: Vec<syn::Attribute> = vec![
+                syn::parse_quote!(#[doc = "doc comment"]),
+                syn::parse_quote!(#[derive(Debug, Clone)]),
+            ];
+
+            let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+            let priv_out = emit_numeric_verus(
+                &priv_vis,
+                &name,
+                &attrs_debug_clone,
+                &u8_ty,
+                &quote!(::verin::Within<1, 100>),
+                &err_name,
+                &NumericConstraint::Within(1, 100),
+                true,
+                &try_new,
+                std::slice::from_ref(&target_a),
+            )
+            .to_string();
+            assert!(priv_out.contains("pub (super) fn widen"));
+            assert!(priv_out.contains("pub (super) const fn try_new"));
+            assert!(priv_out.contains("pub (super) const fn const_new"));
+            assert!(priv_out.contains("pub (super) const fn as_inner"));
+            assert!(priv_out.contains("pub (super) fn into_inner"));
+            assert!(!priv_out.contains("pub fn widen"));
+            assert!(!priv_out.contains("pub const fn try_new"));
+
+            let crate_vis: syn::Visibility = syn::parse_quote!(pub(crate));
+            let crate_out = emit_numeric_verus(
+                &crate_vis,
+                &name,
+                &[],
+                &syn::parse_quote!(usize),
+                &quote!(::verin::IndexBelow<4>),
+                &err_name,
+                &NumericConstraint::IndexBelow(
+                    verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
+                ),
+                true,
+                &try_new,
+                &[],
+            )
+            .to_string();
+            assert!(crate_out.contains("pub (crate) fn get_from"));
+            assert!(crate_out.contains("pub (crate) fn set_in"));
+            assert!(crate_out.contains("pub (crate) fn checked_add"));
+            assert!(crate_out.contains("pub (crate) fn checked_sub"));
+            assert!(!crate_out.contains("pub fn get_from"));
         }
 
         #[test]
@@ -2112,6 +2173,22 @@ mod tests {
             assert!(!with_norm.contains("as_domain_ref"));
             assert!(with_norm.contains("verus_ascii_uppercase_string"));
             assert!(with_norm.contains("derive (Debug)"));
+
+            let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+            let priv_str = emit_str_verus(
+                &priv_vis,
+                &name,
+                &attrs_plain,
+                &pred_ty,
+                &err_name,
+                &map_arms,
+                &[],
+                Some(&ref_name),
+            )
+            .to_string();
+            assert!(priv_str.contains("pub (super) closed spec fn spec_chars"));
+            assert!(priv_str.contains("pub (super) fn as_domain_ref"));
+            assert!(!priv_str.contains("pub fn as_domain_ref"));
         }
     }
 
@@ -2256,6 +2333,33 @@ mod tests {
             assert!(len_distinct_non_empty.contains("pub fn first"));
             assert!(len_distinct_non_empty.contains("pub fn last"));
             assert!(len_distinct_non_empty.contains("verus_clone_eq"));
+        }
+
+        #[test]
+        fn preserves_private_visibility_on_spec_invariant() {
+            let name = format_ident!("Ids");
+            let err_name = format_ident!("IdsError");
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
+            let elem_ty: syn::Type = syn::parse_quote!(u16);
+            let pred_ty = quote!(::verin::LenItems<1, 4>);
+            let map_err = quote!(IdsError::Len { actual: err.actual });
+            let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+
+            let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+            let priv_vec = emit_vec_verus(
+                &priv_vis,
+                &name,
+                &attrs_plain,
+                &vec_ty,
+                &elem_ty,
+                &pred_ty,
+                &err_name,
+                VecVerusKind::Len(1, 4),
+                &map_err,
+            )
+            .to_string();
+            assert!(priv_vec.contains("pub (super) open spec fn spec_invariant"));
+            assert!(!priv_vec.contains("pub open spec fn spec_invariant"));
         }
     }
 }
@@ -2578,7 +2682,7 @@ mod proptests {
                     &NumericConstraint::AtLeast(lo),
                     false,
                     &try_new,
-                    &[target_a, target_b, non_path],
+                    &[target_a.clone(), target_b, non_path],
                 )
                 .to_string();
                 prop_assert!(al.contains(&expected_clone));
@@ -2644,6 +2748,24 @@ mod proptests {
                 prop_assert!(idx.contains("pub fn checked_sub"));
                 prop_assert!(idx.contains("out matches Some (res) ==> ("));
                 prop_assert!(idx.contains("out matches None ==> ("));
+
+                let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+                let priv_w = emit_numeric_verus(
+                    &priv_vis,
+                    &name,
+                    &[],
+                    &i8_ty,
+                    &quote!(::verin::Within<#lo, #hi>),
+                    &err_name,
+                    &NumericConstraint::Within(lo, hi),
+                    false,
+                    &try_new,
+                    std::slice::from_ref(&target_a),
+                )
+                .to_string();
+                prop_assert!(priv_w.contains("pub (super) fn widen"));
+                prop_assert!(priv_w.contains("pub (super) const fn try_new"));
+                prop_assert!(!priv_w.contains("pub fn widen"));
             }
         }
     }
@@ -2843,6 +2965,22 @@ mod proptests {
                 prop_assert!(!with_norm.contains("as_domain_ref"));
                 prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
                 prop_assert!(with_norm.contains("verin_type_invariant"));
+
+                let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+                let priv_s = emit_str_verus(
+                    &priv_vis,
+                    &name,
+                    &attrs_plain,
+                    &pred_ty,
+                    &err_name,
+                    &map_arms,
+                    &[],
+                    Some(&ref_name),
+                )
+                .to_string();
+                prop_assert!(priv_s.contains("pub (super) closed spec fn spec_chars"));
+                prop_assert!(priv_s.contains("pub (super) fn as_domain_ref"));
+                prop_assert!(!priv_s.contains("pub fn as_domain_ref"));
             }
         }
     }
@@ -3008,6 +3146,22 @@ mod proptests {
                 prop_assert!(ld1.contains("spec_distinct"));
                 prop_assert!(ld1.contains("pub fn first"));
                 prop_assert!(ld1.contains("pub fn last"));
+
+                let priv_vis: syn::Visibility = syn::Visibility::Inherited;
+                let priv_v = emit_vec_verus(
+                    &priv_vis,
+                    &name,
+                    &attrs_plain,
+                    &vec_ty,
+                    &elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    VecVerusKind::Len(1, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(priv_v.contains("pub (super) open spec fn spec_invariant"));
+                prop_assert!(!priv_v.contains("pub open spec fn spec_invariant"));
             }
         }
     }

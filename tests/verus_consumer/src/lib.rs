@@ -760,3 +760,70 @@ verin::verus! {
         (score, tags_len, meta_len, first_note_byte)
     }
 }
+
+/// Regression module ensuring private and `pub(crate)` domains and models do not
+/// leak `pub` methods or fail Verus / Rust visibility checks.
+mod visibility_regression {
+    use alloc::collections::BTreeMap;
+    use alloc::vec::Vec;
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PrivateWide(u16);
+
+    #[verin::domain(10..=50, widens_to(PrivateWide))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PrivateNarrow(u16);
+
+    #[verin::domain(index_below(4))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct CrateIdx(usize);
+
+    #[verin::domain(bytes(2..=4), each_char(ascii_uppercase), borrowed = PrivateCodeRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PrivateCode(alloc::string::String);
+
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PrivateVec(Vec<u16>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct CrateMap(BTreeMap<u32, u64>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PrivateModel {
+        #[verin(1..=100)]
+        score: u16,
+    }
+
+    verin::verus! {
+        #[allow(dead_code)]
+        fn check_private_domains(
+            n: PrivateNarrow,
+            idx: CrateIdx,
+            arr: &[u8; 4],
+            code: &PrivateCode,
+            items: &PrivateVec,
+            map: &CrateMap,
+            model: &PrivateModel,
+        ) -> (out: (u16, u8, usize, usize, u16))
+            ensures
+                out.0 == n@,
+                10 <= out.0 && out.0 <= 50,
+                1 <= out.2 && out.2 <= 4,
+                1 <= out.3 && out.3 <= 4,
+                1 <= out.4 && out.4 <= 100,
+        {
+            let _ = *n.as_inner();
+            let w: PrivateWide = n.widen();
+            let elem = *idx.get_from(arr);
+            let _ = code.as_domain_ref();
+            let vlen = items.as_inner().len();
+            let mlen = map.len();
+            let s = *model.score();
+            (*w.as_inner(), elem, vlen, mlen, s)
+        }
+    }
+}
