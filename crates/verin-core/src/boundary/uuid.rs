@@ -18,6 +18,7 @@ pub const UUID_STR_LEN: usize = 36;
 
 /// Compile-time witness proving `V` is a valid RFC 9562 UUID version
 /// (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct UuidVersionGate<const V: u8>;
 
 impl<const V: u8> Sealed for UuidVersionGate<V> {}
@@ -32,6 +33,7 @@ impl<const V: u8> Gate for UuidVersionGate<V> {
 }
 
 /// Error returned when parsing or validating a [`UuidVersion<V>`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UuidVersionError {
     /// Input string was not a canonical 36-byte hyphenated UUID.
@@ -47,20 +49,6 @@ pub enum UuidVersionError {
     },
 }
 
-impl Display for UuidVersionError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidFormat => f.write_str("input is not a canonical 36-byte hyphenated UUID"),
-            Self::InvalidVariant => f.write_str("UUID variant must be RFC 4122 / RFC 9562"),
-            Self::WrongVersion { expected, actual } => {
-                write!(f, "expected UUID version {expected}, found version {actual}")
-            }
-        }
-    }
-}
-
-impl Error for UuidVersionError {}
-
 /// Pure `const fn` byte-level validator for RFC 9562 variant (`10xx` in octet 8)
 /// and version nibble `V` (high nibble of octet 6).
 ///
@@ -69,6 +57,7 @@ impl Error for UuidVersionError {}
 /// # Errors
 ///
 /// Returns [`UuidVersionError::InvalidVariant`] or [`UuidVersionError::WrongVersion`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[inline]
 pub const fn check_uuid_version_bytes<const V: u8>(
     bytes: &[u8; 16],
@@ -83,6 +72,125 @@ pub const fn check_uuid_version_bytes<const V: u8>(
     }
     Ok(())
 }
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+mod verus_uuid {
+    use vstd::prelude::*;
+
+    use crate::kernel::force_gate;
+
+    verus! {
+        /// Compile-time witness proving `V` is a valid RFC 9562 UUID version
+        /// (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
+        pub struct UuidVersionGate<const V: u8>;
+
+        /// Error returned when parsing or validating a [`super::UuidVersion<V>`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum UuidVersionError {
+            /// Input string was not a canonical 36-byte hyphenated UUID.
+            InvalidFormat,
+            /// UUID variant bits were not RFC 4122 / RFC 9562 (`10xx`).
+            InvalidVariant,
+            /// UUID version nibble did not match the required RFC 9562 version.
+            WrongVersion {
+                /// Required RFC 9562 version (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
+                expected: u8,
+                /// Observed 4-bit version nibble (`0..=15`).
+                actual: u8,
+            },
+        }
+
+        /// Mathematical specification of the RFC 4122 / RFC 9562 variant (`10xx` in octet 8).
+        pub open spec fn spec_uuid_is_rfc9562_variant(b8: u8) -> bool {
+            (b8 & 0b1100_0000u8) == 0b1000_0000u8
+        }
+
+        /// Mathematical specification of the RFC 9562 4-bit version nibble (high nibble of octet 6).
+        pub open spec fn spec_uuid_version_nibble(b6: u8) -> u8 {
+            b6 >> 4u8
+        }
+
+        /// Proof (`by(bit_vector)`) that the RFC 9562 variant mask characterizes
+        /// `0x80..=0xBF` exactly, excluding both `0x00` (nil) and `0xFF` (max).
+        pub proof fn lemma_uuid_rfc9562_variant_range(b8: u8)
+            ensures
+                spec_uuid_is_rfc9562_variant(b8) <==> (0x80u8 <= b8 && b8 <= 0xBFu8),
+                spec_uuid_is_rfc9562_variant(b8) ==> (b8 != 0x00u8 && b8 != 0xFFu8),
+        {
+            assert(((b8 & 0b1100_0000u8) == 0b1000_0000u8) <==> (0x80u8 <= b8 && b8 <= 0xBFu8))
+                by (bit_vector);
+        }
+
+        /// Pure Verus-verified `const fn` byte-level validator for RFC 9562 variant
+        /// (`10xx` in octet 8) and version nibble `V` (high nibble of octet 6).
+        ///
+        /// Automatically proves exclusion of `Uuid::nil()` (`0x00`) and `Uuid::max()` (`0xFF`).
+        #[inline]
+        pub const fn check_uuid_version_bytes<const V: u8>(
+            bytes: &[u8; 16],
+        ) -> (out: Result<(), UuidVersionError>)
+            ensures
+                out matches Ok(()) <==> (
+                    spec_uuid_is_rfc9562_variant(bytes[8])
+                    && spec_uuid_version_nibble(bytes[6]) == V
+                ),
+                out matches Ok(()) ==> (
+                    0x80u8 <= bytes[8] && bytes[8] <= 0xBFu8
+                    && bytes[8] != 0x00u8
+                    && bytes[8] != 0xFFu8
+                    && (bytes[6] >> 4u8) == V
+                ),
+                out matches Err(UuidVersionError::InvalidVariant)
+                    <==> !spec_uuid_is_rfc9562_variant(bytes[8]),
+                out matches Err(UuidVersionError::WrongVersion { expected, actual }) ==> (
+                    spec_uuid_is_rfc9562_variant(bytes[8])
+                    && expected == V
+                    && actual == spec_uuid_version_nibble(bytes[6])
+                    && actual != V
+                ),
+                (spec_uuid_is_rfc9562_variant(bytes[8]) && spec_uuid_version_nibble(bytes[6]) != V)
+                    ==> out == Err(UuidVersionError::WrongVersion {
+                        expected: V,
+                        actual: spec_uuid_version_nibble(bytes[6]),
+                    }),
+                !(out matches Err(UuidVersionError::InvalidFormat)),
+        {
+            force_gate::<UuidVersionGate<V>>();
+            proof {
+                lemma_uuid_rfc9562_variant_range(bytes[8]);
+            }
+            if (bytes[8] & 0b1100_0000) != 0b1000_0000 {
+                return Err(UuidVersionError::InvalidVariant);
+            }
+            let actual = bytes[6] >> 4;
+            if actual != V {
+                return Err(UuidVersionError::WrongVersion { expected: V, actual });
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use verus_uuid::{
+    UuidVersionError, UuidVersionGate, check_uuid_version_bytes, lemma_uuid_rfc9562_variant_range,
+    spec_uuid_is_rfc9562_variant, spec_uuid_version_nibble,
+};
+
+impl Display for UuidVersionError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFormat => f.write_str("input is not a canonical 36-byte hyphenated UUID"),
+            Self::InvalidVariant => f.write_str("UUID variant must be RFC 4122 / RFC 9562"),
+            Self::WrongVersion { expected, actual } => {
+                write!(f, "expected UUID version {expected}, found version {actual}")
+            }
+        }
+    }
+}
+
+impl Error for UuidVersionError {}
 
 /// Predicate enforcing an RFC 4122 / RFC 9562 UUID of exact version `V`
 /// (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
