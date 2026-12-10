@@ -222,6 +222,31 @@ pub fn try_fare_sheet_lookup(
     Some(sheet.0[cabin])
 }
 
+/// Compile-time `const` construction and `const fn as_inner` parity check.
+pub const DEFAULT_DISCOUNT: DiscountRate = DiscountRate::const_new::<20>();
+
+/// `const fn` accessor exercising numeric `const fn as_inner` parity.
+#[must_use]
+pub const fn discount_pct(rate: &DiscountRate) -> u8 {
+    *rate.as_inner()
+}
+
+/// Dual-mode parity check for `closed_set::{verus_parse_bytes, refined_index}`,
+/// multi-target `widens_to` `widen<T>()`, and `IndexBelow::get_mut_from`.
+#[must_use]
+pub fn dual_mode_api_parity(
+    ephem: EphemeralPort,
+    idx: LedgerBucket,
+    arr: &mut [u32; 4],
+    raw: &[u8],
+) -> (Port, u32, Option<verin::Refined<usize, verin::IndexBelow<3>>>) {
+    let port: Port = ephem.widen();
+    let slot = idx.get_mut_from(arr);
+    *slot = *slot + 1;
+    let parsed_idx = CabinClass::verus_parse_bytes(raw).map(CabinClass::refined_index);
+    (port, *slot, parsed_idx)
+}
+
 /// Verified `#[verin::model]` whose field names collide with internal macro bindings.
 #[verin::model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -330,6 +330,45 @@ pub fn emit_numeric_verus(
         | NumericConstraint::AtMost(_) => quote! {},
     };
 
+    let extra_plain_verus_companion = {
+        let multi_widen = if widens_to.len() > 1 {
+            quote! {
+                /// Zero-cost widening into any declared target domain type via `From<Self>`
+                /// (dual-mode parity with plain Rust).
+                #[inline]
+                #[must_use]
+                #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
+                    T::from(self)
+                }
+            }
+        } else {
+            quote! {}
+        };
+        let idx_mut = if let NumericConstraint::IndexBelow(n) = *constraint {
+            let n = *n.as_inner();
+            quote! {
+                /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
+                #[inline]
+                #[must_use]
+                #vis fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
+                    self.0.get_mut_from(array)
+                }
+            }
+        } else {
+            quote! {}
+        };
+        if multi_widen.is_empty() && idx_mut.is_empty() {
+            quote! {}
+        } else {
+            quote! {
+                impl #name {
+                    #multi_widen
+                    #idx_mut
+                }
+            }
+        }
+    };
+
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
     let verified_clone_impl = if emit_verified_clone {
         quote! {
@@ -402,7 +441,7 @@ pub fn emit_numeric_verus(
 
                         /// Validate `raw` against the domain invariant and construct `Self`.
                         #[inline]
-                        pub fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
+                        pub const fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
                             ensures
                                 out matches Ok(res) #imp (
                                     res@ == (raw as int)
@@ -417,7 +456,7 @@ pub fn emit_numeric_verus(
                         /// satisfy the domain invariant at the call site.
                         #[inline]
                         #[must_use]
-                        pub fn const_new<const N: #inner_ty>() -> (out: Self)
+                        pub const fn const_new<const N: #inner_ty>() -> (out: Self)
                             requires
                                 #bounds_on_n,
                             ensures
@@ -430,7 +469,11 @@ pub fn emit_numeric_verus(
                                     proof {
                                         assert(false);
                                     }
-                                    ::verin::__private::vstd::pervasive::unreached()
+                                    loop
+                                        invariant
+                                            false,
+                                        decreases 0int,
+                                    {}
                                 }
                             }
                         }
@@ -439,7 +482,7 @@ pub fn emit_numeric_verus(
                         /// the carried `#[verifier::type_invariant]` bounds to Z3.
                         #[inline]
                         #[must_use]
-                        pub fn as_inner(&self) -> (out: &#inner_ty)
+                        pub const fn as_inner(&self) -> (out: &#inner_ty)
                             ensures
                                 (*out as int) == self@,
                                 #bounds_on_ref_out,
@@ -469,6 +512,8 @@ pub fn emit_numeric_verus(
                     }
                 }
             }
+
+            #extra_plain_verus_companion
         }
     }
 }

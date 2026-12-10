@@ -232,6 +232,26 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             }
                         }
 
+                        /// Verified proof-carrying zero-based index in `0..COUNT`.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn refined_index(self) -> (out: ::verin::Refined<usize, ::verin::IndexBelow<#count>>)
+                            ensures
+                                out.spec_inner() as nat == self.spec_index(),
+                                (out.spec_inner() as nat) < Self::spec_count(),
+                        {
+                            let idx = self.verus_index();
+                            match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
+                                ::core::result::Result::Ok(v) => v,
+                                ::core::result::Result::Err(_) => {
+                                    proof {
+                                        assert(false);
+                                    }
+                                    ::verin::__private::vstd::pervasive::unreached()
+                                }
+                            }
+                        }
+
                         /// Verified canonical wire-byte parser matching [`Self::spec_wire_bytes`].
                         #[inline]
                         #[must_use]
@@ -377,6 +397,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #[must_use]
                 #vis const fn verus_as_bytes(&self) -> &'static [u8] {
                     Self::as_str(*self).as_bytes()
+                }
+
+                /// Canonical wire-byte parser (dual-mode parity with Verus).
+                #[inline]
+                #[must_use]
+                #vis fn verus_parse_bytes(raw: &[u8]) -> ::core::option::Option<Self> {
+                    #(
+                        if ::verin::bytes_eq(raw, #wire_byte_lits) {
+                            return ::core::option::Option::Some(Self::#idents);
+                        }
+                    )*
+                    ::core::option::Option::None
                 }
             }
         }

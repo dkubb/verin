@@ -1141,6 +1141,15 @@ pub fn proof_real_schema_interval_meet(a1: i128, b1: i128, a2: i128, b2: i128) -
 
 } // verus!
 
+impl<const N: usize> Refined<usize, IndexBelow<N>> {
+    /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
+    #[inline]
+    #[must_use]
+    pub fn get_mut_from<'a, T>(&self, array: &'a mut [T; N]) -> &'a mut T {
+        &mut array[*self.as_inner()]
+    }
+}
+
 impl<K: crate::VerusClosedSet, V> crate::TotalMap<K, V> {
     /// Construct a total map from an exact set of `(K, V)` pairs.
     ///

@@ -124,7 +124,7 @@ vstd::prelude::verus! {
     impl<const N: usize> Refined<usize, IndexBelow<N>> {
         /// Verified checked constructor for `IndexBelow<N>`.
         #[inline]
-        pub fn const_try_new(raw: usize) -> (out: Result<Self, IndexOutOfRange>)
+        pub const fn const_try_new(raw: usize) -> (out: Result<Self, IndexOutOfRange>)
             ensures
                 out matches Ok(v) ==> (v.spec_inner() == raw && (raw as int) < (N as int)),
                 out matches Err(_) ==> (raw as int) >= (N as int),
@@ -191,7 +191,7 @@ macro_rules! impl_numeric_const_ctors {
                     /// Verified checked constructor for `Within<MIN, MAX>`.
                     #[inline]
                     #[allow(clippy::cast_lossless)]
-                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, RangeError<$ty>>)
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, RangeError<$ty>>)
                         ensures
                             out matches Ok(v) ==> (
                                 v.spec_inner() == raw
@@ -240,7 +240,7 @@ macro_rules! impl_numeric_const_ctors {
                     /// Verified checked constructor for `AtLeast<MIN>`.
                     #[inline]
                     #[allow(clippy::cast_lossless)]
-                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, BelowMin<$ty>>)
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, BelowMin<$ty>>)
                         ensures
                             out matches Ok(v) ==> (
                                 v.spec_inner() == raw
@@ -283,7 +283,7 @@ macro_rules! impl_numeric_const_ctors {
                     /// Verified checked constructor for `AtMost<MAX>`.
                     #[inline]
                     #[allow(clippy::cast_lossless)]
-                    pub fn const_try_new(raw: $ty) -> (out: Result<Self, AboveMax<$ty>>)
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, AboveMax<$ty>>)
                         ensures
                             out matches Ok(v) ==> (
                                 v.spec_inner() == raw
