@@ -365,6 +365,11 @@ vstd::prelude::verus! {
                 !spec_is_ascii_ws_char(out@[0])
                 && !spec_is_ascii_ws_char(out@[out@.len() - 1])
             ),
+            exists|start: int, end: int|
+                0 <= start <= end <= raw@.len()
+                && out@ == #[trigger] raw@.subrange(start, end)
+                && (forall|i: int| 0 <= i && i < start ==> spec_is_ascii_ws_char(#[trigger] raw@[i]))
+                && (forall|i: int| end <= i && i < raw@.len() ==> spec_is_ascii_ws_char(#[trigger] raw@[i])),
     {
         let mut chars_vec: Vec<char> = Vec::new();
         let mut it = raw.as_str().chars();
@@ -399,12 +404,17 @@ vstd::prelude::verus! {
                 }
             }
         }
+        proof {
+            assert(chars_vec@ =~= raw@);
+        }
         let n = chars_vec.len();
         let mut start: usize = 0;
         while start < n
             invariant
                 0 <= start <= n,
                 n == chars_vec@.len(),
+                chars_vec@ == raw@,
+                forall|j: int| 0 <= j && j < start ==> spec_is_ascii_ws_char(#[trigger] chars_vec@[j]),
             ensures
                 start < n ==> !spec_is_ascii_ws_char(chars_vec@[start as int]),
             decreases n - start,
@@ -421,6 +431,9 @@ vstd::prelude::verus! {
             invariant
                 start <= end <= n,
                 n == chars_vec@.len(),
+                chars_vec@ == raw@,
+                forall|j: int| 0 <= j && j < start ==> spec_is_ascii_ws_char(#[trigger] chars_vec@[j]),
+                forall|j: int| end <= j && j < n ==> spec_is_ascii_ws_char(#[trigger] chars_vec@[j]),
             ensures
                 end > start ==> !spec_is_ascii_ws_char(chars_vec@[end as int - 1]),
             decreases end - start,
@@ -438,6 +451,7 @@ vstd::prelude::verus! {
             invariant
                 start <= i <= end <= n,
                 n == chars_vec@.len(),
+                chars_vec@ == raw@,
                 out@.len() == (i - start) as int,
                 forall|k: int| 0 <= k && k < (i - start) as int
                     ==> (#[trigger] out@[k]) == chars_vec@[start as int + k],
@@ -445,6 +459,50 @@ vstd::prelude::verus! {
         {
             out.push(chars_vec[i]);
             i += 1;
+        }
+        proof {
+            let s: int = start as int;
+            let e: int = end as int;
+            assert(out@ =~= raw@.subrange(s, e));
+            assert(0 <= s <= e <= raw@.len());
+            assert(forall|j: int| 0 <= j && j < s ==> spec_is_ascii_ws_char(#[trigger] raw@[j]));
+            assert(forall|j: int| e <= j && j < raw@.len() ==> spec_is_ascii_ws_char(#[trigger] raw@[j]));
+        }
+        out
+    }
+
+    /// Proof that [`verus_trim_ascii_string`]'s postcondition uniquely pins any
+    /// already-trimmed string to itself (and thus proves trimming idempotency).
+    #[allow(dead_code)]
+    fn verus_trim_ascii_string_preserves_trimmed(raw: String) -> (out: String)
+        requires
+            raw@.len() > 0 ==> (
+                !spec_is_ascii_ws_char(raw@[0])
+                && !spec_is_ascii_ws_char(raw@[raw@.len() - 1])
+            ),
+        ensures
+            out@ == raw@,
+    {
+        let out = verus_trim_ascii_string(raw);
+        proof {
+            let (s, e): (int, int) = choose|s: int, e: int|
+                0 <= s <= e <= raw@.len()
+                && out@ == #[trigger] raw@.subrange(s, e)
+                && (forall|i: int| 0 <= i && i < s ==> spec_is_ascii_ws_char(#[trigger] raw@[i]))
+                && (forall|i: int| e <= i && i < raw@.len() ==> spec_is_ascii_ws_char(#[trigger] raw@[i]));
+            if raw@.len() == 0 {
+                assert(s == 0 && e == 0);
+            } else {
+                if s > 0 {
+                    assert(spec_is_ascii_ws_char(raw@[0]));
+                    assert(false);
+                }
+                if e < raw@.len() {
+                    assert(spec_is_ascii_ws_char(raw@[raw@.len() - 1]));
+                    assert(false);
+                }
+            }
+            assert(out@ =~= raw@);
         }
         out
     }
