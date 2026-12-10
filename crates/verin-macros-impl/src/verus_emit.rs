@@ -606,7 +606,7 @@ pub fn emit_str_verus(
                 use ::verin::__private::vstd::prelude::*;
                 use ::verin::__private::vstd::string::StringSliceAdditionalSpecFns;
                 use ::verin::__private::vstd::utf8::encode_utf8;
-                use ::verin::__private::verin_core::VerusStrPred;
+                use ::verin::__private::__verus_internal::VerusStrPred;
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
@@ -729,7 +729,7 @@ pub fn emit_vec_verus(
         ),
         VecVerusKind::Distinct => (
             quote! {
-                ::verin::__private::verin_core::spec_distinct(seq)
+                ::verin::__private::__verus_internal::spec_distinct(seq)
             },
             true,
             false,
@@ -738,7 +738,7 @@ pub fn emit_vec_verus(
             quote! {
                 (#min as int) <= seq.len()
                     && seq.len() <= (#max as int)
-                    && ::verin::__private::verin_core::spec_distinct(seq)
+                    && ::verin::__private::__verus_internal::spec_distinct(seq)
             },
             true,
             min >= 1,

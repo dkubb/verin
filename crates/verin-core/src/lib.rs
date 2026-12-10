@@ -120,3 +120,13 @@ pub use primitive::{
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
+
+/// Internal Verus-only re-export namespace used by `verin-macros` expansions.
+#[cfg(feature = "verus")]
+#[doc(hidden)]
+pub mod __verus_internal {
+    #[cfg(verus_keep_ghost)]
+    pub use crate::primitive::path::spec_normal_relative_path;
+    #[cfg(verus_keep_ghost)]
+    pub use crate::verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
+}

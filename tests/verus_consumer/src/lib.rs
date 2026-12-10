@@ -317,12 +317,13 @@ verin::verus! {
             1024 <= out.0 && out.0 <= 65535,
             out.1 >= 1,
             out.2 <= 0,
+            out.3 <==> (bucket@ == 1 || bucket@ == 2),
     {
         let p = port.into_inner();
         let c = count.into_inner();
         let o = offset.into_inner();
-        let advanced = bucket.checked_add(1).is_some() || bucket.checked_sub(1).is_some();
-        (p, c, o, advanced)
+        let interior = bucket.checked_add(1).is_some() && bucket.checked_sub(1).is_some();
+        (p, c, o, interior)
     }
 
     /// Downstream proof exercising automatic Verus `String` domain verification:
@@ -330,6 +331,7 @@ verin::verus! {
     /// membership with ZERO `requires`.
     pub fn first_flight_code_byte(code: &FlightCode) -> (out: u8)
         ensures
+            out == code@[0],
             (b'A' <= out && out <= b'Z') || (b'0' <= out && out <= b'9'),
     {
         let bytes = code.as_str().as_bytes();
@@ -341,6 +343,7 @@ verin::verus! {
     /// with ZERO `requires`.
     pub fn first_safe_path_byte(path: &SafeRelPath) -> (out: u8)
         ensures
+            out == path@[0],
             out != b'/',
             out != b'\\',
             out >= 0x20,
@@ -387,7 +390,8 @@ verin::verus! {
     /// Downstream proof exercising verified `distinct` on `Vec<u32>`.
     pub fn unique_nums_first_two_differ(nums: &UniqueNums) -> (out: Option<(u32, u32)>)
         ensures
-            out matches Some((a, b)) ==> a != b,
+            out.is_some() <==> nums@.len() >= 2,
+            out matches Some((a, b)) ==> (a == nums@[0] && b == nums@[1] && a != b),
     {
         let v = nums.as_inner();
         if v.len() >= 2 {

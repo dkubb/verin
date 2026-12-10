@@ -56,7 +56,10 @@ verus-core:
         export PATH="$PWD/.tools/verus-x86-linux:$PATH"
         export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
     fi
-    out_core=$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1)
+    if ! out_core=$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1); then
+        echo "$out_core"
+        exit 1
+    fi
     echo "$out_core"
     if grep -q "automatically chose triggers" <<<"$out_core"; then
         echo "ERROR: verin-core emitted auto-chosen trigger notes" >&2
@@ -74,7 +77,10 @@ verus-consumer:
         export PATH="$PWD/.tools/verus-x86-linux:$PATH"
         export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
     fi
-    out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1)
+    if ! out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1); then
+        echo "$out_consumer"
+        exit 1
+    fi
     echo "$out_consumer"
     if grep -q "automatically chose triggers" <<<"$out_consumer"; then
         echo "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
