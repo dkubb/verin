@@ -965,3 +965,97 @@ fn assert_boundaries_panics_when_domain_contradicts_schema() {
 
     assert_boundaries::<BrokenDomain>();
 }
+
+#[test]
+fn borrowed_string_view_implements_value_borrow_and_try_from() {
+    fn assert_value<T: verin::Value>() {}
+    assert_value::<FlightCodeRef<'_>>();
+
+    let r = FlightCodeRef::try_from("AB12").unwrap();
+    assert_eq!(r.as_str(), "AB12");
+    assert_eq!(<FlightCodeRef<'_> as core::borrow::Borrow<str>>::borrow(&r), "AB12");
+    assert!(FlightCodeRef::try_from("x").is_err());
+}
+
+#[cfg(feature = "schemars")]
+#[test]
+fn model_emits_strict_closed_object_json_schema() {
+    use std::collections::BTreeMap;
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DeploySpec {
+        code: FlightCode,
+        #[verin(1..=10)]
+        replicas: u8,
+        #[verin(len(1..=2))]
+        tags: Vec<FlightCode>,
+        #[verin(len_entries(0..=2))]
+        labels: BTreeMap<String, u16>,
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(DeploySpec)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    assert!(validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 3,
+        "tags": ["XY99"],
+        "labels": { "tier": 1 }
+    })));
+    // Rejects unknown property (`additionalProperties: false`):
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 3,
+        "tags": ["XY99"],
+        "labels": {},
+        "extra": true
+    })));
+    // Rejects missing required property:
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 3,
+        "tags": ["XY99"]
+    })));
+    // Rejects out-of-range scalar field, empty tags, invalid item in tags, and oversized map:
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 11,
+        "tags": ["XY99"],
+        "labels": {}
+    })));
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 1,
+        "tags": [],
+        "labels": {}
+    })));
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 1,
+        "tags": ["x"],
+        "labels": {}
+    })));
+    assert!(!validator.is_valid(&serde_json::json!({
+        "code": "AB12",
+        "replicas": 1,
+        "tags": ["XY99"],
+        "labels": { "a": 1, "b": 2, "c": 3 }
+    })));
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::NaiveDate;
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct DateSpec {
+            #[verin(2025-01-01..=2035-12-31)]
+            day: NaiveDate,
+        }
+
+        let date_schema = serde_json::to_value(schemars::schema_for!(DateSpec)).unwrap();
+        assert_eq!(date_schema["properties"]["day"]["type"], serde_json::json!("string"));
+        assert_eq!(date_schema["properties"]["day"]["format"], serde_json::json!("date"));
+    }
+}

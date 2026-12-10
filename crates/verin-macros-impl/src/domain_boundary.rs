@@ -407,6 +407,16 @@ fn expand_float_range(
             }
         }
 
+        impl ::core::str::FromStr for #name {
+            type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+
+            #[inline]
+            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
+                Self::try_new(raw).map_err(::verin::ParseError::Domain)
+            }
+        }
+
         #serde_impls
         #schema_impls
     }
@@ -554,6 +564,16 @@ fn expand_float_finite(
             #[inline]
             fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
                 Self::try_new(raw)
+            }
+        }
+
+        impl ::core::str::FromStr for #name {
+            type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+
+            #[inline]
+            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
+                Self::try_new(raw).map_err(::verin::ParseError::Domain)
             }
         }
 
@@ -809,6 +829,16 @@ fn expand_decimal(
             #[inline]
             fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
                 Self::try_new(raw)
+            }
+        }
+
+        impl ::core::str::FromStr for #name {
+            type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+
+            #[inline]
+            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
+                Self::try_new(raw).map_err(::verin::ParseError::Domain)
             }
         }
 

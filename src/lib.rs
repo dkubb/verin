@@ -132,7 +132,10 @@ pub mod __private {
         LenGate, NonEmptyGate, WithinGate,
     };
     #[cfg(feature = "schemars")]
-    pub use verin_core::schema_to_schemars;
+    pub use verin_core::{
+        date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
+        schema_to_schemars,
+    };
     #[cfg(feature = "verus")]
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]

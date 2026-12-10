@@ -81,7 +81,10 @@ pub use boundary::float::{
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
 #[cfg(feature = "schemars")]
-pub use boundary::schemars::schema_to_schemars;
+pub use boundary::schemars::{
+    date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
+    schema_to_schemars,
+};
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     CapPolicy, DeserializeRule, RefinedFieldSeed, StrCapPolicy, deserialize_capped_map,

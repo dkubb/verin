@@ -106,6 +106,71 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
     }
 }
 
+/// Build a strict closed-object JSON Schema (`additionalProperties: false`,
+/// every declared field required) for a `#[verin::model]` struct.
+#[must_use]
+pub fn model_object_schemars(fields: &[(&str, JsonSchemaVal)]) -> JsonSchemaVal {
+    let mut properties = Map::new();
+    let mut required = Vec::with_capacity(fields.len());
+    for &(name, ref schema) in fields {
+        properties.insert(String::from(name), Value::from(schema.clone()));
+        required.push(Value::String(String::from(name)));
+    }
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("object"));
+    obj.insert(String::from("properties"), Value::Object(properties));
+    obj.insert(String::from("required"), Value::Array(required));
+    obj.insert(String::from("additionalProperties"), Value::Bool(false));
+    JsonSchemaVal::from(obj)
+}
+
+/// Build an ISO-8601 calendar date JSON Schema (`{"type": "string", "format": "date"}`).
+#[must_use]
+pub fn date_field_schemars() -> JsonSchemaVal {
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("string"));
+    obj.insert(String::from("format"), Value::from("date"));
+    JsonSchemaVal::from(obj)
+}
+
+/// Build a bounded JSON Schema array object carrying an explicit `items` subschema.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn model_seq_schemars(
+    min_items: usize,
+    max_items: usize,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("array"));
+    obj.insert(String::from("minItems"), Value::from(min_items.min(u32::MAX as usize) as u32));
+    obj.insert(String::from("maxItems"), Value::from(max_items.min(u32::MAX as usize) as u32));
+    obj.insert(String::from("items"), Value::from(items));
+    JsonSchemaVal::from(obj)
+}
+
+/// Build a bounded JSON Schema object map carrying an explicit `additionalProperties` value subschema.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn model_map_schemars(
+    min_entries: usize,
+    max_entries: usize,
+    values: JsonSchemaVal,
+) -> JsonSchemaVal {
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("object"));
+    obj.insert(
+        String::from("minProperties"),
+        Value::from(min_entries.min(u32::MAX as usize) as u32),
+    );
+    obj.insert(
+        String::from("maxProperties"),
+        Value::from(max_entries.min(u32::MAX as usize) as u32),
+    );
+    obj.insert(String::from("additionalProperties"), Value::from(values));
+    JsonSchemaVal::from(obj)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -232,6 +297,85 @@ mod tests {
                 assert_eq!(obj.get("maxLength"), expected_max.as_ref());
                 assert_eq!(obj.get("pattern"), Some(&Value::from("^[0-9]*$")));
             }
+        }
+    }
+
+    mod model_object_schemars {
+        use alloc::string::String;
+        use alloc::vec;
+
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_object_schemars;
+
+        #[test]
+        fn builds_closed_object_with_required_fields() {
+            let val = Value::from(model_object_schemars(&[
+                ("a", JsonSchemaVal::from(true)),
+                ("b", JsonSchemaVal::from(false)),
+            ]));
+            let obj = val.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("object")));
+            assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
+            assert_eq!(
+                obj.get("required"),
+                Some(&Value::Array(vec![
+                    Value::String(String::from("a")),
+                    Value::String(String::from("b")),
+                ]))
+            );
+            let props = obj["properties"].as_object().unwrap();
+            assert_eq!(props.get("a"), Some(&Value::from(true)));
+            assert_eq!(props.get("b"), Some(&Value::from(false)));
+        }
+    }
+
+    mod date_field_schemars {
+        use serde_json::Value;
+
+        use super::super::date_field_schemars;
+
+        #[test]
+        fn builds_iso_date_string_schema() {
+            let val = Value::from(date_field_schemars());
+            let obj = val.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("string")));
+            assert_eq!(obj.get("format"), Some(&Value::from("date")));
+        }
+    }
+
+    mod model_seq_schemars {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_seq_schemars;
+
+        #[test]
+        fn builds_bounded_array_with_items() {
+            let val = Value::from(model_seq_schemars(1, 5, JsonSchemaVal::from(true)));
+            let obj = val.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("array")));
+            assert_eq!(obj.get("minItems"), Some(&Value::from(1)));
+            assert_eq!(obj.get("maxItems"), Some(&Value::from(5)));
+            assert_eq!(obj.get("items"), Some(&Value::from(true)));
+        }
+    }
+
+    mod model_map_schemars {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_map_schemars;
+
+        #[test]
+        fn builds_bounded_object_with_additional_properties() {
+            let val = Value::from(model_map_schemars(0, 8, JsonSchemaVal::from(true)));
+            let obj = val.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("object")));
+            assert_eq!(obj.get("minProperties"), Some(&Value::from(0)));
+            assert_eq!(obj.get("maxProperties"), Some(&Value::from(8)));
+            assert_eq!(obj.get("additionalProperties"), Some(&Value::from(true)));
         }
     }
 }
@@ -374,6 +518,124 @@ mod proptests {
                         prop_assert!(false);
                     }
                 }
+            }
+        }
+    }
+
+    mod model_object_schemars {
+        use alloc::vec::Vec;
+
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_object_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn marks_all_fields_required_and_closed(flag in any::<bool>()) {
+                let fields: Vec<(&str, JsonSchemaVal)> = alloc::vec![
+                    ("first", JsonSchemaVal::from(flag)),
+                    ("second", JsonSchemaVal::from(!flag)),
+                ];
+                let val = Value::from(model_object_schemars(&fields));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
+                prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
+                prop_assert_eq!(obj["required"].as_array().unwrap().len(), 2);
+                prop_assert_eq!(&obj["properties"]["first"], &Value::from(flag));
+                prop_assert_eq!(&obj["properties"]["second"], &Value::from(!flag));
+            }
+        }
+    }
+
+    mod date_field_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::date_field_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_string_date_format(_seed in any::<u8>()) {
+                let val = Value::from(date_field_schemars());
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                prop_assert_eq!(obj.get("format"), Some(&Value::from("date")));
+            }
+        }
+    }
+
+    mod model_seq_schemars {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_seq_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_bounds_and_item_schema(
+                min in 0_usize..=100_usize,
+                span in 0_usize..=100_usize,
+                flag in any::<bool>(),
+            ) {
+                let max = min + span;
+                let val = Value::from(model_seq_schemars(min, max, JsonSchemaVal::from(flag)));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
+                prop_assert_eq!(obj.get("minItems"), Some(&Value::from(u32::try_from(min).unwrap())));
+                prop_assert_eq!(obj.get("maxItems"), Some(&Value::from(u32::try_from(max).unwrap())));
+                prop_assert_eq!(obj.get("items"), Some(&Value::from(flag)));
+            }
+        }
+    }
+
+    mod model_map_schemars {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::model_map_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_bounds_and_value_schema(
+                min in 0_usize..=100_usize,
+                span in 0_usize..=100_usize,
+                flag in any::<bool>(),
+            ) {
+                let max = min + span;
+                let val = Value::from(model_map_schemars(min, max, JsonSchemaVal::from(flag)));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
+                prop_assert_eq!(obj.get("minProperties"), Some(&Value::from(u32::try_from(min).unwrap())));
+                prop_assert_eq!(obj.get("maxProperties"), Some(&Value::from(u32::try_from(max).unwrap())));
+                prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(flag)));
             }
         }
     }

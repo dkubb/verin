@@ -9,7 +9,9 @@ use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Typ
 
 use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
-use crate::schema_emit::{ModelArbField, emit_model_arbitrary};
+use crate::schema_emit::{
+    ModelArbField, ModelSchemaField, emit_model_arbitrary, emit_model_json_schema,
+};
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
 use crate::verus_emit::{ModelVerusCheck, emit_model_verus};
 
@@ -354,6 +356,93 @@ fn field_arb_spec<'a>(
     ModelArbField { ident, strat_expr }
 }
 
+fn field_schema_spec(
+    ident: Ident,
+    field_ty: &Type,
+    constrained: Option<(&FieldConstraint, &TokenStream)>,
+) -> ModelSchemaField {
+    let Some((constraint, pred)) = constrained else {
+        return ModelSchemaField {
+            ident,
+            schema_expr: quote! { generator.subschema_for::<#field_ty>() },
+            uses_generator: true,
+        };
+    };
+    match constraint {
+        FieldConstraint::DateRange(..)
+        | FieldConstraint::DateAtLeast(_)
+        | FieldConstraint::DateAtMost(_) => ModelSchemaField {
+            ident,
+            schema_expr: quote! { ::verin::__private::date_field_schemars() },
+            uses_generator: false,
+        },
+        FieldConstraint::LenItems(min, max) => {
+            if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
+                ModelSchemaField {
+                    ident,
+                    schema_expr: quote! {
+                        ::verin::__private::model_seq_schemars(
+                            #min,
+                            #max,
+                            generator.subschema_for::<#elem_ty>(),
+                        )
+                    },
+                    uses_generator: true,
+                }
+            } else {
+                ModelSchemaField {
+                    ident,
+                    schema_expr: quote! {
+                        ::verin::__private::schema_to_schemars(
+                            &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
+                        )
+                    },
+                    uses_generator: false,
+                }
+            }
+        }
+        FieldConstraint::LenEntries(min, max) => {
+            if let Some((_k, val_ty)) = extract_map_kv_types_opt(field_ty) {
+                ModelSchemaField {
+                    ident,
+                    schema_expr: quote! {
+                        ::verin::__private::model_map_schemars(
+                            #min,
+                            #max,
+                            generator.subschema_for::<#val_ty>(),
+                        )
+                    },
+                    uses_generator: true,
+                }
+            } else {
+                ModelSchemaField {
+                    ident,
+                    schema_expr: quote! {
+                        ::verin::__private::schema_to_schemars(
+                            &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
+                        )
+                    },
+                    uses_generator: false,
+                }
+            }
+        }
+        FieldConstraint::Bytes(..)
+        | FieldConstraint::Chars(..)
+        | FieldConstraint::NonEmpty
+        | FieldConstraint::NumWithin(..)
+        | FieldConstraint::NumAtLeast(_)
+        | FieldConstraint::NumAtMost(_) => ModelSchemaField {
+            ident,
+            schema_expr: quote! {
+                ::verin::__private::schema_to_schemars(
+                    &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
+                )
+            },
+            uses_generator: false,
+        },
+    }
+}
+
 fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
     if attr.is_empty() {
         return Ok(false);
@@ -419,6 +508,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut field_tys = Vec::new();
     let mut field_preds: Vec<Option<TokenStream>> = Vec::new();
     let mut field_constraints: Vec<Option<FieldConstraint>> = Vec::new();
+    let mut schema_fields: Vec<ModelSchemaField> = Vec::new();
     let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
@@ -480,6 +570,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 has_date_fields = true;
             }
             let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, ty);
+            schema_fields.push(field_schema_spec(ident.clone(), ty, Some((constraint, &pred_ty))));
             field_preds.push(Some(pred_ty.clone()));
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
@@ -505,6 +596,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
             });
         } else {
+            schema_fields.push(field_schema_spec(ident.clone(), ty, None));
             field_preds.push(None);
         }
         field_constraints.push(field_constraint);
@@ -595,6 +687,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .map(|((ident, ty), pred_ty)| ModelSerdeField { ident, ty, pred_ty })
         .collect();
     let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
+    let schema_impls = emit_model_json_schema(name, &schema_fields);
     let arb_impls = if no_proptest {
         TokenStream::new()
     } else {
@@ -789,6 +882,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         #try_new_all_impl
 
         #serde_impls
+        #schema_impls
         #arb_impls
     })
 }

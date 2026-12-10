@@ -682,9 +682,18 @@ pub fn expand_string_domain(
                 }
             }
 
+            impl ::verin::Value for #ref_name<'_> {}
+
             impl ::core::convert::AsRef<str> for #ref_name<'_> {
                 #[inline]
                 fn as_ref(&self) -> &str {
+                    self.as_str()
+                }
+            }
+
+            impl ::core::borrow::Borrow<str> for #ref_name<'_> {
+                #[inline]
+                fn borrow(&self) -> &str {
                     self.as_str()
                 }
             }
@@ -693,6 +702,15 @@ pub fn expand_string_domain(
                 #[inline]
                 fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                     f.write_str(self.as_str())
+                }
+            }
+
+            impl<'a> ::core::convert::TryFrom<&'a str> for #ref_name<'a> {
+                type Error = #err_name;
+
+                #[inline]
+                fn try_from(raw: &'a str) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(raw)
                 }
             }
 

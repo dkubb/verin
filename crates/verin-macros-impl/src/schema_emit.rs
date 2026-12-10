@@ -55,6 +55,51 @@ pub fn emit_closed_set_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Field schema descriptor for `#[verin::model]` `JsonSchema` generation.
+#[cfg_attr(not(feature = "schemars"), allow(dead_code))]
+pub struct ModelSchemaField {
+    pub ident: Ident,
+    pub schema_expr: TokenStream,
+    pub uses_generator: bool,
+}
+
+/// Emit `impl schemars::JsonSchema` for a `#[verin::model]` struct as a strict
+/// closed JSON object (`additionalProperties: false`, every field required).
+#[cfg(feature = "schemars")]
+pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> TokenStream {
+    let schema_name = name.to_string();
+    let uses_generator = fields.iter().any(|f| f.uses_generator);
+    let gen_param = if uses_generator { quote!(generator) } else { quote!(_gen) };
+    let entries: Vec<TokenStream> = fields
+        .iter()
+        .map(|f| {
+            let key = f.ident.to_string();
+            let expr = &f.schema_expr;
+            quote! { (#key, #expr) }
+        })
+        .collect();
+    quote! {
+        impl ::verin::__private::schemars::JsonSchema for #name {
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
+            }
+
+            fn json_schema(
+                #gen_param: &mut ::verin::__private::SchemarsGenerator,
+            ) -> ::verin::__private::schemars::Schema {
+                ::verin::__private::model_object_schemars(&[
+                    #(#entries,)*
+                ])
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_model_json_schema(_name: &Ident, _fields: &[ModelSchemaField]) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for integer domains.
 #[cfg(feature = "proptest")]
 pub fn emit_int_arbitrary(name: &Ident) -> TokenStream {
@@ -445,6 +490,42 @@ mod tests {
             }
             #[cfg(not(feature = "schemars"))]
             assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_model_json_schema {
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelSchemaField, emit_model_json_schema};
+
+        #[test]
+        fn emits_model_json_schema_for_generator_and_static_fields() {
+            let name = format_ident!("Booking");
+            let static_fields = [ModelSchemaField {
+                ident: format_ident!("depart"),
+                schema_expr: quote!(::verin::__private::date_field_schemars()),
+                uses_generator: false,
+            }];
+            let gen_fields = [ModelSchemaField {
+                ident: format_ident!("tag"),
+                schema_expr: quote!(generator.subschema_for::<Tag>()),
+                uses_generator: true,
+            }];
+            let static_rendered = emit_model_json_schema(&name, &static_fields).to_string();
+            let gen_rendered = emit_model_json_schema(&name, &gen_fields).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(static_rendered.contains("JsonSchema for Booking"));
+                assert!(static_rendered.contains("_gen :"));
+                assert!(static_rendered.contains("model_object_schemars"));
+                assert!(gen_rendered.contains("generator :"));
+                assert!(gen_rendered.contains("\"tag\""));
+            }
+            #[cfg(not(feature = "schemars"))]
+            {
+                assert_eq!(static_rendered, "");
+                assert_eq!(gen_rendered, "");
+            }
         }
     }
 
@@ -1166,6 +1247,50 @@ mod proptests {
                     prop_assert!(single.is_empty());
                     prop_assert!(multi.is_empty());
                 }
+            }
+        }
+    }
+
+    mod emit_model_json_schema {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{ModelSchemaField, emit_model_json_schema};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_model_json_schema_for_both_generator_modes(
+                suffix in 1u32..500u32,
+                uses_gen in any::<bool>(),
+            ) {
+                let name = format_ident!("Model{suffix}");
+                let field = ModelSchemaField {
+                    ident: format_ident!("f"),
+                    schema_expr: if uses_gen {
+                        quote!(generator.subschema_for::<u8>())
+                    } else {
+                        quote!(::verin::__private::date_field_schemars())
+                    },
+                    uses_generator: uses_gen,
+                };
+                let rendered = emit_model_json_schema(&name, &[field]).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(rendered.contains("model_object_schemars"));
+                    if uses_gen {
+                        prop_assert!(rendered.contains("generator :"));
+                    } else {
+                        prop_assert!(rendered.contains("_gen :"));
+                    }
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
             }
         }
     }
