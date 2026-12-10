@@ -101,6 +101,12 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(i32, Span)> {
     let days = verin_core::ymd_to_ce_days(year, month, day).ok_or_else(|| {
         syn::Error::new(span, format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"))
     })?;
+    if !(verin_core::NAIVE_DATE_MIN_CE_DAYS..=verin_core::NAIVE_DATE_MAX_CE_DAYS).contains(&days) {
+        return Err(syn::Error::new(
+            span,
+            format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
+        ));
+    }
     Ok((days, span))
 }
 
@@ -228,12 +234,12 @@ fn constraint_tokens(
         FieldConstraint::DateAtLeast(min) => (
             quote! { ::verin::DateAtLeast<#min> },
             quote! { ::verin::BelowMin<#field_ty> },
-            quote! {},
+            quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#min>>(); },
         ),
         FieldConstraint::DateAtMost(max) => (
             quote! { ::verin::DateAtMost<#max> },
             quote! { ::verin::AboveMax<#field_ty> },
-            quote! {},
+            quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#max>>(); },
         ),
         FieldConstraint::LenItems(min, max) => (
             quote! { ::verin::LenItems<#min, #max> },
@@ -1209,6 +1215,11 @@ mod tests {
                     (quote!(..=10 extra), "unexpected trailing tokens"),
                     (quote!(2025 - 01 - 01..=2025 - 01 - 02 extra), "unexpected trailing tokens"),
                     (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
+                    (
+                        quote!(300000 - 01 - 01..=300001 - 01 - 01),
+                        "outside chrono::NaiveDate range",
+                    ),
+                    (quote!(..=300000 - 01 - 01), "outside chrono::NaiveDate range"),
                     (quote!(..=1 + 2), "unexpected trailing tokens"),
                     (quote!(..=2025 - x), "unexpected trailing tokens"),
                     (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
@@ -1343,7 +1354,9 @@ mod tests {
                 ":: verin :: DateInRange < 738945i32 , 743023i32 >",
                 ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
                 ":: verin :: DateAtLeast < 739252i32 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateBoundGate < 739252i32 >> ()",
                 ":: verin :: DateAtMost < 743268i32 >",
+                ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateBoundGate < 743268i32 >> ()",
                 ":: verin :: LenItems < 1usize , 3usize >",
                 ":: verin :: __private :: force_gate :: < :: verin :: __private :: LenGate < 1usize , 3usize >> ()",
                 ":: verin :: LenEntries < 0usize , 8usize >",
@@ -1912,6 +1925,8 @@ mod proptests {
                         (quote!(..=#hi extra), "unexpected trailing tokens"),
                         (quote!(2025 - 01 - 01..=2025 - 01 - 02 extra), "unexpected trailing tokens"),
                         (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
+                    (quote!(300000 - 01 - 01..=300001 - 01 - 01), "outside chrono::NaiveDate range"),
+                    (quote!(..=300000 - 01 - 01), "outside chrono::NaiveDate range"),
                         (quote!(..=1 + 2), "unexpected trailing tokens"),
                         (quote!(..=2025 - x), "unexpected trailing tokens"),
                         (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),

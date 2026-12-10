@@ -117,8 +117,6 @@ pub mod __private {
     pub use alloc::vec::Vec;
     #[cfg(feature = "verus")]
     pub use verin_core::__verus_internal;
-    #[cfg(feature = "chrono")]
-    pub use verin_core::DateRangeGate;
     pub use verin_core::FloatRangeGate;
     #[cfg(feature = "uuid")]
     pub use verin_core::UuidVersionGate;
@@ -150,6 +148,8 @@ pub mod __private {
         CapPolicy, RefinedFieldSeed, deserialize_capped_map, deserialize_capped_string,
         deserialize_capped_vec, deserialize_normalized_str,
     };
+    #[cfg(feature = "chrono")]
+    pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalScaleGate};
     #[cfg(feature = "proptest")]

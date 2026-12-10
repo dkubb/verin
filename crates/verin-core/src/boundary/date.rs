@@ -18,6 +18,12 @@ use crate::primitive::numeric::{AboveMax, BelowMin, RangeError};
 #[cfg(feature = "chrono")]
 impl Value for NaiveDate {}
 
+/// Minimum CE day number representable by `chrono::NaiveDate` (`-262143-01-01`).
+pub const NAIVE_DATE_MIN_CE_DAYS: i32 = -95_746_129;
+
+/// Maximum CE day number representable by `chrono::NaiveDate` (`+262142-12-31`).
+pub const NAIVE_DATE_MAX_CE_DAYS: i32 = 95_745_399;
+
 /// Convert a Gregorian `(year, month, day)` triple to `chrono`'s CE day number
 /// (`0001-01-01 == 1`). Returns `None` if `month` or `day` is invalid.
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -200,7 +206,8 @@ vstd::prelude::verus! {
     }
 }
 
-/// Compile-time gate enforcing `MIN_DAYS <= MAX_DAYS` for [`DateInRange`].
+/// Compile-time gate enforcing representable `chrono::NaiveDate` bounds and
+/// `MIN_DAYS <= MAX_DAYS` for [`DateInRange`].
 #[cfg(feature = "chrono")]
 pub struct DateRangeGate<const MIN_DAYS: i32, const MAX_DAYS: i32>;
 
@@ -210,7 +217,25 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Sealed for DateRangeGate<MIN_DAYS
 #[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Gate for DateRangeGate<MIN_DAYS, MAX_DAYS> {
     const VALID: () = {
+        assert!(MIN_DAYS >= NAIVE_DATE_MIN_CE_DAYS, "date range MIN_DAYS is below NaiveDate::MIN");
+        assert!(MAX_DAYS <= NAIVE_DATE_MAX_CE_DAYS, "date range MAX_DAYS exceeds NaiveDate::MAX");
         assert!(MIN_DAYS <= MAX_DAYS, "date range requires MIN_DAYS <= MAX_DAYS");
+    };
+}
+
+/// Compile-time gate enforcing that a single date bound lies within
+/// `chrono::NaiveDate::MIN..=NaiveDate::MAX` for [`DateAtLeast`] and [`DateAtMost`].
+#[cfg(feature = "chrono")]
+pub struct DateBoundGate<const DAYS: i32>;
+
+#[cfg(feature = "chrono")]
+impl<const DAYS: i32> Sealed for DateBoundGate<DAYS> {}
+
+#[cfg(feature = "chrono")]
+impl<const DAYS: i32> Gate for DateBoundGate<DAYS> {
+    const VALID: () = {
+        assert!(DAYS >= NAIVE_DATE_MIN_CE_DAYS, "date bound is below NaiveDate::MIN");
+        assert!(DAYS <= NAIVE_DATE_MAX_CE_DAYS, "date bound exceeds NaiveDate::MAX");
     };
 }
 
@@ -248,6 +273,7 @@ impl<const MIN_DAYS: i32> Predicate<NaiveDate> for DateAtLeast<MIN_DAYS> {
 
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
+        force_gate::<DateBoundGate<MIN_DAYS>>();
         if value.num_days_from_ce() < MIN_DAYS {
             return Err(BelowMin { value: *value });
         }
@@ -265,6 +291,7 @@ impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
 
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
+        force_gate::<DateBoundGate<MAX_DAYS>>();
         if value.num_days_from_ce() > MAX_DAYS {
             return Err(AboveMax { value: *value });
         }
@@ -278,10 +305,14 @@ mod tests {
     mod ymd_to_ce_days {
         use chrono::{Datelike, NaiveDate};
 
-        use crate::boundary::date::ymd_to_ce_days;
+        use crate::boundary::date::{
+            NAIVE_DATE_MAX_CE_DAYS, NAIVE_DATE_MIN_CE_DAYS, ymd_to_ce_days,
+        };
 
         #[test]
         fn valid_gregorian_and_leap_dates_match_chrono() {
+            assert_eq!(NAIVE_DATE_MIN_CE_DAYS, NaiveDate::MIN.num_days_from_ce());
+            assert_eq!(NAIVE_DATE_MAX_CE_DAYS, NaiveDate::MAX.num_days_from_ce());
             for (y, m, d) in [
                 (1, 1, 1),
                 (1970, 1, 1),

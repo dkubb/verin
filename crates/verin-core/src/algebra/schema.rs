@@ -17,7 +17,7 @@ use uuid::Uuid;
 use vstd::prelude::*;
 
 #[cfg(feature = "chrono")]
-use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate};
+use crate::boundary::date::{DateAtLeast, DateAtMost, DateBoundGate, DateInRange, DateRangeGate};
 #[cfg(feature = "decimal")]
 use crate::boundary::decimal::{
     DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleGate,
@@ -1105,6 +1105,7 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<NaiveDate>
 #[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32> PredicateSchema<NaiveDate> for DateAtLeast<MIN_DAYS> {
     fn schema() -> Schema {
+        force_gate::<DateBoundGate<MIN_DAYS>>();
         Schema::Opaque
     }
 }
@@ -1112,6 +1113,7 @@ impl<const MIN_DAYS: i32> PredicateSchema<NaiveDate> for DateAtLeast<MIN_DAYS> {
 #[cfg(feature = "chrono")]
 impl<const MAX_DAYS: i32> PredicateSchema<NaiveDate> for DateAtMost<MAX_DAYS> {
     fn schema() -> Schema {
+        force_gate::<DateBoundGate<MAX_DAYS>>();
         Schema::Opaque
     }
 }

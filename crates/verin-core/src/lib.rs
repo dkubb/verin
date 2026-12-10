@@ -64,9 +64,9 @@ macro_rules! __verin_if_not_verus {
 }
 
 pub use algebra::{CharSet, CharSetOf, PredicateSchema, Schema, StrSchemaOf};
-pub use boundary::date::ymd_to_ce_days;
 #[cfg(feature = "chrono")]
-pub use boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate};
+pub use boundary::date::{DateAtLeast, DateAtMost, DateBoundGate, DateInRange, DateRangeGate};
+pub use boundary::date::{NAIVE_DATE_MAX_CE_DAYS, NAIVE_DATE_MIN_CE_DAYS, ymd_to_ce_days};
 #[cfg(feature = "decimal")]
 pub use boundary::decimal::{
     DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleError, DecimalScaleGate,
