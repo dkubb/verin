@@ -14,7 +14,8 @@ use crate::schema_emit::{
 };
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
 use crate::verus_emit::{
-    ModelVerusCheck, ModelVerusField, emit_model_verus, is_verus_builtin_type, is_verus_scalar_type,
+    ModelVerusCheck, ModelVerusField, emit_model_verus, is_verus_builtin_type,
+    is_verus_int_key_type,
 };
 
 enum CheckMode {
@@ -580,7 +581,7 @@ fn verus_field_spec(
         }
         FieldConstraint::LenEntries(min, max)
             if extract_map_kv_types_opt(field_ty)
-                .is_some_and(|(k, v)| is_verus_scalar_type(k) && is_verus_builtin_type(v)) =>
+                .is_some_and(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v)) =>
         {
             Some(mk_len_bounds(min, max))
         }

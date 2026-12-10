@@ -8,7 +8,8 @@ use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visi
 use crate::schema_emit::{emit_domain_json_schema, emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::{
-    VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_scalar_type,
+    VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
+    is_verus_scalar_type,
 };
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
@@ -150,7 +151,7 @@ pub fn expand_collection_domain(
                 }
             };
             let (struct_and_impl, verus_block) = if let Some((k, v)) =
-                kv.filter(|(k, v)| is_verus_scalar_type(k) && is_verus_builtin_type(v))
+                kv.filter(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v))
             {
                 let verus_tokens =
                     emit_map_verus(vis, name, attrs, inner_ty, k, v, *min, *max, &err_name);

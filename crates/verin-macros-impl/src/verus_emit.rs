@@ -32,11 +32,11 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
     }
 }
 
-/// Returns `true` when `ty` is one of the primitive scalar types for which
-/// `vstd::laws_eq::group_laws_eq` and `vstd::std_specs::btree::group_btree_axioms`
-/// provide built-in `obeys_concrete_eq`, `obeys_clone_eq`, and `key_obeys_cmp_spec`.
+/// Returns `true` when `ty` is one of the 12 primitive integer types for which
+/// `vstd::laws_cmp::group_laws_cmp` and `vstd::std_specs::btree::group_btree_axioms`
+/// provide built-in `key_obeys_cmp_spec`.
 #[must_use]
-pub fn is_verus_scalar_type(ty: &Type) -> bool {
+pub fn is_verus_int_key_type(ty: &Type) -> bool {
     let Type::Path(tp) = ty else {
         return false;
     };
@@ -47,10 +47,7 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
     seg.arguments.is_empty()
         && matches!(
             seg.ident.to_string().as_str(),
-            "bool"
-                | "char"
-                | "i8"
-                | "i16"
+            "i8" | "i16"
                 | "i32"
                 | "i64"
                 | "i128"
@@ -64,9 +61,27 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
         )
 }
 
+/// Returns `true` when `ty` is one of the primitive scalar types (`bool`, `char`,
+/// and the 12 integer primitives) for which `vstd::laws_eq::group_laws_eq`
+/// provides built-in `obeys_concrete_eq` and `obeys_clone_eq`.
+#[must_use]
+pub fn is_verus_scalar_type(ty: &Type) -> bool {
+    if is_verus_int_key_type(ty) {
+        return true;
+    }
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    if tp.qself.is_some() || tp.path.segments.len() != 1 {
+        return false;
+    }
+    let seg = &tp.path.segments[0];
+    seg.arguments.is_empty() && matches!(seg.ident.to_string().as_str(), "bool" | "char")
+}
+
 /// Returns `true` when `ty` is a Verus-known built-in type (`vstd` supplies
 /// `View`, `Clone`, and collection specs without user-provided `external_type_specification`):
-/// primitive scalars, `String`, `Vec<E>` (recursive), and `BTreeMap<K, V>` with scalar `K`.
+/// primitive scalars, `String`, `Vec<E>` (recursive), and `BTreeMap<K, V>` with integer key `K`.
 #[must_use]
 pub fn is_verus_builtin_type(ty: &Type) -> bool {
     if is_verus_scalar_type(ty) {
@@ -76,7 +91,7 @@ pub fn is_verus_builtin_type(ty: &Type) -> bool {
         return is_verus_builtin_type(elem);
     }
     if let Some((k, v)) = crate::domain_collection::extract_map_kv_types_opt(ty) {
-        return is_verus_scalar_type(k) && is_verus_builtin_type(v);
+        return is_verus_int_key_type(k) && is_verus_builtin_type(v);
     }
     let Type::Path(tp) = ty else {
         return false;
@@ -1536,6 +1551,35 @@ pub fn emit_map_verus(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod is_verus_int_key_type {
+        use super::super::is_verus_int_key_type;
+
+        #[test]
+        fn accepts_only_unqualified_primitive_integer_types() {
+            for ty_str in [
+                "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+                "usize",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(is_verus_int_key_type(&ty), "expected int key: {ty_str}");
+            }
+            for ty_str in [
+                "bool",
+                "char",
+                "String",
+                "f64",
+                "core::primitive::u8",
+                "<u8 as Into<u8>>::Output",
+                "u8<i32>",
+                "(u8,)",
+                "MyType",
+            ] {
+                let ty: syn::Type = syn::parse_str(ty_str).unwrap();
+                assert!(!is_verus_int_key_type(&ty), "expected non-int key: {ty_str}");
+            }
+        }
+    }
+
     mod is_verus_scalar_type {
         use super::super::is_verus_scalar_type;
 
@@ -1585,6 +1629,8 @@ mod tests {
             for ty_str in [
                 "CustomItem",
                 "Vec<CustomItem>",
+                "BTreeMap<bool, u64>",
+                "BTreeMap<char, u64>",
                 "BTreeMap<String, u64>",
                 "BTreeMap<u32, CustomItem>",
                 "<String as ToOwned>::Owned",
@@ -2098,6 +2144,43 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod is_verus_int_key_type {
+        use proptest::prelude::*;
+
+        use super::super::is_verus_int_key_type;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn classifies_integers_and_rejects_bool_char_and_non_ints(idx in 0usize..12usize) {
+                const INTS: [&str; 12] = [
+                    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+                    "usize",
+                ];
+                let int_ty: syn::Type = syn::parse_str(INTS[idx]).unwrap();
+                prop_assert!(is_verus_int_key_type(&int_ty));
+
+                for bad in [
+                    "bool",
+                    "char",
+                    "String",
+                    "core::primitive::u8",
+                    "<u8 as Into<u8>>::Output",
+                    "u8<i32>",
+                    "(u8,)",
+                ] {
+                    let ty: syn::Type = syn::parse_str(bad).unwrap();
+                    prop_assert!(!is_verus_int_key_type(&ty));
+                }
+            }
+        }
+    }
+
     mod is_verus_scalar_type {
         use proptest::prelude::*;
 

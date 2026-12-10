@@ -149,6 +149,29 @@ pub struct NonCloneItems(Vec<NonCloneItem>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringKeyMap(BTreeMap<String, u64>);
 
+/// Plain-Rust fallback for `BTreeMap<bool, u64>` (`bool` lacks `OrdSpecImpl` in `vstd`).
+#[verin::domain(len_entries(1..=2))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagMap(BTreeMap<bool, u64>);
+
+/// Plain-Rust fallback for `BTreeMap<char, u64>` (`char` lacks `group_laws_cmp` in `vstd`).
+#[verin::domain(len_entries(1..=4))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharMap(BTreeMap<char, u64>);
+
+/// Plain-Rust fallback for `#[verin::model]` with `BTreeMap<bool, u64>` field.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagCounts {
+    #[verin(len_entries(1..=2))]
+    flags: BTreeMap<bool, u64>,
+}
+
+/// Verified bounded pairwise-distinct `Vec<char>` domain (`char` obeys `group_laws_eq`).
+#[verin::domain(len(1..=4), distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueChars(Vec<char>);
+
 /// Plain-Rust fallback for a `#[verin::model]` mixing a Verus-eligible field with a non-Verus field.
 #[verin::model(no_proptest)]
 #[derive(Debug, PartialEq, Eq)]
