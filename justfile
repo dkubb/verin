@@ -5,7 +5,7 @@ default:
 
 # Fast type-check across workspace
 check:
-    cargo check --workspace --all-targets --all-features
+    cargo check --all-features --all-targets --workspace
 
 # Format check
 fmt-check:
@@ -13,12 +13,12 @@ fmt-check:
 
 # Clippy lint gate across workspace
 lint:
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
-    cargo clippy --workspace --no-default-features -- -D warnings
+    cargo clippy --all-features --all-targets --workspace -- --deny warnings
+    cargo clippy --no-default-features --workspace -- --deny warnings
 
 # Run unit, integration, and doc tests
 test:
-    cargo test --workspace --all-features
+    cargo test --all-features --workspace
 
 # Build and execute every registered example
 examples:
@@ -27,7 +27,7 @@ examples:
     while IFS= read -r ex; do
         if [[ -n ${ex} ]]; then
             printf 'Running example: %s\n' "${ex}"
-            cargo run --quiet --all-features --example "${ex}"
+            cargo run --all-features --example "${ex}" --quiet
         fi
     done <<< "${example_names}"
 
@@ -45,7 +45,7 @@ docs:
 
 # Verify rustdoc builds cleanly without warnings
 doc-build:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
+    RUSTDOCFLAGS="--deny warnings" cargo doc --all-features --no-deps --workspace
 
 # Run AST hygiene & invariant checks
 verify:
@@ -69,12 +69,12 @@ verus-core:
         export PATH="${PWD}/.tools/verus-x86-linux:${PATH}"
         export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-x86-linux/z3}"
     fi
-    if ! out_core="$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1)"; then
+    if ! out_core="$(cargo-verus verify --features verus --no-default-features --package verin-core 2>&1)"; then
         printf '%s\n' "${out_core}"
         exit 1
     fi
     printf '%s\n' "${out_core}"
-    if grep -q "automatically chose triggers" <<< "${out_core}"; then
+    if grep --quiet "automatically chose triggers" <<< "${out_core}"; then
         printf '%s\n' "ERROR: verin-core emitted auto-chosen trigger notes" >&2
         exit 1
     fi
@@ -94,7 +94,7 @@ verus-consumer:
         exit 1
     fi
     printf '%s\n' "${out_consumer}"
-    if grep -q "automatically chose triggers" <<< "${out_consumer}"; then
+    if grep --quiet "automatically chose triggers" <<< "${out_consumer}"; then
         printf '%s\n' "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
         exit 1
     fi
@@ -113,19 +113,19 @@ llms-full-check:
 # Verify twin downstream consumers (plain Rust with strict restriction lints + #![no_std] + zero vstd + Verus consumer)
 consumers: verus
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
-    cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/plain_consumer/Cargo.toml --no-deps --document-private-items
+    cargo clippy --lib --manifest-path tests/plain_consumer/Cargo.toml -- --deny warnings
+    RUSTDOCFLAGS="--deny warnings" cargo doc --document-private-items --manifest-path tests/plain_consumer/Cargo.toml --no-deps
     cargo test --manifest-path tests/plain_consumer/Cargo.toml
     plain_tree="$(cargo tree --manifest-path tests/plain_consumer/Cargo.toml)"
-    if grep -q "vstd" <<< "${plain_tree}"; then
+    if grep --quiet "vstd" <<< "${plain_tree}"; then
         printf '%s\n' "ERROR: plain_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
-    cargo clippy --manifest-path tests/no_std_consumer/Cargo.toml --lib -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
+    cargo clippy --lib --manifest-path tests/no_std_consumer/Cargo.toml -- --deny warnings
+    RUSTDOCFLAGS="--deny warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
     cargo test --manifest-path tests/no_std_consumer/Cargo.toml
     no_std_tree="$(cargo tree --manifest-path tests/no_std_consumer/Cargo.toml)"
-    if grep -q "vstd" <<< "${no_std_tree}"; then
+    if grep --quiet "vstd" <<< "${no_std_tree}"; then
         printf '%s\n' "ERROR: no_std_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
@@ -145,11 +145,11 @@ mutants *args:
     #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     MUTANTS_TMP="${PWD}/target/mutants-tmp"
     mkdir -p "${MUTANTS_TMP}"
-    exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --workspace -j 2 "$@"
+    exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --jobs 2 --workspace "$@"
 
 # Opt-in Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (excluded from ci and pre-push)
 kani:
-    cargo kani -p verin-core --no-default-features
+    cargo kani --no-default-features --package verin-core
 
 # Opt-in Verus proof-mutation testing across verus_consumer and verin-core (excluded from ci and pre-push)
 [positional-arguments]
@@ -163,8 +163,8 @@ verus-mutants *args:
         export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-x86-linux/z3}"
     fi
     VM_BIN="${VERUS_MUTANTS_BIN:-cargo-verus-mutants}"
-    (cd tests/verus_consumer && "${VM_BIN}" run --in-place --automatic-only)
-    "${VM_BIN}" run --config .verus-mutants.toml --redundancy --operator drop-requires --operator dead-refusal "$@"
+    (cd tests/verus_consumer && "${VM_BIN}" run --automatic-only --in-place)
+    "${VM_BIN}" run --config .verus-mutants.toml --operator dead-refusal --operator drop-requires --redundancy "$@"
 
 # Opt-in per-function isolated unit + proptest coverage/mutation audit via RTI (excluded from ci and pre-push)
 [positional-arguments]
@@ -194,7 +194,7 @@ fuzz target="all" seconds="15":
 
 # Differential property tests comparing verin against skills/verin-to-rust standalone Rust
 skill-diff:
-    cargo clippy --manifest-path skills/verin-to-rust/tests/Cargo.toml --all-targets -- -D warnings
+    cargo clippy --all-targets --manifest-path skills/verin-to-rust/tests/Cargo.toml -- --deny warnings
     cargo test --manifest-path skills/verin-to-rust/tests/Cargo.toml
 
 # Opt-in coverage-guided cargo-fuzz differential harness for skills/verin-to-rust

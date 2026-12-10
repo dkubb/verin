@@ -184,7 +184,20 @@ fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
 
     if let Err(err) = run_stdin_tool(
         "shfmt",
-        &["-ln", "bash", "-s", "-i", "4", "-bn", "-ci", "-sr", "-d", "--filename", label, "-"],
+        &[
+            "--binary-next-line",
+            "--case-indent",
+            "--diff",
+            "--filename",
+            label,
+            "--indent",
+            "4",
+            "--language-dialect",
+            "bash",
+            "--simplify",
+            "--space-redirects",
+            "-",
+        ],
         content,
     ) {
         errors.push(format!("[shfmt] {label}:\n{err}"));
