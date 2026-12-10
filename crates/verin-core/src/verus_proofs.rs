@@ -17,11 +17,11 @@ use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relat
 use crate::primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
     AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
-    AtMostGate, BelowMin, ByteLenError, CharLenError, CharLiteral, CharOr, Distinct,
-    DuplicateError, EachChar, EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError,
-    LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems,
-    NonEmpty, NonEmptyGate, NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError,
-    StrRule, TotalMapError, Within, WithinGate,
+    AtMostGate, BelowMin, ByteLenError, CharLenError, CharOr, Distinct, DuplicateError, EachChar,
+    EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError, LenBytes, LenBytesEither,
+    LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
+    NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError, StrRule, TotalMapError,
+    Within, WithinGate,
 };
 
 verus! {
@@ -185,10 +185,6 @@ pub struct ExCharOr<A, B>(CharOr<A, B>);
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
 pub struct ExAsciiByte<const B: u8>(AsciiByte<B>);
-
-#[verifier::external_type_specification]
-#[allow(missing_docs)]
-pub struct ExCharLiteral<const C: char>(CharLiteral<C>);
 
 #[verifier::external_type_specification]
 #[allow(missing_docs)]
@@ -384,16 +380,6 @@ impl<const B: u8> VerusAsciiCharPred for AsciiByte<B> {
     }
 }
 
-impl<const C: char> VerusAsciiCharPred for CharLiteral<C> {
-    open spec fn spec_byte_ok(b: u8) -> bool {
-        (C as u32) < 128 && (b as u32) == (C as u32)
-    }
-
-    fn verus_check_byte(b: u8) -> (ok: bool) {
-        (C as u32) < 128 && (b as u32) == (C as u32)
-    }
-}
-
 impl<A: VerusAsciiCharPred, B: VerusAsciiCharPred> VerusAsciiCharPred for CharOr<A, B> {
     open spec fn spec_byte_ok(b: u8) -> bool {
         A::spec_byte_ok(b) || B::spec_byte_ok(b)
@@ -530,7 +516,13 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
                 proof {
                     assert(!C::spec_byte_ok(bytes@[i as int]));
                 }
-                return Err(InvalidCharError { byte_offset: i, ch: b as char });
+                let ch = if b < 128 {
+                    b as char
+                } else {
+                    let n = s.unicode_len();
+                    if i < n { s.get_char(i) } else { b as char }
+                };
+                return Err(InvalidCharError { byte_offset: i, ch });
             }
             i += 1;
         }
