@@ -2905,24 +2905,26 @@ mod proptests {
                     );
                     proptest::prop_assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
-                    let seq1 = Schema::Seq { min_items: a_min, max_items: a_max, unique_items: false };
-                    let seq2 = Schema::Seq { min_items: b_min, max_items: b_max, unique_items: true };
                     let expected_min = a_min.max(b_min);
                     let expected_max = match (a_max, b_max) {
                         (Some(x), Some(y)) => Some(x.min(y)),
                         (Some(x), None) | (None, Some(x)) => Some(x),
                         (None, None) => None,
                     };
-                    let expected_seq = if expected_max.is_some_and(|mx| expected_min > mx) {
-                        Schema::Empty
-                    } else {
-                        Schema::Seq {
-                            min_items: expected_min,
-                            max_items: expected_max,
-                            unique_items: true,
-                        }
-                    };
-                    proptest::prop_assert_eq!(seq1.intersect(&seq2), expected_seq);
+                    for (u1, u2) in [(false, false), (false, true), (true, false), (true, true)] {
+                        let seq1 = Schema::Seq { min_items: a_min, max_items: a_max, unique_items: u1 };
+                        let seq2 = Schema::Seq { min_items: b_min, max_items: b_max, unique_items: u2 };
+                        let expected_seq = if expected_max.is_some_and(|mx| expected_min > mx) {
+                            Schema::Empty
+                        } else {
+                            Schema::Seq {
+                                min_items: expected_min,
+                                max_items: expected_max,
+                                unique_items: u1 || u2,
+                            }
+                        };
+                        proptest::prop_assert_eq!(seq1.intersect(&seq2), expected_seq);
+                    }
 
                     let map1 = Schema::Map { min_entries: a_min, max_entries: a_max };
                     let map2 = Schema::Map { min_entries: b_min, max_entries: b_max };
