@@ -1,7 +1,7 @@
 #!/usr/bin/env rust-script
 //! ```cargo
 //! [dependencies]
-//! syn = { version = "2.0", features = ["full", "visit"] }
+//! syn = { version = "3.0", features = ["full", "visit"] }
 //! walkdir = "2.5"
 //! ```
 //!
@@ -66,7 +66,7 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if node.sig.unsafety.is_some() {
+        if matches!(node.sig.safety, syn::Safety::Unsafe(_)) {
             self.errors.push(format!(
                 "{}: forbidden unsafe fn `{}`",
                 self.file, node.sig.ident

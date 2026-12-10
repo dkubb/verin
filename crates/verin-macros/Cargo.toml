@@ -23,7 +23,7 @@ verus         = ["verin-macros-impl/verus"]
 
 [dependencies]
 proc-macro2       = "1.0"
-syn               = { version = "2.0", default-features = false }
+syn               = { version = "3.0", default-features = false }
 verin-macros-impl = { version = "0.0.0", path = "../verin-macros-impl" }
 
 [lints]

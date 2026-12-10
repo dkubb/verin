@@ -21,7 +21,7 @@ verus         = ["verin-core/verus"]
 [dependencies]
 proc-macro2 = "1.0"
 quote       = "1.0"
-syn         = { version = "2.0", features = ["full", "extra-traits"] }
+syn         = { version = "3.0", features = ["full", "extra-traits"] }
 verin-core  = { version = "0.0.0", path = "../verin-core", default-features = false }
 
 [dev-dependencies]
