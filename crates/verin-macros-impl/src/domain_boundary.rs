@@ -188,9 +188,17 @@ pub fn expand_boundary_domain(
                     emit_float_range_arbitrary(name, min_num, min_den, max_num, max_den),
                 )
             } else {
+                if min.mantissa.unsigned_abs() > verin_core::DECIMAL_MAX_MANTISSA
+                    || max.mantissa.unsigned_abs() > verin_core::DECIMAL_MAX_MANTISSA
+                {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        "decimal bound mantissa exceeds 96-bit `Decimal` range",
+                    ));
+                }
                 let (spec, allowed_scale) = match max_scale {
                     Some(ms) => (DecimalSpec::RangeAndScale(*min, *max, *ms), *ms),
-                    None => (DecimalSpec::RangeOnly(*min, *max), 28),
+                    None => (DecimalSpec::RangeOnly(*min, *max), verin_core::DECIMAL_MAX_SCALE),
                 };
                 (
                     expand_decimal(vis, name, attrs, inner_ty, &err_name, spec),
@@ -1403,6 +1411,44 @@ mod tests {
         }
 
         #[test]
+        fn rejects_decimal_mantissas_exceeding_96_bits() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("HugeDec");
+            let dec_ty: syn::Type = syn::parse_quote!(Decimal);
+            let over_96 = 1_i128 << 96;
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: -over_96, scale: 0 },
+                        max: DecimalLit { mantissa: 1, scale: 0 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err()
+            );
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 0, scale: 0 },
+                        max: DecimalLit { mantissa: over_96, scale: 0 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
         fn rejects_inverted_float_ranges_and_accepts_equal_or_ordered_scales() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("FloatOrder");
@@ -1899,6 +1945,36 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_den_overflow);
+
+                let over_96 = 1_i128 << 96;
+                let err_dec_min_overflow = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: -over_96, scale: 0 },
+                        max: DecimalLit { mantissa: hi, scale: 0 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err();
+                prop_assert!(err_dec_min_overflow);
+                let err_dec_max_overflow = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: lo, scale: 0 },
+                        max: DecimalLit { mantissa: over_96, scale: 0 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err();
+                prop_assert!(err_dec_max_overflow);
 
                 let ok_float_eq = expand_boundary_domain(
                     &vis,

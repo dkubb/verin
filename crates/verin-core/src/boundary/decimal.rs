@@ -11,8 +11,10 @@ use crate::primitive::numeric::RangeError;
 
 impl Value for Decimal {}
 
+/// Maximum unsigned 96-bit mantissa supported by `rust_decimal::Decimal`.
+pub use crate::DECIMAL_MAX_MANTISSA;
 /// Maximum scale supported by `rust_decimal::Decimal`.
-pub const DECIMAL_MAX_SCALE: u32 = 28;
+pub use crate::DECIMAL_MAX_SCALE;
 
 pub(crate) const fn pow10(exp: u32) -> i128 {
     let mut acc: i128 = 1;
@@ -51,6 +53,11 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
     for DecimalRangeGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
     const VALID: () = {
+        assert!(
+            MIN_MANT.unsigned_abs() <= DECIMAL_MAX_MANTISSA
+                && MAX_MANT.unsigned_abs() <= DECIMAL_MAX_MANTISSA,
+            "decimal mantissa must fit in 96 bits"
+        );
         assert!(
             MIN_SCALE <= DECIMAL_MAX_SCALE && MAX_SCALE <= DECIMAL_MAX_SCALE,
             "decimal scale must be <= 28"
@@ -184,9 +191,17 @@ mod tests {
                     use crate::primitive::numeric::RangeError;
 
                     type PriceRange = DecimalInRange<1, 2, 99_999_999, 2>;
+                    type Full96BitRange = DecimalInRange<
+                        -79_228_162_514_264_337_593_543_950_335,
+                        0,
+                        79_228_162_514_264_337_593_543_950_335,
+                        0,
+                    >;
 
                     #[test]
                     fn accepts_bounds_and_interior_and_rejects_outside() {
+                        assert!(Full96BitRange::check(&Decimal::MIN).is_ok());
+                        assert!(Full96BitRange::check(&Decimal::MAX).is_ok());
                         assert!(PriceRange::check(&Decimal::new(1, 2)).is_ok());
                         assert!(PriceRange::check(&Decimal::new(1_999, 2)).is_ok());
                         assert!(PriceRange::check(&Decimal::new(99_999_999, 2)).is_ok());

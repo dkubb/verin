@@ -69,9 +69,12 @@ pub use boundary::date::ymd_to_ce_days;
 pub use boundary::date::{DateAtLeast, DateAtMost, DateInRange, DateRangeGate};
 #[cfg(feature = "decimal")]
 pub use boundary::decimal::{
-    DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleError,
-    DecimalScaleGate,
+    DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleError, DecimalScaleGate,
 };
+/// Maximum unsigned 96-bit mantissa supported by `rust_decimal::Decimal` (`2^96 - 1`).
+pub const DECIMAL_MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
+/// Maximum fractional scale supported by `rust_decimal::Decimal` (`28`).
+pub const DECIMAL_MAX_SCALE: u32 = 28;
 pub use boundary::float::{
     Finite, FiniteError, FloatCarrier, FloatInRange, FloatRangeError, FloatRangeGate,
 };
