@@ -13,7 +13,7 @@ use crate::schema_emit::{
     ModelArbField, ModelSchemaField, emit_model_arbitrary, emit_model_json_schema,
 };
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
-use crate::verus_emit::{ModelVerusCheck, emit_model_verus};
+use crate::verus_emit::{ModelVerusCheck, ModelVerusField, emit_model_verus};
 
 enum CheckMode {
     SelfRef(Box<Expr>),
@@ -443,6 +443,137 @@ fn field_schema_spec(
     }
 }
 
+fn last_path_ident(ty: &Type) -> Option<&Ident> {
+    if let Type::Path(tp) = ty { tp.path.segments.last().map(|s| &s.ident) } else { None }
+}
+
+fn is_verus_int_type(ty: &Type) -> bool {
+    last_path_ident(ty).is_some_and(|id| {
+        matches!(
+            id.to_string().as_str(),
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+        )
+    })
+}
+
+fn is_verus_string_type(ty: &Type) -> bool {
+    last_path_ident(ty).is_some_and(|id| id == "String")
+}
+
+#[allow(clippy::too_many_lines)]
+fn verus_field_spec(
+    ident: &Ident,
+    field_ty: &Type,
+    variant: &Ident,
+    err_name: &Ident,
+    constraint: &FieldConstraint,
+) -> Option<ModelVerusField> {
+    let spec_getter = format_ident!("spec_{ident}");
+    let self_field = quote! { self.#ident };
+    let self_getter = quote! { self.#spec_getter() };
+    let arg_ident = quote! { #ident };
+
+    let mk_from_check = |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| {
+        ModelVerusField {
+            spec_on_self: spec_fn(&self_field),
+            spec_on_getter: spec_fn(&self_getter),
+            spec_on_arg: spec_fn(&arg_ident),
+            exec_fast: quote! {
+                if let ::core::result::Result::Err(err) = #check_expr {
+                    return ::core::result::Result::Err(#err_name::#variant(err));
+                }
+            },
+            exec_all: quote! {
+                if let ::core::result::Result::Err(err) = #check_expr {
+                    collector.push(#err_name::#variant(err));
+                }
+            },
+        }
+    };
+
+    let mk_len_bounds = |min: usize, max: usize| {
+        let spec_fn =
+            |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
+        ModelVerusField {
+            spec_on_self: spec_fn(&self_field),
+            spec_on_getter: spec_fn(&self_getter),
+            spec_on_arg: spec_fn(&arg_ident),
+            exec_fast: quote! {
+                {
+                    let actual = #ident.len();
+                    if actual < #min || actual > #max {
+                        return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual }));
+                    }
+                }
+            },
+            exec_all: quote! {
+                {
+                    let actual = #ident.len();
+                    if actual < #min || actual > #max {
+                        collector.push(#err_name::#variant(::verin::LenError { actual }));
+                    }
+                }
+            },
+        }
+    };
+
+    enum IntBound {
+        Within(i128, i128),
+        AtLeast(i128),
+        AtMost(i128),
+    }
+
+    let int_bound = match *constraint {
+        FieldConstraint::NumWithin(min, max) => Some(IntBound::Within(min, max)),
+        FieldConstraint::NumAtLeast(min) => Some(IntBound::AtLeast(min)),
+        FieldConstraint::NumAtMost(max) => Some(IntBound::AtMost(max)),
+        _ => None,
+    };
+    if let Some(bound) = int_bound {
+        if !is_verus_int_type(field_ty) {
+            return None;
+        }
+        return Some(match bound {
+            IntBound::Within(min, max) => mk_from_check(
+                &|expr| quote! { (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(#ident) },
+            ),
+            IntBound::AtLeast(min) => mk_from_check(
+                &|expr| quote! { (#min as int) <= (#expr as int) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#ident) },
+            ),
+            IntBound::AtMost(max) => mk_from_check(
+                &|expr| quote! { (#expr as int) <= (#max as int) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(#ident) },
+            ),
+        });
+    }
+
+    match *constraint {
+        FieldConstraint::Bytes(..) | FieldConstraint::Chars(..) | FieldConstraint::NonEmpty => {
+            if !is_verus_string_type(field_ty) {
+                return None;
+            }
+            let str_pred = match *constraint {
+                FieldConstraint::Bytes(min, max) => quote! { ::verin::LenBytes<#min, #max> },
+                FieldConstraint::Chars(min, max) => quote! { ::verin::LenChars<#min, #max> },
+                _ => quote! { ::verin::NonEmpty },
+            };
+            Some(mk_from_check(
+                &|expr| quote! { <#str_pred as VerusStrPred>::spec_str_holds((#expr)@) },
+                quote! { <#str_pred as VerusStrPred>::verus_check_str(#ident.as_str()) },
+            ))
+        }
+        FieldConstraint::LenItems(min, max) if extract_vec_elem_type_opt(field_ty).is_some() => {
+            Some(mk_len_bounds(min, max))
+        }
+        FieldConstraint::LenEntries(min, max) if extract_map_kv_types_opt(field_ty).is_some() => {
+            Some(mk_len_bounds(min, max))
+        }
+        _ => None,
+    }
+}
+
 fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
     if attr.is_empty() {
         return Ok(false);
@@ -509,6 +640,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut field_preds: Vec<Option<TokenStream>> = Vec::new();
     let mut field_constraints: Vec<Option<FieldConstraint>> = Vec::new();
     let mut schema_fields: Vec<ModelSchemaField> = Vec::new();
+    let mut verus_field_checks: Vec<ModelVerusField> = Vec::new();
+    let mut all_fields_verus_eligible = true;
     let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
@@ -576,6 +709,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 gates.push(quote! { const _: () = { #gate_stmt }; });
             }
             let variant = snake_to_pascal(ident);
+            if let Some(vf) = verus_field_spec(ident, ty, &variant, &err_name, constraint) {
+                verus_field_checks.push(vf);
+            } else {
+                all_fields_verus_eligible = false;
+            }
             let field_label = ident.to_string();
             let variant_doc = format!("Field `{ident}` violated its domain constraint.");
             err_variants.push(quote! {
@@ -602,16 +740,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         field_constraints.push(field_constraint);
     }
 
-    let has_field_constraints = field_preds.iter().any(Option::is_some);
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
-    if any_verus_spec
-        && (has_field_constraints || checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_))))
-    {
+    let any_plain_check = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
+    if any_verus_spec && (any_plain_check || !all_fields_verus_eligible) {
         return Err(syn::Error::new(
             name.span(),
-            "`#[verin::model]` with `exec = ..., spec = ...` checks cannot mix plain `#[verin::check]` or field-level `#[verin(...)]` predicates",
+            "`#[verin::model]` with `exec = ..., spec = ...` checks cannot mix plain `#[verin::check]` or non-Verus field constraints",
         ));
     }
+    let verus_eligible = !any_plain_check && all_fields_verus_eligible;
 
     let mut inv_fast_checks = Vec::new();
     let mut inv_all_checks = Vec::new();
@@ -700,7 +837,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         emit_model_arbitrary(name, &arb_fields)
     };
 
-    let (struct_and_core_impl, try_new_all_body) = if any_verus_spec {
+    let inv_all_block = if inv_all_checks.is_empty() {
+        quote! {}
+    } else if all_checks.is_empty() {
+        quote! { #(#inv_all_checks)* }
+    } else {
+        quote! {
+            if __collector.is_empty() {
+                #(#inv_all_checks)*
+            }
+        }
+    };
+
+    let (struct_and_core_impl, try_new_all_body) = if verus_eligible {
         let verus_impl = emit_model_verus(
             vis,
             name,
@@ -709,6 +858,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             &field_idents,
             &field_tys,
             &err_name,
+            &verus_field_checks,
             &verus_checks,
             &into_parts_ret,
             &into_parts_body,
@@ -721,14 +871,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
 
                 impl #name {
-                    /// Fail-fast constructor enforcing every cross-field invariant
-                    /// before constructing `Self`.
+                    /// Fail-fast constructor enforcing every field constraint and
+                    /// cross-field invariant before constructing `Self`.
                     ///
                     /// # Errors
                     ///
-                    /// Returns the first invariant error encountered.
+                    /// Returns the first field or invariant error encountered.
                     #[inline]
                     #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                        #(#fast_checks)*
                         #(#inv_fast_checks)*
                         ::core::result::Result::Ok(Self { #(#field_idents),* })
                     }
@@ -747,7 +898,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #verus_impl
         };
         let all_body = quote! {
-            #(#inv_all_checks)*
+            #(#all_checks)*
+            #inv_all_block
             match __collector.into_report() {
                 ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
                 ::core::option::Option::None => {
@@ -757,15 +909,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         };
         (core, all_body)
     } else {
-        let inv_all_block = if inv_all_checks.is_empty() {
-            quote! {}
-        } else {
-            quote! {
-                if __collector.is_empty() {
-                    #(#inv_all_checks)*
-                }
-            }
-        };
         let core = quote! {
             #(#struct_attrs)*
             #vis struct #name {
@@ -841,7 +984,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         }
     };
-    let try_new_all_impl = if any_verus_spec {
+    let try_new_all_impl = if verus_eligible {
         quote! { ::verin::__verin_if_not_verus! { #try_new_all_block } }
     } else {
         try_new_all_block
@@ -1310,7 +1453,9 @@ mod tests {
                     #[derive(Debug, Clone)]
                     #[verin::check(Empty, "start < end", exec = Self::check_span, spec = Self::spec_span)]
                     pub struct VerifiedTwo {
+                        #[verin(1..=100)]
                         start: usize,
+                        #[verin(1..=100)]
                         end: usize,
                     }
                 ),
@@ -1320,9 +1465,25 @@ mod tests {
             assert!(verus_two.contains("__verin_if_not_verus !"));
             assert!(verus_two.contains("if ! (Self :: check_span) (& start , & end)"));
             assert!(verus_two.contains("Self :: spec_span"));
+            assert!(verus_two.contains("const_try_new"));
             assert!(verus_two.contains(
                 "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }"
             ));
+
+            let non_path = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct NonPathField {
+                        #[verin(1..=2)]
+                        arr: [u8; 1],
+                        #[verin(non_empty)]
+                        alias_str: MyStrAlias,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!non_path.contains("__verin_verus_model_NonPathField"));
         }
 
         #[test]
@@ -1434,8 +1595,8 @@ mod tests {
                     quote!(
                         #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
                         pub struct MixedFieldConstraint {
-                            #[verin(1..=10)]
-                            a: u8,
+                            #[verin(2025-01-01..=2035-12-31)]
+                            a: NaiveDate,
                         }
                     ),
                 ),
@@ -1987,7 +2148,9 @@ mod proptests {
                         #[derive(Debug, Clone)]
                         #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
                         pub struct #name {
+                            #[verin(1..=100)]
                             start: usize,
+                            #[verin(1..=100)]
                             end: usize,
                         }
                     ),
@@ -1999,7 +2162,24 @@ mod proptests {
                 prop_assert!(ok_verus_two.contains("__verin_if_not_verus !"));
                 prop_assert!(ok_verus_two.contains("if ! (Self :: check_ok) (& start , & end)"));
                 prop_assert!(ok_verus_two.contains("Self :: spec_ok"));
+                prop_assert!(ok_verus_two.contains("const_try_new"));
                 prop_assert!(ok_verus_two.contains(verus_two_into_parts));
+
+                let ok_non_path = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            #[verin(1..=2)]
+                            arr: [u8; 1],
+                            #[verin(non_empty)]
+                            alias_str: MyStrAlias,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let expected_verus_mod = format!("__verin_verus_model_{name}");
+                prop_assert!(!ok_non_path.contains(&expected_verus_mod));
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
@@ -2028,7 +2208,7 @@ mod proptests {
                         quote!(),
                         quote!(
                             #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
-                            pub struct #name { #[verin(1..=10)] a: u8 }
+                            pub struct #name { #[verin(2025-01-01..=2035-12-31)] a: NaiveDate }
                         ),
                     ),
                 ] {

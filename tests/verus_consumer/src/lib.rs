@@ -178,6 +178,45 @@ pub struct EditSpan {
     end: usize,
 }
 
+/// Field-constrained `#[verin::model]` covering numeric, `Vec`, `BTreeMap`, and
+/// `String` (`bytes`, `chars`, `non_empty`) constraints under Verus.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRecord {
+    #[verin(1..=100)]
+    score: u16,
+    #[verin(1..)]
+    attempts: u32,
+    #[verin(..=10)]
+    retries: u8,
+    #[verin(len(1..=4))]
+    tags: Vec<u16>,
+    #[verin(len_entries(1..=4))]
+    meta: BTreeMap<u32, u64>,
+    #[verin(bytes(2..=16))]
+    code: String,
+    #[verin(chars(1..=8))]
+    title: String,
+    #[verin(non_empty)]
+    note: String,
+}
+
+/// Combined field-constrained + `exec/spec` cross-field `#[verin::model]`.
+#[verin::model]
+#[verin::check(
+    EndBeforeStart,
+    "end must be >= start",
+    exec = Self::check_ordered,
+    spec = Self::spec_ordered
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedWindow {
+    #[verin(1..=100)]
+    start: u16,
+    #[verin(1..=100)]
+    end: u16,
+}
+
 verin::verus! {
     impl BytePatch {
         /// Specification predicate enforcing `original@ != replacement@`.
@@ -518,5 +557,51 @@ verin::verus! {
             Ok(span) => Ok(span),
             Err(report) => Err(report.errors().len()),
         }
+    }
+
+    impl BoundedWindow {
+        /// Spec predicate enforcing `end >= start`.
+        pub open spec fn spec_ordered(start: u16, end: u16) -> bool {
+            end >= start
+        }
+
+        /// Exec predicate matching [`Self::spec_ordered`].
+        #[inline]
+        fn check_ordered(start: &u16, end: &u16) -> (out: bool)
+            ensures
+                out == Self::spec_ordered(*start, *end),
+        {
+            *end >= *start
+        }
+
+        /// Prove panic-free `end - start` within `0..=99` with ZERO `requires`.
+        #[inline]
+        #[must_use]
+        pub fn span_delta(&self) -> (out: u16)
+            ensures
+                out <= 99,
+                out == self.spec_end() - self.spec_start(),
+        {
+            *self.end() - *self.start()
+        }
+    }
+
+    /// Downstream proof exercising field-constrained `VerifiedRecord` getters with ZERO `requires`.
+    pub fn inspect_verified_record(rec: &VerifiedRecord) -> (out: (u16, usize, usize, u8))
+        ensures
+            1 <= out.0 && out.0 <= 100,
+            1 <= out.1 && out.1 <= 4,
+            1 <= out.2 && out.2 <= 4,
+    {
+        let score = *rec.score();
+        let tags_len = rec.tags().len();
+        let meta_len = rec.meta().len();
+        let first_note_byte = rec.note().as_str().as_bytes()[0];
+        let _ = rec.tags()[0];
+        let _ = rec.code().as_str().as_bytes()[0];
+        let _ = rec.attempts();
+        let _ = rec.retries();
+        let _ = rec.title();
+        (score, tags_len, meta_len, first_note_byte)
     }
 }

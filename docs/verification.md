@@ -35,7 +35,7 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 | `crates/verin-core/src/kernel/carrier.rs` | `verifier::external_body` (`PredMarker`, `PredMarker::new`, `PredMarker::clone`) | Zero-sized `PhantomData<fn() -> P>` marker bridging function-pointer variance into `#[repr(transparent)] Refined<T, P>` |
 | `crates/verin-core/src/kernel/traits.rs` | `verifier::external_body` (`force_gate`) | Compile-time-only const evaluation of `Gate::VALID` (`let () = G::VALID`) |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | Trait bridges for Layer 0–1 traits declared outside `verus!` |
-| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExAsciiByte`, `ExCharLiteral`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExLenEntries`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | Zero-sized predicate/gate marker and atomic error type bridges |
+| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExLenChars`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExAsciiByte`, `ExCharLiteral`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExCharLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExLenEntries`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | Zero-sized predicate/gate marker and atomic error type bridges |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`, `ExAnd`, `ExStrRule`, `ExEachChar`, `ExCharOr`) | Zero-sized compile-time gate/combinator markers holding `PhantomData<fn() -> T>` |
 | `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`, `ExStrDomainErr`, `ExVecDomainErr`, `ExMapDomainErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
 
@@ -44,12 +44,14 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 1. **Kernel, Constructors & Helpers (`verin-core`):** `Refined::from_proven`,
     `as_inner`, `into_inner`, `weaken`, `const_try_new` for `IndexBelow<N>`,
     `Within`, `AtLeast`, `AtMost` across all 11 integer widths,
-    `IndexBelow::get_from`, `checked_add`, `checked_sub`, zero-TCB `bytes_eq`
-    (`out == (lhs@ == rhs@)`), and verified `verus_try_new` /
-    `verus_try_push_*` / `verus_first` / `verus_last` / `verus_as_str` /
+    `IndexBelow::get_from`, `set_in`, `checked_add`, `checked_sub`, zero-TCB
+    `bytes_eq` (`out == (lhs@ == rhs@)`), and verified `verus_try_new` /
+    `verus_try_new_ref` / `verus_try_push_*` / `verus_first` / `verus_last` /
+    `verus_as_str` / `verus_as_str_ref` / `verus_as_str_refined` /
     `verus_clone*` / `verus_len` / `verus_is_empty` kernel constructors for
-    `String` (`VerusStrPred`), `Vec<T>` (`LenItems`, `Distinct`,
-    `And<LenItems, Distinct>`), and `BTreeMap<K, V>` (`LenEntries`).
+    `String` / `&str` (`VerusStrPred` including `LenChars`), `Vec<T>`
+    (`LenItems`, `Distinct`, `And<LenItems, Distinct>`), and `BTreeMap<K, V>`
+    (`LenEntries`).
 1. **Production `exec` Proofs (`verin-core`):**
     - `primitive::path::check_normal_relative_path_bytes`: complete bidirectional
       equivalence `out.is_ok() <==> spec_normal_relative_path(bytes@)` proving
@@ -86,22 +88,25 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
     `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
     and `View` (`@`) propagation for:
     - Numeric `#[verin::domain]` (`..=100`, `1024..=65535`, `1..`, `..=0`,
-      `index_below(4)`, single-target `widens_to(Port)` and multi-target
+      `index_below(4)` with `get_from`/`set_in`, verified `const_new::<N>()`,
+      single-target `widens_to(Port)` and multi-target
       `widens_to(Port, UserPort)`)
-    - String / byte / path `#[verin::domain]` (`bytes(2..=4)`, `each_char(...)`,
-      ASCII character literals via `AsciiByte<B>`, `normalize(trim)`,
+    - String / byte / char / path `#[verin::domain]` (`bytes(2..=4)`,
+      `chars(2..=8)`, `each_char(...)`, ASCII character literals via
+      `AsciiByte<B>`, `borrowed = FooRef`, `normalize(trim_ascii)`,
       `normalize(ascii_uppercase)`, `normalize(ascii_lowercase)`,
-      `normal_relative_path` -> `FlightCode`, `SafeRelPath`, `SlugCode`,
-      `NormalizedCode`)
+      `normal_relative_path` -> `FlightCode` / `FlightCodeRef`, `DisplayLabel`,
+      `SafeRelPath`, `SlugCode`, `NormalizedCode`)
     - Collection `#[verin::domain]` (`Vec<T>`: `len(1..=4), distinct`,
-      `len(1..=8)`, `distinct`; `BTreeMap<K, V>`: `len_entries(1..=4)` ->
-      `SmallIds`, `NonEmptyTags`, `UniqueNums`, `SmallMap`)
+      `len(1..=8)`, `distinct`; `BTreeMap<K, V>`: `len_entries(1..=4)` with
+      verified `Clone` -> `SmallIds`, `NonEmptyTags`, `UniqueNums`, `SmallMap`)
     - `#[verin::closed_set]` (`CabinClass`, `InternalStatus`): `VerusClosedSet`,
       auto-generated index bijection, wire-byte injectivity, wire round-trip
       bijection proofs, and `TotalMap<CabinClass, u32>` panic-free lookup
-    - `#[verin::model]` (`exec = ..., spec = ...` pre-construction verified
-      invariants with `try_new`, `try_new_all`, and `try_new_all_capped` on
-      `EditSpan`, `BoundedSpan`, and `BytePatch`)
+    - `#[verin::model]` (Verus-eligible field constraints and/or
+      `exec = ..., spec = ...` cross-field verified invariants with `try_new`,
+      `try_new_all`, and `try_new_all_capped` on `EditSpan`, `BoundedSpan`,
+      `BytePatch`, `VerifiedRecord`, and `BoundedWindow`)
     proving every downstream function with zero extra `requires` clauses.
     (Note: `core::time::Duration` is an opaque `#[verifier::external_body]`
     type in `vstd` without an `as_nanos` specification, so `Duration` and

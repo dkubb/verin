@@ -450,6 +450,15 @@ pub struct ModelVerusCheck<'a> {
     pub spec_expr: &'a syn::Expr,
 }
 
+/// Verified field-level predicate specification for `#[verin::model]`.
+pub struct ModelVerusField {
+    pub spec_on_self: TokenStream,
+    pub spec_on_getter: TokenStream,
+    pub spec_on_arg: TokenStream,
+    pub exec_fast: TokenStream,
+    pub exec_all: TokenStream,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_model_verus(
     vis: &Visibility,
@@ -459,6 +468,7 @@ pub fn emit_model_verus(
     field_idents: &[Ident],
     field_tys: &[Type],
     err_name: &Ident,
+    field_checks: &[ModelVerusField],
     checks: &[ModelVerusCheck<'_>],
     into_parts_ret: &TokenStream,
     into_parts_body: &TokenStream,
@@ -484,29 +494,29 @@ pub fn emit_model_verus(
         })
         .collect();
 
-    let inv_on_self_fields: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            let spec = c.spec_expr;
-            quote! { (#spec)(#(self.#field_idents),*) }
-        })
-        .collect();
+    let mut inv_on_self_fields: Vec<TokenStream> =
+        field_checks.iter().map(|f| f.spec_on_self.clone()).collect();
+    inv_on_self_fields.extend(checks.iter().map(|c| {
+        let spec = c.spec_expr;
+        quote! { (#spec)(#(self.#field_idents),*) }
+    }));
 
-    let inv_on_self_spec_getters: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            let spec = c.spec_expr;
-            quote! { (#spec)(#(self.#spec_getters()),*) }
-        })
-        .collect();
+    let mut inv_on_self_spec_getters: Vec<TokenStream> =
+        field_checks.iter().map(|f| f.spec_on_getter.clone()).collect();
+    inv_on_self_spec_getters.extend(checks.iter().map(|c| {
+        let spec = c.spec_expr;
+        quote! { (#spec)(#(self.#spec_getters()),*) }
+    }));
 
-    let inv_on_args: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            let spec = c.spec_expr;
-            quote! { (#spec)(#(#field_idents),*) }
-        })
-        .collect();
+    let mut inv_on_args: Vec<TokenStream> =
+        field_checks.iter().map(|f| f.spec_on_arg.clone()).collect();
+    inv_on_args.extend(checks.iter().map(|c| {
+        let spec = c.spec_expr;
+        quote! { (#spec)(#(#field_idents),*) }
+    }));
+
+    let field_exec_fast: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_fast).collect();
+    let field_exec_all: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_all).collect();
 
     let exec_checks: Vec<TokenStream> = checks
         .iter()
@@ -533,6 +543,21 @@ pub fn emit_model_verus(
             }
         })
         .collect();
+
+    let all_checks_body = match (field_exec_all.is_empty(), exec_checks_all.is_empty()) {
+        (false, false) => quote! {
+            #(#field_exec_all)*
+            if collector.is_empty() {
+                #(#exec_checks_all)*
+            }
+        },
+        (false, true) => quote! {
+            #(#field_exec_all)*
+        },
+        (true, _) => quote! {
+            #(#exec_checks_all)*
+        },
+    };
 
     let verified_getters: Vec<TokenStream> = field_idents
         .iter()
@@ -599,6 +624,7 @@ pub fn emit_model_verus(
             mod #verus_mod {
                 use super::*;
                 use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::__verus_internal::VerusStrPred;
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
@@ -616,7 +642,7 @@ pub fn emit_model_verus(
                         }
 
                         /// Fail-fast Z3-verified constructor enforcing every declared
-                        /// cross-field invariant before constructing `Self`.
+                        /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
                         #mvis fn try_new(#(#field_idents: #field_tys),*) -> (out: Result<Self, #err_name>)
                             ensures
@@ -627,12 +653,13 @@ pub fn emit_model_verus(
                                 ),
                                 out matches Err(_) #imp !(#(#inv_on_args &&)* true),
                         {
+                            #(#field_exec_fast)*
                             #(#exec_checks)*
                             ::core::result::Result::Ok(Self { #(#field_idents),* })
                         }
 
                         /// Exhaustive Z3-verified constructor collecting all failing
-                        /// cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
+                        /// field constraints or cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
                         #[inline]
                         #mvis fn try_new_all(
                             #(#field_idents: #field_tys),*
@@ -675,7 +702,7 @@ pub fn emit_model_verus(
                             let mut collector = ::verin::ValidationCollector::<#err_name>::with_limit(
                                 max_errors,
                             );
-                            #(#exec_checks_all)*
+                            #all_checks_body
                             match collector.into_report() {
                                 ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
                                 ::core::option::Option::None => {
@@ -1614,9 +1641,10 @@ mod tests {
     mod emit_model_verus {
         use quote::{format_ident, quote};
 
-        use super::super::{ModelVerusCheck, emit_model_verus};
+        use super::super::{ModelVerusCheck, ModelVerusField, emit_model_verus};
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn emits_model_verus_for_single_and_multi_field_and_clone_derives() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Span");
@@ -1628,6 +1656,13 @@ mod tests {
                 variant: &variant,
                 exec_expr: &exec_expr,
                 spec_expr: &spec_expr,
+            }];
+            let field_checks = [ModelVerusField {
+                spec_on_self: quote!((self.start as int) >= 1),
+                spec_on_getter: quote!((self.spec_start() as int) >= 1),
+                spec_on_arg: quote!((start as int) >= 1),
+                exec_fast: quote!(if start < 1 { return Err(SpanError::Empty); }),
+                exec_all: quote!(if start < 1 { collector.push(SpanError::Empty); }),
             }];
             let usize_ty: syn::Type = syn::parse_quote!(usize);
 
@@ -1651,6 +1686,7 @@ mod tests {
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
                 &err_name,
+                &[],
                 &checks,
                 &quote!(usize),
                 &quote!(self.start),
@@ -1671,6 +1707,7 @@ mod tests {
                 &[f1.clone(), f2],
                 &[usize_ty.clone(), usize_ty.clone()],
                 &err_name,
+                &field_checks,
                 &checks,
                 &quote!((usize, usize)),
                 &quote!((self.start, self.end)),
@@ -1680,6 +1717,7 @@ mod tests {
             assert!(multi_out.contains("derive (Debug)"));
             assert!(!multi_out.contains("derive (Debug , Clone)"));
             assert!(multi_out.contains("out == (self . spec_start () , self . spec_end ())"));
+            assert!(multi_out.contains("if collector . is_empty ()"));
 
             let copy_out = emit_model_verus(
                 &vis,
@@ -1689,13 +1727,15 @@ mod tests {
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
                 &err_name,
-                &checks,
+                &field_checks,
+                &[],
                 &quote!(usize),
                 &quote!(self.start),
             )
             .to_string();
             assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(copy_out.contains("derive (Copy , Clone)"));
+            assert!(!copy_out.contains("if collector . is_empty ()"));
 
             let non_path_out = emit_model_verus(
                 &vis,
@@ -1705,6 +1745,7 @@ mod tests {
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
                 &err_name,
+                &[],
                 &checks,
                 &quote!(usize),
                 &quote!(self.start),
@@ -2142,7 +2183,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::{ModelVerusCheck, emit_model_verus};
+        use super::super::{ModelVerusCheck, ModelVerusField, emit_model_verus};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2167,6 +2208,13 @@ mod proptests {
                 let usize_ty: syn::Type = syn::parse_quote!(usize);
                 let f1 = format_ident!("a_{suffix}");
                 let f2 = format_ident!("b_{suffix}");
+                let field_checks = [ModelVerusField {
+                    spec_on_self: quote!((self.#f1 as int) >= 1),
+                    spec_on_getter: quote!((self.spec_a() as int) >= 1),
+                    spec_on_arg: quote!((#f1 as int) >= 1),
+                    exec_fast: quote!(if #f1 < 1 { return Err(#err_name::#variant); }),
+                    exec_all: quote!(if #f1 < 1 { collector.push(#err_name::#variant); }),
+                }];
                 let clean1 = [quote!(#f1: usize)];
                 let clean2 = [quote!(#f1: usize), quote!(#f2: usize)];
 
@@ -2188,6 +2236,7 @@ mod proptests {
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
                     &err_name,
+                    &[],
                     &checks,
                     &quote!(usize),
                     &quote!(self.#f1),
@@ -2210,6 +2259,7 @@ mod proptests {
                     &[f1.clone(), f2.clone()],
                     &[usize_ty.clone(), usize_ty.clone()],
                     &err_name,
+                    &field_checks,
                     &checks,
                     &quote!((usize, usize)),
                     &quote!((self.#f1, self.#f2)),
@@ -2223,6 +2273,7 @@ mod proptests {
                 prop_assert!(m_out.contains("derive (Debug)"));
                 prop_assert!(!m_out.contains("derive (Debug , Clone)"));
                 prop_assert!(m_out.contains(&expected_multi_parts));
+                prop_assert!(m_out.contains("if collector . is_empty ()"));
 
                 let c_out = emit_model_verus(
                     &vis,
@@ -2232,13 +2283,15 @@ mod proptests {
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
                     &err_name,
-                    &checks,
+                    &field_checks,
+                    &[],
                     &quote!(usize),
                     &quote!(self.#f1),
                 )
                 .to_string();
                 prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
                 prop_assert!(c_out.contains("derive (Copy , Clone)"));
+                prop_assert!(!c_out.contains("if collector . is_empty ()"));
 
                 let n_out = emit_model_verus(
                     &vis,
@@ -2248,6 +2301,7 @@ mod proptests {
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
                     &err_name,
+                    &[],
                     &checks,
                     &quote!(usize),
                     &quote!(self.#f1),
