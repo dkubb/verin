@@ -129,7 +129,8 @@ consumers: verus
         printf '%s\n' "ERROR: no_std_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
-    printf '%s\n' "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), rustdoc, tests, and 0 vstd dependencies"
+    cargo check --lib --manifest-path tests/verus_consumer/Cargo.toml
+    printf '%s\n' "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), verus_consumer (dual-mode plain cargo), rustdoc, tests, and 0 vstd dependencies"
 
 # Supply-chain license, advisory, and source check
 deny:

@@ -26,7 +26,7 @@ use crate::domain_str::{
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
-use crate::verus_emit::emit_numeric_verus;
+use crate::verus_emit::{emit_numeric_verus, widen_target_fn_name};
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
@@ -702,14 +702,31 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 <#single as ::core::convert::From<Self>>::from(self)
             }
         },
-        _ => quote! {
-            /// Zero-cost proof-preserving widening into a declared target domain type.
-            #[inline]
-            #[must_use]
-            #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
-                <T as ::core::convert::From<Self>>::from(self)
+        many => {
+            let mut target_methods = Vec::new();
+            for target in many {
+                if let Some(fn_name) = widen_target_fn_name(target) {
+                    target_methods.push(quote! {
+                        /// Zero-cost proof-preserving widening into a declared target domain type.
+                        #[inline]
+                        #[must_use]
+                        #vis fn #fn_name(self) -> #target {
+                            <#target as ::core::convert::From<Self>>::from(self)
+                        }
+                    });
+                }
             }
-        },
+            quote! {
+                /// Zero-cost proof-preserving widening into a declared target domain type.
+                #[inline]
+                #[must_use]
+                #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
+                    <T as ::core::convert::From<Self>>::from(self)
+                }
+
+                #(#target_methods)*
+            }
+        }
     };
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
@@ -1245,7 +1262,7 @@ mod tests {
             assert!(one.contains("impl :: core :: convert :: From < One > for A"));
 
             let two = expand(
-                quote!(1..=5, widens_to(A, B)),
+                quote!(1..=5, widens_to(A, B, [u8; 1])),
                 quote!(
                     pub struct Two(u16);
                 ),
@@ -1255,6 +1272,8 @@ mod tests {
             assert!(
                 two.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
             );
+            assert!(two.contains("pub fn widen_to_a (self) -> A"));
+            assert!(two.contains("pub fn widen_to_b (self) -> B"));
             assert!(two.contains("impl :: core :: convert :: From < Two > for A"));
             assert!(two.contains("impl :: core :: convert :: From < Two > for B"));
 
@@ -1706,7 +1725,7 @@ mod proptests {
                 prop_assert!(!one_widen.contains("fn widen <"));
 
                 let two_widen = expand(
-                    quote!(1..=5, widens_to(A, B), no_proptest),
+                    quote!(1..=5, widens_to(A, B, [u8; 1]), no_proptest),
                     quote!(pub struct #name(u16);),
                 )
                 .unwrap()
@@ -1714,6 +1733,8 @@ mod proptests {
                 prop_assert!(
                     two_widen.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
                 );
+                prop_assert!(two_widen.contains("pub fn widen_to_a (self) -> A"));
+                prop_assert!(two_widen.contains("pub fn widen_to_b (self) -> B"));
                 prop_assert!(!two_widen.contains("Arbitrary"));
 
                 let struct_sig = format!("struct {name}");

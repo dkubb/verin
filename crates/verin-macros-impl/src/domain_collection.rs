@@ -118,6 +118,20 @@ pub fn expand_collection_domain(
                         }
                     }
 
+                    /// Number of entries currently in the map.
+                    #[inline]
+                    #[must_use]
+                    #vis fn len(&self) -> usize {
+                        self.0.as_inner().len()
+                    }
+
+                    /// Returns `true` when the map contains no entries.
+                    #[inline]
+                    #[must_use]
+                    #vis fn is_empty(&self) -> bool {
+                        self.0.as_inner().is_empty()
+                    }
+
                     /// Zero-cost shared borrow of the underlying map.
                     #[inline]
                     #[must_use]

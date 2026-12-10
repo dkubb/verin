@@ -47,6 +47,8 @@ fn vec_and_map_domain_types() {
     assert_eq!(SmallMap::try_new(m.clone()), Err(SmallMapError::Len { actual: 0 }));
     m.insert(1, String::from("a"));
     let sm = SmallMap::try_new(m).unwrap();
+    assert_eq!(sm.len(), 1);
+    assert!(!sm.is_empty());
     assert_eq!(sm.as_inner().len(), 1);
     assert_eq!(sm.into_inner().len(), 1);
 }

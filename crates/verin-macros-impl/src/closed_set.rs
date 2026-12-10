@@ -352,6 +352,32 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         })*
                     }
                 }
+
+                /// Zero-based variant index in `0..COUNT` (dual-mode parity with Verus).
+                #[inline]
+                #[must_use]
+                #vis const fn verus_index(&self) -> usize {
+                    match self {
+                        #(Self::#idents => #indices,)*
+                    }
+                }
+
+                /// Checked lookup from zero-based index to variant (dual-mode parity with Verus).
+                #[inline]
+                #[must_use]
+                #vis const fn verus_from_index(idx: usize) -> ::core::option::Option<Self> {
+                    match idx {
+                        #(#indices => ::core::option::Option::Some(Self::#idents),)*
+                        _ => ::core::option::Option::None,
+                    }
+                }
+
+                /// Canonical wire bytes for this variant (dual-mode parity with Verus).
+                #[inline]
+                #[must_use]
+                #vis const fn verus_as_bytes(&self) -> &'static [u8] {
+                    Self::as_str(*self).as_bytes()
+                }
             }
         }
 

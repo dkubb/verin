@@ -87,6 +87,17 @@ fn bounds_expr(
     }
 }
 
+pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
+    if let Type::Path(tp) = target {
+        tp.path
+            .segments
+            .last()
+            .map(|seg| format_ident!("widen_to_{}", pascal_to_snake(&seg.ident.to_string())))
+    } else {
+        None
+    }
+}
+
 fn pascal_to_snake(name: &str) -> String {
     let mut out = String::new();
     for (idx, ch) in name.chars().enumerate() {
@@ -143,25 +154,21 @@ pub fn emit_numeric_verus(
         many => {
             let mut methods = Vec::new();
             for target in many {
-                if let Type::Path(tp) = target {
-                    for seg in tp.path.segments.iter().rev().take(1) {
-                        let fn_name =
-                            format_ident!("widen_to_{}", pascal_to_snake(&seg.ident.to_string()));
-                        methods.push(quote! {
-                            /// Verified zero-cost widening into a declared target domain type.
-                            #[inline]
-                            #[must_use]
-                            pub fn #fn_name(self) -> (out: #target)
-                                ensures
-                                    out@ == self@,
-                            {
-                                proof {
-                                    use_type_invariant(&self);
-                                }
-                                <#target>::__verin_from_refined(self.0.weaken())
+                if let Some(fn_name) = widen_target_fn_name(target) {
+                    methods.push(quote! {
+                        /// Verified zero-cost widening into a declared target domain type.
+                        #[inline]
+                        #[must_use]
+                        pub fn #fn_name(self) -> (out: #target)
+                            ensures
+                                out@ == self@,
+                        {
+                            proof {
+                                use_type_invariant(&self);
                             }
-                        });
-                    }
+                            <#target>::__verin_from_refined(self.0.weaken())
+                        }
+                    });
                 }
             }
             quote! { #(#methods)* }

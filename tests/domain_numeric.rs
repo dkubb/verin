@@ -79,6 +79,8 @@ fn signed_range_at_least_and_multi_widens_to() {
     let tight = TightBand::const_new::<15>();
     let wide: WideBand = tight.widen();
     let min: MinPort = tight.widen();
+    assert_eq!(tight.widen_to_wide_band(), wide);
+    assert_eq!(tight.widen_to_min_port(), min);
     assert_eq!(*wide.as_inner(), 15);
     assert_eq!(*min.as_inner(), 15);
 
@@ -111,6 +113,10 @@ fn closed_set_macro_roundtrip() {
     assert_eq!(TestTier::Pro.as_ref(), "pro");
     assert_eq!(TestTier::try_from("pro"), Ok(TestTier::Pro));
     assert_eq!(TestTier::from_str("basic"), Ok(TestTier::Basic));
+    assert_eq!(TestTier::Basic.verus_index(), 0);
+    assert_eq!(TestTier::verus_from_index(1), Some(TestTier::Pro));
+    assert_eq!(TestTier::verus_from_index(2), None);
+    assert_eq!(TestTier::Pro.verus_as_bytes(), b"pro");
     assert_eq!(TestTier::members().len(), 2);
 }
 
