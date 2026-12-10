@@ -131,11 +131,6 @@ pub mod __private {
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenEitherGate,
         LenGate, NonEmptyGate, WithinGate,
     };
-    #[cfg(feature = "schemars")]
-    pub use verin_core::{
-        date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
-        schema_to_schemars,
-    };
     #[cfg(feature = "verus")]
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]
@@ -154,6 +149,11 @@ pub mod __private {
         int_domain_strategy, map_domain_strategy, normal_relative_path_strategy,
         str_domain_strategy, str_domain_strategy_with_lens, vec_distinct_domain_strategy,
         vec_domain_strategy,
+    };
+    #[cfg(feature = "schemars")]
+    pub use verin_core::{
+        date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
+        schema_to_schemars,
     };
 }
 

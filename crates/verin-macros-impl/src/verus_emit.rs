@@ -807,96 +807,97 @@ pub fn emit_str_verus(
         )
     };
 
-    let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) =
-        if let Some(ref_name) = borrowed {
-            (
-                quote! {
-                    /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-                    #[repr(transparent)]
-                    #vis struct #ref_name<'a>(
-                        ::verin::Refined<&'a str, ::verin::StrRule<#inner_pred_ty>>,
-                    );
-                },
-                quote! {
-                    impl View for #ref_name<'_> {
-                        type V = Seq<u8>;
+    let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) = if let Some(ref_name) =
+        borrowed
+    {
+        (
+            quote! {
+                /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+                #[repr(transparent)]
+                #vis struct #ref_name<'a>(
+                    ::verin::Refined<&'a str, ::verin::StrRule<#inner_pred_ty>>,
+                );
+            },
+            quote! {
+                impl View for #ref_name<'_> {
+                    type V = Seq<u8>;
 
-                        closed spec fn view(&self) -> Seq<u8> {
-                            encode_utf8(self.0.spec_inner()@)
-                        }
+                    closed spec fn view(&self) -> Seq<u8> {
+                        encode_utf8(self.0.spec_inner()@)
+                    }
+                }
+
+                #[allow(clippy::same_name_method)]
+                impl<'a> #ref_name<'a> {
+                    /// Mathematical sequence of Unicode scalar values carried by this borrowed view.
+                    pub closed spec fn spec_chars(&self) -> Seq<char> {
+                        self.0.spec_inner()@
                     }
 
-                    #[allow(clippy::same_name_method)]
-                    impl<'a> #ref_name<'a> {
-                        /// Mathematical sequence of Unicode scalar values carried by this borrowed view.
-                        pub closed spec fn spec_chars(&self) -> Seq<char> {
+                    #[verifier::type_invariant]
+                    spec fn verin_type_invariant(self) -> bool {
+                        <#inner_pred_ty as VerusStrPred>::spec_str_holds(
                             self.0.spec_inner()@
-                        }
+                        )
+                    }
 
-                        #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
-                            <#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                                self.0.spec_inner()@
-                            )
-                        }
-
-                        /// Validate a borrowed `&str` directly with zero heap allocation.
-                        #[inline]
-                        #mvis fn try_new(raw: &'a str) -> (out: Result<Self, #err_name>)
-                            ensures
-                                out matches Ok(res) #imp (
-                                    res.spec_chars() == raw@
-                                    && res@ == encode_utf8(raw@)
-                                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
-                                ),
-                                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                                    raw@
-                                ),
-                        {
-                            match ::verin::Refined::<&'a str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
-                                ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                                ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
-                                    #(#map_arms)*
-                                }),
-                            }
-                        }
-
-                        /// Borrow the validated string slice, exposing the carried invariant to Z3.
-                        #[inline]
-                        #[must_use]
-                        #mvis const fn as_str(&self) -> (out: &'a str)
-                            ensures
-                                out@ == self.spec_chars(),
-                                out.spec_bytes() == self@,
-                                <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
-                        {
-                            proof {
-                                use_type_invariant(self);
-                            }
-                            self.0.verus_as_str_ref()
+                    /// Validate a borrowed `&str` directly with zero heap allocation.
+                    #[inline]
+                    #mvis fn try_new(raw: &'a str) -> (out: Result<Self, #err_name>)
+                        ensures
+                            out matches Ok(res) #imp (
+                                res.spec_chars() == raw@
+                                && res@ == encode_utf8(raw@)
+                                && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
+                            ),
+                            out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
+                                raw@
+                            ),
+                    {
+                        match ::verin::Refined::<&'a str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
+                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                            ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
+                                #(#map_arms)*
+                            }),
                         }
                     }
-                },
-                quote! {
-                    /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+
+                    /// Borrow the validated string slice, exposing the carried invariant to Z3.
                     #[inline]
                     #[must_use]
-                    #mvis fn as_domain_ref(&self) -> (out: #ref_name<'_>)
+                    #mvis const fn as_str(&self) -> (out: &'a str)
                         ensures
-                            out@ == self@,
-                            out.spec_chars() == self.spec_chars(),
+                            out@ == self.spec_chars(),
+                            out.spec_bytes() == self@,
+                            <#inner_pred_ty as VerusStrPred>::spec_str_holds(out@),
                     {
                         proof {
                             use_type_invariant(self);
                         }
-                        #ref_name(self.0.verus_as_str_refined())
+                        self.0.verus_as_str_ref()
                     }
-                },
-            )
-        } else {
-            (quote! {}, quote! {}, quote! {})
-        };
+                }
+            },
+            quote! {
+                /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+                #[inline]
+                #[must_use]
+                #mvis fn as_domain_ref(&self) -> (out: #ref_name<'_>)
+                    ensures
+                        out@ == self@,
+                        out.spec_chars() == self.spec_chars(),
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    #ref_name(self.0.verus_as_str_refined())
+                }
+            },
+        )
+    } else {
+        (quote! {}, quote! {}, quote! {})
+    };
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -1661,8 +1662,12 @@ mod tests {
                 spec_on_self: quote!((self.start as int) >= 1),
                 spec_on_getter: quote!((self.spec_start() as int) >= 1),
                 spec_on_arg: quote!((start as int) >= 1),
-                exec_fast: quote!(if start < 1 { return Err(SpanError::Empty); }),
-                exec_all: quote!(if start < 1 { collector.push(SpanError::Empty); }),
+                exec_fast: quote!(if start < 1 {
+                    return Err(SpanError::Empty);
+                }),
+                exec_all: quote!(if start < 1 {
+                    collector.push(SpanError::Empty);
+                }),
             }];
             let usize_ty: syn::Type = syn::parse_quote!(usize);
 

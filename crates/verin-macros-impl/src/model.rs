@@ -451,7 +451,16 @@ fn is_verus_int_type(ty: &Type) -> bool {
     last_path_ident(ty).is_some_and(|id| {
         matches!(
             id.to_string().as_str(),
-            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+            "i8" | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "usize"
         )
     })
 }
@@ -468,13 +477,19 @@ fn verus_field_spec(
     err_name: &Ident,
     constraint: &FieldConstraint,
 ) -> Option<ModelVerusField> {
+    enum IntBound {
+        Within(i128, i128),
+        AtLeast(i128),
+        AtMost(i128),
+    }
+
     let spec_getter = format_ident!("spec_{ident}");
     let self_field = quote! { self.#ident };
     let self_getter = quote! { self.#spec_getter() };
     let arg_ident = quote! { #ident };
 
-    let mk_from_check = |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| {
-        ModelVerusField {
+    let mk_from_check =
+        |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| ModelVerusField {
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
@@ -488,12 +503,10 @@ fn verus_field_spec(
                     collector.push(#err_name::#variant(err));
                 }
             },
-        }
-    };
+        };
 
     let mk_len_bounds = |min: usize, max: usize| {
-        let spec_fn =
-            |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
+        let spec_fn = |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
         ModelVerusField {
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
@@ -516,12 +529,6 @@ fn verus_field_spec(
             },
         }
     };
-
-    enum IntBound {
-        Within(i128, i128),
-        AtLeast(i128),
-        AtMost(i128),
-    }
 
     let int_bound = match *constraint {
         FieldConstraint::NumWithin(min, max) => Some(IntBound::Within(min, max)),

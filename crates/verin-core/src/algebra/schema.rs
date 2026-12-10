@@ -4,11 +4,27 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "chrono")]
+use chrono::NaiveDate;
 use core::time::Duration;
+#[cfg(feature = "decimal")]
+use rust_decimal::Decimal;
+#[cfg(feature = "url")]
+use url::Url;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
+#[cfg(feature = "chrono")]
+use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange};
+#[cfg(feature = "decimal")]
+use crate::boundary::decimal::{DecimalInRange, DecimalMaxScale};
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
+#[cfg(feature = "regex")]
+use crate::boundary::pattern::{MatchesRegex, RegexPattern};
+#[cfg(feature = "unicode")]
+use crate::boundary::unicode::IsNfc;
+#[cfg(feature = "url")]
+use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
 use crate::composition::And;
 use crate::primitive::{
     AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
@@ -1011,8 +1027,7 @@ impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
 
 #[cfg(feature = "decimal")]
 impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
-    PredicateSchema<rust_decimal::Decimal>
-    for crate::boundary::decimal::DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
+    PredicateSchema<Decimal> for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
     fn schema() -> Schema {
         Schema::Opaque
@@ -1020,22 +1035,20 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
 }
 
 #[cfg(feature = "decimal")]
-impl<const MAX_SCALE: u32> PredicateSchema<rust_decimal::Decimal>
-    for crate::boundary::decimal::DecimalMaxScale<MAX_SCALE>
-{
+impl<const MAX_SCALE: u32> PredicateSchema<Decimal> for DecimalMaxScale<MAX_SCALE> {
     fn schema() -> Schema {
         Schema::Opaque
     }
 }
 
 #[cfg(feature = "url")]
-impl PredicateSchema<url::Url> for crate::boundary::url::HttpUrl {
+impl PredicateSchema<Url> for HttpUrl {
     fn schema() -> Schema {
         Schema::Str {
             min_chars: 1,
-            max_chars: Some(crate::boundary::url::HTTP_URL_MAX_LEN),
+            max_chars: Some(HTTP_URL_MAX_LEN),
             min_bytes: 1,
-            max_bytes: Some(crate::boundary::url::HTTP_URL_MAX_LEN),
+            max_bytes: Some(HTTP_URL_MAX_LEN),
             charset: CharSet::ANY,
             opaque: true,
         }
@@ -1043,8 +1056,8 @@ impl PredicateSchema<url::Url> for crate::boundary::url::HttpUrl {
 }
 
 #[cfg(feature = "chrono")]
-impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<chrono::NaiveDate>
-    for crate::boundary::date::DateInRange<MIN_DAYS, MAX_DAYS>
+impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<NaiveDate>
+    for DateInRange<MIN_DAYS, MAX_DAYS>
 {
     fn schema() -> Schema {
         Schema::Opaque
@@ -1052,27 +1065,21 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<chrono::NaiveDate
 }
 
 #[cfg(feature = "chrono")]
-impl<const MIN_DAYS: i32> PredicateSchema<chrono::NaiveDate>
-    for crate::boundary::date::DateAtLeast<MIN_DAYS>
-{
+impl<const MIN_DAYS: i32> PredicateSchema<NaiveDate> for DateAtLeast<MIN_DAYS> {
     fn schema() -> Schema {
         Schema::Opaque
     }
 }
 
 #[cfg(feature = "chrono")]
-impl<const MAX_DAYS: i32> PredicateSchema<chrono::NaiveDate>
-    for crate::boundary::date::DateAtMost<MAX_DAYS>
-{
+impl<const MAX_DAYS: i32> PredicateSchema<NaiveDate> for DateAtMost<MAX_DAYS> {
     fn schema() -> Schema {
         Schema::Opaque
     }
 }
 
 #[cfg(feature = "regex")]
-impl<P: crate::boundary::pattern::RegexPattern> StrSchemaOf
-    for crate::boundary::pattern::MatchesRegex<P>
-{
+impl<P: RegexPattern> StrSchemaOf for MatchesRegex<P> {
     fn str_schema() -> Schema {
         Schema::Str {
             min_chars: 0,
@@ -1086,7 +1093,7 @@ impl<P: crate::boundary::pattern::RegexPattern> StrSchemaOf
 }
 
 #[cfg(feature = "unicode")]
-impl StrSchemaOf for crate::boundary::unicode::IsNfc {
+impl StrSchemaOf for IsNfc {
     fn str_schema() -> Schema {
         Schema::Str {
             min_chars: 0,
