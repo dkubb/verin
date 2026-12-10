@@ -39,7 +39,12 @@ use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url-serde")]
 use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, parse_http_url};
 #[cfg(feature = "uuid-serde")]
-use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
+use uuid::Uuid;
+
+#[cfg(feature = "uuid-serde")]
+use crate::boundary::uuid::{
+    UUID_STR_LEN, UuidVersion, check_uuid_version_bytes, parse_uuid_version,
+};
 
 /// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,16 +533,34 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
 }
 
 #[cfg(feature = "uuid-serde")]
-use uuid::Uuid;
-
-#[cfg(feature = "uuid-serde")]
 impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(UUID_STR_LEN);
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
-        let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
-        parse_uuid_version::<V>(&raw).map(Refined::into_inner).map_err(de::Error::custom)
+        struct UuidBytesVisitor<const VER: u8>;
+
+        impl<const VER: u8> Visitor<'_> for UuidBytesVisitor<VER> {
+            type Value = Uuid;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("a 16-byte RFC 9562 UUID")
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                let bytes: [u8; 16] =
+                    v.try_into().map_err(|_| de::Error::invalid_length(v.len(), &self))?;
+                check_uuid_version_bytes::<VER>(&bytes).map_err(de::Error::custom)?;
+                Ok(Uuid::from_bytes(bytes))
+            }
+        }
+
+        if deserializer.is_human_readable() {
+            let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
+            parse_uuid_version::<V>(&raw).map(Refined::into_inner).map_err(de::Error::custom)
+        } else {
+            deserializer.deserialize_bytes(UuidBytesVisitor::<V>)
+        }
     }
 }
 
@@ -713,6 +736,35 @@ mod test_support {
 
         serde::forward_to_deserialize_any! {
             bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    pub struct UuidWireDe<'a>(pub bool, pub &'a str, pub Option<&'a [u8]>);
+
+    #[cfg(feature = "uuid-serde")]
+    impl<'de> Deserializer<'de> for UuidWireDe<'de> {
+        type Error = TestErr;
+
+        fn is_human_readable(&self) -> bool {
+            self.0
+        }
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            match self.2 {
+                Some(bytes) => visitor.visit_bytes(bytes),
+                None => visitor.visit_bool(true),
+            }
+        }
+
+        fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_str(self.1)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
             bytes byte_buf option unit unit_struct newtype_struct seq tuple
             tuple_struct map struct enum identifier ignored_any
         }
@@ -2040,19 +2092,16 @@ mod tests {
             pub mod deserialize_raw {
                 pub mod uuid {
                     use ::uuid::Uuid;
-                    use serde::de::IntoDeserializer;
 
                     use super::super::super::super::super::DeserializeRule;
-                    use super::super::super::super::super::test_support::TestErr;
+                    use super::super::super::super::super::test_support::UuidWireDe;
                     use crate::boundary::uuid::UuidVersion;
 
                     #[test]
                     fn enforces_36_byte_cap_and_version_validation() {
                         let parsed =
                             <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                IntoDeserializer::<TestErr>::into_deserializer(
-                                    "018f6b18-9c44-7e3a-8b11-123456789abc",
-                                ),
+                                UuidWireDe(true, "018f6b18-9c44-7e3a-8b11-123456789abc", None),
                             )
                             .unwrap();
                         assert_eq!(parsed.get_version_num(), 7);
@@ -2065,11 +2114,46 @@ mod tests {
                         ] {
                             assert!(
                                 <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(bad),
+                                    UuidWireDe(true, bad, None),
                                 )
                                 .is_err()
                             );
                         }
+
+                        // Non-human-readable (16-byte binary) path:
+                        let bin_ok =
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", Some(parsed.as_bytes())),
+                            )
+                            .unwrap();
+                        assert_eq!(bin_ok, parsed);
+
+                        assert!(
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", Some(&[0_u8; 15])),
+                            )
+                            .is_err()
+                        );
+                        assert!(
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", Some(&[0_u8; 17])),
+                            )
+                            .is_err()
+                        );
+                        assert!(
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", Some(Uuid::nil().as_bytes())),
+                            )
+                            .is_err()
+                        );
+                        assert!(
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", None),
+                            )
+                            .unwrap_err()
+                            .0
+                            .contains("16-byte RFC 9562 UUID")
+                        );
                     }
                 }
             }
@@ -3362,10 +3446,9 @@ mod proptests {
                     use ::uuid::Uuid;
                     use alloc::format;
                     use proptest::prelude::*;
-                    use serde::de::IntoDeserializer;
 
                     use super::super::super::super::super::DeserializeRule;
-                    use super::super::super::super::super::test_support::TestErr;
+                    use super::super::super::super::super::test_support::UuidWireDe;
                     use crate::boundary::uuid::UuidVersion;
 
                     proptest! {
@@ -3384,21 +3467,52 @@ mod proptests {
                             let v4 = Uuid::from_bytes(bytes);
                             let s = format!("{v4}");
                             let parsed = <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                                UuidWireDe(true, s.as_str(), None),
                             )
                             .unwrap();
                             prop_assert_eq!(parsed, v4);
 
                             prop_assert!(
                                 <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                                    UuidWireDe(true, s.as_str(), None),
                                 )
                                 .is_err()
                             );
                             let over = format!("{s}x");
                             prop_assert!(
                                 <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(over.as_str()),
+                                    UuidWireDe(true, over.as_str(), None),
+                                )
+                                .is_err()
+                            );
+
+                            // Binary (non-human-readable) path:
+                            let bin = <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                UuidWireDe(false, "", Some(v4.as_bytes())),
+                            )
+                            .unwrap();
+                            prop_assert_eq!(bin, v4);
+                            prop_assert!(
+                                <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    UuidWireDe(false, "", Some(Uuid::nil().as_bytes())),
+                                )
+                                .is_err()
+                            );
+                            prop_assert!(
+                                <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    UuidWireDe(false, "", Some(v4.as_bytes())),
+                                )
+                                .is_err()
+                            );
+                            prop_assert!(
+                                <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    UuidWireDe(false, "", Some(&bytes[..15])),
+                                )
+                                .is_err()
+                            );
+                            prop_assert!(
+                                <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    UuidWireDe(false, "", None),
                                 )
                                 .is_err()
                             );
