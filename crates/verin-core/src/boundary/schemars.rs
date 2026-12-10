@@ -150,8 +150,13 @@ pub fn date_field_schemars() -> JsonSchemaVal {
 
 /// Build an RFC 9562 versioned UUID JSON Schema (`"format": "uuid"`, exact
 /// 36-byte canonical hyphenated length, and version + RFC 4122/9562 variant pattern).
+///
+/// Enforces [`crate::UuidVersionGate`] at compile time so unsupported versions
+/// (`0`, `2`, `9..=255`) fail compilation instead of producing an invalid pattern.
+#[cfg(feature = "uuid")]
 #[must_use]
-pub fn uuid_version_schemars(version: u8) -> JsonSchemaVal {
+pub fn uuid_version_schemars<const V: u8>() -> JsonSchemaVal {
+    crate::kernel::force_gate::<crate::boundary::uuid::UuidVersionGate<V>>();
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("uuid"));
@@ -160,7 +165,7 @@ pub fn uuid_version_schemars(version: u8) -> JsonSchemaVal {
     obj.insert(
         String::from("pattern"),
         Value::from(alloc::format!(
-            "^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-{version}[0-9a-fA-F]{{3}}-[89abAB][0-9a-fA-F]{{3}}-[0-9a-fA-F]{{12}}$"
+            "^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-{V}[0-9a-fA-F]{{3}}-[89abAB][0-9a-fA-F]{{3}}-[0-9a-fA-F]{{12}}$"
         )),
     );
     JsonSchemaVal::from(obj)
@@ -412,15 +417,26 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "uuid")]
     mod uuid_version_schemars {
+        use schemars::Schema as JsonSchemaVal;
         use serde_json::Value;
 
         use super::super::uuid_version_schemars;
 
         #[test]
         fn builds_rfc9562_uuid_schema_with_version_and_variant_pattern() {
-            for v in [1_u8, 3, 4, 5, 6, 7, 8] {
-                let val = Value::from(uuid_version_schemars(v));
+            const BUILDERS: [(u8, fn() -> JsonSchemaVal); 7] = [
+                (1, uuid_version_schemars::<1>),
+                (3, uuid_version_schemars::<3>),
+                (4, uuid_version_schemars::<4>),
+                (5, uuid_version_schemars::<5>),
+                (6, uuid_version_schemars::<6>),
+                (7, uuid_version_schemars::<7>),
+                (8, uuid_version_schemars::<8>),
+            ];
+            for (v, build) in BUILDERS {
+                let val = Value::from(build());
                 let obj = val.as_object().unwrap();
                 assert_eq!(obj.get("type"), Some(&Value::from("string")));
                 assert_eq!(obj.get("format"), Some(&Value::from("uuid")));
@@ -711,8 +727,10 @@ mod proptests {
         }
     }
 
+    #[cfg(feature = "uuid")]
     mod uuid_version_schemars {
         use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
         use serde_json::Value;
 
         use super::super::uuid_version_schemars;
@@ -726,9 +744,17 @@ mod proptests {
 
             #[test]
             fn emits_uuid_format_and_exact_version_pattern(idx in 0_usize..7_usize) {
-                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
-                let v = VERSIONS[idx];
-                let val = Value::from(uuid_version_schemars(v));
+                const BUILDERS: [(u8, fn() -> JsonSchemaVal); 7] = [
+                    (1, uuid_version_schemars::<1>),
+                    (3, uuid_version_schemars::<3>),
+                    (4, uuid_version_schemars::<4>),
+                    (5, uuid_version_schemars::<5>),
+                    (6, uuid_version_schemars::<6>),
+                    (7, uuid_version_schemars::<7>),
+                    (8, uuid_version_schemars::<8>),
+                ];
+                let (v, build) = BUILDERS[idx];
+                let val = Value::from(build());
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
                 prop_assert_eq!(obj.get("format"), Some(&Value::from("uuid")));

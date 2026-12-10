@@ -45,7 +45,7 @@ pub fn emit_uuid_json_schema(name: &Ident, version: u8) -> TokenStream {
             fn json_schema(
                 _gen: &mut ::verin::__private::SchemarsGenerator,
             ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::uuid_version_schemars(#version)
+                ::verin::__private::uuid_version_schemars::<#version>()
             }
         }
     }
@@ -865,7 +865,7 @@ mod tests {
             #[cfg(feature = "schemars")]
             {
                 assert!(rendered.contains("JsonSchema for OrderId"));
-                assert!(rendered.contains("uuid_version_schemars (7u8)"));
+                assert!(rendered.contains("uuid_version_schemars :: < 7u8 > ()"));
             }
             #[cfg(not(feature = "schemars"))]
             assert_eq!(rendered, "");
