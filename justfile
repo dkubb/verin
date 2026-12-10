@@ -22,16 +22,26 @@ test:
 
 # Build and execute every registered example
 examples:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    for ex in $(awk '/^\[\[example\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; f=0}' Cargo.toml); do
-        echo "Running example: $ex"
-        cargo run --quiet --all-features --example "$ex"
-    done
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    example_names="$(awk '/^\[\[example\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; f=0}' Cargo.toml)"
+    while IFS= read -r ex; do
+        if [[ -n ${ex} ]]; then
+            printf 'Running example: %s\n' "${ex}"
+            cargo run --quiet --all-features --example "${ex}"
+        fi
+    done <<< "${example_names}"
 
 # Check markdown documentation formatting
 docs:
-    mado check $(git ls-files '*.md') </dev/null
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    md_list="$(git ls-files '*.md')"
+    files=()
+    while IFS= read -r file; do
+        if [[ -n ${file} ]]; then
+            files+=("${file}")
+        fi
+    done <<< "${md_list}"
+    mado check "${files[@]}" < /dev/null
 
 # Verify rustdoc builds cleanly without warnings
 doc-build:
@@ -41,49 +51,51 @@ doc-build:
 verify:
     rust-script scripts/verify.rs
 
+# Run strictest shellcheck + shfmt + shebang parity checks across justfile and scripts/
+shell-lint:
+    rust-script scripts/check_shell.rs
+
 # Enforce 100.00% 4-axis coverage (regions, functions, lines, branches)
 coverage:
     scripts/check-coverage
 
 # Run Verus formal verification on verin-core
 verus-core:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
-        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
-    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
-        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    if [[ -d "${PWD}/.tools/verus-arm64-macos" ]]; then
+        export PATH="${PWD}/.tools/verus-arm64-macos:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "${PWD}/.tools/verus-x86-linux" ]]; then
+        export PATH="${PWD}/.tools/verus-x86-linux:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-x86-linux/z3}"
     fi
-    if ! out_core=$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1); then
-        echo "$out_core"
+    if ! out_core="$(cargo-verus verify -p verin-core --no-default-features --features verus 2>&1)"; then
+        printf '%s\n' "${out_core}"
         exit 1
     fi
-    echo "$out_core"
-    if grep -q "automatically chose triggers" <<<"$out_core"; then
-        echo "ERROR: verin-core emitted auto-chosen trigger notes" >&2
+    printf '%s\n' "${out_core}"
+    if grep -q "automatically chose triggers" <<< "${out_core}"; then
+        printf '%s\n' "ERROR: verin-core emitted auto-chosen trigger notes" >&2
         exit 1
     fi
 
 # Run Verus formal verification on downstream verus_consumer
 verus-consumer:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
-        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
-    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
-        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    if [[ -d "${PWD}/.tools/verus-arm64-macos" ]]; then
+        export PATH="${PWD}/.tools/verus-arm64-macos:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "${PWD}/.tools/verus-x86-linux" ]]; then
+        export PATH="${PWD}/.tools/verus-x86-linux:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-x86-linux/z3}"
     fi
-    if ! out_consumer=$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1); then
-        echo "$out_consumer"
+    if ! out_consumer="$(cargo-verus verify --manifest-path tests/verus_consumer/Cargo.toml 2>&1)"; then
+        printf '%s\n' "${out_consumer}"
         exit 1
     fi
-    echo "$out_consumer"
-    if grep -q "automatically chose triggers" <<<"$out_consumer"; then
-        echo "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
+    printf '%s\n' "${out_consumer}"
+    if grep -q "automatically chose triggers" <<< "${out_consumer}"; then
+        printf '%s\n' "ERROR: verus_consumer emitted auto-chosen trigger notes" >&2
         exit 1
     fi
 
@@ -100,23 +112,24 @@ llms-full-check:
 
 # Verify twin downstream consumers (plain Rust with strict restriction lints + #![no_std] + zero vstd + Verus consumer)
 consumers: verus
-    #!/usr/bin/env bash
-    set -euo pipefail
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     cargo clippy --manifest-path tests/plain_consumer/Cargo.toml --lib -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/plain_consumer/Cargo.toml --no-deps --document-private-items
     cargo test --manifest-path tests/plain_consumer/Cargo.toml
-    if cargo tree --manifest-path tests/plain_consumer/Cargo.toml | grep -q "vstd"; then
-        echo "ERROR: plain_consumer pulled vstd into its dependency tree" >&2
+    plain_tree="$(cargo tree --manifest-path tests/plain_consumer/Cargo.toml)"
+    if grep -q "vstd" <<< "${plain_tree}"; then
+        printf '%s\n' "ERROR: plain_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
     cargo clippy --manifest-path tests/no_std_consumer/Cargo.toml --lib -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
     cargo test --manifest-path tests/no_std_consumer/Cargo.toml
-    if cargo tree --manifest-path tests/no_std_consumer/Cargo.toml | grep -q "vstd"; then
-        echo "ERROR: no_std_consumer pulled vstd into its dependency tree" >&2
+    no_std_tree="$(cargo tree --manifest-path tests/no_std_consumer/Cargo.toml)"
+    if grep -q "vstd" <<< "${no_std_tree}"; then
+        printf '%s\n' "ERROR: no_std_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
-    echo "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), rustdoc, tests, and 0 vstd dependencies"
+    printf '%s\n' "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), rustdoc, tests, and 0 vstd dependencies"
 
 # Supply-chain license, advisory, and source check
 deny:
@@ -129,11 +142,10 @@ msrv:
 # Opt-in mutation testing over verin-core (excluded from ci and pre-push)
 [positional-arguments]
 mutants *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    MUTANTS_TMP="$PWD/target/mutants-tmp"
-    mkdir -p "$MUTANTS_TMP"
-    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace -j 2 "$@"
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    MUTANTS_TMP="${PWD}/target/mutants-tmp"
+    mkdir -p "${MUTANTS_TMP}"
+    exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --workspace -j 2 "$@"
 
 # Opt-in Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (excluded from ci and pre-push)
 kani:
@@ -142,42 +154,42 @@ kani:
 # Opt-in Verus proof-mutation testing across verus_consumer and verin-core (excluded from ci and pre-push)
 [positional-arguments]
 verus-mutants *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
-        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
-    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
-        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
-        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    if [[ -d "${PWD}/.tools/verus-arm64-macos" ]]; then
+        export PATH="${PWD}/.tools/verus-arm64-macos:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "${PWD}/.tools/verus-x86-linux" ]]; then
+        export PATH="${PWD}/.tools/verus-x86-linux:${PATH}"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-${PWD}/.tools/verus-x86-linux/z3}"
     fi
     VM_BIN="${VERUS_MUTANTS_BIN:-cargo-verus-mutants}"
-    (cd tests/verus_consumer && "$VM_BIN" run --in-place --automatic-only)
-    "$VM_BIN" run --config .verus-mutants.toml --redundancy --operator drop-requires --operator dead-refusal "$@"
+    (cd tests/verus_consumer && "${VM_BIN}" run --in-place --automatic-only)
+    "${VM_BIN}" run --config .verus-mutants.toml --redundancy --operator drop-requires --operator dead-refusal "$@"
 
 # Opt-in per-function isolated unit + proptest coverage/mutation audit via RTI (excluded from ci and pre-push)
 [positional-arguments]
 rti *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
     RTI_BIN="${RTI_BIN:-rti}"
-    exec "$RTI_BIN" --all-functions --coverage "$@"
+    exec "${RTI_BIN}" --all-functions --coverage "$@"
 
 # Opt-in differential cargo-fuzz harnesses (excluded from ci and pre-push)
+[positional-arguments]
 fuzz target="all" seconds="15":
-    #!/usr/bin/env bash
-    set -euo pipefail
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    target="$1"
+    seconds="$2"
     export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
     run_one() {
-        cargo fuzz run "$1" -- -max_total_time="{{seconds}}" -rss_limit_mb=4096
+        cargo fuzz run "$1" -- -max_total_time="${seconds}" -rss_limit_mb=4096
     }
-    if [[ "{{target}}" == "all" ]]; then
+    if [[ ${target} == "all" ]]; then
         run_one fuzz_serde_streaming
         run_one fuzz_schema_oracle
         run_one fuzz_path_and_url
         run_one fuzz_macros_no_panic
     else
-        run_one "{{target}}"
+        run_one "${target}"
     fi
 
 # Differential property tests comparing verin against skills/verin-to-rust standalone Rust
@@ -186,11 +198,12 @@ skill-diff:
     cargo test --manifest-path skills/verin-to-rust/tests/Cargo.toml
 
 # Opt-in coverage-guided cargo-fuzz differential harness for skills/verin-to-rust
+[positional-arguments]
 skill-fuzz seconds="15":
-    #!/usr/bin/env bash
-    set -euo pipefail
+    #!/usr/bin/env -S bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail
+    seconds="$1"
     export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
-    (cd skills/verin-to-rust/tests && cargo fuzz run fuzz-verin-to-rust -- -max_total_time="{{seconds}}" -rss_limit_mb=4096)
+    (cd skills/verin-to-rust/tests && cargo fuzz run fuzz-verin-to-rust -- -max_total_time="${seconds}" -rss_limit_mb=4096)
 
 # Full PR verification gate
-ci: fmt-check lint verify test examples doc-build docs llms-full-check
+ci: fmt-check lint verify shell-lint test examples doc-build docs llms-full-check
