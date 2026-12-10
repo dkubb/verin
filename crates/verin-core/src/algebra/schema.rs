@@ -979,7 +979,7 @@ impl<const N: usize> PredicateSchema<usize> for IndexBelow<N> {
 
 impl<T: FloatCarrier> PredicateSchema<T> for Finite {
     fn schema() -> Schema {
-        Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
+        Schema::FloatInterval { min: T::FINITE_MIN_F64, max: T::FINITE_MAX_F64 }
     }
 }
 
@@ -2073,10 +2073,21 @@ mod tests {
                     use super::super::super::super::super::{Finite, PredicateSchema, Schema};
 
                     #[test]
-                    fn returns_full_finite_f64_interval() {
-                        let expected = Schema::FloatInterval { min: f64::MIN, max: f64::MAX };
-                        assert_eq!(<Finite as PredicateSchema<f64>>::schema(), expected);
-                        assert_eq!(<Finite as PredicateSchema<f32>>::schema(), expected);
+                    fn returns_exact_finite_bounds_per_float_carrier() {
+                        assert_eq!(
+                            <Finite as PredicateSchema<f64>>::schema(),
+                            Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
+                        );
+                        let f32_schema = <Finite as PredicateSchema<f32>>::schema();
+                        assert_eq!(
+                            f32_schema,
+                            Schema::FloatInterval {
+                                min: f64::from(f32::MIN),
+                                max: f64::from(f32::MAX),
+                            }
+                        );
+                        assert!(f32_schema.denotes_f64(f64::from(f32::MAX)));
+                        assert!(!f32_schema.denotes_f64(1.0e39));
                     }
                 }
             }
@@ -3668,15 +3679,24 @@ mod proptests {
                         })]
                         #[test]
                         fn denotes_agrees_with_finite_predicate(
-                            x in proptest::prelude::any::<f64>(),
+                            x64 in proptest::prelude::any::<f64>(),
+                            x32 in proptest::prelude::any::<f32>(),
                         ) {
-                            let schema = <Finite as PredicateSchema<f64>>::schema();
+                            let schema64 = <Finite as PredicateSchema<f64>>::schema();
                             proptest::prop_assert_eq!(
-                                schema.denotes_f64(x),
-                                Finite::check(&x).is_ok()
+                                schema64.denotes_f64(x64),
+                                Finite::check(&x64).is_ok()
                             );
-                            proptest::prop_assert!(!schema.denotes_f64(f64::NAN));
-                            proptest::prop_assert!(!schema.denotes_f64(f64::INFINITY));
+                            proptest::prop_assert!(!schema64.denotes_f64(f64::NAN));
+                            proptest::prop_assert!(!schema64.denotes_f64(f64::INFINITY));
+
+                            let schema32 = <Finite as PredicateSchema<f32>>::schema();
+                            proptest::prop_assert_eq!(
+                                schema32.denotes_f64(f64::from(x32)),
+                                Finite::check(&x32).is_ok()
+                            );
+                            proptest::prop_assert!(!schema32.denotes_f64(1.0e39));
+                            proptest::prop_assert!(!schema32.denotes_f64(-1.0e39));
                         }
                     }
                 }

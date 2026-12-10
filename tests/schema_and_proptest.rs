@@ -134,6 +134,21 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
         assert_eq!(rt, sc, "finite float runtime vs schema mismatch for {x}");
         assert_eq!(rt, js, "finite float runtime vs jsonschema mismatch for {x}");
     }
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF32(f32);
+    let fin32_schema = FiniteF32::schema();
+    let fin32_json = serde_json::to_value(schemars::schema_for!(FiniteF32)).unwrap();
+    let fin32_validator = jsonschema::validator_for(&fin32_json).unwrap();
+    for x in [f64::from(f32::MIN), -1.5, 0.0, f64::from(f32::MAX)] {
+        assert!(fin32_schema.denotes_f64(x));
+        assert!(fin32_validator.is_valid(&json!(x)));
+    }
+    for oob in [-1.0e39_f64, 1.0e39_f64] {
+        assert!(!fin32_schema.denotes_f64(oob));
+        assert!(!fin32_validator.is_valid(&json!(oob)));
+    }
     assert!(FiniteF64::try_new(f64::NAN).is_err() && !fin_schema.denotes_f64(f64::NAN));
     assert!(FiniteF64::try_new(f64::INFINITY).is_err() && !fin_schema.denotes_f64(f64::INFINITY));
 

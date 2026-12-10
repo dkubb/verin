@@ -11,6 +11,12 @@ use crate::kernel::{Gate, Predicate, force_gate};
 
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
 pub trait FloatCarrier: Sealed + Copy + Debug + Display {
+    /// Minimum finite value of `Self` widened losslessly into `f64`.
+    const FINITE_MIN_F64: f64;
+
+    /// Maximum finite value of `Self` widened losslessly into `f64`.
+    const FINITE_MAX_F64: f64;
+
     /// Returns `true` if `self` is `NaN`.
     fn is_nan(self) -> bool;
 
@@ -23,6 +29,12 @@ pub trait FloatCarrier: Sealed + Copy + Debug + Display {
 
 impl Sealed for f32 {}
 impl FloatCarrier for f32 {
+    #[allow(clippy::cast_lossless)]
+    const FINITE_MIN_F64: f64 = f32::MIN as f64;
+
+    #[allow(clippy::cast_lossless)]
+    const FINITE_MAX_F64: f64 = f32::MAX as f64;
+
     #[inline]
     fn is_nan(self) -> bool {
         f32::is_nan(self)
@@ -41,6 +53,9 @@ impl FloatCarrier for f32 {
 
 impl Sealed for f64 {}
 impl FloatCarrier for f64 {
+    const FINITE_MIN_F64: f64 = f64::MIN;
+
+    const FINITE_MAX_F64: f64 = f64::MAX;
     #[inline]
     fn is_nan(self) -> bool {
         f64::is_nan(self)
