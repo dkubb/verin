@@ -70,7 +70,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             obj.insert(String::from("enum"), Value::Array(values));
             JsonSchemaVal::from(obj)
         }
-        Schema::Seq { min_items, max_items } => {
+        Schema::Seq { min_items, max_items, unique_items } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("array"));
             obj.insert(
@@ -82,6 +82,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
                     String::from("maxItems"),
                     Value::from((*max_i).min(u32::MAX as usize) as u32),
                 );
+            }
+            if *unique_items {
+                obj.insert(String::from("uniqueItems"), Value::from(true));
             }
             JsonSchemaVal::from(obj)
         }
@@ -156,17 +159,25 @@ mod tests {
                 ]))
             );
 
-            let seq_obj =
-                into_object(schema_to_schemars(&Schema::Seq { min_items: 1, max_items: Some(5) }))
-                    .unwrap();
+            let seq_obj = into_object(schema_to_schemars(&Schema::Seq {
+                min_items: 1,
+                max_items: Some(5),
+                unique_items: true,
+            }))
+            .unwrap();
             assert_eq!(seq_obj.get("type"), Some(&Value::from("array")));
             assert_eq!(seq_obj.get("minItems"), Some(&Value::from(1)));
             assert_eq!(seq_obj.get("maxItems"), Some(&Value::from(5)));
+            assert_eq!(seq_obj.get("uniqueItems"), Some(&Value::from(true)));
 
-            let seq_u =
-                into_object(schema_to_schemars(&Schema::Seq { min_items: 0, max_items: None }))
-                    .unwrap();
+            let seq_u = into_object(schema_to_schemars(&Schema::Seq {
+                min_items: 0,
+                max_items: None,
+                unique_items: false,
+            }))
+            .unwrap();
             assert_eq!(seq_u.get("maxItems"), None);
+            assert_eq!(seq_u.get("uniqueItems"), None);
 
             let map_obj = into_object(schema_to_schemars(&Schema::Map {
                 min_entries: 2,
@@ -334,13 +345,19 @@ mod proptests {
                     prop_assert!(false);
                 }
 
-                for max_items in [Some(a + b), None] {
-                    let seq_val = Value::from(schema_to_schemars(&Schema::Seq { min_items: a, max_items }));
+                for (max_items, unique_items) in [(Some(a + b), true), (None, false)] {
+                    let seq_val = Value::from(schema_to_schemars(&Schema::Seq {
+                        min_items: a,
+                        max_items,
+                        unique_items,
+                    }));
                     if let Some(obj) = seq_val.as_object() {
                         prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
                         prop_assert_eq!(obj.get("minItems"), Some(&Value::from(u32::try_from(a).unwrap())));
                         let expected_max = max_items.map(|m| Value::from(u32::try_from(m).unwrap()));
                         prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
+                        let expected_unique = unique_items.then_some(Value::from(true));
+                        prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
                     } else {
                         prop_assert!(false);
                     }

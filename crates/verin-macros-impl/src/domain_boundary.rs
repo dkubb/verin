@@ -778,7 +778,7 @@ fn expand_decimal(
 
             #[inline]
             fn schema() -> ::verin::Schema {
-                ::verin::Schema::Opaque
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
             }
         }
 
@@ -956,7 +956,7 @@ fn expand_http_url(
 
             #[inline]
             fn schema() -> ::verin::Schema {
-                ::verin::Schema::Opaque
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
             }
         }
 

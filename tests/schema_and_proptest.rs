@@ -88,7 +88,10 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
     }
     assert_eq!(*Tier::Free.refined_index().as_inner(), 0);
     assert_eq!(*Tier::Pro.refined_index().as_inner(), 1);
+}
 
+#[test]
+fn three_way_differential_oracle_floats_slugs_and_collections() {
     #[verin::domain(0.0..=1.0)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct UnitProb(f64);
@@ -131,6 +134,17 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
         let js = slug_validator.is_valid(&json!(s));
         assert_eq!(rt, sc, "slug runtime vs schema mismatch for {s:?}");
         assert_eq!(rt, js, "slug runtime vs jsonschema mismatch for {s:?}");
+    }
+
+    #[verin::domain(len(1..=3), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueBoundedIds(Vec<u16>);
+    let uniq_json = serde_json::to_value(schemars::schema_for!(UniqueBoundedIds)).unwrap();
+    let uniq_validator = jsonschema::validator_for(&uniq_json).unwrap();
+    for items in [vec![], vec![1_u16], vec![1, 1], vec![1, 2, 3], vec![1, 2, 3, 4]] {
+        let rt = UniqueBoundedIds::try_new(items.clone()).is_ok();
+        let js = uniq_validator.is_valid(&json!(items));
+        assert_eq!(rt, js, "unique vec runtime vs jsonschema mismatch for {items:?}");
     }
 
     #[verin::domain(len(1..=3))]
@@ -251,10 +265,13 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
     assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b"] });
     assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
-    let seq1 = Schema::Seq { min_items: 1, max_items: Some(5) };
-    let seq2 = Schema::Seq { min_items: 3, max_items: None };
-    let seq3 = Schema::Seq { min_items: 6, max_items: Some(10) };
-    assert_eq!(seq1.intersect(&seq2), Schema::Seq { min_items: 3, max_items: Some(5) });
+    let seq1 = Schema::Seq { min_items: 1, max_items: Some(5), unique_items: false };
+    let seq2 = Schema::Seq { min_items: 3, max_items: None, unique_items: true };
+    let seq3 = Schema::Seq { min_items: 6, max_items: Some(10), unique_items: false };
+    assert_eq!(
+        seq1.intersect(&seq2),
+        Schema::Seq { min_items: 3, max_items: Some(5), unique_items: true }
+    );
     assert_eq!(seq1.intersect(&seq3), Schema::Empty);
 
     let map1 = Schema::Map { min_entries: 1, max_entries: Some(5) };
@@ -436,9 +453,9 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
         Schema::Empty
     );
     assert_eq!(
-        Schema::Seq { min_items: 3, max_items: Some(3) }
-            .intersect(&Schema::Seq { min_items: 3, max_items: Some(3) }),
-        Schema::Seq { min_items: 3, max_items: Some(3) }
+        Schema::Seq { min_items: 3, max_items: Some(3), unique_items: false }
+            .intersect(&Schema::Seq { min_items: 3, max_items: Some(3), unique_items: false }),
+        Schema::Seq { min_items: 3, max_items: Some(3), unique_items: false }
     );
     assert_eq!(
         Schema::Map { min_entries: 3, max_entries: Some(3) }

@@ -509,12 +509,14 @@ pub enum Schema {
         /// Canonical wire strings in declaration order.
         variants: Vec<&'static str>,
     },
-    /// Bounded sequence length.
+    /// Bounded sequence length and optional item uniqueness.
     Seq {
         /// Inclusive minimum item count.
         min_items: usize,
         /// Optional inclusive maximum item count.
         max_items: Option<usize>,
+        /// `true` when items must be pairwise distinct (`uniqueItems: true`).
+        unique_items: bool,
     },
     /// Bounded map entry count.
     Map {
@@ -714,10 +716,12 @@ impl Schema {
                 if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
             }
             (
-                Self::Seq { min_items: a1, max_items: b1 },
-                Self::Seq { min_items: a2, max_items: b2 },
+                Self::Seq { min_items: a1, max_items: b1, unique_items: u1 },
+                Self::Seq { min_items: a2, max_items: b2, unique_items: u2 },
             ) => match intersect_usize_bounds(*a1, *b1, *a2, *b2) {
-                Some((min_items, max_items)) => Self::Seq { min_items, max_items },
+                Some((min_items, max_items)) => {
+                    Self::Seq { min_items, max_items, unique_items: *u1 || *u2 }
+                }
                 None => Self::Empty,
             },
             (
@@ -989,19 +993,109 @@ impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
 
 impl<T, const MIN: usize, const MAX: usize> PredicateSchema<Vec<T>> for LenItems<MIN, MAX> {
     fn schema() -> Schema {
-        Schema::Seq { min_items: MIN, max_items: Some(MAX) }
+        Schema::Seq { min_items: MIN, max_items: Some(MAX), unique_items: false }
     }
 }
 
 impl<T> PredicateSchema<Vec<T>> for Distinct {
     fn schema() -> Schema {
-        Schema::Opaque
+        Schema::Seq { min_items: 0, max_items: None, unique_items: true }
     }
 }
 
 impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
     fn schema() -> Schema {
+        Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+    }
+}
+
+#[cfg(feature = "decimal")]
+impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
+    PredicateSchema<rust_decimal::Decimal>
+    for crate::boundary::decimal::DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
+{
+    fn schema() -> Schema {
         Schema::Opaque
+    }
+}
+
+#[cfg(feature = "decimal")]
+impl<const MAX_SCALE: u32> PredicateSchema<rust_decimal::Decimal>
+    for crate::boundary::decimal::DecimalMaxScale<MAX_SCALE>
+{
+    fn schema() -> Schema {
+        Schema::Opaque
+    }
+}
+
+#[cfg(feature = "url")]
+impl PredicateSchema<url::Url> for crate::boundary::url::HttpUrl {
+    fn schema() -> Schema {
+        Schema::Str {
+            min_chars: 1,
+            max_chars: Some(crate::boundary::url::HTTP_URL_MAX_LEN),
+            min_bytes: 1,
+            max_bytes: Some(crate::boundary::url::HTTP_URL_MAX_LEN),
+            charset: CharSet::ANY,
+            opaque: true,
+        }
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl<const MIN_DAYS: i32, const MAX_DAYS: i32> PredicateSchema<chrono::NaiveDate>
+    for crate::boundary::date::DateInRange<MIN_DAYS, MAX_DAYS>
+{
+    fn schema() -> Schema {
+        Schema::Opaque
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl<const MIN_DAYS: i32> PredicateSchema<chrono::NaiveDate>
+    for crate::boundary::date::DateAtLeast<MIN_DAYS>
+{
+    fn schema() -> Schema {
+        Schema::Opaque
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl<const MAX_DAYS: i32> PredicateSchema<chrono::NaiveDate>
+    for crate::boundary::date::DateAtMost<MAX_DAYS>
+{
+    fn schema() -> Schema {
+        Schema::Opaque
+    }
+}
+
+#[cfg(feature = "regex")]
+impl<P: crate::boundary::pattern::RegexPattern> StrSchemaOf
+    for crate::boundary::pattern::MatchesRegex<P>
+{
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet::ANY,
+            opaque: true,
+        }
+    }
+}
+
+#[cfg(feature = "unicode")]
+impl StrSchemaOf for crate::boundary::unicode::IsNfc {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet::ANY,
+            opaque: true,
+        }
     }
 }
 
@@ -1248,26 +1342,32 @@ mod tests {
                 assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b", "c"] });
                 assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
-                // Cover all 4 `min_opt` arms across Seq and Map:
-                let seq_some = Schema::Seq { min_items: 1, max_items: Some(5) };
-                let seq_some2 = Schema::Seq { min_items: 2, max_items: Some(4) };
-                let seq_none = Schema::Seq { min_items: 3, max_items: None };
-                let seq_hi = Schema::Seq { min_items: 6, max_items: Some(10) };
+                // Cover all 4 `min_opt` arms + `unique_items` OR logic across Seq and Map:
+                let seq_some =
+                    Schema::Seq { min_items: 1, max_items: Some(5), unique_items: false };
+                let seq_some2 =
+                    Schema::Seq { min_items: 2, max_items: Some(4), unique_items: true };
+                let seq_none = Schema::Seq { min_items: 3, max_items: None, unique_items: false };
+                let seq_hi = Schema::Seq { min_items: 6, max_items: Some(10), unique_items: false };
                 assert_eq!(
                     seq_some.intersect(&seq_some2),
-                    Schema::Seq { min_items: 2, max_items: Some(4) }
+                    Schema::Seq { min_items: 2, max_items: Some(4), unique_items: true }
+                );
+                assert_eq!(
+                    seq_some2.intersect(&seq_some),
+                    Schema::Seq { min_items: 2, max_items: Some(4), unique_items: true }
                 );
                 assert_eq!(
                     seq_some.intersect(&seq_none),
-                    Schema::Seq { min_items: 3, max_items: Some(5) }
+                    Schema::Seq { min_items: 3, max_items: Some(5), unique_items: false }
                 );
                 assert_eq!(
                     seq_none.intersect(&seq_some),
-                    Schema::Seq { min_items: 3, max_items: Some(5) }
+                    Schema::Seq { min_items: 3, max_items: Some(5), unique_items: false }
                 );
                 assert_eq!(
                     seq_none.intersect(&seq_none),
-                    Schema::Seq { min_items: 3, max_items: None }
+                    Schema::Seq { min_items: 3, max_items: None, unique_items: false }
                 );
                 assert_eq!(seq_some.intersect(&seq_hi), Schema::Empty);
 
@@ -1314,9 +1414,13 @@ mod tests {
                 let exact_str = mk_str(4, Some(4), 4, Some(4), CharSet::ASCII_DIGIT, false);
                 assert_eq!(exact_str.intersect(&exact_str), exact_str);
                 assert_eq!(
-                    Schema::Seq { min_items: 3, max_items: Some(3) }
-                        .intersect(&Schema::Seq { min_items: 3, max_items: Some(3) }),
-                    Schema::Seq { min_items: 3, max_items: Some(3) }
+                    Schema::Seq { min_items: 3, max_items: Some(3), unique_items: false }
+                        .intersect(&Schema::Seq {
+                            min_items: 3,
+                            max_items: Some(3),
+                            unique_items: false,
+                        }),
+                    Schema::Seq { min_items: 3, max_items: Some(3), unique_items: false }
                 );
                 assert_eq!(
                     Schema::Map { min_entries: 3, max_entries: Some(3) }
@@ -1791,7 +1895,7 @@ mod tests {
                         );
                         assert_eq!(
                             <And<LenItems<1, 3>, Distinct> as PredicateSchema<Vec<u8>>>::schema(),
-                            Schema::Seq { min_items: 1, max_items: Some(3) }
+                            Schema::Seq { min_items: 1, max_items: Some(3), unique_items: true }
                         );
                     }
                 }
@@ -2016,7 +2120,7 @@ mod tests {
                     fn returns_bounded_seq_schema() {
                         assert_eq!(
                             <LenItems<1, 5> as PredicateSchema<Vec<u8>>>::schema(),
-                            Schema::Seq { min_items: 1, max_items: Some(5) }
+                            Schema::Seq { min_items: 1, max_items: Some(5), unique_items: false }
                         );
                     }
                 }
@@ -2033,10 +2137,10 @@ mod tests {
                     use super::super::super::super::super::{Distinct, PredicateSchema, Schema};
 
                     #[test]
-                    fn returns_opaque_schema() {
+                    fn returns_unique_seq_schema() {
                         assert_eq!(
                             <Distinct as PredicateSchema<Vec<u8>>>::schema(),
-                            Schema::Opaque
+                            Schema::Seq { min_items: 0, max_items: None, unique_items: true }
                         );
                     }
                 }
@@ -2063,13 +2167,217 @@ mod tests {
                     }
 
                     #[test]
-                    fn returns_opaque_schema() {
+                    fn returns_unique_seq_schema() {
                         assert!(SelfKey::check_distinct(&[1, 2]).is_ok());
                         assert_eq!(
                             <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
+                            Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::decimal::DecimalInRange;
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DecimalInRange<0, 0, 100, 2> as PredicateSchema<Decimal>>::schema(),
                             Schema::Opaque
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_max_scale {
+        mod predicate_schema {
+            mod schema {
+                mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::decimal::DecimalMaxScale;
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DecimalMaxScale<2> as PredicateSchema<Decimal>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod http_url {
+        mod predicate_schema {
+            mod schema {
+                mod url {
+                    use ::url::Url;
+
+                    use super::super::super::super::super::{CharSet, PredicateSchema, Schema};
+                    use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
+
+                    #[test]
+                    fn returns_bounded_opaque_str_schema() {
+                        assert_eq!(
+                            <HttpUrl as PredicateSchema<Url>>::schema(),
+                            Schema::Str {
+                                min_chars: 1,
+                                max_chars: Some(HTTP_URL_MAX_LEN),
+                                min_bytes: 1,
+                                max_bytes: Some(HTTP_URL_MAX_LEN),
+                                charset: CharSet::ANY,
+                                opaque: true,
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateInRange;
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DateInRange<730_000, 740_000> as PredicateSchema<NaiveDate>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_at_least {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateAtLeast;
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DateAtLeast<730_000> as PredicateSchema<NaiveDate>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_at_most {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateAtMost;
+
+                    #[test]
+                    fn returns_opaque_schema() {
+                        assert_eq!(
+                            <DateAtMost<740_000> as PredicateSchema<NaiveDate>>::schema(),
+                            Schema::Opaque
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "regex")]
+    mod matches_regex {
+        mod str_schema_of {
+            mod str_schema {
+                extern crate std;
+                use std::sync::LazyLock;
+
+                use regex::Regex;
+
+                use super::super::super::super::{CharSet, Schema, StrSchemaOf};
+                use crate::boundary::pattern::{MatchesRegex, RegexPattern};
+
+                struct DigitsRe;
+                impl RegexPattern for DigitsRe {
+                    fn regex() -> &'static Regex {
+                        static RE: LazyLock<Regex> =
+                            LazyLock::new(|| Regex::new("^[0-9]+$").unwrap());
+                        &RE
+                    }
+                }
+
+                #[test]
+                fn returns_opaque_str_schema() {
+                    assert!(DigitsRe::regex().is_match("42"));
+                    assert_eq!(
+                        <MatchesRegex<DigitsRe> as StrSchemaOf>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "unicode")]
+    mod is_nfc {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, Schema, StrSchemaOf};
+                use crate::boundary::unicode::IsNfc;
+
+                #[test]
+                fn returns_opaque_str_schema() {
+                    assert_eq!(
+                        <IsNfc as StrSchemaOf>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                    );
                 }
             }
         }
@@ -2590,8 +2898,8 @@ mod proptests {
                     );
                     proptest::prop_assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
-                    let seq1 = Schema::Seq { min_items: a_min, max_items: a_max };
-                    let seq2 = Schema::Seq { min_items: b_min, max_items: b_max };
+                    let seq1 = Schema::Seq { min_items: a_min, max_items: a_max, unique_items: false };
+                    let seq2 = Schema::Seq { min_items: b_min, max_items: b_max, unique_items: true };
                     let expected_min = a_min.max(b_min);
                     let expected_max = match (a_max, b_max) {
                         (Some(x), Some(y)) => Some(x.min(y)),
@@ -2601,7 +2909,11 @@ mod proptests {
                     let expected_seq = if expected_max.is_some_and(|mx| expected_min > mx) {
                         Schema::Empty
                     } else {
-                        Schema::Seq { min_items: expected_min, max_items: expected_max }
+                        Schema::Seq {
+                            min_items: expected_min,
+                            max_items: expected_max,
+                            unique_items: true,
+                        }
                     };
                     proptest::prop_assert_eq!(seq1.intersect(&seq2), expected_seq);
 
@@ -2624,28 +2936,28 @@ mod proptests {
                         opaque: false,
                     };
                     proptest::prop_assert_eq!(exact_str.intersect(&exact_str), exact_str);
-                    let s_some = Schema::Seq { min_items: 1, max_items: Some(4) };
-                    let s_eq = Schema::Seq { min_items: 4, max_items: Some(4) };
+                    let s_some = Schema::Seq { min_items: 1, max_items: Some(4), unique_items: false };
+                    let s_eq = Schema::Seq { min_items: 4, max_items: Some(4), unique_items: false };
                     proptest::prop_assert_eq!(s_eq.intersect(&s_eq), s_eq);
                     let m_eq = Schema::Map { min_entries: 4, max_entries: Some(4) };
                     proptest::prop_assert_eq!(m_eq.intersect(&m_eq), m_eq);
-                    let s_none = Schema::Seq { min_items: 2, max_items: None };
-                    let s_hi = Schema::Seq { min_items: 5, max_items: Some(6) };
+                    let s_none = Schema::Seq { min_items: 2, max_items: None, unique_items: false };
+                    let s_hi = Schema::Seq { min_items: 5, max_items: Some(6), unique_items: false };
                     proptest::prop_assert_eq!(
                         s_some.intersect(&s_some),
-                        Schema::Seq { min_items: 1, max_items: Some(4) }
+                        Schema::Seq { min_items: 1, max_items: Some(4), unique_items: false }
                     );
                     proptest::prop_assert_eq!(
                         s_some.intersect(&s_none),
-                        Schema::Seq { min_items: 2, max_items: Some(4) }
+                        Schema::Seq { min_items: 2, max_items: Some(4), unique_items: false }
                     );
                     proptest::prop_assert_eq!(
                         s_none.intersect(&s_some),
-                        Schema::Seq { min_items: 2, max_items: Some(4) }
+                        Schema::Seq { min_items: 2, max_items: Some(4), unique_items: false }
                     );
                     proptest::prop_assert_eq!(
                         s_none.intersect(&s_none),
-                        Schema::Seq { min_items: 2, max_items: None }
+                        Schema::Seq { min_items: 2, max_items: None, unique_items: false }
                     );
                     proptest::prop_assert_eq!(s_some.intersect(&s_hi), Schema::Empty);
 
@@ -3409,7 +3721,7 @@ mod proptests {
                             let schema = <LenItems<1, 5> as PredicateSchema<Vec<u8>>>::schema();
                             proptest::prop_assert_eq!(
                                 schema,
-                                Schema::Seq { min_items: 1, max_items: Some(5) }
+                                Schema::Seq { min_items: 1, max_items: Some(5), unique_items: false }
                             );
                             proptest::prop_assert_eq!(
                                 (1..=5).contains(&items.len()),
@@ -3437,7 +3749,7 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn always_returns_opaque_schema(
+                        fn always_returns_unique_seq_schema(
                             items in proptest::collection::vec(
                                 proptest::prelude::any::<u8>(),
                                 0..=4,
@@ -3446,7 +3758,7 @@ mod proptests {
                             drop(items);
                             proptest::prop_assert_eq!(
                                 <Distinct as PredicateSchema<Vec<u8>>>::schema(),
-                                Schema::Opaque
+                                Schema::Seq { min_items: 0, max_items: None, unique_items: true }
                             );
                         }
                     }
@@ -3480,7 +3792,7 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn always_returns_opaque_schema(
+                        fn always_returns_unique_seq_schema(
                             items in proptest::collection::vec(
                                 proptest::prelude::any::<u8>(),
                                 0..=4,
@@ -3489,9 +3801,274 @@ mod proptests {
                             let _ = SelfKey::check_distinct(&items);
                             proptest::prop_assert_eq!(
                                 <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
+                                Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::decimal::DecimalInRange;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(_x in 0_i64..=100_i64) {
+                            proptest::prop_assert_eq!(
+                                <DecimalInRange<0, 0, 100, 2> as PredicateSchema<Decimal>>::schema(),
                                 Schema::Opaque
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    mod decimal_max_scale {
+        mod predicate_schema {
+            mod schema {
+                mod decimal {
+                    use rust_decimal::Decimal;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::decimal::DecimalMaxScale;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(_x in 0_u32..=28_u32) {
+                            proptest::prop_assert_eq!(
+                                <DecimalMaxScale<2> as PredicateSchema<Decimal>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod http_url {
+        mod predicate_schema {
+            mod schema {
+                mod url {
+                    use ::url::Url;
+
+                    use super::super::super::super::super::{CharSet, PredicateSchema, Schema};
+                    use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_bounded_opaque_str_schema(len in 1_usize..=HTTP_URL_MAX_LEN) {
+                            let schema = <HttpUrl as PredicateSchema<Url>>::schema();
+                            proptest::prop_assert_eq!(
+                                &schema,
+                                &Schema::Str {
+                                    min_chars: 1,
+                                    max_chars: Some(HTTP_URL_MAX_LEN),
+                                    min_bytes: 1,
+                                    max_bytes: Some(HTTP_URL_MAX_LEN),
+                                    charset: CharSet::ANY,
+                                    opaque: true,
+                                }
+                            );
+                            let sample = "a".repeat(len);
+                            proptest::prop_assert!(schema.denotes_str(&sample));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_in_range {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateInRange;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(_d in 730_000_i32..=740_000_i32) {
+                            proptest::prop_assert_eq!(
+                                <DateInRange<730_000, 740_000> as PredicateSchema<NaiveDate>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_at_least {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateAtLeast;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(_d in 730_000_i32..=740_000_i32) {
+                            proptest::prop_assert_eq!(
+                                <DateAtLeast<730_000> as PredicateSchema<NaiveDate>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_at_most {
+        mod predicate_schema {
+            mod schema {
+                mod naive_date {
+                    use chrono::NaiveDate;
+
+                    use super::super::super::super::super::{PredicateSchema, Schema};
+                    use crate::boundary::date::DateAtMost;
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_opaque_schema(_d in 730_000_i32..=740_000_i32) {
+                            proptest::prop_assert_eq!(
+                                <DateAtMost<740_000> as PredicateSchema<NaiveDate>>::schema(),
+                                Schema::Opaque
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "regex")]
+    mod matches_regex {
+        mod str_schema_of {
+            mod str_schema {
+                extern crate std;
+                use std::sync::LazyLock;
+
+                use regex::Regex;
+
+                use super::super::super::super::{CharSet, Schema, StrSchemaOf};
+                use crate::boundary::pattern::{MatchesRegex, RegexPattern};
+
+                struct DigitsRe;
+                impl RegexPattern for DigitsRe {
+                    fn regex() -> &'static Regex {
+                        static RE: LazyLock<Regex> =
+                            LazyLock::new(|| Regex::new("^[0-9]+$").unwrap());
+                        &RE
+                    }
+                }
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn always_returns_opaque_str_schema(s in "[0-9]{1,8}") {
+                        proptest::prop_assert!(DigitsRe::regex().is_match(&s));
+                        proptest::prop_assert_eq!(
+                            <MatchesRegex<DigitsRe> as StrSchemaOf>::str_schema(),
+                            Schema::Str {
+                                min_chars: 0,
+                                max_chars: None,
+                                min_bytes: 0,
+                                max_bytes: None,
+                                charset: CharSet::ANY,
+                                opaque: true,
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "unicode")]
+    mod is_nfc {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, Schema, StrSchemaOf};
+                use crate::boundary::unicode::IsNfc;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn always_returns_opaque_str_schema(s in ".*") {
+                        let schema = <IsNfc as StrSchemaOf>::str_schema();
+                        proptest::prop_assert_eq!(
+                            &schema,
+                            &Schema::Str {
+                                min_chars: 0,
+                                max_chars: None,
+                                min_bytes: 0,
+                                max_bytes: None,
+                                charset: CharSet::ANY,
+                                opaque: true,
+                            }
+                        );
+                        proptest::prop_assert!(schema.denotes_str(&s));
                     }
                 }
             }

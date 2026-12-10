@@ -582,12 +582,16 @@ impl Arbitrary for Schema {
             1..=4,
         )
         .prop_map(|variants| Self::ClosedSet { variants });
-        let seq = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
-            |(min_items, extra)| Self::Seq {
+        let seq = (
+            0_usize..=16_usize,
+            proptest::option::of(0_usize..=16_usize),
+            proptest::arbitrary::any::<bool>(),
+        )
+            .prop_map(|(min_items, extra, unique_items)| Self::Seq {
                 min_items,
                 max_items: extra.map(|d| min_items.saturating_add(d)),
-            },
-        );
+                unique_items,
+            });
         let map = (0_usize..=16_usize, proptest::option::of(0_usize..=16_usize)).prop_map(
             |(min_entries, extra)| Self::Map {
                 min_entries,
