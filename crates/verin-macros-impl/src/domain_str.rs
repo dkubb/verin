@@ -254,8 +254,8 @@ fn norm_chain_tokens(norms: &[StrNorm]) -> Option<TokenStream> {
 struct CompiledPred {
     pred_ty: TokenStream,
     gate_assert: TokenStream,
-    err_variants: Vec<TokenStream>,
-    display_arms: Vec<TokenStream>,
+    err_variants: Vec<(String, TokenStream)>,
+    display_arms: Vec<(String, TokenStream)>,
     map_arms: Vec<TokenStream>,
 }
 
@@ -273,31 +273,67 @@ fn compile_path_pred(
         pred_ty: quote!(::verin::NormalRelativePath),
         gate_assert: quote! {},
         err_variants: vec![
-            quote! { /// Path was empty.
-            Empty, },
-            quote! { /// Path contained a backslash, NUL, or control byte.
-            ForbiddenByte {
-                /// Byte offset of the first offending byte.
-                byte_offset: usize,
-                /// Offending byte value.
-                byte: u8,
-            }, },
-            quote! { /// Path began with an absolute root or drive prefix.
-            AbsoluteRoot, },
-            quote! { /// Path contained an empty segment.
-            EmptySegment, },
-            quote! { /// Path contained a `.` segment.
-            CurrentSegment, },
-            quote! { /// Path contained a `..` traversal segment.
-            ParentSegment, },
+            (
+                String::from("Empty"),
+                quote! { /// Path was empty.
+                Empty, },
+            ),
+            (
+                String::from("ForbiddenByte"),
+                quote! { /// Path contained a backslash, NUL, or control byte.
+                ForbiddenByte {
+                    /// Byte offset of the first offending byte.
+                    byte_offset: usize,
+                    /// Offending byte value.
+                    byte: u8,
+                }, },
+            ),
+            (
+                String::from("AbsoluteRoot"),
+                quote! { /// Path began with an absolute root or drive prefix.
+                AbsoluteRoot, },
+            ),
+            (
+                String::from("EmptySegment"),
+                quote! { /// Path contained an empty segment.
+                EmptySegment, },
+            ),
+            (
+                String::from("CurrentSegment"),
+                quote! { /// Path contained a `.` segment.
+                CurrentSegment, },
+            ),
+            (
+                String::from("ParentSegment"),
+                quote! { /// Path contained a `..` traversal segment.
+                ParentSegment, },
+            ),
         ],
         display_arms: vec![
-            quote! { Self::Empty => f.write_str("path must not be empty"), },
-            quote! { Self::ForbiddenByte { byte_offset, byte } => ::core::write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}"), },
-            quote! { Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"), },
-            quote! { Self::EmptySegment => f.write_str("path must not contain empty segments"), },
-            quote! { Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"), },
-            quote! { Self::ParentSegment => f.write_str("path must not contain `..` parent segments"), },
+            (
+                String::from("Empty"),
+                quote! { Self::Empty => f.write_str("path must not be empty"), },
+            ),
+            (
+                String::from("ForbiddenByte"),
+                quote! { Self::ForbiddenByte { byte_offset, byte } => ::core::write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}"), },
+            ),
+            (
+                String::from("AbsoluteRoot"),
+                quote! { Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"), },
+            ),
+            (
+                String::from("EmptySegment"),
+                quote! { Self::EmptySegment => f.write_str("path must not contain empty segments"), },
+            ),
+            (
+                String::from("CurrentSegment"),
+                quote! { Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"), },
+            ),
+            (
+                String::from("ParentSegment"),
+                quote! { Self::ParentSegment => f.write_str("path must not contain `..` parent segments"), },
+            ),
         ],
         map_arms: vec![
             quote! { #p_empty => #err_name::Empty, },
@@ -322,18 +358,24 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenChars<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
-                err_variants: vec![quote! {
-                    /// Character count fell outside the allowed range.
-                    CharLen {
-                        /// Observed Unicode scalar count.
-                        actual: usize,
+                err_variants: vec![(
+                    String::from("CharLen"),
+                    quote! {
+                        /// Character count fell outside the allowed range.
+                        CharLen {
+                            /// Observed Unicode scalar count.
+                            actual: usize,
+                        },
                     },
-                }],
-                display_arms: vec![quote! {
-                    Self::CharLen { actual } => {
-                        ::core::write!(f, "character count {actual} is out of allowed range")
-                    }
-                }],
+                )],
+                display_arms: vec![(
+                    String::from("CharLen"),
+                    quote! {
+                        Self::CharLen { actual } => {
+                            ::core::write!(f, "character count {actual} is out of allowed range")
+                        }
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::CharLen { actual },
                 }],
@@ -344,18 +386,24 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytes<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
-                err_variants: vec![quote! {
-                    /// UTF-8 byte length fell outside the allowed range.
-                    ByteLen {
-                        /// Observed UTF-8 byte length.
-                        actual: usize,
+                err_variants: vec![(
+                    String::from("ByteLen"),
+                    quote! {
+                        /// UTF-8 byte length fell outside the allowed range.
+                        ByteLen {
+                            /// Observed UTF-8 byte length.
+                            actual: usize,
+                        },
                     },
-                }],
-                display_arms: vec![quote! {
-                    Self::ByteLen { actual } => {
-                        ::core::write!(f, "byte length {actual} is out of allowed range")
-                    }
-                }],
+                )],
+                display_arms: vec![(
+                    String::from("ByteLen"),
+                    quote! {
+                        Self::ByteLen { actual } => {
+                            ::core::write!(f, "byte length {actual} is out of allowed range")
+                        }
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
@@ -366,18 +414,24 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytesEither<#a, #b>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenEitherGate<#a, #b>>();),
-                err_variants: vec![quote! {
-                    /// UTF-8 byte length was not one of the allowed lengths.
-                    ByteLen {
-                        /// Observed UTF-8 byte length.
-                        actual: usize,
+                err_variants: vec![(
+                    String::from("ByteLen"),
+                    quote! {
+                        /// UTF-8 byte length was not one of the allowed lengths.
+                        ByteLen {
+                            /// Observed UTF-8 byte length.
+                            actual: usize,
+                        },
                     },
-                }],
-                display_arms: vec![quote! {
-                    Self::ByteLen { actual } => {
-                        ::core::write!(f, "byte length {actual} is out of allowed range")
-                    }
-                }],
+                )],
+                display_arms: vec![(
+                    String::from("ByteLen"),
+                    quote! {
+                        Self::ByteLen { actual } => {
+                            ::core::write!(f, "byte length {actual} is out of allowed range")
+                        }
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
@@ -388,13 +442,19 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::NonEmpty),
                 gate_assert: quote! {},
-                err_variants: vec![quote! {
-                    /// String was empty.
-                    Empty,
-                }],
-                display_arms: vec![quote! {
-                    Self::Empty => f.write_str("string must not be empty"),
-                }],
+                err_variants: vec![(
+                    String::from("Empty"),
+                    quote! {
+                        /// String was empty.
+                        Empty,
+                    },
+                )],
+                display_arms: vec![(
+                    String::from("Empty"),
+                    quote! {
+                        Self::Empty => f.write_str("string must not be empty"),
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::Empty,
                 }],
@@ -406,20 +466,26 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::EachChar<#char_ty>),
                 gate_assert: quote! {},
-                err_variants: vec![quote! {
-                    /// Character violated the allowed character class.
-                    InvalidChar {
-                        /// UTF-8 byte offset of the offending character.
-                        byte_offset: usize,
-                        /// Offending character.
-                        ch: char,
+                err_variants: vec![(
+                    String::from("InvalidChar"),
+                    quote! {
+                        /// Character violated the allowed character class.
+                        InvalidChar {
+                            /// UTF-8 byte offset of the offending character.
+                            byte_offset: usize,
+                            /// Offending character.
+                            ch: char,
+                        },
                     },
-                }],
-                display_arms: vec![quote! {
-                    Self::InvalidChar { byte_offset, ch } => {
-                        ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
-                    }
-                }],
+                )],
+                display_arms: vec![(
+                    String::from("InvalidChar"),
+                    quote! {
+                        Self::InvalidChar { byte_offset, ch } => {
+                            ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
+                        }
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
@@ -430,20 +496,26 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::PrintableLine),
                 gate_assert: quote! {},
-                err_variants: vec![quote! {
-                    /// Character was not single-line printable ASCII.
-                    InvalidChar {
-                        /// UTF-8 byte offset of the offending character.
-                        byte_offset: usize,
-                        /// Offending character.
-                        ch: char,
+                err_variants: vec![(
+                    String::from("InvalidChar"),
+                    quote! {
+                        /// Character was not single-line printable ASCII.
+                        InvalidChar {
+                            /// UTF-8 byte offset of the offending character.
+                            byte_offset: usize,
+                            /// Offending character.
+                            ch: char,
+                        },
                     },
-                }],
-                display_arms: vec![quote! {
-                    Self::InvalidChar { byte_offset, ch } => {
-                        ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
-                    }
-                }],
+                )],
+                display_arms: vec![(
+                    String::from("InvalidChar"),
+                    quote! {
+                        Self::InvalidChar { byte_offset, ch } => {
+                            ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
+                        }
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
@@ -452,16 +524,23 @@ fn compile_single_pred(
         StrPredSpec::NormalRelativePath => compile_path_pred(err_name, wrapper),
         StrPredSpec::Custom(variant_ident, ty) => {
             let pat = wrapper(quote!(err));
+            let key = variant_ident.to_string();
             CompiledPred {
                 pred_ty: quote!(#ty),
                 gate_assert: quote! {},
-                err_variants: vec![quote! {
-                    /// Custom domain predicate rejection.
-                    #variant_ident(<#ty as ::verin::Predicate<str>>::Error),
-                }],
-                display_arms: vec![quote! {
-                    Self::#variant_ident(err) => ::core::fmt::Display::fmt(err, f),
-                }],
+                err_variants: vec![(
+                    key.clone(),
+                    quote! {
+                        /// Custom domain predicate rejection.
+                        #variant_ident(<#ty as ::verin::Predicate<str>>::Error),
+                    },
+                )],
+                display_arms: vec![(
+                    key,
+                    quote! {
+                        Self::#variant_ident(err) => ::core::fmt::Display::fmt(err, f),
+                    },
+                )],
                 map_arms: vec![quote! {
                     #pat => #err_name::#variant_ident(err),
                 }],
@@ -491,9 +570,17 @@ fn compile_pred_list(
     let r_gate = right.gate_assert;
 
     let mut err_variants = left.err_variants;
-    err_variants.extend(right.err_variants);
+    for (k, v) in right.err_variants {
+        if !err_variants.iter().any(|(existing, _)| *existing == k) {
+            err_variants.push((k, v));
+        }
+    }
     let mut display_arms = left.display_arms;
-    display_arms.extend(right.display_arms);
+    for (k, a) in right.display_arms {
+        if !display_arms.iter().any(|(existing, _)| *existing == k) {
+            display_arms.push((k, a));
+        }
+    }
     let mut map_arms = left.map_arms;
     map_arms.extend(right.map_arms);
 
@@ -517,8 +604,10 @@ pub fn expand_string_domain(
     let compiled = compile_pred_list(&args.predicates, &err_name, &|inner| inner);
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
-    let err_variants = compiled.err_variants;
-    let display_arms = compiled.display_arms;
+    let err_variants: Vec<TokenStream> =
+        compiled.err_variants.into_iter().map(|(_, v)| v).collect();
+    let display_arms: Vec<TokenStream> =
+        compiled.display_arms.into_iter().map(|(_, a)| a).collect();
     let map_arms = compiled.map_arms;
 
     let rule_ty = quote!(::verin::StrRule<#str_pred_ty>);

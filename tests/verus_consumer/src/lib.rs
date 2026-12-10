@@ -191,6 +191,37 @@ pub struct SlugCode(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedCode(String);
 
+/// Multi-clause string domains exercising error-variant deduplication under both plain and Verus modes.
+#[verin::domain(non_empty, normal_relative_path)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonEmptyRelPath(String);
+
+/// Multi-clause string domain deduplicating `InvalidChar` across `printable_line` and `each_char`.
+#[verin::domain(printable_line, each_char(ascii_lowercase | ' '))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LowerLine(String);
+
+/// Multi-clause string domain deduplicating `ByteLen` across `bytes(range)` and `bytes(a | b)`.
+#[verin::domain(bytes(1..=64), bytes(40 | 64))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestHex(String);
+
+/// Verified `#[verin::model]` whose field names collide with internal macro bindings.
+#[verin::model]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HygienicModel {
+    #[verin(1..=10)]
+    max_errors: usize,
+    #[verin(1..=10)]
+    collector: usize,
+    #[verin(1..=10)]
+    res: usize,
+    #[verin(1..=10)]
+    out: usize,
+    #[verin(1..=10)]
+    rep: usize,
+}
+
 /// Verified bounded `BTreeMap<u32, u64>` domain (`len_entries(1..=4)`).
 #[verin::domain(len_entries(1..=4))]
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -497,13 +497,13 @@ fn verus_field_spec(
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
-                if let ::core::result::Result::Err(err) = #check_expr {
-                    return ::core::result::Result::Err(#err_name::#variant(err));
+                if let ::core::result::Result::Err(__verin_err) = #check_expr {
+                    return ::core::result::Result::Err(#err_name::#variant(__verin_err));
                 }
             },
             exec_all: quote! {
-                if let ::core::result::Result::Err(err) = #check_expr {
-                    collector.push(#err_name::#variant(err));
+                if let ::core::result::Result::Err(__verin_err) = #check_expr {
+                    __verin_collector.push(#err_name::#variant(__verin_err));
                 }
             },
         };
@@ -516,17 +516,17 @@ fn verus_field_spec(
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
                 {
-                    let actual = #ident.len();
-                    if actual < #min || actual > #max {
-                        return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual }));
+                    let __verin_actual = #ident.len();
+                    if __verin_actual < #min || __verin_actual > #max {
+                        return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual: __verin_actual }));
                     }
                 }
             },
             exec_all: quote! {
                 {
-                    let actual = #ident.len();
-                    if actual < #min || actual > #max {
-                        collector.push(#err_name::#variant(::verin::LenError { actual }));
+                    let __verin_actual = #ident.len();
+                    if __verin_actual < #min || __verin_actual > #max {
+                        __verin_collector.push(#err_name::#variant(::verin::LenError { actual: __verin_actual }));
                     }
                 }
             },
@@ -997,10 +997,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
             #[inline]
             #vis fn try_new_all_capped(
-                max_errors: usize,
+                __verin_max_errors: usize,
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                let mut __collector = ::verin::ValidationCollector::with_limit(max_errors);
+                let mut __collector = ::verin::ValidationCollector::with_limit(__verin_max_errors);
                 #try_new_all_body
             }
         }

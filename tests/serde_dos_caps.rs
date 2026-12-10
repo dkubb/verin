@@ -171,6 +171,15 @@ impl<'de> Deserializer<'de> for OwnedStringDe {
 }
 
 #[test]
+fn mixed_or_bytes_chars_cap_accepts_both_branches() {
+    type MixedOr = Refined<String, StrRule<verin::Or<LenBytes<0, 4>, LenChars<0, 2>>>>;
+
+    assert_eq!(serde_json::from_str::<MixedOr>(r#""abcd""#).unwrap().as_inner(), "abcd");
+    assert_eq!(serde_json::from_str::<MixedOr>(r#""🦀🦀""#).unwrap().as_inner(), "🦀🦀");
+    assert!(serde_json::from_str::<MixedOr>(r#""abcde""#).is_err());
+}
+
+#[test]
 fn counting_deserializer_proves_max_plus_one_stream_abort() {
     type Cap3 = Refined<Vec<usize>, LenItems<1, 3>>;
     type Map4 = Refined<BTreeMap<usize, u8>, LenEntries<0, 4>>;
@@ -240,12 +249,6 @@ fn counting_deserializer_proves_max_plus_one_stream_abort() {
     assert_eq!(Chars2::deserialize(OwnedStringDe(String::from("éé"))).unwrap().as_inner(), "éé");
     assert!(Chars2::deserialize(OwnedStringDe(String::from("abc"))).is_err());
     assert!(Chars2::deserialize(OwnedStringDe(String::from("123456789"))).is_err());
-
-    // Mixed `Or<LenBytes<0, 4>, LenChars<0, 2>>` must accept both 4-byte ASCII and 2-char 8-byte UTF-8:
-    type MixedOr = Refined<String, StrRule<verin::Or<LenBytes<0, 4>, LenChars<0, 2>>>>;
-    assert_eq!(serde_json::from_str::<MixedOr>(r#""abcd""#).unwrap().as_inner(), "abcd");
-    assert_eq!(serde_json::from_str::<MixedOr>(r#""🦀🦀""#).unwrap().as_inner(), "🦀🦀");
-    assert!(serde_json::from_str::<MixedOr>(r#""abcde""#).is_err());
 
     // Wrong wire types exercise `Visitor::expecting` on string, vec, and map visitors:
     assert!(serde_json::from_str::<Str4>("123").is_err());

@@ -617,7 +617,7 @@ pub fn emit_model_verus(
             let variant = c.variant;
             quote! {
                 if !(#exec)(#(&#field_idents),*) {
-                    collector.push(#err_name::#variant);
+                    __verin_collector.push(#err_name::#variant);
                 }
             }
         })
@@ -626,7 +626,7 @@ pub fn emit_model_verus(
     let all_checks_body = match (field_exec_all.is_empty(), exec_checks_all.is_empty()) {
         (false, false) => quote! {
             #(#field_exec_all)*
-            if collector.is_empty() {
+            if __verin_collector.is_empty() {
                 #(#exec_checks_all)*
             }
         },
@@ -650,9 +650,9 @@ pub fn emit_model_verus(
                 #[doc = #doc]
                 #[inline]
                 #[must_use]
-                #mvis const fn #ident(&self) -> (out: &#ty)
+                #mvis const fn #ident(&self) -> (__verin_out: &#ty)
                     ensures
-                        *out == self.#spec_fn(),
+                        *__verin_out == self.#spec_fn(),
                         #(#inv_on_self_spec_getters,)*
                 {
                     proof {
@@ -666,9 +666,9 @@ pub fn emit_model_verus(
 
     let into_parts_ensures = if spec_getters.len() == 1 {
         let sg = &spec_getters[0];
-        quote! { out == self.#sg() }
+        quote! { __verin_out == self.#sg() }
     } else {
-        quote! { out == (#(self.#spec_getters()),*) }
+        quote! { __verin_out == (#(self.#spec_getters()),*) }
     };
 
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
@@ -676,7 +676,7 @@ pub fn emit_model_verus(
         quote! {
             impl ::core::clone::Clone for #name {
                 #[inline]
-                fn clone(&self) -> (out: Self) {
+                fn clone(&self) -> (__verin_out: Self) {
                     proof {
                         use_type_invariant(self);
                     }
@@ -730,14 +730,14 @@ pub fn emit_model_verus(
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
-                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (out: Result<Self, #err_name>)
+                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (__verin_out: Result<Self, #err_name>)
                             ensures
-                                out matches Ok(res) #imp (
-                                    #(res.#spec_getters() == #field_idents &&)*
+                                __verin_out matches Ok(__verin_res) #imp (
+                                    #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                out matches Err(_) #imp !(#(#inv_on_args &&)* true),
+                                __verin_out matches Err(_) #imp !(#(#inv_on_args &&)* true),
                         {
                             #(#field_exec_fast)*
                             #(#exec_checks)*
@@ -749,15 +749,15 @@ pub fn emit_model_verus(
                         #[inline]
                         #mvis fn try_new_all(
                             #(#field_idents: #field_tys),*
-                        ) -> (out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                        ) -> (__verin_out: Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
-                                out matches Ok(res) #imp (
-                                    #(res.#spec_getters() == #field_idents &&)*
+                                __verin_out matches Ok(__verin_res) #imp (
+                                    #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                out matches Err(rep) #imp (
-                                    rep@.len() >= 1
+                                __verin_out matches Err(__verin_rep) #imp (
+                                    __verin_rep@.len() >= 1
                                     && !(#(#inv_on_args &&)* true)
                                 ),
                         {
@@ -770,27 +770,27 @@ pub fn emit_model_verus(
                         /// Exhaustive Z3-verified constructor with an explicit error cap.
                         #[inline]
                         #mvis fn try_new_all_capped(
-                            max_errors: usize,
+                            __verin_max_errors: usize,
                             #(#field_idents: #field_tys),*
-                        ) -> (out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                        ) -> (__verin_out: Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
-                                out matches Ok(res) #imp (
-                                    #(res.#spec_getters() == #field_idents &&)*
+                                __verin_out matches Ok(__verin_res) #imp (
+                                    #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                out matches Err(rep) #imp (
-                                    rep@.len() >= 1
-                                    && rep@.len() <= if max_errors >= 1 { max_errors as int } else { 1int }
+                                __verin_out matches Err(__verin_rep) #imp (
+                                    __verin_rep@.len() >= 1
+                                    && __verin_rep@.len() <= if __verin_max_errors >= 1 { __verin_max_errors as int } else { 1int }
                                     && !(#(#inv_on_args &&)* true)
                                 ),
                         {
-                            let mut collector = ::verin::ValidationCollector::<#err_name>::with_limit(
-                                max_errors,
+                            let mut __verin_collector = ::verin::ValidationCollector::<#err_name>::with_limit(
+                                __verin_max_errors,
                             );
                             #all_checks_body
-                            match collector.into_report() {
-                                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
+                            match __verin_collector.into_report() {
+                                ::core::option::Option::Some(__verin_report) => ::core::result::Result::Err(__verin_report),
                                 ::core::option::Option::None => {
                                     ::core::result::Result::Ok(Self { #(#field_idents),* })
                                 }
@@ -802,7 +802,7 @@ pub fn emit_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_parts(self) -> (out: #into_parts_ret)
+                        #mvis fn into_parts(self) -> (__verin_out: #into_parts_ret)
                             ensures
                                 #into_parts_ensures,
                                 #(#inv_on_self_spec_getters,)*
@@ -1878,9 +1878,9 @@ mod tests {
             assert!(single_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(single_out.contains("doc = \"doc\""));
             assert!(!single_out.contains("derive ("));
-            assert!(single_out.contains("out == self . spec_start ()"));
-            assert!(single_out.contains("out matches Ok (res) ==> ("));
-            assert!(single_out.contains("out matches Err (_) ==> ! ("));
+            assert!(single_out.contains("__verin_out == self . spec_start ()"));
+            assert!(single_out.contains("__verin_out matches Ok (__verin_res) ==> ("));
+            assert!(single_out.contains("__verin_out matches Err (_) ==> ! ("));
 
             let multi_out = emit_model_verus(
                 &vis,
@@ -1899,8 +1899,10 @@ mod tests {
             assert!(multi_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(multi_out.contains("derive (Debug)"));
             assert!(!multi_out.contains("derive (Debug , Clone)"));
-            assert!(multi_out.contains("out == (self . spec_start () , self . spec_end ())"));
-            assert!(multi_out.contains("if collector . is_empty ()"));
+            assert!(
+                multi_out.contains("__verin_out == (self . spec_start () , self . spec_end ())")
+            );
+            assert!(multi_out.contains("if __verin_collector . is_empty ()"));
 
             let copy_out = emit_model_verus(
                 &vis,
@@ -1918,7 +1920,7 @@ mod tests {
             .to_string();
             assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(copy_out.contains("derive (Copy , Clone)"));
-            assert!(!copy_out.contains("if collector . is_empty ()"));
+            assert!(!copy_out.contains("if __verin_collector . is_empty ()"));
 
             let non_path_out = emit_model_verus(
                 &vis,
@@ -2538,13 +2540,13 @@ mod proptests {
                 )
                 .to_string();
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
-                let expected_single_parts = format!("out == self . spec_{f1} ()");
+                let expected_single_parts = format!("__verin_out == self . spec_{f1} ()");
                 prop_assert!(s_out.contains(&expected_clone));
                 prop_assert!(s_out.contains("doc = \"doc\""));
                 prop_assert!(!s_out.contains("derive ("));
                 prop_assert!(s_out.contains(&expected_single_parts));
-                prop_assert!(s_out.contains("out matches Ok (res) ==> ("));
-                prop_assert!(s_out.contains("out matches Err (_) ==> ! ("));
+                prop_assert!(s_out.contains("__verin_out matches Ok (__verin_res) ==> ("));
+                prop_assert!(s_out.contains("__verin_out matches Err (_) ==> ! ("));
 
                 let m_out = emit_model_verus(
                     &vis,
@@ -2562,13 +2564,13 @@ mod proptests {
                 .to_string();
                 let expected_mod = format!("__verin_verus_model_{name}");
                 let expected_multi_parts =
-                    format!("out == (self . spec_{f1} () , self . spec_{f2} ())");
+                    format!("__verin_out == (self . spec_{f1} () , self . spec_{f2} ())");
                 prop_assert!(m_out.contains(&expected_mod));
                 prop_assert!(m_out.contains(&expected_clone));
                 prop_assert!(m_out.contains("derive (Debug)"));
                 prop_assert!(!m_out.contains("derive (Debug , Clone)"));
                 prop_assert!(m_out.contains(&expected_multi_parts));
-                prop_assert!(m_out.contains("if collector . is_empty ()"));
+                prop_assert!(m_out.contains("if __verin_collector . is_empty ()"));
 
                 let c_out = emit_model_verus(
                     &vis,
@@ -2586,7 +2588,7 @@ mod proptests {
                 .to_string();
                 prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
                 prop_assert!(c_out.contains("derive (Copy , Clone)"));
-                prop_assert!(!c_out.contains("if collector . is_empty ()"));
+                prop_assert!(!c_out.contains("if __verin_collector . is_empty ()"));
 
                 let n_out = emit_model_verus(
                     &vis,

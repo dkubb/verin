@@ -289,6 +289,7 @@ impl Parse for DomainArgs {
                         "string `#[verin::domain]` requires at least one predicate clause",
                     ));
                 }
+                validate_str_pred_variants(&str_preds)?;
                 DomainKind::String(StrDomainArgs {
                     normalizers: str_norms,
                     predicates: str_preds,
@@ -343,6 +344,52 @@ impl Parse for DomainArgs {
 
         Ok(Self { kind })
     }
+}
+
+fn validate_str_pred_variants(specs: &[StrPredSpec]) -> syn::Result<()> {
+    let mut builtin_names = std::collections::BTreeSet::<&'static str>::new();
+    for spec in specs {
+        match spec {
+            StrPredSpec::Chars(..) => {
+                builtin_names.insert("CharLen");
+            }
+            StrPredSpec::Bytes(..) | StrPredSpec::BytesEither(..) => {
+                builtin_names.insert("ByteLen");
+            }
+            StrPredSpec::NonEmpty => {
+                builtin_names.insert("Empty");
+            }
+            StrPredSpec::EachChar(..) | StrPredSpec::PrintableLine => {
+                builtin_names.insert("InvalidChar");
+            }
+            StrPredSpec::NormalRelativePath => {
+                builtin_names.extend([
+                    "Empty",
+                    "ForbiddenByte",
+                    "AbsoluteRoot",
+                    "EmptySegment",
+                    "CurrentSegment",
+                    "ParentSegment",
+                ]);
+            }
+            StrPredSpec::Custom(..) => {}
+        }
+    }
+    let mut seen_custom = std::collections::BTreeSet::<String>::new();
+    for spec in specs {
+        if let StrPredSpec::Custom(ident, _) = spec {
+            let name = ident.to_string();
+            if builtin_names.contains(name.as_str()) || !seen_custom.insert(name) {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!(
+                        "duplicate error variant `{ident}` in `#[verin::domain]`; rename or wrap the custom predicate"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
@@ -1087,6 +1134,21 @@ mod tests {
                     (quote!(predicate(123)), ""),
                     (quote!(non_empty, borrowed Foo), ""),
                     (quote!(non_empty, borrowed = 123), ""),
+                    (
+                        quote!(predicate(a::Check), predicate(b::Check)),
+                        "duplicate error variant `Check`",
+                    ),
+                    (quote!(non_empty, predicate(Empty)), "duplicate error variant `Empty`"),
+                    (quote!(bytes(1..=4), predicate(ByteLen)), "duplicate error variant `ByteLen`"),
+                    (quote!(chars(1..=4), predicate(CharLen)), "duplicate error variant `CharLen`"),
+                    (
+                        quote!(printable_line, predicate(InvalidChar)),
+                        "duplicate error variant `InvalidChar`",
+                    ),
+                    (
+                        quote!(normal_relative_path, predicate(AbsoluteRoot)),
+                        "duplicate error variant `AbsoluteRoot`",
+                    ),
                     (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
                     (quote!(len("bad")), ""),
                     (
@@ -1602,6 +1664,27 @@ mod proptests {
                         (quote!(predicate(123)), ""),
                         (quote!(non_empty, borrowed Foo), ""),
                         (quote!(non_empty, borrowed = 123), ""),
+                        (
+                            quote!(predicate(a::Check), predicate(b::Check)),
+                            "duplicate error variant `Check`",
+                        ),
+                        (quote!(non_empty, predicate(Empty)), "duplicate error variant `Empty`"),
+                        (
+                            quote!(bytes(1..=4), predicate(ByteLen)),
+                            "duplicate error variant `ByteLen`",
+                        ),
+                        (
+                            quote!(chars(1..=4), predicate(CharLen)),
+                            "duplicate error variant `CharLen`",
+                        ),
+                        (
+                            quote!(printable_line, predicate(InvalidChar)),
+                            "duplicate error variant `InvalidChar`",
+                        ),
+                        (
+                            quote!(normal_relative_path, predicate(AbsoluteRoot)),
+                            "duplicate error variant `AbsoluteRoot`",
+                        ),
                         (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
                         (quote!(len("bad")), ""),
                         (quote!(len_entries(0..=2), len_entries(1..=3)), "duplicate `len_entries(...)`"),
