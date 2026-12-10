@@ -187,6 +187,15 @@ jobs:
             echo "ERROR: plain_consumer pulled vstd" >&2
             exit 1
           fi
+      - name: Clippy & Rustdoc no_std_consumer (#![no_std] + alloc, zero vstd)
+        run: |
+          cargo clippy --manifest-path tests/no_std_consumer/Cargo.toml --lib -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
+          cargo test --manifest-path tests/no_std_consumer/Cargo.toml
+          if cargo tree --manifest-path tests/no_std_consumer/Cargo.toml | grep -q "vstd"; then
+            echo "ERROR: no_std_consumer pulled vstd" >&2
+            exit 1
+          fi
 
   skill-diff:
     name: Skill Differential Property Tests

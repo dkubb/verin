@@ -380,11 +380,11 @@ pub struct RetryBackoff(Duration);
 pub struct RequestTimeout(Duration);
 
 impl RetryBackoff {
-    /// Checked at compile time: changing `1s` to `10ms` fails to compile.
-    pub const DEFAULT: Self = Self::const_new(Duration::from_secs(1));
+    /// Checked at compile time: changing `1` to `0` (or `const_from_millis::<10>()`) fails to compile.
+    pub const DEFAULT: Self = Self::const_from_secs::<1>();
 
     /// Maximum allowed backoff delay checked at compile time.
-    pub const MAX: Self = Self::const_new(Duration::from_secs(30));
+    pub const MAX: Self = Self::const_from_secs::<30>();
 }
 
 /// Compute the next backoff step capped at 30 seconds.

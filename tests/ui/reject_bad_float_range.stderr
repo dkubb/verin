@@ -1,0 +1,5 @@
+error: float range minimum must be <= maximum
+ --> tests/ui/reject_bad_float_range.rs:3:12
+  |
+3 | pub struct InvertedFloat(f64);
+  |            ^^^^^^^^^^^^^

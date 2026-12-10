@@ -1,0 +1,5 @@
+error: `max_scale` must be <= 28 for `Decimal`
+ --> tests/ui/reject_bad_decimal_scale.rs:1:29
+  |
+1 | #[verin::domain(max_scale = 29)]
+  |                             ^^

@@ -173,6 +173,14 @@ pub fn expand_boundary_domain(
                 }
                 let (min_num, min_den) = decimal_to_rational(*min, name.span())?;
                 let (max_num, max_den) = decimal_to_rational(*max, name.span())?;
+                if i128::from(min_num) * i128::from(max_den)
+                    > i128::from(max_num) * i128::from(min_den)
+                {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        "float range minimum must be <= maximum",
+                    ));
+                }
                 (
                     expand_float_range(
                         vis, name, attrs, inner_ty, &err_name, min_num, min_den, max_num, max_den,
@@ -1334,6 +1342,59 @@ mod tests {
                 .is_err()
             );
         }
+
+        #[test]
+        fn rejects_inverted_float_ranges_and_accepts_equal_or_ordered_scales() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("FloatOrder");
+            let f64_ty: syn::Type = syn::parse_quote!(f64);
+
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 5, scale: 1 },
+                        max: DecimalLit { mantissa: 50, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok()
+            );
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 3, scale: 1 },
+                        max: DecimalLit { mantissa: 25, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err()
+            );
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 25, scale: 2 },
+                        max: DecimalLit { mantissa: 3, scale: 1 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok()
+            );
+        }
     }
 }
 
@@ -1779,6 +1840,51 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_den_overflow);
+
+                let ok_float_eq = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 5, scale: 1 },
+                        max: DecimalLit { mantissa: 50, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok();
+                prop_assert!(ok_float_eq);
+
+                let ok_float_cross_scale = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 25, scale: 2 },
+                        max: DecimalLit { mantissa: 3, scale: 1 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok();
+                prop_assert!(ok_float_cross_scale);
+
+                let err_float_inverted = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f64_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 3, scale: 1 },
+                        max: DecimalLit { mantissa: 25, scale: 2 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err();
+                prop_assert!(err_float_inverted);
             }
         }
     }

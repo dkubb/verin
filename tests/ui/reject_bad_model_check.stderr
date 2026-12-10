@@ -1,0 +1,5 @@
+error: expected `,`
+ --> tests/ui/reject_bad_model_check.rs:2:42
+  |
+2 | #[verin::check(MissingMessageAndPredicate)]
+  |                                          ^

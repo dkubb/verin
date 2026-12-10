@@ -1,0 +1,19 @@
+error[E0080]: evaluation panicked: constant duration violates domain invariant for `RetryBackoff`
+ --> tests/ui/reject_bad_duration_const.rs:1:1
+  |
+1 | #[verin::domain(250ms..=30s)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `RetryBackoff::const_from_secs::<31>::{constant#0}` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/reject_bad_duration_const.rs:1:1
+  |
+1 | #[verin::domain(250ms..=30s)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: the above error was encountered while instantiating `fn RetryBackoff::const_from_secs::<31>`
+ --> tests/ui/reject_bad_duration_const.rs:6:13
+  |
+6 |     let _ = RetryBackoff::const_from_secs::<31>();
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

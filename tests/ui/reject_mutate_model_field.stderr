@@ -1,0 +1,5 @@
+error[E0616]: field `lo` of struct `Window` is private
+  --> tests/ui/reject_mutate_model_field.rs:14:7
+   |
+14 |     w.lo = 99;
+   |       ^^ private field

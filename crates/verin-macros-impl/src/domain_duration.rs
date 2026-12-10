@@ -271,14 +271,48 @@ pub fn expand_duration_domain(
                 #try_new_map
             }
 
-            /// Const-checked constructor for compile-time `Duration` constants.
+            /// Compile-time checked constructor from whole seconds.
+            ///
+            /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
-            #[allow(clippy::panic)]
-            #vis const fn const_new(raw: ::core::time::Duration) -> Self {
-                match Self::try_new(raw) {
-                    ::core::result::Result::Ok(value) => value,
-                    ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+            #vis const fn const_from_secs<const SECS: u64>() -> Self {
+                const {
+                    #[allow(clippy::panic)]
+                    match Self::try_new(::core::time::Duration::from_secs(SECS)) {
+                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                    }
+                }
+            }
+
+            /// Compile-time checked constructor from milliseconds.
+            ///
+            /// Invalid constants fail to compile with zero runtime overhead.
+            #[inline]
+            #[must_use]
+            #vis const fn const_from_millis<const MS: u64>() -> Self {
+                const {
+                    #[allow(clippy::panic)]
+                    match Self::try_new(::core::time::Duration::from_millis(MS)) {
+                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                    }
+                }
+            }
+
+            /// Compile-time checked constructor from nanoseconds.
+            ///
+            /// Invalid constants fail to compile with zero runtime overhead.
+            #[inline]
+            #[must_use]
+            #vis const fn const_from_nanos<const NANOS: u64>() -> Self {
+                const {
+                    #[allow(clippy::panic)]
+                    match Self::try_new(::core::time::Duration::from_nanos(NANOS)) {
+                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                    }
                 }
             }
 
@@ -485,6 +519,10 @@ mod tests {
             assert!(in_range.contains("DurationInRange"));
             assert!(in_range.contains("BelowMin"));
             assert!(in_range.contains("AboveMax"));
+            assert!(in_range.contains("const_from_secs"));
+            assert!(in_range.contains("const_from_millis"));
+            assert!(in_range.contains("const_from_nanos"));
+            assert!(!in_range.contains("const_new"));
 
             let at_least = expand_duration_domain(
                 &vis,
@@ -681,6 +719,10 @@ mod proptests {
                 let rendered_any = expand_duration_domain(&vis, &name, &[], &any_constraint, false)
                     .to_string();
                 prop_assert!(rendered_any.contains("DomainType"));
+                prop_assert!(rendered_any.contains("const_from_secs"));
+                prop_assert!(rendered_any.contains("const_from_millis"));
+                prop_assert!(rendered_any.contains("const_from_nanos"));
+                prop_assert!(!rendered_any.contains("const_new"));
 
                 let r = expand_duration_domain(&vis, &name, &[], &DurationConstraint::InRange(a, hi), false)
                     .to_string();

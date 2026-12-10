@@ -3,12 +3,17 @@
 //! Dates are compared via [`chrono::Datelike::num_days_from_ce`] against
 //! compile-time validated CE day bounds.
 
+#[cfg(feature = "chrono")]
 use chrono::{Datelike, NaiveDate};
 
+#[cfg(feature = "chrono")]
 use crate::kernel::sealed::Sealed;
+#[cfg(feature = "chrono")]
 use crate::kernel::{Gate, Predicate, Value, force_gate};
+#[cfg(feature = "chrono")]
 use crate::primitive::numeric::{AboveMax, BelowMin, RangeError};
 
+#[cfg(feature = "chrono")]
 impl Value for NaiveDate {}
 
 /// Convert a Gregorian `(year, month, day)` triple to `chrono`'s CE day number
@@ -46,10 +51,13 @@ pub const fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> Option<i32> {
 }
 
 /// Compile-time gate enforcing `MIN_DAYS <= MAX_DAYS` for [`DateInRange`].
+#[cfg(feature = "chrono")]
 pub struct DateRangeGate<const MIN_DAYS: i32, const MAX_DAYS: i32>;
 
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Sealed for DateRangeGate<MIN_DAYS, MAX_DAYS> {}
 
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Gate for DateRangeGate<MIN_DAYS, MAX_DAYS> {
     const VALID: () = {
         assert!(MIN_DAYS <= MAX_DAYS, "date range requires MIN_DAYS <= MAX_DAYS");
@@ -57,8 +65,10 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Gate for DateRangeGate<MIN_DAYS, 
 }
 
 /// Predicate requiring `MIN_DAYS <= date.num_days_from_ce() <= MAX_DAYS`.
+#[cfg(feature = "chrono")]
 pub struct DateInRange<const MIN_DAYS: i32, const MAX_DAYS: i32>;
 
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Predicate<NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
@@ -79,8 +89,10 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Predicate<NaiveDate>
 }
 
 /// Predicate requiring `date.num_days_from_ce() >= MIN_DAYS`.
+#[cfg(feature = "chrono")]
 pub struct DateAtLeast<const MIN_DAYS: i32>;
 
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32> Predicate<NaiveDate> for DateAtLeast<MIN_DAYS> {
     type Error = BelowMin<NaiveDate>;
 
@@ -94,8 +106,10 @@ impl<const MIN_DAYS: i32> Predicate<NaiveDate> for DateAtLeast<MIN_DAYS> {
 }
 
 /// Predicate requiring `date.num_days_from_ce() <= MAX_DAYS`.
+#[cfg(feature = "chrono")]
 pub struct DateAtMost<const MAX_DAYS: i32>;
 
+#[cfg(feature = "chrono")]
 impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
     type Error = AboveMax<NaiveDate>;
 
@@ -108,7 +122,7 @@ impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "chrono"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod ymd_to_ce_days {
@@ -247,7 +261,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "chrono"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
     mod ymd_to_ce_days {

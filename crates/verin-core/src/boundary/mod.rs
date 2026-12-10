@@ -3,7 +3,6 @@
 //! Boundary modules never call `Refined::from_proven`; they validate through
 //! pure [`crate::Predicate`] implementations and compose via Layer 0.
 
-#[cfg(feature = "chrono")]
 pub mod date;
 #[cfg(feature = "decimal")]
 pub mod decimal;

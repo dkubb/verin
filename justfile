@@ -92,7 +92,7 @@ llms-full:
 llms-full-check:
     rust-script scripts/gen_llms_full.rs --check
 
-# Verify twin downstream consumers (plain Rust with strict restriction lints + zero vstd + Verus consumer)
+# Verify twin downstream consumers (plain Rust with strict restriction lints + #![no_std] + zero vstd + Verus consumer)
 consumers: verus
     #!/usr/bin/env bash
     set -euo pipefail
@@ -103,7 +103,14 @@ consumers: verus
         echo "ERROR: plain_consumer pulled vstd into its dependency tree" >&2
         exit 1
     fi
-    echo "plain_consumer: passed strict clippy::restriction, rustdoc, tests, and 0 vstd dependencies"
+    cargo clippy --manifest-path tests/no_std_consumer/Cargo.toml --lib -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
+    cargo test --manifest-path tests/no_std_consumer/Cargo.toml
+    if cargo tree --manifest-path tests/no_std_consumer/Cargo.toml | grep -q "vstd"; then
+        echo "ERROR: no_std_consumer pulled vstd into its dependency tree" >&2
+        exit 1
+    fi
+    echo "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), rustdoc, tests, and 0 vstd dependencies"
 
 # Supply-chain license, advisory, and source check
 deny:

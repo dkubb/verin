@@ -19,7 +19,7 @@ Every example is self-contained and follows the same four-part flow:
 | --- | --- | --- |
 | Bounded integer (`0..=100`) & total math | [01_discount_rate.rs](01_discount_rate.rs) | `#[verin::domain(0..=100)]`, `const_new` |
 | Normalized string code + zero-alloc borrow | [02_flight_code.rs](02_flight_code.rs) | `trim`, `chars`, `each_char`, `FromStr`, `Borrow<str>`, borrowed ref |
-| Human-readable duration bounds | [03_retry_backoff.rs](03_retry_backoff.rs) | `250ms..=30s`, compile-time `const_new` |
+| Human-readable duration bounds | [03_retry_backoff.rs](03_retry_backoff.rs) | `250ms..=30s`, compile-time `const_from_secs` / `const_from_millis` / `const_from_nanos` |
 | Fixed-point currency & tax rates | [04_money_invoice.rs](04_money_invoice.rs) | `Decimal` range, `max_scale`, `max_precision` |
 | Probability / ML score without `NaN` | [05_confidence_score.rs](05_confidence_score.rs) | Finite float range `0.0..=1.0`, rejects `NaN` / `±inf` |
 | Safe relative file upload path | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL |

@@ -257,8 +257,13 @@ mod tests {
         let borrowed: CarrierCodeRef<'_> = code.as_domain_ref();
         assert_eq!(borrowed.as_str(), "LH");
 
-        let delay = RetryDelay::const_new(Duration::from_secs(1));
+        let delay = RetryDelay::const_from_secs::<1>();
         assert_eq!(*delay.as_inner(), Duration::from_secs(1));
+        assert_eq!(*RetryDelay::const_from_millis::<250>().as_inner(), Duration::from_millis(250));
+        assert_eq!(
+            *RetryDelay::const_from_nanos::<250_000_000>().as_inner(),
+            Duration::from_millis(250)
+        );
 
         let table = TotalMap::try_new([(FareTier::Economy, 100u32), (FareTier::Business, 400)])
             .expect("total table");

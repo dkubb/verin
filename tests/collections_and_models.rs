@@ -75,3 +75,29 @@ fn model_try_new_try_new_all_and_cap_truncation() {
     assert_eq!(capped.errors().len(), 2);
     assert!(capped.is_truncated());
 }
+
+#[cfg(feature = "chrono")]
+#[test]
+fn model_date_bounds_match_verin_core_ymd_to_ce_days() {
+    use chrono::{Datelike as _, NaiveDate};
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LeapWindow {
+        #[verin(1900-03-01..=2000-02-29)]
+        day: NaiveDate,
+    }
+
+    // Verify macro-expanded bounds agree exactly with verin_core::ymd_to_ce_days and chrono.
+    for (y, m, d, expected_ok) in [
+        (1900, 2, 28, false),
+        (1900, 3, 1, true),
+        (1996, 2, 29, true),
+        (2000, 2, 29, true),
+        (2000, 3, 1, false),
+    ] {
+        let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(verin_core::ymd_to_ce_days(y, m, d), Some(date.num_days_from_ce()));
+        assert_eq!(LeapWindow::try_new(date).is_ok(), expected_ok);
+    }
+}
