@@ -661,7 +661,7 @@ fn assert_int_boundaries_impl(
     try_ok: &mut dyn FnMut(i128) -> bool,
 ) {
     if let Schema::IntInterval { min, max } = *schema {
-        let mid = min + (max - min) / 2;
+        let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
         for v in [min, max, mid] {
             assert!(try_ok(v), "schema value {v} must be accepted");
             assert!(schema.denotes_i128(v));
@@ -916,6 +916,9 @@ mod test_support {
     pub type DomI32 = TestDom<i32, Within<1, 10>, PredSchema>;
     pub type DomI64 = TestDom<i64, Within<1, 10>, PredSchema>;
     pub type DomI128 = TestDom<i128, Within<1, 10>, PredSchema>;
+    pub type FullI128 = TestDom<i128, Within<{ i128::MIN }, { i128::MAX }>, PredSchema>;
+    pub type WideAtLeastI128 = TestDom<i128, AtLeast<-1>, PredSchema>;
+    pub type WideAtMostI128 = TestDom<i128, AtMost<1>, PredSchema>;
     pub type DomIsize = TestDom<isize, Within<1, 10>, PredSchema>;
     pub type DomU8 = TestDom<u8, Within<1, 10>, PredSchema>;
     pub type DomU16 = TestDom<u16, Within<1, 10>, PredSchema>;
@@ -1305,7 +1308,8 @@ mod tests {
         use super::super::assert_boundaries;
         use super::super::test_support::{
             AsciiBoundedStr, DomI8, DomI16, DomI32, DomI64, DomI128, DomIsize, DomU8, DomU16,
-            DomU32, DomU64, DomUsize, MaxCeilU8, OpaqueIntU8, ZeroFloorU8,
+            DomU32, DomU64, DomUsize, FullI128, MaxCeilU8, OpaqueIntU8, WideAtLeastI128,
+            WideAtMostI128, ZeroFloorU8,
         };
         use crate::algebra::Schema;
         use crate::kernel::{DomainType, Predicate, Refined, Value};
@@ -1379,6 +1383,9 @@ mod tests {
             assert_boundaries::<DomI32>();
             assert_boundaries::<DomI64>();
             assert_boundaries::<DomI128>();
+            assert_boundaries::<FullI128>();
+            assert_boundaries::<WideAtLeastI128>();
+            assert_boundaries::<WideAtMostI128>();
             assert_boundaries::<DomIsize>();
             assert_boundaries::<DomU8>();
             assert_boundaries::<DomU16>();
@@ -2249,7 +2256,8 @@ mod proptests {
         use super::super::assert_boundaries;
         use super::super::test_support::{
             AsciiBoundedStr, DomI8, DomI16, DomI32, DomI64, DomI128, DomIsize, DomU8, DomU16,
-            DomU32, DomU64, DomUsize, MaxCeilU8, OpaqueIntU8, ZeroFloorU8,
+            DomU32, DomU64, DomUsize, FullI128, MaxCeilU8, OpaqueIntU8, WideAtLeastI128,
+            WideAtMostI128, ZeroFloorU8,
         };
         use crate::algebra::Schema;
         use crate::kernel::{DomainType, Predicate, Refined, Value};
@@ -2328,7 +2336,7 @@ mod proptests {
                 assert_boundaries::<PropRecordingInt>();
                 let len = PROP_LEN.load(Ordering::Relaxed);
                 let seen: Vec<i32> = (0..len).map(|i| PROP_SEEN[i].load(Ordering::Relaxed)).collect();
-                let mid = min + (max - min) / 2;
+                let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
                 prop_assert_eq!(seen, alloc::vec![min, max, mid, min - 1, max + 1]);
                 let sample = PropRecordingInt::try_new(min).unwrap();
                 prop_assert_eq!(*sample.as_inner(), min);
@@ -2341,6 +2349,9 @@ mod proptests {
                 assert_boundaries::<DomI32>();
                 assert_boundaries::<DomI64>();
                 assert_boundaries::<DomI128>();
+            assert_boundaries::<FullI128>();
+            assert_boundaries::<WideAtLeastI128>();
+            assert_boundaries::<WideAtMostI128>();
                 assert_boundaries::<DomIsize>();
                 assert_boundaries::<DomU8>();
                 assert_boundaries::<DomU16>();
