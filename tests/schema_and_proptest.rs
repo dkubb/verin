@@ -954,6 +954,125 @@ fn all_domain_kinds_and_models_generate_arbitrary_values() {
     }
 }
 
+#[cfg(feature = "uuid")]
+#[test]
+fn uuid_v1_through_v8_prop_total_zero_rejects() {
+    use proptest::test_runner::{Config, TestRunner};
+    use uuid::{Uuid, Variant};
+
+    macro_rules! check_uuid_prop_total {
+        ($name:ident, $attr:ident, $ver:literal) => {
+            #[verin::domain($attr)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct $name(Uuid);
+
+            prop_total(proptest::prelude::any::<$name>(), |id| {
+                assert_eq!(id.as_inner().get_variant(), Variant::RFC4122);
+                assert_eq!(id.as_inner().get_version_num(), $ver);
+                assert_eq!(id.as_inner().to_string().parse::<$name>(), Ok(id));
+            });
+
+            let cfg =
+                Config { max_global_rejects: 0, max_local_rejects: 0, ..Config::with_cases(32) };
+            TestRunner::new(cfg)
+                .run(&proptest::prelude::any::<$name>(), |id| {
+                    assert_eq!(id.as_inner().get_variant(), Variant::RFC4122);
+                    assert_eq!(id.as_inner().get_version_num(), $ver);
+                    Ok(())
+                })
+                .unwrap();
+        };
+    }
+
+    check_uuid_prop_total!(PropUuidV1, uuid_v1, 1);
+    check_uuid_prop_total!(PropUuidV3, uuid_v3, 3);
+    check_uuid_prop_total!(PropUuidV4, uuid_v4, 4);
+    check_uuid_prop_total!(PropUuidV5, uuid_v5, 5);
+    check_uuid_prop_total!(PropUuidV6, uuid_v6, 6);
+    check_uuid_prop_total!(PropUuidV7, uuid_v7, 7);
+    check_uuid_prop_total!(PropUuidV8, uuid_v8, 8);
+}
+
+#[cfg(feature = "uuid")]
+#[test]
+fn three_way_differential_oracle_uuid_v1_through_v8() {
+    use uuid::Uuid;
+
+    let corpus: Vec<String> = vec![
+        // Valid canonical lowercase & uppercase across all 7 versions and RFC 4122/9562 variant nibbles:
+        "0195f1a2-0000-1000-8000-000000000001".to_owned(),
+        "0195F1A2-0000-1ABC-9DEF-0123456789AB".to_owned(),
+        "0195f1a2-0000-3000-a000-000000000003".to_owned(),
+        "0195f1a2-0000-4000-b000-000000000004".to_owned(),
+        "550E8400-E29B-41D4-A716-446655440000".to_owned(),
+        "0195f1a2-0000-5000-8abc-000000000005".to_owned(),
+        "0195f1a2-0000-6000-9abc-000000000006".to_owned(),
+        "0195f1a2-0000-7000-aabc-000000000007".to_owned(),
+        "0195F1A2-0000-7DEF-B123-456789ABCDEF".to_owned(),
+        "0195f1a2-0000-8000-babc-000000000008".to_owned(),
+        // Nil, Max, unsupported version nibbles (0, 2, 9, a, f):
+        "00000000-0000-0000-0000-000000000000".to_owned(),
+        "ffffffff-ffff-ffff-ffff-ffffffffffff".to_owned(),
+        "0195f1a2-0000-0000-8000-000000000000".to_owned(),
+        "0195f1a2-0000-2000-8000-000000000002".to_owned(),
+        "0195f1a2-0000-9000-8000-000000000009".to_owned(),
+        "0195f1a2-0000-a000-8000-00000000000a".to_owned(),
+        "0195f1a2-0000-f000-8000-00000000000f".to_owned(),
+        // Invalid variants (NCS 0xxx, Microsoft 110x, Future 111x):
+        "0195f1a2-0000-7000-0000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-7000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-c000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-d000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-e000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-f000-000000000007".to_owned(),
+        // Non-canonical wire encodings (unhyphenated, braced, URN, broken hyphens, non-hex):
+        "0195f1a2000070008000000000000007".to_owned(),
+        "{0195f1a2-0000-7000-8000-000000000007}".to_owned(),
+        "urn:uuid:0195f1a2-0000-7000-8000-000000000007".to_owned(),
+        "0195f1a200000-7000-8000-000000000007".to_owned(),
+        "0195f1a2-0000-7000-8000-00000000000g".to_owned(),
+        String::new(),
+    ];
+
+    macro_rules! verify_uuid_oracle {
+        ($name:ident, $attr:ident) => {
+            #[verin::domain($attr)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct $name(Uuid);
+
+            let schema = $name::schema();
+            let json_schema = serde_json::to_value(schemars::schema_for!($name)).unwrap();
+            let validator = jsonschema::validator_for(&json_schema).unwrap();
+
+            for s in &corpus {
+                let rt = s.parse::<$name>().is_ok();
+                let js = validator.is_valid(&json!(s));
+                assert_eq!(
+                    rt,
+                    js,
+                    "{}: runtime vs jsonschema mismatch for {s:?}",
+                    stringify!($name)
+                );
+                if rt {
+                    assert!(
+                        schema.denotes_str(s),
+                        "{}: Schema::denotes_str must accept valid {s:?}",
+                        stringify!($name)
+                    );
+                }
+            }
+        };
+    }
+
+    verify_uuid_oracle!(OracleUuidV1, uuid_v1);
+    verify_uuid_oracle!(OracleUuidV3, uuid_v3);
+    verify_uuid_oracle!(OracleUuidV4, uuid_v4);
+    verify_uuid_oracle!(OracleUuidV5, uuid_v5);
+    verify_uuid_oracle!(OracleUuidV6, uuid_v6);
+    verify_uuid_oracle!(OracleUuidV7, uuid_v7);
+    verify_uuid_oracle!(OracleUuidV8, uuid_v8);
+}
+
 #[test]
 #[should_panic(expected = "schema value 0 must be accepted")]
 fn assert_boundaries_panics_when_domain_contradicts_schema() {
