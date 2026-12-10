@@ -83,7 +83,7 @@ pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
 #[cfg(feature = "schemars")]
 pub use boundary::schemars::{
     date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
-    schema_to_schemars,
+    schema_to_schemars, uuid_version_schemars,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
@@ -96,6 +96,8 @@ pub use boundary::testing::date_range_strategy;
 pub use boundary::testing::decimal_domain_strategy;
 #[cfg(all(feature = "proptest", feature = "url"))]
 pub use boundary::testing::http_url_strategy;
+#[cfg(all(feature = "proptest", feature = "uuid"))]
+pub use boundary::testing::uuid_version_strategy;
 #[cfg(feature = "proptest")]
 pub use boundary::testing::{
     BoundaryProbe, FloatSample, assert_boundaries, bounded_int_strategy, bounded_map_strategy,
@@ -108,6 +110,11 @@ pub use boundary::testing::{
 pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "url")]
 pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
+#[cfg(feature = "uuid")]
+pub use boundary::uuid::{
+    UUID_STR_LEN, UuidVersion, UuidVersionError, UuidVersionGate, check_uuid_version_bytes,
+    parse_uuid_version,
+};
 pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
     AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,

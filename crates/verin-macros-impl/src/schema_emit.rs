@@ -31,6 +31,31 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for an RFC 9562 versioned UUID domain
+/// (`"format": "uuid"`, 36-byte length, exact version + variant pattern).
+#[cfg(feature = "schemars")]
+pub fn emit_uuid_json_schema(name: &Ident, version: u8) -> TokenStream {
+    let schema_name = name.to_string();
+    quote! {
+        impl ::verin::__private::schemars::JsonSchema for #name {
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
+            }
+
+            fn json_schema(
+                _gen: &mut ::verin::__private::SchemarsGenerator,
+            ) -> ::verin::__private::schemars::Schema {
+                ::verin::__private::uuid_version_schemars(#version)
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_uuid_json_schema(_name: &Ident, _version: u8) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for a `#[verin::closed_set]` enum.
 #[cfg(feature = "schemars")]
 pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
@@ -332,6 +357,27 @@ pub fn emit_http_url_arbitrary(name: &Ident) -> TokenStream {
 
 #[cfg(not(feature = "proptest"))]
 pub fn emit_http_url_arbitrary(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit constructive `impl proptest::arbitrary::Arbitrary` for RFC 9562
+/// versioned UUID domains.
+#[cfg(feature = "proptest")]
+pub fn emit_uuid_arbitrary(name: &Ident, version: u8) -> TokenStream {
+    quote! {
+        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
+            type Parameters = ();
+            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+                ::verin::__private::uuid_version_strategy::<Self, #version>()
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "proptest"))]
+pub fn emit_uuid_arbitrary(_name: &Ident, _version: u8) -> TokenStream {
     TokenStream::new()
 }
 
@@ -715,6 +761,44 @@ mod tests {
             {
                 assert!(rendered.contains("Arbitrary for Hook"));
                 assert!(rendered.contains("http_url_strategy"));
+            }
+            #[cfg(not(feature = "proptest"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_uuid_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_uuid_json_schema;
+
+        #[test]
+        fn emits_uuid_json_schema_according_to_feature() {
+            let name = format_ident!("OrderId");
+            let rendered = emit_uuid_json_schema(&name, 7).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for OrderId"));
+                assert!(rendered.contains("uuid_version_schemars (7u8)"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_uuid_arbitrary {
+        use quote::format_ident;
+
+        use super::super::emit_uuid_arbitrary;
+
+        #[test]
+        fn emits_uuid_arbitrary_according_to_feature() {
+            let name = format_ident!("OrderId");
+            let rendered = emit_uuid_arbitrary(&name, 7).to_string();
+            #[cfg(feature = "proptest")]
+            {
+                assert!(rendered.contains("Arbitrary for OrderId"));
+                assert!(rendered.contains("uuid_version_strategy :: < Self , 7u8 >"));
             }
             #[cfg(not(feature = "proptest"))]
             assert_eq!(rendered, "");
@@ -1138,6 +1222,66 @@ mod proptests {
                 let rendered = emit_http_url_arbitrary(&name).to_string();
                 #[cfg(feature = "proptest")]
                 prop_assert!(rendered.contains("http_url_strategy"));
+                #[cfg(not(feature = "proptest"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_uuid_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_uuid_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_uuid_json_schema_for_any_ident_and_version(
+                suffix in 1u32..500u32,
+                idx in 0usize..7usize,
+            ) {
+                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
+                let v = VERSIONS[idx];
+                let name = format_ident!("Uuid{suffix}");
+                let rendered = emit_uuid_json_schema(&name, v).to_string();
+                #[cfg(feature = "schemars")]
+                prop_assert!(rendered.contains("uuid_version_schemars"));
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_uuid_arbitrary {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_uuid_arbitrary;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_uuid_strategy_for_any_ident_and_version(
+                suffix in 1u32..500u32,
+                idx in 0usize..7usize,
+            ) {
+                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
+                let v = VERSIONS[idx];
+                let name = format_ident!("Uuid{suffix}");
+                let rendered = emit_uuid_arbitrary(&name, v).to_string();
+                #[cfg(feature = "proptest")]
+                prop_assert!(rendered.contains("uuid_version_strategy"));
                 #[cfg(not(feature = "proptest"))]
                 prop_assert!(rendered.is_empty());
             }

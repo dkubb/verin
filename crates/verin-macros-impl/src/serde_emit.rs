@@ -135,6 +135,45 @@ pub fn emit_url_serde(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `Serialize` (zero-allocation canonical hyphenated lowercase) + 36-byte
+/// pre-allocation-capped `Deserialize` for a versioned UUID domain when
+/// `uuid-serde` is enabled.
+#[cfg(feature = "uuid-serde")]
+pub fn emit_uuid_serde(name: &Ident) -> TokenStream {
+    quote! {
+        impl ::verin::__private::serde::Serialize for #name {
+            #[inline]
+            fn serialize<S: ::verin::__private::serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                let mut buf = [0_u8; ::verin::UUID_STR_LEN];
+                let s = self.as_inner().hyphenated().encode_lower(&mut buf);
+                serializer.serialize_str(s)
+            }
+        }
+
+        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+            #[inline]
+            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> ::core::result::Result<Self, D::Error> {
+                let raw = ::verin::__private::deserialize_capped_string(
+                    deserializer,
+                    ::verin::__private::CapPolicy::StrBytes(::verin::UUID_STR_LEN),
+                )?;
+                <Self as ::core::str::FromStr>::from_str(&raw)
+                    .map_err(::verin::__private::serde::de::Error::custom)
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "uuid-serde"))]
+pub fn emit_uuid_serde(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `Serialize` + wire-length-capped `Deserialize` for `#[verin::closed_set]`.
 #[cfg(feature = "serde")]
 pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream {
@@ -446,6 +485,25 @@ mod tests {
         }
     }
 
+    mod emit_uuid_serde {
+        use quote::format_ident;
+
+        use super::super::emit_uuid_serde;
+
+        #[test]
+        fn emits_uuid_serde_according_to_feature() {
+            let name = format_ident!("OrderId");
+            let rendered = emit_uuid_serde(&name).to_string();
+            #[cfg(feature = "uuid-serde")]
+            {
+                assert!(rendered.contains("Serialize for OrderId"));
+                assert!(rendered.contains("UUID_STR_LEN"));
+            }
+            #[cfg(not(feature = "uuid-serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
     mod emit_closed_set_serde {
         use quote::format_ident;
 
@@ -624,6 +682,34 @@ mod proptests {
                     prop_assert!(rendered.contains(&expected));
                 }
                 #[cfg(not(feature = "url-serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_uuid_serde {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_uuid_serde;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_uuid_serde_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("UuidDom{suffix}");
+                let rendered = emit_uuid_serde(&name).to_string();
+                #[cfg(feature = "uuid-serde")]
+                {
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                }
+                #[cfg(not(feature = "uuid-serde"))]
                 prop_assert!(rendered.is_empty());
             }
         }

@@ -24,6 +24,8 @@ serde         = ["dep:serde"]
 unicode       = ["dep:unicode-normalization"]
 url           = ["dep:url"]
 url-serde     = ["url", "serde", "url/serde"]
+uuid          = ["dep:uuid"]
+uuid-serde    = ["uuid", "serde", "uuid/serde"]
 verus         = ["dep:vstd"]
 
 [dependencies]
@@ -36,6 +38,7 @@ serde                 = { version = "1.0", default-features = false, features = 
 serde_json            = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 unicode-normalization = { version = "0.1", default-features = false, optional = true }
 url                   = { version = "2.5", default-features = false, optional = true }
+uuid                  = { version = "1.16", default-features = false, optional = true }
 vstd                  = { version = ">=0.0.0-2026-11-01-0000", default-features = false, features = ["alloc"], optional = true }
 
 [dev-dependencies]

@@ -11,9 +11,10 @@ use syn::{
 
 use crate::schema_emit::{
     emit_decimal_arbitrary, emit_domain_json_schema, emit_float_finite_arbitrary,
-    emit_float_range_arbitrary, emit_http_url_arbitrary,
+    emit_float_range_arbitrary, emit_http_url_arbitrary, emit_uuid_arbitrary,
+    emit_uuid_json_schema,
 };
-use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde};
+use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde, emit_uuid_serde};
 
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
 /// integer literal token.
@@ -23,12 +24,14 @@ pub struct DecimalLit {
     pub scale: u32,
 }
 
-/// Float/decimal range or `http_url` specification parsed from `#[verin::domain]`.
+/// Float/decimal range, `http_url`, or RFC 9562 `uuid_v*` specification parsed
+/// from `#[verin::domain]`.
 pub enum BoundaryDomainArgs {
     DecimalRange { min: DecimalLit, max: DecimalLit, max_scale: Option<u32> },
     DecimalScaleOnly(u32),
     Finite,
     HttpUrl,
+    UuidVersion(u8),
 }
 
 fn is_float_lit_expr(expr: &Expr) -> bool {
@@ -151,6 +154,10 @@ pub fn expand_boundary_domain(
         BoundaryDomainArgs::HttpUrl => {
             (expand_http_url(vis, name, attrs, inner_ty, &err_name), emit_http_url_arbitrary(name))
         }
+        BoundaryDomainArgs::UuidVersion(version) => (
+            expand_uuid_version(vis, name, attrs, inner_ty, &err_name, *version),
+            emit_uuid_arbitrary(name, *version),
+        ),
         BoundaryDomainArgs::DecimalScaleOnly(ms) => {
             if is_binary_float_type(inner_ty) {
                 return Err(syn::Error::new(
@@ -1041,6 +1048,191 @@ fn expand_http_url(
     }
 }
 
+#[allow(clippy::too_many_lines)]
+fn expand_uuid_version(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    err_name: &Ident,
+    version: u8,
+) -> TokenStream {
+    let pred_ty = quote! { ::verin::UuidVersion<#version> };
+    let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version> };
+    let serde_impls = emit_uuid_serde(name);
+    let schema_impls = emit_uuid_json_schema(name, version);
+    quote! {
+        const _: () = ::verin::__private::force_gate::<#gate_ty>();
+
+        #(#attrs)*
+        #[repr(transparent)]
+        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+
+        /// Domain validation error returned when parsing or validating a versioned UUID.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            /// Input string was not a canonical 36-byte hyphenated UUID.
+            InvalidFormat,
+            /// UUID variant bits were not RFC 4122 / RFC 9562 (`10xx`).
+            InvalidVariant,
+            /// UUID version nibble did not match the required RFC 9562 version.
+            WrongVersion {
+                /// Required RFC 9562 version (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
+                expected: u8,
+                /// Observed 4-bit version nibble (`0..=15`).
+                actual: u8,
+            },
+        }
+
+        impl #err_name {
+            fn from_core(err: ::verin::UuidVersionError) -> Self {
+                match err {
+                    ::verin::UuidVersionError::InvalidFormat => Self::InvalidFormat,
+                    ::verin::UuidVersionError::InvalidVariant => Self::InvalidVariant,
+                    ::verin::UuidVersionError::WrongVersion { expected, actual } => {
+                        Self::WrongVersion { expected, actual }
+                    }
+                }
+            }
+        }
+
+        impl ::core::fmt::Display for #err_name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                match self {
+                    Self::InvalidFormat => {
+                        f.write_str("input is not a canonical 36-byte hyphenated UUID")
+                    }
+                    Self::InvalidVariant => {
+                        f.write_str("UUID variant must be RFC 4122 / RFC 9562")
+                    }
+                    Self::WrongVersion { expected, actual } => {
+                        ::core::write!(f, "expected UUID version {expected}, found version {actual}")
+                    }
+                }
+            }
+        }
+
+        impl ::core::error::Error for #err_name {}
+
+        #[allow(clippy::same_name_method)]
+        impl #name {
+            /// Validate an already-constructed UUID against RFC 4122 / RFC 9562
+            /// variant and exact version constraints.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error variant when the UUID has a non-RFC-9562 variant
+            /// (including nil/max) or a mismatched version nibble.
+            #[inline]
+            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw)
+                    .map(Self)
+                    .map_err(#err_name::from_core)
+            }
+
+            /// Zero-cost shared borrow of the underlying UUID.
+            #[inline]
+            #[must_use]
+            #vis const fn as_inner(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+
+            /// Consume this domain value and return the underlying UUID.
+            #[inline]
+            #[must_use]
+            #vis fn into_inner(self) -> #inner_ty {
+                self.0.into_inner()
+            }
+        }
+
+        impl ::verin::Value for #name {}
+
+        impl ::verin::DomainType for #name {
+            type Raw = #inner_ty;
+            type Predicate = #pred_ty;
+            type Error = #err_name;
+
+            #[inline]
+            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+
+            #[inline]
+            fn as_inner(&self) -> &Self::Raw {
+                Self::as_inner(self)
+            }
+
+            #[inline]
+            fn into_inner(self) -> Self::Raw {
+                Self::into_inner(self)
+            }
+
+            #[inline]
+            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                &self.0
+            }
+
+            #[inline]
+            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                self.0
+            }
+
+            #[inline]
+            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                Self(refined)
+            }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
+        }
+
+        impl ::core::convert::AsRef<#inner_ty> for #name {
+            #[inline]
+            fn as_ref(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::borrow::Borrow<#inner_ty> for #name {
+            #[inline]
+            fn borrow(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::fmt::Display for #name {
+            #[inline]
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl ::core::convert::TryFrom<#inner_ty> for #name {
+            type Error = #err_name;
+
+            #[inline]
+            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+        }
+
+        impl ::core::str::FromStr for #name {
+            type Err = #err_name;
+
+            #[inline]
+            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+                ::verin::parse_uuid_version::<#version>(s).map(Self).map_err(#err_name::from_core)
+            }
+        }
+
+        #serde_impls
+        #schema_impls
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1358,6 +1550,23 @@ mod tests {
             assert!(dec_both.contains("BelowMin"));
             assert!(dec_both.contains("AboveMax"));
             assert!(dec_both.contains("ScaleExceedsMax"));
+
+            let uuid_ty: syn::Type = syn::parse_quote!(Uuid);
+            let uuid_out = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &uuid_ty,
+                &BoundaryDomainArgs::UuidVersion(7),
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(uuid_out.contains("UuidVersion < 7u8 >"));
+            assert!(uuid_out.contains("UuidVersionGate < 7u8 >"));
+            assert!(uuid_out.contains("parse_uuid_version :: < 7u8 >"));
+            assert!(uuid_out.contains("InvalidVariant"));
+            assert!(uuid_out.contains("WrongVersion"));
         }
 
         #[test]
@@ -2050,6 +2259,20 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_float_inverted);
+
+                let uuid_ty: syn::Type = syn::parse_quote!(Uuid);
+                let uuid_out = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &uuid_ty,
+                    &BoundaryDomainArgs::UuidVersion(4),
+                    false,
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(uuid_out.contains("UuidVersion < 4u8 >"));
+                prop_assert!(uuid_out.contains("parse_uuid_version :: < 4u8 >"));
             }
         }
     }

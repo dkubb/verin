@@ -399,6 +399,24 @@ pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono
     .boxed()
 }
 
+/// Constructive `proptest` strategy for RFC 9562 versioned UUID [`DomainType`]s
+/// stamping exact version nibble `V` and RFC 4122/9562 variant bits (`10xx`)
+/// with zero rejections.
+#[cfg(feature = "uuid")]
+pub fn uuid_version_strategy<D, const V: u8>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = uuid::Uuid> + core::fmt::Debug + 'static,
+{
+    crate::kernel::force_gate::<crate::boundary::uuid::UuidVersionGate<V>>();
+    proptest::arbitrary::any::<[u8; 16]>()
+        .prop_filter_map("admissible RFC 9562 UUID", |mut bytes| {
+            bytes[6] = (bytes[6] & 0x0f) | (V << 4);
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            D::try_new(uuid::Uuid::from_bytes(bytes)).ok()
+        })
+        .boxed()
+}
+
 /// Constructive `proptest` strategy for hardened HTTP/HTTPS URL [`DomainType`]s
 /// with zero rejections.
 #[cfg(feature = "url")]
@@ -937,6 +955,8 @@ mod test_support {
     >;
     #[cfg(feature = "url")]
     pub type UrlDom = TestDom<url::Url, crate::boundary::url::HttpUrl, OpaqueSchema>;
+    #[cfg(feature = "uuid")]
+    pub type UuidDom = TestDom<uuid::Uuid, crate::boundary::uuid::UuidVersion<7>, OpaqueSchema>;
     pub type VecDom = TestDom<Vec<u8>, LenItems<1, 4>, PredSchema>;
     pub type DistinctVecDom = TestDom<Vec<u16>, And<LenItems<1, 4>, Distinct>, PredSchema>;
     pub type MapDom = TestDom<BTreeMap<u8, u16>, LenEntries<1, 3>, PredSchema>;
@@ -1688,6 +1708,28 @@ mod tests {
                     let scheme = u.as_inner().scheme();
                     assert!(matches!(scheme, "http" | "https"));
                     assert!(u.as_inner().host_str().is_some());
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    mod uuid_version_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+        use uuid::Variant;
+
+        use super::super::test_support::UuidDom;
+        use super::super::uuid_version_strategy;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_valid_rfc9562_versioned_uuids() {
+            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg)
+                .run(&uuid_version_strategy::<UuidDom, 7>(), |u| {
+                    assert_eq!(u.as_inner().get_variant(), Variant::RFC4122);
+                    assert_eq!(u.as_inner().get_version_num(), 7);
                     Ok(())
                 })
                 .unwrap();
@@ -2745,6 +2787,37 @@ mod proptests {
                         let scheme = u.as_inner().scheme();
                         prop_assert!(matches!(scheme, "http" | "https"));
                         prop_assert!(u.as_inner().host_str().is_some());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    mod uuid_version_strategy {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+        use uuid::Variant;
+
+        use super::super::test_support::UuidDom;
+        use super::super::uuid_version_strategy;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_rfc9562_uuids(cases in 2_u32..=6_u32) {
+                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg)
+                    .run(&uuid_version_strategy::<UuidDom, 7>(), |u| {
+                        prop_assert_eq!(u.as_inner().get_variant(), Variant::RFC4122);
+                        prop_assert_eq!(u.as_inner().get_version_num(), 7);
                         Ok(())
                     })
                     .unwrap();

@@ -19,6 +19,7 @@ serde         = ["verin-macros-impl/serde"]
 chrono-serde  = ["serde", "verin-macros-impl/chrono-serde"]
 decimal-serde = ["serde", "verin-macros-impl/decimal-serde"]
 url-serde     = ["serde", "verin-macros-impl/url-serde"]
+uuid-serde    = ["serde", "verin-macros-impl/uuid-serde"]
 verus         = ["verin-macros-impl/verus"]
 
 [dependencies]

@@ -95,3 +95,99 @@ fn url_domain_macro() {
     assert_eq!("https://u:p@example.com".parse::<Hook>(), Err(HookError::HasUserinfo));
     assert_eq!("https://example.com#x".parse::<Hook>(), Err(HookError::HasFragment));
 }
+
+#[cfg(feature = "uuid")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn uuid_version_domain_macros_all_seven_rfc9562_versions() {
+    use uuid::Uuid;
+
+    #[verin::domain(uuid_v1)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV1(Uuid);
+    #[verin::domain(uuid_v3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV3(Uuid);
+    #[verin::domain(uuid_v4)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV4(Uuid);
+    #[verin::domain(uuid_v5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV5(Uuid);
+    #[verin::domain(uuid_v6)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV6(Uuid);
+    #[verin::domain(uuid_v7)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV7(Uuid);
+    #[verin::domain(uuid_v8, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct IdV8(Uuid);
+
+    let mk = |ver: u8| {
+        let mut b = [0x12_u8; 16];
+        b[6] = (b[6] & 0x0f) | (ver << 4);
+        b[8] = (b[8] & 0x3f) | 0x80;
+        Uuid::from_bytes(b)
+    };
+
+    assert!(IdV1::try_new(mk(1)).is_ok());
+    assert!(IdV3::try_new(mk(3)).is_ok());
+    let v4 = IdV4::try_new(mk(4)).unwrap();
+    assert!(IdV5::try_new(mk(5)).is_ok());
+    assert!(IdV6::try_new(mk(6)).is_ok());
+    let v7 = IdV7::try_new(mk(7)).unwrap();
+    assert!(IdV8::try_new(mk(8)).is_ok());
+
+    assert_eq!(format!("{v7}"), format!("{}", mk(7)));
+    assert_eq!(IdV7::try_from(mk(7)).unwrap(), v7);
+    assert_eq!(v7.into_inner(), mk(7));
+    assert_eq!(IdV7::try_new(Uuid::nil()), Err(IdV7Error::InvalidVariant));
+    assert_eq!(IdV4::try_new(Uuid::max()), Err(IdV4Error::InvalidVariant));
+    assert_eq!(
+        IdV7::try_new(*v4.as_inner()),
+        Err(IdV7Error::WrongVersion { expected: 7, actual: 4 })
+    );
+    assert_eq!("not-a-uuid".parse::<IdV7>(), Err(IdV7Error::InvalidFormat));
+    assert_eq!(
+        "{018f6b18-9c44-7e3a-8b11-123456789abc}".parse::<IdV7>(),
+        Err(IdV7Error::InvalidFormat)
+    );
+
+    #[cfg(feature = "uuid-serde")]
+    {
+        let json = serde_json::to_string(&v7).unwrap();
+        let back: IdV7 = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, v7);
+        assert!(serde_json::from_str::<IdV4>(&json).is_err());
+        assert!(
+            serde_json::from_str::<IdV7>(r#""018f6b18-9c44-7e3a-8b11-123456789abcd""#).is_err()
+        );
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let root = schemars::schema_for!(IdV7);
+        let schema_json = serde_json::to_value(&root).unwrap();
+        let validator = jsonschema::validator_for(&schema_json).unwrap();
+        assert!(validator.is_valid(&serde_json::json!("018f6b18-9c44-7e3a-8b11-123456789abc")));
+        assert!(!validator.is_valid(&serde_json::json!("550e8400-e29b-41d4-a716-446655440000")));
+        assert!(!validator.is_valid(&serde_json::json!("00000000-0000-0000-0000-000000000000")));
+        assert!(!validator.is_valid(&serde_json::json!("018f6b18-9c44-7e3a-0b11-123456789abc")));
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::arbitrary::any;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
+        TestRunner::new(cfg)
+            .run(&any::<IdV7>(), |id| {
+                assert_eq!(id.as_inner().get_version_num(), 7);
+                assert_eq!(id.as_inner().get_variant(), uuid::Variant::RFC4122);
+                Ok(())
+            })
+            .unwrap();
+    }
+}

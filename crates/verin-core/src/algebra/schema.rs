@@ -11,6 +11,8 @@ use core::time::Duration;
 use rust_decimal::Decimal;
 #[cfg(feature = "url")]
 use url::Url;
+#[cfg(feature = "uuid")]
+use uuid::Uuid;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
@@ -27,6 +29,8 @@ use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url")]
 use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
+#[cfg(feature = "uuid")]
+use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, UuidVersionGate};
 use crate::composition::And;
 use crate::kernel::force_gate;
 use crate::primitive::{
@@ -1068,6 +1072,21 @@ impl PredicateSchema<Url> for HttpUrl {
             min_bytes: 1,
             max_bytes: Some(HTTP_URL_MAX_LEN),
             charset: CharSet::ANY,
+            opaque: true,
+        }
+    }
+}
+
+#[cfg(feature = "uuid")]
+impl<const V: u8> PredicateSchema<Uuid> for UuidVersion<V> {
+    fn schema() -> Schema {
+        force_gate::<UuidVersionGate<V>>();
+        Schema::Str {
+            min_chars: UUID_STR_LEN,
+            max_chars: Some(UUID_STR_LEN),
+            min_bytes: UUID_STR_LEN,
+            max_bytes: Some(UUID_STR_LEN),
+            charset: CharSet::ASCII_HEX_DIGIT.union(CharSet::literal('-')),
             opaque: true,
         }
     }
@@ -2270,6 +2289,35 @@ mod tests {
                                 min_bytes: 1,
                                 max_bytes: Some(HTTP_URL_MAX_LEN),
                                 charset: CharSet::ANY,
+                                opaque: true,
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    mod uuid_version {
+        mod predicate_schema {
+            mod schema {
+                mod uuid {
+                    use ::uuid::Uuid;
+
+                    use super::super::super::super::super::{CharSet, PredicateSchema, Schema};
+                    use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion};
+
+                    #[test]
+                    fn returns_exact_36_byte_hex_hyphen_str_schema() {
+                        assert_eq!(
+                            <UuidVersion<7> as PredicateSchema<Uuid>>::schema(),
+                            Schema::Str {
+                                min_chars: UUID_STR_LEN,
+                                max_chars: Some(UUID_STR_LEN),
+                                min_bytes: UUID_STR_LEN,
+                                max_bytes: Some(UUID_STR_LEN),
+                                charset: CharSet::ASCII_HEX_DIGIT.union(CharSet::literal('-')),
                                 opaque: true,
                             }
                         );
@@ -3929,6 +3977,47 @@ mod proptests {
                             );
                             let sample = "a".repeat(len);
                             proptest::prop_assert!(schema.denotes_str(&sample));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    mod uuid_version {
+        mod predicate_schema {
+            mod schema {
+                mod uuid {
+                    use ::uuid::Uuid;
+
+                    use super::super::super::super::super::{CharSet, PredicateSchema, Schema};
+                    use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion};
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn always_returns_36_byte_hex_hyphen_schema(mut bytes in proptest::prelude::any::<[u8; 16]>()) {
+                            let schema = <UuidVersion<4> as PredicateSchema<Uuid>>::schema();
+                            proptest::prop_assert_eq!(
+                                &schema,
+                                &Schema::Str {
+                                    min_chars: UUID_STR_LEN,
+                                    max_chars: Some(UUID_STR_LEN),
+                                    min_bytes: UUID_STR_LEN,
+                                    max_bytes: Some(UUID_STR_LEN),
+                                    charset: CharSet::ASCII_HEX_DIGIT.union(CharSet::literal('-')),
+                                    opaque: true,
+                                }
+                            );
+                            bytes[6] = (bytes[6] & 0x0f) | (4 << 4);
+                            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                            let canon = alloc::format!("{}", Uuid::from_bytes(bytes));
+                            proptest::prop_assert!(schema.denotes_str(&canon));
                         }
                     }
                 }

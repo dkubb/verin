@@ -157,9 +157,9 @@ mutants *args:
     mkdir -p "${MUTANTS_TMP}"
     exec env -u CARGO_TARGET_DIR TMPDIR="${MUTANTS_TMP}" cargo mutants --jobs 2 --workspace "$@"
 
-# Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (also runs in CI)
+# Kani (CBMC) bit-precise model checking for IEEE-754 floats, Duration & RFC 9562 UUIDs (also runs in CI)
 kani:
-    cargo kani --no-default-features --package verin-core
+    cargo kani --features uuid --no-default-features --package verin-core
 
 # Opt-in Verus proof-mutation testing across verus_consumer and verin-core (excluded from ci and pre-push)
 [positional-arguments]

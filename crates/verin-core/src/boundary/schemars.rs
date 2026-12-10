@@ -133,6 +133,24 @@ pub fn date_field_schemars() -> JsonSchemaVal {
     JsonSchemaVal::from(obj)
 }
 
+/// Build an RFC 9562 versioned UUID JSON Schema (`"format": "uuid"`, exact
+/// 36-byte canonical hyphenated length, and version + RFC 4122/9562 variant pattern).
+#[must_use]
+pub fn uuid_version_schemars(version: u8) -> JsonSchemaVal {
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("string"));
+    obj.insert(String::from("format"), Value::from("uuid"));
+    obj.insert(String::from("minLength"), Value::from(36_u32));
+    obj.insert(String::from("maxLength"), Value::from(36_u32));
+    obj.insert(
+        String::from("pattern"),
+        Value::from(alloc::format!(
+            "^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-{version}[0-9a-fA-F]{{3}}-[89abAB][0-9a-fA-F]{{3}}-[0-9a-fA-F]{{12}}$"
+        )),
+    );
+    JsonSchemaVal::from(obj)
+}
+
 /// Build a bounded JSON Schema array object carrying an explicit `items` subschema.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
@@ -342,6 +360,26 @@ mod tests {
             let obj = val.as_object().unwrap();
             assert_eq!(obj.get("type"), Some(&Value::from("string")));
             assert_eq!(obj.get("format"), Some(&Value::from("date")));
+        }
+    }
+
+    mod uuid_version_schemars {
+        use serde_json::Value;
+
+        use super::super::uuid_version_schemars;
+
+        #[test]
+        fn builds_rfc9562_uuid_schema_with_version_and_variant_pattern() {
+            for v in [1_u8, 3, 4, 5, 6, 7, 8] {
+                let val = Value::from(uuid_version_schemars(v));
+                let obj = val.as_object().unwrap();
+                assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                assert_eq!(obj.get("format"), Some(&Value::from("uuid")));
+                assert_eq!(obj.get("minLength"), Some(&Value::from(36)));
+                assert_eq!(obj.get("maxLength"), Some(&Value::from(36)));
+                let pat = obj.get("pattern").unwrap().as_str().unwrap();
+                assert!(pat.contains(&alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]")));
+            }
         }
     }
 
@@ -574,6 +612,36 @@ mod proptests {
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
                 prop_assert_eq!(obj.get("format"), Some(&Value::from("date")));
+            }
+        }
+    }
+
+    mod uuid_version_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::uuid_version_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_uuid_format_and_exact_version_pattern(idx in 0_usize..7_usize) {
+                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
+                let v = VERSIONS[idx];
+                let val = Value::from(uuid_version_schemars(v));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                prop_assert_eq!(obj.get("format"), Some(&Value::from("uuid")));
+                prop_assert_eq!(obj.get("minLength"), Some(&Value::from(36)));
+                prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(36)));
+                let pat = obj.get("pattern").unwrap().as_str().unwrap();
+                let expected_frag = alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]");
+                prop_assert!(pat.contains(&expected_frag));
             }
         }
     }

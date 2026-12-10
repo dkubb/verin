@@ -65,6 +65,7 @@ impl Parse for DomainArgs {
         let mut max_scale: Option<u32> = None;
         let mut finite = false;
         let mut http_url = false;
+        let mut uuid_version: Option<u8> = None;
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
@@ -209,6 +210,25 @@ impl Parse for DomainArgs {
                     "http_url" => {
                         http_url = true;
                     }
+                    "uuid_v1" | "uuid_v3" | "uuid_v4" | "uuid_v5" | "uuid_v6" | "uuid_v7"
+                    | "uuid_v8" => {
+                        if uuid_version.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate UUID version clause in `#[verin::domain]`",
+                            ));
+                        }
+                        let v = match ident.to_string().as_str() {
+                            "uuid_v1" => 1,
+                            "uuid_v3" => 3,
+                            "uuid_v4" => 4,
+                            "uuid_v5" => 5,
+                            "uuid_v6" => 6,
+                            "uuid_v7" => 7,
+                            _ => 8,
+                        };
+                        uuid_version = Some(v);
+                    }
                     _ => {
                         return Err(syn::Error::new(
                             ident.span(),
@@ -241,14 +261,15 @@ impl Parse for DomainArgs {
             (None, Some(distinct)) => Some(CollectionKind::VecDistinctOnly(distinct)),
             (None, None) => None,
         };
-        let boundary_kind = match (dec_range, max_scale, finite, http_url) {
-            (Some((min, max)), ms, false, false) => {
+        let boundary_kind = match (dec_range, max_scale, finite, http_url, uuid_version) {
+            (Some((min, max)), ms, false, false, None) => {
                 Some(BoundaryDomainArgs::DecimalRange { min, max, max_scale: ms })
             }
-            (None, Some(ms), false, false) => Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
-            (None, None, true, false) => Some(BoundaryDomainArgs::Finite),
-            (None, None, false, true) => Some(BoundaryDomainArgs::HttpUrl),
-            (None, None, false, false) => None,
+            (None, Some(ms), false, false, None) => Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
+            (None, None, true, false, None) => Some(BoundaryDomainArgs::Finite),
+            (None, None, false, true, None) => Some(BoundaryDomainArgs::HttpUrl),
+            (None, None, false, false, Some(v)) => Some(BoundaryDomainArgs::UuidVersion(v)),
+            (None, None, false, false, None) => None,
             _ => {
                 return Err(syn::Error::new(
                     Span::call_site(),
@@ -1006,6 +1027,7 @@ mod test_support {
                     BoundaryDomainArgs::DecimalScaleOnly(s) => format!("DecScale({s})"),
                     BoundaryDomainArgs::Finite => "Finite".to_owned(),
                     BoundaryDomainArgs::HttpUrl => "HttpUrl".to_owned(),
+                    BoundaryDomainArgs::UuidVersion(v) => format!("UuidV{v}"),
                 };
                 format!("Bnd:{a}:np={no_proptest}")
             }
@@ -1099,6 +1121,13 @@ mod tests {
                 assert_eq!(parse(quote!(finite, no_proptest)), "Bnd:Finite:np=true");
                 assert_eq!(parse(quote!(http_url)), "Bnd:HttpUrl:np=false");
                 assert_eq!(parse(quote!(http_url, no_proptest)), "Bnd:HttpUrl:np=true");
+                assert_eq!(parse(quote!(uuid_v1)), "Bnd:UuidV1:np=false");
+                assert_eq!(parse(quote!(uuid_v3)), "Bnd:UuidV3:np=false");
+                assert_eq!(parse(quote!(uuid_v4)), "Bnd:UuidV4:np=false");
+                assert_eq!(parse(quote!(uuid_v5)), "Bnd:UuidV5:np=false");
+                assert_eq!(parse(quote!(uuid_v6)), "Bnd:UuidV6:np=false");
+                assert_eq!(parse(quote!(uuid_v7)), "Bnd:UuidV7:np=false");
+                assert_eq!(parse(quote!(uuid_v8, no_proptest)), "Bnd:UuidV8:np=true");
             }
 
             #[test]
@@ -1195,6 +1224,25 @@ mod tests {
                     (quote!(len_entries(1..=4), error_copy), "unsupported modifier clause on map"),
                     (quote!(finite, widens_to(X)), "unsupported modifier clause on boundary"),
                     (quote!(finite, error_copy), "unsupported modifier clause on boundary"),
+                ] {
+                    let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
+                    assert!(
+                        err.contains(expected_msg),
+                        "expected `{expected_msg}` in error `{err}`"
+                    );
+                }
+            }
+
+            #[test]
+            fn rejects_duplicate_and_conflicting_uuid_clauses() {
+                for (bad, expected_msg) in [
+                    (quote!(finite, uuid_v4), "cannot mix incompatible boundary clauses"),
+                    (quote!(uuid_v4, finite), "cannot mix incompatible boundary clauses"),
+                    (quote!(uuid_v4, uuid_v7), "duplicate UUID version clause"),
+                    (quote!(uuid_v7, uuid_v7), "duplicate UUID version clause"),
+                    (quote!(uuid_v4, non_empty), "cannot mix incompatible constraint families"),
+                    (quote!(uuid_v4, widens_to(X)), "unsupported modifier clause on boundary"),
+                    (quote!(uuid_v4, error_copy), "unsupported modifier clause on boundary"),
                 ] {
                     let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
                     assert!(
@@ -1632,6 +1680,13 @@ mod proptests {
                     prop_assert_eq!(parse(quote!(finite)), "Bnd:Finite:np=false");
                     prop_assert_eq!(parse(quote!(finite, no_proptest)), "Bnd:Finite:np=true");
                     prop_assert_eq!(parse(quote!(http_url)), "Bnd:HttpUrl:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v1)), "Bnd:UuidV1:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v3)), "Bnd:UuidV3:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v4)), "Bnd:UuidV4:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v5)), "Bnd:UuidV5:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v6)), "Bnd:UuidV6:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v7)), "Bnd:UuidV7:np=false");
+                    prop_assert_eq!(parse(quote!(uuid_v8, no_proptest)), "Bnd:UuidV8:np=true");
 
                     for (bad, expected_msg) in [
                         (quote!(), "requires at least one constraint"),
@@ -1700,6 +1755,10 @@ mod proptests {
                         (quote!(max_scale = "x"), ""),
                         (quote!(max_scale = 99999999999999999), ""),
                         (quote!(finite, http_url), "cannot mix incompatible boundary clauses"),
+                        (quote!(finite, uuid_v4), "cannot mix incompatible boundary clauses"),
+                        (quote!(uuid_v4, uuid_v7), "duplicate UUID version clause"),
+                    (quote!(finite, uuid_v4), "cannot mix incompatible boundary clauses"),
+                    (quote!(uuid_v4, uuid_v7), "duplicate UUID version clause"),
                         (quote!(finite, max_scale = 2), "cannot mix incompatible boundary clauses"),
                         (quote!(0.0..=1.0, 0.5..=2.0), "duplicate range constraint"),
                         (quote!(250ms..=30s, 1s..=5s), "duplicate range constraint"),

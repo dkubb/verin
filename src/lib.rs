@@ -63,6 +63,10 @@ pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 pub use verin_core::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "regex")]
 pub use verin_core::{MatchesRegex, PatternMismatch, RegexPattern};
+#[cfg(feature = "uuid")]
+pub use verin_core::{
+    UUID_STR_LEN, UuidVersion, UuidVersionError, check_uuid_version_bytes, parse_uuid_version,
+};
 pub use verin_macros::Value;
 #[doc(alias = "enum_wire")]
 #[doc(alias = "finite_set")]
@@ -90,6 +94,8 @@ pub mod testing {
     pub use verin_core::boundary::testing::decimal_domain_strategy;
     #[cfg(feature = "url")]
     pub use verin_core::boundary::testing::http_url_strategy;
+    #[cfg(feature = "uuid")]
+    pub use verin_core::boundary::testing::uuid_version_strategy;
     pub use verin_core::boundary::testing::{
         BoundaryProbe, FloatSample, assert_boundaries, bounded_int_strategy, bounded_map_strategy,
         bounded_str_strategy, bounded_vec_strategy, closed_set_strategy, duration_domain_strategy,
@@ -114,6 +120,8 @@ pub mod __private {
     #[cfg(feature = "chrono")]
     pub use verin_core::DateRangeGate;
     pub use verin_core::FloatRangeGate;
+    #[cfg(feature = "uuid")]
+    pub use verin_core::UuidVersionGate;
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]
@@ -131,6 +139,8 @@ pub mod __private {
         AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate, LenEitherGate,
         LenGate, NonEmptyGate, WithinGate,
     };
+    #[cfg(all(feature = "proptest", feature = "uuid"))]
+    pub use verin_core::uuid_version_strategy;
     #[cfg(feature = "verus")]
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]
@@ -153,7 +163,7 @@ pub mod __private {
     #[cfg(feature = "schemars")]
     pub use verin_core::{
         date_field_schemars, model_map_schemars, model_object_schemars, model_seq_schemars,
-        schema_to_schemars,
+        schema_to_schemars, uuid_version_schemars,
     };
 }
 

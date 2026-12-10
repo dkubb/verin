@@ -38,6 +38,8 @@ use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url-serde")]
 use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, parse_http_url};
+#[cfg(feature = "uuid-serde")]
+use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 
 /// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,6 +524,20 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<url::Url, D::Error> {
         let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
         parse_http_url(&raw).map(Refined::into_inner).map_err(de::Error::custom)
+    }
+}
+
+#[cfg(feature = "uuid-serde")]
+use uuid::Uuid;
+
+#[cfg(feature = "uuid-serde")]
+impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
+    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(UUID_STR_LEN);
+
+    #[inline]
+    fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
+        let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
+        parse_uuid_version::<V>(&raw).map(Refined::into_inner).map_err(de::Error::custom)
     }
 }
 
@@ -2018,6 +2034,48 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "uuid-serde")]
+    mod uuid_version {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod uuid {
+                    use ::uuid::Uuid;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::uuid::UuidVersion;
+
+                    #[test]
+                    fn enforces_36_byte_cap_and_version_validation() {
+                        let parsed =
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(
+                                    "018f6b18-9c44-7e3a-8b11-123456789abc",
+                                ),
+                            )
+                            .unwrap();
+                        assert_eq!(parsed.get_version_num(), 7);
+
+                        for bad in [
+                            "550e8400-e29b-41d4-a716-446655440000",
+                            "00000000-0000-0000-0000-000000000000",
+                            "{018f6b18-9c44-7e3a-8b11-123456789abc}",
+                            "018f6b18-9c44-7e3a-8b11-123456789abcd",
+                        ] {
+                            assert!(
+                                <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(bad),
+                                )
+                                .is_err()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     mod len_items {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -3289,6 +3347,61 @@ mod proptests {
                                     ).is_err()
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    mod uuid_version {
+        pub mod deserialize_rule {
+            pub mod deserialize_raw {
+                pub mod uuid {
+                    use ::uuid::Uuid;
+                    use alloc::format;
+                    use proptest::prelude::*;
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::DeserializeRule;
+                    use super::super::super::super::super::test_support::TestErr;
+                    use crate::boundary::uuid::UuidVersion;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn accepts_matching_version_and_rejects_wrong_version_or_oversized(
+                            mut bytes in any::<[u8; 16]>(),
+                        ) {
+                            bytes[6] = (bytes[6] & 0x0f) | (4 << 4);
+                            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                            let v4 = Uuid::from_bytes(bytes);
+                            let s = format!("{v4}");
+                            let parsed = <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                            )
+                            .unwrap();
+                            prop_assert_eq!(parsed, v4);
+
+                            prop_assert!(
+                                <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
+                                )
+                                .is_err()
+                            );
+                            let over = format!("{s}x");
+                            prop_assert!(
+                                <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(over.as_str()),
+                                )
+                                .is_err()
+                            );
                         }
                     }
                 }

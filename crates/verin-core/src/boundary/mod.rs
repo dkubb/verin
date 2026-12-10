@@ -19,3 +19,5 @@ pub mod testing;
 pub mod unicode;
 #[cfg(feature = "url")]
 pub mod url;
+#[cfg(feature = "uuid")]
+pub mod uuid;

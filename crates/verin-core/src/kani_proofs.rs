@@ -125,3 +125,49 @@ fn kani_duration_one_sided_bounds_all_secs_and_nanos() {
         Err(AboveMax { value }) => assert!(value == d && nanos > BOUND),
     }
 }
+
+#[cfg(feature = "uuid")]
+#[kani::proof]
+fn kani_uuid_version_all_128_bit_patterns() {
+    use crate::boundary::uuid::{UuidVersion, UuidVersionError, check_uuid_version_bytes};
+
+    let bytes: [u8; 16] = kani::any();
+    let u = uuid::Uuid::from_bytes(bytes);
+    let is_rfc4122 = u.get_variant() == uuid::Variant::RFC4122;
+    let ver_num = u.get_version_num();
+
+    macro_rules! verify_version {
+        ($v:literal) => {
+            match UuidVersion::<$v>::check(&u) {
+                Ok(()) => {
+                    assert!(is_rfc4122);
+                    assert!(ver_num == usize::from($v));
+                    assert!(u != uuid::Uuid::nil());
+                    assert!(u != uuid::Uuid::max());
+                }
+                Err(UuidVersionError::InvalidVariant) => {
+                    assert!(!is_rfc4122);
+                }
+                Err(UuidVersionError::WrongVersion { expected, actual }) => {
+                    assert!(is_rfc4122);
+                    assert!(expected == $v);
+                    assert!(usize::from(actual) == ver_num);
+                    assert!(actual != $v);
+                }
+                Err(UuidVersionError::InvalidFormat) => unreachable!(),
+            }
+            let mut stamped = bytes;
+            stamped[6] = (stamped[6] & 0x0f) | ($v << 4);
+            stamped[8] = (stamped[8] & 0x3f) | 0x80;
+            assert!(check_uuid_version_bytes::<$v>(&stamped).is_ok());
+        };
+    }
+
+    verify_version!(1_u8);
+    verify_version!(3_u8);
+    verify_version!(4_u8);
+    verify_version!(5_u8);
+    verify_version!(6_u8);
+    verify_version!(7_u8);
+    verify_version!(8_u8);
+}

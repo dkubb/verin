@@ -16,6 +16,7 @@ serde         = []
 chrono-serde  = ["serde"]
 decimal-serde = ["serde"]
 url-serde     = ["serde"]
+uuid-serde    = ["serde"]
 verus         = ["verin-core/verus"]
 
 [dependencies]
