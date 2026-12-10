@@ -55,10 +55,11 @@ pub struct CharSet {
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn mask_range(start: u8, end: u8) -> u128 {
-    if start > end {
+    let end_clamped = if end > 127 { 127 } else { end };
+    if start > end_clamped {
         return 0;
     }
-    let width = (end - start) as u32 + 1;
+    let width = (end_clamped - start) as u32 + 1;
     let ones = if width == 128 { u128::MAX } else { (1u128 << width) - 1 };
     ones << start
 }
@@ -93,16 +94,15 @@ vstd::prelude::verus! {
         !cs.allow_non_ascii && forall|b: u8| b < 128 ==> !spec_mask_has_bit(cs.ascii_mask, b)
     }
 
-    /// Verus-verified closed-form ASCII range bitmask builder (`by(bit_vector)`).
+    /// Verus-verified total closed-form ASCII range bitmask builder (`by(bit_vector)`).
     pub(crate) const fn mask_range(start: u8, end: u8) -> (out: u128)
-        requires
-            end < 128,
         ensures
             forall|b: u8| b < 128 ==> (
                 #[trigger] spec_mask_has_bit(out, b) <==> (start <= b && b <= end)
             ),
     {
-        if start > end {
+        let end_clamped = if end > 127 { 127 } else { end };
+        if start > end_clamped {
             proof {
                 assert forall|b: u8| b < 128 implies
                     #[trigger] spec_mask_has_bit(0u128, b) <==> (start <= b && b <= end)
@@ -112,7 +112,7 @@ vstd::prelude::verus! {
             }
             return 0;
         }
-        let width = (end - start) as u32 + 1;
+        let width = (end_clamped - start) as u32 + 1;
         let ones = if width == 128 {
             u128::MAX
         } else {
@@ -138,14 +138,15 @@ vstd::prelude::verus! {
                         }) << (start as u128))
                         & (1u128 << (b as u128))
                     ) != 0u128
-                    <==> (start <= b && b <= end)
+                    <==> (start <= b && b <= end_clamped)
                 ) by (bit_vector)
                     requires
-                        start <= end,
-                        end < 128,
+                        start <= end_clamped,
+                        end_clamped < 128,
                         b < 128,
-                        width == (sub(end, start) as u32) + 1u32,
+                        width == (sub(end_clamped, start) as u32) + 1u32,
                 ;
+                assert((start <= b && b <= end_clamped) <==> (start <= b && b <= end));
                 assert(out == (ones << start));
             };
         }
@@ -1176,6 +1177,10 @@ mod tests {
             assert_eq!(mask_range(0, 0), 1);
             assert_eq!(mask_range(127, 127), 1u128 << 127);
             assert_eq!(mask_range(0, 127), u128::MAX);
+            assert_eq!(mask_range(0, 128), u128::MAX);
+            assert_eq!(mask_range(0, 255), u128::MAX);
+            assert_eq!(mask_range(127, 255), 1u128 << 127);
+            assert_eq!(mask_range(128, 255), 0);
 
             let digits = mask_range(b'0', b'9');
             for b in 0u8..128 {
@@ -2555,20 +2560,19 @@ mod proptests {
             })]
             #[test]
             fn sets_exact_inclusive_bit_range_and_empty_when_inverted(
-                a in 0u8..128u8,
-                b in 0u8..128u8,
+                start in proptest::prelude::any::<u8>(),
+                end in proptest::prelude::any::<u8>(),
             ) {
-                let lo = a.min(b);
-                let hi = a.max(b);
-                let mask = mask_range(lo, hi);
+                let mask = mask_range(start, end);
                 for bit in 0u8..128 {
                     proptest::prop_assert_eq!(
                         (mask & (1u128 << bit)) != 0,
-                        (lo..=hi).contains(&bit)
+                        start <= bit && bit <= end
                     );
                 }
-                proptest::prop_assert_eq!(mask_range(lo, lo), 1u128 << lo);
                 proptest::prop_assert_eq!(mask_range(0, 127), u128::MAX);
+                proptest::prop_assert_eq!(mask_range(0, 255), u128::MAX);
+                proptest::prop_assert_eq!(mask_range(128, 255), 0);
                 proptest::prop_assert_eq!(mask_range(1, 0), 0);
             }
         }
