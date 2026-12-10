@@ -22,7 +22,7 @@ verus         = ["verin-core/verus"]
 proc-macro2 = "1.0"
 quote       = "1.0"
 syn         = { version = "2.0", features = ["full", "extra-traits"] }
-verin-core  = { path = "../verin-core", default-features = false }
+verin-core  = { version = "0.0.0", path = "../verin-core", default-features = false }
 
 [dev-dependencies]
 proptest    = { version = "1.6", default-features = false, features = ["std"] }

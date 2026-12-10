@@ -10,8 +10,8 @@ use syn::{
 };
 
 use crate::schema_emit::{
-    emit_decimal_arbitrary, emit_float_finite_arbitrary, emit_float_range_arbitrary,
-    emit_http_url_arbitrary,
+    emit_decimal_arbitrary, emit_domain_json_schema, emit_float_finite_arbitrary,
+    emit_float_range_arbitrary, emit_http_url_arbitrary,
 };
 use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde};
 
@@ -240,6 +240,7 @@ fn expand_float_range(
     let gate_ty =
         quote! { ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den> };
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
@@ -361,6 +362,11 @@ fn expand_float_range(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
         }
 
         impl ::core::convert::AsRef<#inner_ty> for #name {
@@ -394,9 +400,11 @@ fn expand_float_range(
         }
 
         #serde_impls
+        #schema_impls
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn expand_float_finite(
     vis: &Visibility,
     name: &Ident,
@@ -406,6 +414,7 @@ fn expand_float_finite(
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::Finite };
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -503,9 +512,45 @@ fn expand_float_finite(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
+        }
+
+        impl ::core::convert::AsRef<#inner_ty> for #name {
+            #[inline]
+            fn as_ref(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::borrow::Borrow<#inner_ty> for #name {
+            #[inline]
+            fn borrow(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::fmt::Display for #name {
+            #[inline]
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl ::core::convert::TryFrom<#inner_ty> for #name {
+            type Error = #err_name;
+
+            #[inline]
+            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
         }
 
         #serde_impls
+        #schema_impls
     }
 }
 
@@ -630,6 +675,7 @@ fn expand_decimal(
     };
 
     let serde_impls = emit_decimal_serde(name, inner_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
 
     quote! {
         #(#gates)*
@@ -721,6 +767,11 @@ fn expand_decimal(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                ::verin::Schema::Opaque
+            }
         }
 
         impl ::core::convert::AsRef<#inner_ty> for #name {
@@ -754,6 +805,7 @@ fn expand_decimal(
         }
 
         #serde_impls
+        #schema_impls
     }
 }
 
@@ -767,6 +819,7 @@ fn expand_http_url(
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::HttpUrl };
     let serde_impls = emit_url_serde(name);
+    let schema_impls = emit_domain_json_schema(name);
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -892,6 +945,11 @@ fn expand_http_url(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                ::verin::Schema::Opaque
+            }
         }
 
         impl ::core::convert::AsRef<#inner_ty> for #name {
@@ -941,6 +999,7 @@ fn expand_http_url(
         }
 
         #serde_impls
+        #schema_impls
     }
 }
 

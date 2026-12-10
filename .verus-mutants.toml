@@ -1,0 +1,8 @@
+# Configuration for `cargo-verus-mutants` proof-mutation testing on `verin-core`.
+# Run via `just verus-mutants` (opt-in; excluded from fast PR CI and pre-push).
+
+[project]
+include_packages = ["verin-core"]
+
+[verification]
+command = ["cargo-verus", "verify", "-p", "{package}", "--no-default-features", "--features", "verus"]

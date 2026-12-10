@@ -86,6 +86,81 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
         assert_eq!(rt, sc, "runtime vs schema mismatch for {s:?}");
         assert_eq!(rt, js, "runtime vs jsonschema mismatch for {s:?}");
     }
+    assert_eq!(*Tier::Free.refined_index().as_inner(), 0);
+    assert_eq!(*Tier::Pro.refined_index().as_inner(), 1);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitProb(f64);
+    let prob_schema = UnitProb::schema();
+    let prob_json = serde_json::to_value(schemars::schema_for!(UnitProb)).unwrap();
+    let prob_validator = jsonschema::validator_for(&prob_json).unwrap();
+    for x in [-0.01_f64, 0.0, 0.25, 1.0, 1.01] {
+        let rt = UnitProb::try_new(x).is_ok();
+        let sc = prob_schema.denotes_f64(x);
+        let js = prob_validator.is_valid(&json!(x));
+        assert_eq!(rt, sc, "float runtime vs schema mismatch for {x}");
+        assert_eq!(rt, js, "float runtime vs jsonschema mismatch for {x}");
+    }
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF64(f64);
+    let fin_schema = FiniteF64::schema();
+    let fin_json = serde_json::to_value(schemars::schema_for!(FiniteF64)).unwrap();
+    let fin_validator = jsonschema::validator_for(&fin_json).unwrap();
+    for x in [-1.0e100_f64, -0.0, 0.0, 42.5, 1.0e100] {
+        let rt = FiniteF64::try_new(x).is_ok();
+        let sc = fin_schema.denotes_f64(x);
+        let js = fin_validator.is_valid(&json!(x));
+        assert_eq!(rt, sc, "finite float runtime vs schema mismatch for {x}");
+        assert_eq!(rt, js, "finite float runtime vs jsonschema mismatch for {x}");
+    }
+    assert!(FiniteF64::try_new(f64::NAN).is_err() && !fin_schema.denotes_f64(f64::NAN));
+    assert!(FiniteF64::try_new(f64::INFINITY).is_err() && !fin_schema.denotes_f64(f64::INFINITY));
+
+    #[verin::domain(bytes(1..=8), each_char(ascii_lowercase | '-'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Slug(String);
+    let slug_schema = Slug::schema();
+    let slug_json = serde_json::to_value(schemars::schema_for!(Slug)).unwrap();
+    let slug_validator = jsonschema::validator_for(&slug_json).unwrap();
+    for s in ["", "a", "a-b", "hello-1", "HELLO", "toolong-slug"] {
+        let rt = Slug::try_new(s.to_owned()).is_ok();
+        let sc = slug_schema.denotes_str(s);
+        let js = slug_validator.is_valid(&json!(s));
+        assert_eq!(rt, sc, "slug runtime vs schema mismatch for {s:?}");
+        assert_eq!(rt, js, "slug runtime vs jsonschema mismatch for {s:?}");
+    }
+
+    #[verin::domain(len(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedIds(Vec<u16>);
+    let ids_json = serde_json::to_value(schemars::schema_for!(BoundedIds)).unwrap();
+    let ids_validator = jsonschema::validator_for(&ids_json).unwrap();
+    for items in [vec![], vec![1_u16], vec![1, 2, 3], vec![1, 2, 3, 4]] {
+        let rt = BoundedIds::try_new(items.clone()).is_ok();
+        let js = ids_validator.is_valid(&json!(items));
+        assert_eq!(rt, js, "vec runtime vs jsonschema mismatch for {items:?}");
+    }
+
+    #[verin::domain(len_entries(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedHeaders(BTreeMap<String, String>);
+    let hdr_json = serde_json::to_value(schemars::schema_for!(BoundedHeaders)).unwrap();
+    let hdr_validator = jsonschema::validator_for(&hdr_json).unwrap();
+    for entries in [
+        vec![],
+        vec![("a", "1")],
+        vec![("a", "1"), ("b", "2")],
+        vec![("a", "1"), ("b", "2"), ("c", "3")],
+    ] {
+        let map: BTreeMap<String, String> =
+            entries.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let rt = BoundedHeaders::try_new(map.clone()).is_ok();
+        let js = hdr_validator.is_valid(&json!(map));
+        assert_eq!(rt, js, "map runtime vs jsonschema mismatch for {entries:?}");
+    }
 }
 
 #[test]
@@ -433,6 +508,9 @@ impl DomainType for OpaqueInt {
     fn from_refined(refined: Refined<u8, Within<1, 5>>) -> Self {
         Self(refined)
     }
+    fn schema() -> Schema {
+        Schema::Opaque
+    }
 }
 
 struct NonEmptyCustom;
@@ -467,6 +545,9 @@ impl DomainType for OpaqueStr {
     }
     fn from_refined(refined: Refined<String, NonEmptyCustom>) -> Self {
         Self(refined)
+    }
+    fn schema() -> Schema {
+        Schema::Opaque
     }
 }
 

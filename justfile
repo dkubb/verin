@@ -135,6 +135,34 @@ mutants *args:
     mkdir -p "$MUTANTS_TMP"
     exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace -j 2 "$@"
 
+# Opt-in Kani (CBMC) bit-precise model checking for IEEE-754 floats & Duration (excluded from ci and pre-push)
+kani:
+    cargo kani -p verin-core --no-default-features
+
+# Opt-in Verus proof-mutation testing across verus_consumer and verin-core (excluded from ci and pre-push)
+[positional-arguments]
+verus-mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -d "$PWD/.tools/verus-arm64-macos" ]]; then
+        export PATH="$PWD/.tools/verus-arm64-macos:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-arm64-macos/z3}"
+    elif [[ -d "$PWD/.tools/verus-x86-linux" ]]; then
+        export PATH="$PWD/.tools/verus-x86-linux:$PATH"
+        export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$PWD/.tools/verus-x86-linux/z3}"
+    fi
+    VM_BIN="${VERUS_MUTANTS_BIN:-cargo-verus-mutants}"
+    (cd tests/verus_consumer && "$VM_BIN" run --in-place --automatic-only)
+    "$VM_BIN" run --config .verus-mutants.toml --redundancy --operator drop-requires --operator dead-refusal "$@"
+
+# Opt-in per-function isolated unit + proptest coverage/mutation audit via RTI (excluded from ci and pre-push)
+[positional-arguments]
+rti *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RTI_BIN="${RTI_BIN:-rti}"
+    exec "$RTI_BIN" --all-functions --coverage "$@"
+
 # Opt-in differential cargo-fuzz harnesses (excluded from ci and pre-push)
 fuzz target="all" seconds="15":
     #!/usr/bin/env bash

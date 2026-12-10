@@ -12,12 +12,17 @@ pub struct UnitFloat(f64);
 
 #[test]
 fn float_domain_macros() {
-    assert_eq!(*FiniteF64::try_new(3.5).unwrap().as_inner(), 3.5);
+    let f = FiniteF64::try_from(3.5).unwrap();
+    assert_eq!(*f.as_inner(), 3.5);
+    assert_eq!(*f.as_ref(), 3.5);
+    assert_eq!(*<FiniteF64 as core::borrow::Borrow<f64>>::borrow(&f), 3.5);
+    assert_eq!(f.to_string(), "3.5");
     assert_eq!(FiniteF64::try_new(f64::NAN), Err(FiniteF64Error::IsNan));
     assert_eq!(FiniteF64::try_new(f64::INFINITY), Err(FiniteF64Error::IsInfinite));
 
     let u = UnitFloat::try_new(0.25).unwrap();
     assert_eq!(*u.as_inner(), 0.25);
+    assert_eq!(*<UnitFloat as core::borrow::Borrow<f64>>::borrow(&u), 0.25);
     assert_eq!(UnitFloat::try_new(-0.1), Err(UnitFloatError::BelowMin { value: -0.1 }));
     assert_eq!(UnitFloat::try_new(1.5), Err(UnitFloatError::AboveMax { value: 1.5 }));
 }

@@ -35,9 +35,9 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
 | `crates/verin-core/src/kernel/carrier.rs` | `verifier::external_body` (`PredMarker`, `PredMarker::new`, `PredMarker::clone`) | Zero-sized `PhantomData<fn() -> P>` marker bridging function-pointer variance into `#[repr(transparent)] Refined<T, P>` |
 | `crates/verin-core/src/kernel/traits.rs` | `verifier::external_body` (`force_gate`) | Compile-time-only const evaluation of `Gate::VALID` (`let () = G::VALID`) |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | Trait bridges for Layer 0–1 traits declared outside `verus!` |
-| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExCharLiteral`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | Zero-sized predicate/gate marker and atomic error type bridges |
+| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExAsciiByte`, `ExCharLiteral`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExLenEntries`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | Zero-sized predicate/gate marker and atomic error type bridges |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`, `ExAnd`, `ExStrRule`, `ExEachChar`, `ExCharOr`) | Zero-sized compile-time gate/combinator markers holding `PhantomData<fn() -> T>` |
-| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`, `ExStrDomainErr`, `ExVecDomainErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
+| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`ExDomainErr`, `ExModelErr`, `ExStrDomainErr`, `ExVecDomainErr`, `ExMapDomainErr`) | Macro-emitted bridge for each domain or model type's generated plain-Rust `*Error` enum |
 
 ## Verified Proof Inventory
 
@@ -47,56 +47,83 @@ Only the files below may contain Verus TCB bridge attributes (enforced by
     `IndexBelow::get_from`, `checked_add`, `checked_sub`, zero-TCB `bytes_eq`
     (`out == (lhs@ == rhs@)`), and verified `verus_try_new` /
     `verus_try_push_*` / `verus_first` / `verus_last` / `verus_as_str` /
-    `verus_clone*` kernel constructors for `String` (`VerusStrPred`) and
-    `Vec<T>` (`LenItems`, `Distinct`, `And<LenItems, Distinct>`).
+    `verus_clone*` / `verus_len` / `verus_is_empty` kernel constructors for
+    `String` (`VerusStrPred`), `Vec<T>` (`LenItems`, `Distinct`,
+    `And<LenItems, Distinct>`), and `BTreeMap<K, V>` (`LenEntries`).
 1. **Production `exec` Proofs (`verin-core`):**
     - `primitive::path::check_normal_relative_path_bytes`: complete bidirectional
       equivalence `out.is_ok() <==> spec_normal_relative_path(bytes@)` proving
       absence of empty paths, backslashes, control/DEL bytes, leading `/`,
       Windows drive prefixes, empty segments, `.` segments, and `..` traversal
       segments.
-    - `algebra::schema::mask_range`: `by(bit_vector)` proof that every bit
-      `b < 128` is set iff `start <= b <= end`.
+    - `algebra::schema`: `mask_range`, `CharSet` methods (`literal`, `union`,
+      `intersect`, `is_empty`, `contains`, `ascii_chars`) proved
+      `by(bit_vector)`, plus `min_opt`, `intersect_int_interval`, and
+      `intersect_usize_bounds` proved sound and well-formedness-preserving
+      directly on the real `exec` code.
     - `boundary::date::ymd_to_ce_days`: overflow-freedom across all `i32`/`u32`
       inputs, exact bidirectional calendar validity, epoch anchors, strict
       monotonicity (`lemma_ce_days_monotone`), and full inverse round-trip
-      bijection (`lemma_ce_days_roundtrip` with `spec_ce_days_to_ymd`).
-    - `verus_proofs::VerifiedTotalTable`: executable duplicate/missing-key
-      rejection with pigeonhole cardinality proof (`len == count`) and O(1)
-      panic-free lookup.
+      bijection (`lemma_ce_days_roundtrip` with `spec_ce_days_to_ymd`), reused
+      directly at proc-macro compile time by `verin-macros-impl`.
+    - `primitive::report`: `ValidationReport<E>` (`#[verifier::type_invariant]`
+      `errors@.len() >= 1`, verified `Clone`) and `ValidationCollector<E>`
+      (self-hosting `Refined<usize, AtLeast<1>>`, proving bounded capacity,
+      truncation semantics, and non-empty report emission).
+    - `primitive::normalize`: verified `exec` ASCII uppercase, ASCII lowercase,
+      and ASCII whitespace trimming on byte slices and full UTF-8 `String`s,
+      with idempotence proofs.
+    - `primitive::total_map`: `TotalMap<K: VerusClosedSet, V>` with
+      `#[verifier::type_invariant]` `values@.len() == K::spec_count()`,
+      executable duplicate/missing-key rejection with pigeonhole cardinality
+      proof (`verus_try_from_pairs`), and O(1) panic-free `get`.
 1. **Algebraic & Widening Soundness (`verin-core/src/verus_proofs.rs`):**
-    Soundness of all numeric, index, and duration widening edges;
-    `Schema::intersect` soundness, commutativity, and idempotence; `CharSet`
-    128-bit bitmap union/intersection bitvector soundness; `ToAsciiUppercase`
-    and `ToAsciiLowercase` idempotence; executable ASCII character checks;
-    self-hosted `VerifiedIntInterval` (`min <= max` type invariant); and
-    `VerifiedReportBudget` (`1 <= stored <= cap` type invariant).
+    Soundness of all numeric, index, and duration widening edges, plus
+    `Schema::intersect` soundness, commutativity, and idempotence verified
+    directly against the real `CharSet`, `ValidationCollector`, `normalize`,
+    and `intersect_int_interval` implementations.
 1. **Downstream Consumer (`tests/verus_consumer`):** Automatic
     `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
     and `View` (`@`) propagation for:
     - Numeric `#[verin::domain]` (`..=100`, `1024..=65535`, `1..`, `..=0`,
-      `index_below(4)`, `widens_to(Port)`)
-    - String / byte / path `#[verin::domain]` (`bytes(2..=4), each_char(...)`,
-      `normal_relative_path` -> `FlightCode`, `SafeRelPath`)
-    - Collection `#[verin::domain]` (`len(1..=4), distinct`, `len(1..=8)`,
-      `distinct` -> `SmallIds`, `NonEmptyTags`, `UniqueNums`)
-    - `#[verin::closed_set]` (`CabinClass`, `InternalStatus`)
+      `index_below(4)`, single-target `widens_to(Port)` and multi-target
+      `widens_to(Port, UserPort)`)
+    - String / byte / path `#[verin::domain]` (`bytes(2..=4)`, `each_char(...)`,
+      ASCII character literals via `AsciiByte<B>`, `normalize(trim)`,
+      `normalize(ascii_uppercase)`, `normalize(ascii_lowercase)`,
+      `normal_relative_path` -> `FlightCode`, `SafeRelPath`, `SlugCode`,
+      `NormalizedCode`)
+    - Collection `#[verin::domain]` (`Vec<T>`: `len(1..=4), distinct`,
+      `len(1..=8)`, `distinct`; `BTreeMap<K, V>`: `len_entries(1..=4)` ->
+      `SmallIds`, `NonEmptyTags`, `UniqueNums`, `SmallMap`)
+    - `#[verin::closed_set]` (`CabinClass`, `InternalStatus`): `VerusClosedSet`,
+      auto-generated index bijection, wire-byte injectivity, wire round-trip
+      bijection proofs, and `TotalMap<CabinClass, u32>` panic-free lookup
     - `#[verin::model]` (`exec = ..., spec = ...` pre-construction verified
-      invariants on `EditSpan`, `BoundedSpan`, and `BytePatch`)
+      invariants with `try_new`, `try_new_all`, and `try_new_all_capped` on
+      `EditSpan`, `BoundedSpan`, and `BytePatch`)
     proving every downstream function with zero extra `requires` clauses.
     (Note: `core::time::Duration` is an opaque `#[verifier::external_body]`
-    type in `vstd` without an `as_nanos` specification, so `Duration` domains
-    keep sound nanosecond arithmetic proofs in `verus_proofs.rs` without adding
-    forbidden `uninterp spec` axioms.)
+    type in `vstd` without an `as_nanos` specification, so `Duration` and
+    IEEE-754 floating-point domains are verified bit-precisely with Kani CBMC
+    instead of adding forbidden `uninterp spec` axioms.)
 
 ## Additional Assurance Layers
 
-- **Proof-Mutation Testing (`cargo-verus-mutants`):** Verified specs and
-    `exec` implementations are audited against automated Verus proof mutations
-    and redundancy checks (`drop-requires`, `dead-refusal`): 100.0% kill rate
-    (0 survivors, 0 redundant `requires`) across `tests/verus_consumer` and the
-    verified production `exec` proofs (`path.rs`, `date.rs`, `schema.rs`), and
-    0 redundant `requires` across `verin-core`.
+- **Kani Bounded Model Checking (`just kani`):** Bit-precise CBMC proofs in
+    `crates/verin-core/src/kani_proofs.rs` verify `Finite::check`,
+    `FloatInRange::check`, `DurationInRange`, `DurationAtLeast`, and
+    `DurationAtMost` across all IEEE-754 `f32`/`f64` bit patterns (quiet and
+    signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`) and all `(u64, u32)`
+    `Duration` values with zero assumptions.
+- **Proof-Mutation Testing (`just verus-mutants`):** Configured via
+    `.verus-mutants.toml`, auditing verified specs and `exec` implementations
+    against automated Verus proof mutations and redundancy checks
+    (`drop-requires`, `dead-refusal`): 100.0% kill rate (0 survivors) across
+    `tests/verus_consumer` (21/21) and the verified production `exec` proofs.
+- **Per-Function Isolation (`just rti`):** Verifies via `rust-test-isolator`
+    that every public function achieves 100% 4-axis coverage independently
+    under its own unit tests and its own property tests.
 - **Coverage-Guided Fuzzing (`just fuzz` & `just skill-fuzz`):** LibFuzzer
     harnesses exercise streaming Serde deserialization (`fuzz_serde_streaming`),
     schema-intersection oracles (`fuzz_schema_oracle`), path/URL parsers

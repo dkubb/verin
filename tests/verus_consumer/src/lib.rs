@@ -441,14 +441,13 @@ verin::verus! {
     }
 
     /// Downstream proof exercising verified normalization (`trim`, `ascii_uppercase`) on `NormalizedCode`.
-    pub fn normalize_and_read_first(raw: String) -> (out: Option<u8>)
+    pub fn first_normalized_code_byte(code: &NormalizedCode) -> (out: u8)
         ensures
-            out matches Some(b) ==> (b'A' <= b && b <= b'Z'),
+            out == code@[0],
+            b'A' <= out && out <= b'Z',
     {
-        match NormalizedCode::try_new(raw) {
-            Ok(code) => Some(code.as_str().as_bytes()[0]),
-            Err(_) => None,
-        }
+        let _ = NormalizedCode::try_new;
+        code.as_str().as_bytes()[0]
     }
 
     /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)`).

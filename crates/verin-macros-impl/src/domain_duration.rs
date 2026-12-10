@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Visibility};
 use verin_core::DURATION_MAX_NANOS;
 
-use crate::schema_emit::emit_duration_arbitrary;
+use crate::schema_emit::{emit_domain_json_schema, emit_duration_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 
 #[cfg_attr(test, derive(Debug, Clone, Copy))]
@@ -238,6 +238,7 @@ pub fn expand_duration_domain(
 
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
     let (arb_min, arb_max) = match *constraint {
         DurationConstraint::InRange(min, max) => (min, max),
         DurationConstraint::AtLeast(min) => (min, DURATION_MAX_NANOS),
@@ -366,6 +367,11 @@ pub fn expand_duration_domain(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
         }
 
         impl ::core::convert::AsRef<::core::time::Duration> for #name {
@@ -392,6 +398,7 @@ pub fn expand_duration_domain(
         }
 
         #serde_impls
+        #schema_impls
         #arb_impl
     }
 }

@@ -9,6 +9,8 @@ pub mod algebra;
 pub mod boundary;
 pub mod composition;
 pub mod implies;
+#[cfg(kani)]
+mod kani_proofs;
 pub mod kernel;
 pub mod primitive;
 #[cfg(all(feature = "verus", verus_keep_ghost))]

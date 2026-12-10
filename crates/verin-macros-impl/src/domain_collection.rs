@@ -5,7 +5,7 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
-use crate::schema_emit::{emit_map_arbitrary, emit_vec_arbitrary};
+use crate::schema_emit::{emit_domain_json_schema, emit_map_arbitrary, emit_vec_arbitrary};
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::{VecVerusKind, emit_map_verus, emit_vec_verus};
 
@@ -87,6 +87,7 @@ pub fn expand_collection_domain(
         CollectionKind::Map { len_entries: (min, max) } => {
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+            let schema_impls = emit_domain_json_schema(name);
             let kv = extract_map_kv_types_opt(inner_ty);
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
@@ -204,6 +205,11 @@ pub fn expand_collection_domain(
                     fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                         Self(refined)
                     }
+
+                    #[inline]
+                    fn schema() -> ::verin::Schema {
+                        <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+                    }
                 }
 
                 impl ::core::convert::AsRef<#inner_ty> for #name {
@@ -230,6 +236,7 @@ pub fn expand_collection_domain(
                 }
 
                 #serde_impls
+                #schema_impls
                 #arb_impl
             })
         }
@@ -419,6 +426,7 @@ fn expand_vec_domain(
     };
 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let schema_impls = emit_domain_json_schema(name);
     let arb_impl = if no_proptest {
         TokenStream::new()
     } else {
@@ -568,6 +576,11 @@ fn expand_vec_domain(
             fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
                 Self(refined)
             }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
         }
 
         impl ::core::convert::AsRef<[#elem_ty]> for #name {
@@ -601,6 +614,7 @@ fn expand_vec_domain(
         }
 
         #serde_impls
+        #schema_impls
         #arb_impl
     })
 }
