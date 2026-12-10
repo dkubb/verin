@@ -16,16 +16,44 @@ pub use crate::DECIMAL_MAX_MANTISSA;
 /// Maximum scale supported by `rust_decimal::Decimal`.
 pub use crate::DECIMAL_MAX_SCALE;
 
+const POW10: [i128; 29] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+    10_000_000_000,
+    100_000_000_000,
+    1_000_000_000_000,
+    10_000_000_000_000,
+    100_000_000_000_000,
+    1_000_000_000_000_000,
+    10_000_000_000_000_000,
+    100_000_000_000_000_000,
+    1_000_000_000_000_000_000,
+    10_000_000_000_000_000_000,
+    100_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000,
+    100_000_000_000_000_000_000_000_000,
+    1_000_000_000_000_000_000_000_000_000,
+    10_000_000_000_000_000_000_000_000_000,
+];
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn pow10(exp: u32) -> i128 {
-    let mut acc: i128 = 1;
-    let mut i = 0;
-    while i < exp {
-        acc *= 10;
-        i += 1;
-    }
-    acc
+    POW10[exp as usize]
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn decimal_le(a_mant: i128, a_scale: u32, b_mant: i128, b_scale: u32) -> bool {
     let a_div = pow10(a_scale);
     let b_div = pow10(b_scale);
@@ -39,6 +67,7 @@ pub(crate) const fn decimal_le(a_mant: i128, a_scale: u32, b_mant: i128, b_scale
 /// Return `true` iff at least one `rust_decimal::Decimal` with
 /// `scale <= max_allowed_scale` lies in the inclusive range
 /// `[min_mant / 10^min_scale, max_mant / 10^max_scale]`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn decimal_range_has_scale_witness(
     min_mant: i128,
     min_scale: u32,
@@ -62,6 +91,505 @@ pub(crate) const fn decimal_range_has_scale_witness(
 
     lo <= hi
 }
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+mod verus_decimal {
+    use vstd::prelude::*;
+
+    verus! {
+        pub const VERUS_DECIMAL_MAX_MANTISSA: u128 = 79_228_162_514_264_337_593_543_950_335;
+        pub const VERUS_DECIMAL_MAX_SCALE: u32 = 28;
+        pub const VERUS_POW10: [i128; 29] = [
+            1,
+            10,
+            100,
+            1_000,
+            10_000,
+            100_000,
+            1_000_000,
+            10_000_000,
+            100_000_000,
+            1_000_000_000,
+            10_000_000_000,
+            100_000_000_000,
+            1_000_000_000_000,
+            10_000_000_000_000,
+            100_000_000_000_000,
+            1_000_000_000_000_000,
+            10_000_000_000_000_000,
+            100_000_000_000_000_000,
+            1_000_000_000_000_000_000,
+            10_000_000_000_000_000_000,
+            100_000_000_000_000_000_000,
+            1_000_000_000_000_000_000_000,
+            10_000_000_000_000_000_000_000,
+            100_000_000_000_000_000_000_000,
+            1_000_000_000_000_000_000_000_000,
+            10_000_000_000_000_000_000_000_000,
+            100_000_000_000_000_000_000_000_000,
+            1_000_000_000_000_000_000_000_000_000,
+            10_000_000_000_000_000_000_000_000_000,
+        ];
+
+        /// Mathematical power `10^exp` over unbounded integers.
+        pub open spec fn spec_pow10(exp: nat) -> int
+            decreases exp,
+        {
+            if exp == 0 {
+                1
+            } else {
+                10 * spec_pow10((exp - 1) as nat)
+            }
+        }
+
+        /// Exact rational value `mant / 10^scale` scaled by `10^28` into `int`.
+        pub open spec fn spec_decimal_scaled(mant: int, scale: nat) -> int {
+            mant * spec_pow10((VERUS_DECIMAL_MAX_SCALE as nat - scale) as nat)
+        }
+
+        /// Predicate stating `mant` fits within `rust_decimal::Decimal`'s signed 96-bit range.
+        pub open spec fn spec_in_96bit_range(mant: int) -> bool {
+            -(VERUS_DECIMAL_MAX_MANTISSA as int) <= mant && mant <= (VERUS_DECIMAL_MAX_MANTISSA as int)
+        }
+
+        pub proof fn lemma_pow10_pos(exp: nat)
+            ensures
+                spec_pow10(exp) >= 1,
+            decreases exp,
+        {
+            if exp > 0 {
+                lemma_pow10_pos((exp - 1) as nat);
+            }
+        }
+
+        pub proof fn lemma_pow10_add(a: nat, b: nat)
+            ensures
+                spec_pow10(a + b) == spec_pow10(a) * spec_pow10(b),
+            decreases a,
+        {
+            if a == 0 {
+                assert(0nat + b == b);
+            } else {
+                lemma_pow10_add((a - 1) as nat, b);
+                assert(((a - 1) as nat) + b == (a + b - 1) as nat);
+                assert(10 * (spec_pow10((a - 1) as nat) * spec_pow10(b))
+                    == (10 * spec_pow10((a - 1) as nat)) * spec_pow10(b)) by (nonlinear_arith);
+            }
+        }
+
+        pub proof fn lemma_pow10_table(exp: u32)
+            requires
+                exp <= VERUS_DECIMAL_MAX_SCALE,
+            ensures
+                VERUS_POW10[exp as int] as int == spec_pow10(exp as nat),
+        {
+            reveal_with_fuel(spec_pow10, 29);
+        }
+
+        /// Verus-verified O(1) `10^exp` lookup for `exp <= 28`.
+        pub(crate) const fn pow10(exp: u32) -> (out: i128)
+            requires
+                exp <= VERUS_DECIMAL_MAX_SCALE,
+            ensures
+                out as int == spec_pow10(exp as nat),
+                out >= 1,
+        {
+            proof {
+                lemma_pow10_table(exp);
+                lemma_pow10_pos(exp as nat);
+            }
+            VERUS_POW10[exp as usize]
+        }
+
+        /// Exact truncating signed division/remainder for `d > 0` and `m != i128::MIN`,
+        /// proved directly over unsigned `u128` Euclidean division.
+        const fn trunc_div_rem(m: i128, d: i128) -> (out: (i128, i128))
+            requires
+                d > 0,
+                m > i128::MIN,
+            ensures
+                (m as int) == (out.0 as int) * (d as int) + (out.1 as int),
+                -(d as int) < (out.1 as int) && (out.1 as int) < (d as int),
+                (m as int) >= 0 ==> (0 <= (out.1 as int) && (out.1 as int) < (d as int) && (out.0 as int) >= 0),
+                (m as int) <= 0 ==> (-(d as int) < (out.1 as int) && (out.1 as int) <= 0 && (out.0 as int) <= 0),
+                (out.0 as int) > 0 ==> (m as int) > 0,
+                (out.0 as int) < 0 ==> (m as int) < 0,
+                (out.0 as int) >= -(VERUS_DECIMAL_MAX_MANTISSA as int) || !spec_in_96bit_range(m as int),
+                (out.0 as int) <= (VERUS_DECIMAL_MAX_MANTISSA as int) || !spec_in_96bit_range(m as int),
+        {
+            let du = d as u128;
+            if m >= 0 {
+                let mu = m as u128;
+                let q = (mu / du) as i128;
+                let r = (mu % du) as i128;
+                proof {
+                    assert((mu as int) == (q as int) * (du as int) + (r as int)
+                        && 0 <= (r as int) && (r as int) < (du as int)
+                        && (q as int) >= 0 && (q as int) <= (mu as int))
+                        by (nonlinear_arith)
+                        requires
+                            du > 0,
+                            q as int == (mu as int) / (du as int),
+                            r as int == (mu as int) % (du as int),
+                    ;
+                }
+                (q, r)
+            } else {
+                let mu = (-m) as u128;
+                let uq = mu / du;
+                let ur = mu % du;
+                proof {
+                    assert((mu as int) == (uq as int) * (du as int) + (ur as int)
+                        && 0 <= (ur as int) && (ur as int) < (du as int)
+                        && (uq as int) >= 0 && (uq as int) <= (mu as int))
+                        by (nonlinear_arith)
+                        requires
+                            du > 0,
+                            uq as int == (mu as int) / (du as int),
+                            ur as int == (mu as int) % (du as int),
+                    ;
+                }
+                let q = -(uq as i128);
+                let r = -(ur as i128);
+                proof {
+                    assert((m as int) == (q as int) * (d as int) + (r as int)) by (nonlinear_arith)
+                        requires
+                            (mu as int) == -(m as int),
+                            (q as int) == -(uq as int),
+                            (r as int) == -(ur as int),
+                            (du as int) == (d as int),
+                            (mu as int) == (uq as int) * (du as int) + (ur as int),
+                    ;
+                }
+                (q, r)
+            }
+        }
+
+        /// Proof that truncating division `(q, r) = trunc_div_rem(m, d)` splits `m * 10^(28 - s)`
+        /// into `q * 10^28 + r * 10^(28 - s)` with sign-consistent remainder and no overflow.
+        proof fn lemma_decimal_split(
+            mant: i128,
+            scale: u32,
+            div: i128,
+            rem_mul: i128,
+            q_val: i128,
+            r_val: i128,
+        )
+            requires
+                scale <= VERUS_DECIMAL_MAX_SCALE,
+                spec_in_96bit_range(mant as int),
+                div as int == spec_pow10(scale as nat),
+                rem_mul as int == spec_pow10((VERUS_DECIMAL_MAX_SCALE - scale) as nat),
+                (mant as int) == (q_val as int) * (div as int) + (r_val as int),
+                -(div as int) < (r_val as int) && (r_val as int) < (div as int),
+                (mant as int) >= 0 ==> (0 <= (r_val as int) && (r_val as int) < (div as int)),
+                (mant as int) <= 0 ==> (-(div as int) < (r_val as int) && (r_val as int) <= 0),
+                (q_val as int) > 0 ==> (mant as int) > 0,
+                (q_val as int) < 0 ==> (mant as int) < 0,
+            ensures
+                ({
+                    let q: int = q_val as int;
+                    let r: int = r_val as int;
+                    let frac: int = r * (rem_mul as int);
+                    let scaled: int = spec_decimal_scaled(mant as int, scale as nat);
+                    scaled == q * spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat) + frac
+                    && -spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat) < frac
+                    && frac < spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat)
+                    && (q > 0 ==> frac >= 0)
+                    && (q < 0 ==> frac <= 0)
+                    && (i128::MIN as int) <= frac && frac <= (i128::MAX as int)
+                }),
+        {
+            let q: int = q_val as int;
+            let r: int = r_val as int;
+            let d: int = div as int;
+            let m: int = rem_mul as int;
+            let p: int = spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat);
+            lemma_pow10_pos(scale as nat);
+            lemma_pow10_pos((VERUS_DECIMAL_MAX_SCALE - scale) as nat);
+            lemma_pow10_add(scale as nat, (VERUS_DECIMAL_MAX_SCALE - scale) as nat);
+            assert(d * m == p);
+            lemma_pow10_table(VERUS_DECIMAL_MAX_SCALE);
+            assert(p == 10_000_000_000_000_000_000_000_000_000int);
+            assert((mant as int) * m == q * p + r * m) by (nonlinear_arith)
+                requires
+                    (mant as int) == q * d + r,
+                    d * m == p,
+            ;
+            assert(-p < r * m && r * m < p) by (nonlinear_arith)
+                requires
+                    m >= 1,
+                    d * m == p,
+                    -d < r && r < d,
+            ;
+            assert(r >= 0 ==> r * m >= 0) by (nonlinear_arith)
+                requires
+                    m >= 1,
+            ;
+            assert(r <= 0 ==> r * m <= 0) by (nonlinear_arith)
+                requires
+                    m >= 1,
+            ;
+        }
+
+        /// Verus-verified overflow-free exact ordering over all 96-bit `Decimal` bounds.
+        pub(crate) const fn decimal_le(
+            a_mant: i128,
+            a_scale: u32,
+            b_mant: i128,
+            b_scale: u32,
+        ) -> (out: bool)
+            requires
+                a_scale <= VERUS_DECIMAL_MAX_SCALE,
+                b_scale <= VERUS_DECIMAL_MAX_SCALE,
+                spec_in_96bit_range(a_mant as int),
+                spec_in_96bit_range(b_mant as int),
+            ensures
+                out <==> (
+                    spec_decimal_scaled(a_mant as int, a_scale as nat)
+                    <= spec_decimal_scaled(b_mant as int, b_scale as nat)
+                ),
+        {
+            let a_div = pow10(a_scale);
+            let b_div = pow10(b_scale);
+            let a_rem_mul = pow10(VERUS_DECIMAL_MAX_SCALE - a_scale);
+            let b_rem_mul = pow10(VERUS_DECIMAL_MAX_SCALE - b_scale);
+            let (a_int, a_rem) = trunc_div_rem(a_mant, a_div);
+            let (b_int, b_rem) = trunc_div_rem(b_mant, b_div);
+            proof {
+                lemma_decimal_split(a_mant, a_scale, a_div, a_rem_mul, a_int, a_rem);
+                lemma_decimal_split(b_mant, b_scale, b_div, b_rem_mul, b_int, b_rem);
+            }
+            let a_frac = a_rem * a_rem_mul;
+            let b_frac = b_rem * b_rem_mul;
+            let out = a_int < b_int || (a_int == b_int && a_frac <= b_frac);
+            proof {
+                let p = spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat);
+                let sa = spec_decimal_scaled(a_mant as int, a_scale as nat);
+                let sb = spec_decimal_scaled(b_mant as int, b_scale as nat);
+                assert(sa == (a_int as int) * p + (a_frac as int));
+                assert(sb == (b_int as int) * p + (b_frac as int));
+                if a_int < b_int {
+                    assert(sa < sb) by (nonlinear_arith)
+                        requires
+                            p >= 1,
+                            sa == (a_int as int) * p + (a_frac as int),
+                            sb == (b_int as int) * p + (b_frac as int),
+                            (a_int as int) < (b_int as int),
+                            -p < (a_frac as int) && (a_frac as int) < p,
+                            -p < (b_frac as int) && (b_frac as int) < p,
+                            (a_int as int) < 0 ==> (a_frac as int) <= 0,
+                            (b_int as int) > 0 ==> (b_frac as int) >= 0,
+                    ;
+                } else if a_int > b_int {
+                    assert(sa > sb) by (nonlinear_arith)
+                        requires
+                            p >= 1,
+                            sa == (a_int as int) * p + (a_frac as int),
+                            sb == (b_int as int) * p + (b_frac as int),
+                            (a_int as int) > (b_int as int),
+                            -p < (a_frac as int) && (a_frac as int) < p,
+                            -p < (b_frac as int) && (b_frac as int) < p,
+                            (b_int as int) < 0 ==> (b_frac as int) <= 0,
+                            (a_int as int) > 0 ==> (a_frac as int) >= 0,
+                    ;
+                }
+            }
+            out
+        }
+
+        /// Verus-verified exact inhabitance witness check for `DecimalInRange` + `DecimalMaxScale`.
+        pub(crate) const fn decimal_range_has_scale_witness(
+            min_mant: i128,
+            min_scale: u32,
+            max_mant: i128,
+            max_scale: u32,
+            max_allowed_scale: u32,
+        ) -> (out: bool)
+            requires
+                min_scale <= VERUS_DECIMAL_MAX_SCALE,
+                max_scale <= VERUS_DECIMAL_MAX_SCALE,
+                max_allowed_scale <= VERUS_DECIMAL_MAX_SCALE,
+                spec_in_96bit_range(min_mant as int),
+                spec_in_96bit_range(max_mant as int),
+            ensures
+                out <==> exists|k: int, s: nat|
+                    s <= max_allowed_scale as nat
+                    && spec_in_96bit_range(k)
+                    && spec_decimal_scaled(min_mant as int, min_scale as nat)
+                        <= #[trigger] spec_decimal_scaled(k, s)
+                    && spec_decimal_scaled(k, s)
+                        <= spec_decimal_scaled(max_mant as int, max_scale as nat),
+        {
+            if !decimal_le(min_mant, min_scale, max_mant, max_scale) {
+                return false;
+            }
+            if min_scale <= max_allowed_scale {
+                proof {
+                    let k: int = min_mant as int;
+                    let s: nat = min_scale as nat;
+                    assert(spec_decimal_scaled(min_mant as int, min_scale as nat)
+                        <= spec_decimal_scaled(k, s));
+                }
+                return true;
+            }
+            if max_scale <= max_allowed_scale {
+                proof {
+                    let k: int = max_mant as int;
+                    let s: nat = max_scale as nat;
+                    assert(spec_decimal_scaled(k, s)
+                        <= spec_decimal_scaled(max_mant as int, max_scale as nat));
+                }
+                return true;
+            }
+            let min_div = pow10(min_scale - max_allowed_scale);
+            let (min_q, min_r) = trunc_div_rem(min_mant, min_div);
+            let lo = if min_r > 0 { min_q + 1 } else { min_q };
+
+            let max_div = pow10(max_scale - max_allowed_scale);
+            let (max_q, max_r) = trunc_div_rem(max_mant, max_div);
+            let hi = if max_r < 0 { max_q - 1 } else { max_q };
+
+            let out = lo <= hi;
+            proof {
+                let s_allowed: nat = max_allowed_scale as nat;
+                let d_min: int = min_div as int;
+                let d_max: int = max_div as int;
+                let p_allowed: int = spec_pow10((VERUS_DECIMAL_MAX_SCALE - max_allowed_scale) as nat);
+                let p_min: int = spec_pow10((VERUS_DECIMAL_MAX_SCALE - min_scale) as nat);
+                let p_max: int = spec_pow10((VERUS_DECIMAL_MAX_SCALE - max_scale) as nat);
+                lemma_pow10_pos((VERUS_DECIMAL_MAX_SCALE - max_allowed_scale) as nat);
+                lemma_pow10_pos((VERUS_DECIMAL_MAX_SCALE - min_scale) as nat);
+                lemma_pow10_pos((VERUS_DECIMAL_MAX_SCALE - max_scale) as nat);
+                lemma_pow10_add((min_scale - max_allowed_scale) as nat, (VERUS_DECIMAL_MAX_SCALE - min_scale) as nat);
+                lemma_pow10_add((max_scale - max_allowed_scale) as nat, (VERUS_DECIMAL_MAX_SCALE - max_scale) as nat);
+                assert(d_min * p_min == p_allowed);
+                assert(d_max * p_max == p_allowed);
+                assert(d_min >= 10) by {
+                    lemma_pow10_pos((min_scale - max_allowed_scale - 1) as nat);
+                };
+                assert(d_max >= 10) by {
+                    lemma_pow10_pos((max_scale - max_allowed_scale - 1) as nat);
+                };
+                assert((lo as int) * d_min >= (min_mant as int)
+                    && ((lo as int) - 1) * d_min < (min_mant as int)) by (nonlinear_arith)
+                    requires
+                        d_min >= 10,
+                        (min_mant as int) == (min_q as int) * d_min + (min_r as int),
+                        -d_min < (min_r as int) && (min_r as int) < d_min,
+                        (lo as int) == if (min_r as int) > 0 { (min_q as int) + 1 } else { min_q as int },
+                ;
+                assert((hi as int) * d_max <= (max_mant as int)
+                    && ((hi as int) + 1) * d_max > (max_mant as int)) by (nonlinear_arith)
+                    requires
+                        d_max >= 10,
+                        (max_mant as int) == (max_q as int) * d_max + (max_r as int),
+                        -d_max < (max_r as int) && (max_r as int) < d_max,
+                        (hi as int) == if (max_r as int) < 0 { (max_q as int) - 1 } else { max_q as int },
+                ;
+                let s_min: int = spec_decimal_scaled(min_mant as int, min_scale as nat);
+                let s_max: int = spec_decimal_scaled(max_mant as int, max_scale as nat);
+                if out {
+                    let s_lo: int = spec_decimal_scaled(lo as int, s_allowed);
+                    let max_m_bound: int = VERUS_DECIMAL_MAX_MANTISSA as int;
+                    assert(-max_m_bound <= (lo as int) && (lo as int) <= max_m_bound)
+                        by (nonlinear_arith)
+                        requires
+                            d_min >= 10,
+                            max_m_bound == 79_228_162_514_264_337_593_543_950_335int,
+                            -max_m_bound <= (min_mant as int) && (min_mant as int) <= max_m_bound,
+                            (min_mant as int) == (min_q as int) * d_min + (min_r as int),
+                            -d_min < (min_r as int) && (min_r as int) < d_min,
+                            (lo as int) == if (min_r as int) > 0 { (min_q as int) + 1 } else { min_q as int },
+                    ;
+                    assert(s_min <= s_lo) by (nonlinear_arith)
+                        requires
+                            p_min >= 1,
+                            d_min * p_min == p_allowed,
+                            s_min == (min_mant as int) * p_min,
+                            s_lo == (lo as int) * p_allowed,
+                            (lo as int) * d_min >= (min_mant as int),
+                    ;
+                    assert(s_lo <= s_max) by (nonlinear_arith)
+                        requires
+                            p_max >= 1,
+                            p_allowed >= 1,
+                            d_max * p_max == p_allowed,
+                            s_lo == (lo as int) * p_allowed,
+                            s_max == (max_mant as int) * p_max,
+                            (lo as int) <= (hi as int),
+                            (hi as int) * d_max <= (max_mant as int),
+                    ;
+                    assert(spec_in_96bit_range(lo as int));
+                    assert(spec_decimal_scaled(min_mant as int, min_scale as nat)
+                        <= spec_decimal_scaled(lo as int, s_allowed));
+                    assert(spec_decimal_scaled(lo as int, s_allowed)
+                        <= spec_decimal_scaled(max_mant as int, max_scale as nat));
+                } else {
+                    assert forall|k: int, s: nat|
+                        s <= s_allowed
+                        && spec_in_96bit_range(k)
+                        && spec_decimal_scaled(min_mant as int, min_scale as nat)
+                            <= #[trigger] spec_decimal_scaled(k, s)
+                        implies
+                            !(spec_decimal_scaled(k, s)
+                                <= spec_decimal_scaled(max_mant as int, max_scale as nat))
+                    by {
+                        let lift: int = spec_pow10((s_allowed - s) as nat);
+                        let p_k: int = spec_pow10((VERUS_DECIMAL_MAX_SCALE as nat - s) as nat);
+                        let s_k: int = spec_decimal_scaled(k, s);
+                        lemma_pow10_pos((s_allowed - s) as nat);
+                        lemma_pow10_add((s_allowed - s) as nat, (VERUS_DECIMAL_MAX_SCALE - max_allowed_scale) as nat);
+                        assert(lift * p_allowed == p_k);
+                        let k_lifted: int = k * lift;
+                        assert(s_k == k_lifted * p_allowed) by (nonlinear_arith)
+                            requires
+                                s_k == k * p_k,
+                                lift * p_allowed == p_k,
+                                k_lifted == k * lift,
+                        ;
+                        assert(k_lifted >= (lo as int)) by (nonlinear_arith)
+                            requires
+                                d_min >= 10,
+                                p_min >= 1,
+                                d_min * p_min == p_allowed,
+                                s_min == (min_mant as int) * p_min,
+                                s_k == k_lifted * p_allowed,
+                                s_min <= s_k,
+                                ((lo as int) - 1) * d_min < (min_mant as int),
+                        ;
+                        assert(k_lifted >= (hi as int) + 1);
+                        assert(s_k > s_max) by (nonlinear_arith)
+                            requires
+                                d_max >= 10,
+                                p_max >= 1,
+                                d_max * p_max == p_allowed,
+                                s_k == k_lifted * p_allowed,
+                                s_max == (max_mant as int) * p_max,
+                                k_lifted >= (hi as int) + 1,
+                                ((hi as int) + 1) * d_max > (max_mant as int),
+                        ;
+                    };
+                }
+            }
+            out
+        }
+    }
+
+    const _: () = {
+        assert!(VERUS_DECIMAL_MAX_MANTISSA == super::DECIMAL_MAX_MANTISSA);
+        assert!(VERUS_DECIMAL_MAX_SCALE == super::DECIMAL_MAX_SCALE);
+        let mut i = 0;
+        while i < 29 {
+            assert!(VERUS_POW10[i] == super::POW10[i]);
+            i += 1;
+        }
+    };
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub(crate) use verus_decimal::{decimal_le, decimal_range_has_scale_witness, pow10};
 
 /// Compile-time gate validating that a `DecimalInRange` + `DecimalMaxScale`
 /// combination is inhabited by at least one `Decimal` value.
