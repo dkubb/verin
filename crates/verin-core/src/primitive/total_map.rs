@@ -1101,12 +1101,7 @@ mod proptests {
                 })]
 
                 #[test]
-                fn clones_equal_map(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
-                    let map = TotalMap::from_fn(|k: Axis| match k {
-                        Axis::X => x,
-                        Axis::Y => y,
-                        Axis::Z => z,
-                    });
+                fn clones_equal_map(map in any::<TotalMap<Axis, i32>>()) {
                     prop_assert_eq!(map.clone(), map);
                 }
             }
@@ -1126,12 +1121,8 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn debug_includes_all_values(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
-                        let map = TotalMap::from_fn(|k: Axis| match k {
-                            Axis::X => x,
-                            Axis::Y => y,
-                            Axis::Z => z,
-                        });
+                    fn debug_includes_all_values(map in any::<TotalMap<Axis, i32>>()) {
+                        let (x, y, z) = (map[Axis::X], map[Axis::Y], map[Axis::Z]);
                         prop_assert_eq!(format!("{map:?}"), format!("TotalMap {{ values: [{x}, {y}, {z}] }}"));
                     }
                 }
@@ -1152,21 +1143,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn eq_matches_value_tuple(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
-                        let a = TotalMap::from_fn(|k: Axis| match k {
-                            Axis::X => x,
-                            Axis::Y => y,
-                            Axis::Z => z,
-                        });
-                        let b = TotalMap::from_fn(|k: Axis| match k {
-                            Axis::X => x,
-                            Axis::Y => y,
-                            Axis::Z => z,
-                        });
-                        let c = TotalMap::from_fn(|k: Axis| match k {
-                            Axis::X => x.wrapping_add(1),
-                            Axis::Y => y,
-                            Axis::Z => z,
+                    fn eq_matches_value_tuple(a in any::<TotalMap<Axis, i32>>()) {
+                        let b = a.clone();
+                        let c = TotalMap::from_fn(|k: Axis| {
+                            if k == Axis::X { a[k].wrapping_add(1) } else { a[k] }
                         });
                         prop_assert_eq!(&a, &b);
                         prop_assert_ne!(&a, &c);
@@ -1202,12 +1182,7 @@ mod proptests {
                 })]
 
                 #[test]
-                fn equal_maps_produce_equal_hashes(x in any::<i32>(), y in any::<i32>(), z in any::<i32>()) {
-                    let a = TotalMap::from_fn(|k: Axis| match k {
-                        Axis::X => x,
-                        Axis::Y => y,
-                        Axis::Z => z,
-                    });
+                fn equal_maps_produce_equal_hashes(a in any::<TotalMap<Axis, i32>>()) {
                     let b = a.clone();
                     let (mut ha, mut hb) = (SumHasher(0), SumHasher(0));
                     a.hash(&mut ha);

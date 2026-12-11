@@ -726,7 +726,10 @@ mod proptests {
                 })]
 
                 #[test]
-                fn respects_pre_refined_capacity(limit in 1_usize..6, values in proptest::collection::vec(any::<u8>(), 1..8)) {
+                fn respects_pre_refined_capacity(
+                    limit in crate::boundary::testing::bounded_int_strategy::<usize>(1, 5),
+                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 7),
+                ) {
                     let cap = Refined::<usize, AtLeast<1>>::const_try_new(limit).unwrap();
                     let mut collector = ValidationCollector::<ItemErr>::with_refined_limit(cap);
                     for &v in &values {

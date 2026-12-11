@@ -3425,7 +3425,9 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn roundtrips_any_finite_f64(v in -1000.0_f64..=1000.0_f64) {
+                        fn roundtrips_any_finite_f64(
+                            v in <f64 as crate::boundary::testing::FloatSample>::finite_strategy(),
+                        ) {
                             let out = <Finite as DeserializeRule<'_, f64>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer(v),
                             ).unwrap();
@@ -3456,7 +3458,9 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn roundtrips_any_finite_f64(v in -1000.0_f64..=1000.0_f64) {
+                        fn roundtrips_any_finite_f64(
+                            v in <f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
+                        ) {
                             let out = <FloatInRange<0, 1, 2, 1> as DeserializeRule<'_, f64>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer(v),
                             ).unwrap();
@@ -3495,15 +3499,13 @@ mod proptests {
 
                             #[test]
                             fn parses_valid_iso_date_strings(
-                                year in 2025_i32..=2035_i32,
-                                month in 1_u32..=12_u32,
-                                day in 1_u32..=28_u32,
+                                date in crate::boundary::testing::date_range_strategy(MIN, MAX),
                             ) {
-                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let iso = format!("{date}");
                                 let d = <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
                                 ).unwrap();
-                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                                prop_assert_eq!(d, date);
                             }
                         }
                     }
@@ -3538,15 +3540,16 @@ mod proptests {
 
                             #[test]
                             fn parses_valid_iso_date_strings(
-                                year in 2025_i32..=2035_i32,
-                                month in 1_u32..=12_u32,
-                                day in 1_u32..=28_u32,
+                                date in crate::boundary::testing::date_range_strategy(
+                                    MIN,
+                                    ymd_to_ce_days(2035, 12, 31).unwrap(),
+                                ),
                             ) {
-                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let iso = format!("{date}");
                                 let d = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
                                 ).unwrap();
-                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                                prop_assert_eq!(d, date);
                             }
                         }
                     }
@@ -3581,15 +3584,16 @@ mod proptests {
 
                             #[test]
                             fn parses_valid_iso_date_strings(
-                                year in 2025_i32..=2035_i32,
-                                month in 1_u32..=12_u32,
-                                day in 1_u32..=28_u32,
+                                date in crate::boundary::testing::date_range_strategy(
+                                    ymd_to_ce_days(2025, 1, 1).unwrap(),
+                                    MAX,
+                                ),
                             ) {
-                                let iso = format!("{year:04}-{month:02}-{day:02}");
+                                let iso = format!("{date}");
                                 let d = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(iso.as_str()),
                                 ).unwrap();
-                                prop_assert_eq!(d, NaiveDate::from_ymd_opt(year, month, day).unwrap());
+                                prop_assert_eq!(d, date);
                             }
                         }
                     }
@@ -3861,7 +3865,9 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn deserializes_arbitrary_u8_vectors(items in prop::collection::vec(any::<u8>(), 0..=8)) {
+                        fn deserializes_arbitrary_u8_vectors(
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 8),
+                        ) {
                             let out = <Distinct as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
                                 U8SeqDe(items.clone()),
                             ).unwrap();
@@ -3893,7 +3899,9 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn deserializes_arbitrary_u8_vectors(items in prop::collection::vec(any::<u8>(), 0..=8)) {
+                        fn deserializes_arbitrary_u8_vectors(
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 8),
+                        ) {
                             let out = <DistinctBy<SelfKey> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
                                 U8SeqDe(items.clone()),
                             ).unwrap();
@@ -4053,8 +4061,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn default_seed_decodes_admissible_values(len in 1_usize..=4_usize) {
-                    let s = "a".repeat(len);
+                fn default_seed_decodes_admissible_values(
+                    s in crate::boundary::testing::bounded_str_strategy(1, Some(4), 1, Some(4)),
+                ) {
                     let seed = RefinedFieldSeed::<String, StrRule<LenBytes<1, 4>>>::default();
                     let out = seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer(s.as_str())).unwrap();
                     prop_assert_eq!(out, s);

@@ -3787,10 +3787,11 @@ mod proptests {
                     ..proptest::test_runner::Config::default()
                 })]
                 #[test]
-                fn denotes_every_member_and_matches_member_wire_list(idx in 0usize..3) {
+                fn denotes_every_member_and_matches_member_wire_list(
+                    member in crate::boundary::testing::closed_set_strategy::<Tier>(),
+                ) {
                     let schema = Schema::of_closed_set::<Tier>();
-                    let member = Tier::members()[idx];
-                    proptest::prop_assert_eq!(member.index(), idx);
+                    proptest::prop_assert_eq!(Tier::members()[member.index()], member);
                     proptest::prop_assert!(schema.denotes_str(member.as_str()));
                     proptest::prop_assert_eq!(
                         schema,
@@ -4347,10 +4348,7 @@ mod proptests {
                         })]
                         #[test]
                         fn schema_bounds_match_len_items_predicate(
-                            items in proptest::collection::vec(
-                                proptest::prelude::any::<u8>(),
-                                0..=8,
-                            ),
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 8),
                         ) {
                             let schema = <LenItems<1, 5> as PredicateSchema<Vec<u8>>>::schema();
                             proptest::prop_assert_eq!(
@@ -4767,11 +4765,7 @@ mod proptests {
                         })]
                         #[test]
                         fn schema_bounds_match_len_entries_predicate(
-                            entries in proptest::collection::btree_map(
-                                proptest::prelude::any::<u8>(),
-                                proptest::prelude::any::<u8>(),
-                                0..=6,
-                            ),
+                            entries in crate::boundary::testing::bounded_map_strategy::<u8, u8>(0, 6),
                         ) {
                             let schema =
                                 <LenEntries<1, 4> as PredicateSchema<BTreeMap<u8, u8>>>::schema();

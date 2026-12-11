@@ -949,7 +949,7 @@ mod proptests {
             #[test]
             fn preserves_exact_rational_value_and_minimality_and_detects_overflow(
                 mantissa in -1_000_000_i128..=1_000_000_i128,
-                scale_u32 in 0_u32..=18_u32,
+                scale_u32 in crate::boundary::testing::bounded_int_strategy::<u32>(0, 18),
             ) {
                 let scale = Refined::<u32, AtMost<28>>::const_try_new(scale_u32).unwrap();
                 let (num, den) = reduce_decimal_to_rational(mantissa, scale).unwrap();
@@ -988,9 +988,9 @@ mod proptests {
 
             #[test]
             fn inward_bounds_lie_inside_f64_interval_and_match_f32_membership(
-                a in -1_000.0_f64..=1_000.0_f64,
-                b in -1_000.0_f64..=1_000.0_f64,
-                probe in -1_000.0_f32..=1_000.0_f32,
+                a in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
+                b in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
+                probe in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
             ) {
                 let (min, max) = if a <= b { (a, b) } else { (b, a) };
                 let (lo, hi) = f32_inward_bounds(min, max);
@@ -1092,8 +1092,8 @@ mod proptests {
 
                     #[test]
                     fn clamps_arbitrary_f64_interval_inward_for_f32(
-                        a in -1_000.0_f64..=1_000.0_f64,
-                        b in -1_000.0_f64..=1_000.0_f64,
+                        a in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
+                        b in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 1_000.0),
                     ) {
                         let (min, max) = if a <= b { (a, b) } else { (b, a) };
                         let (lo, hi) =
@@ -1182,8 +1182,8 @@ mod proptests {
 
                     #[test]
                     fn returns_exact_f64_endpoints(
-                        min in -1_000.0_f64..=0.0_f64,
-                        max in 0.0_f64..=1_000.0_f64,
+                        min in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 0.0),
+                        max in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(0.0, 1_000.0),
                     ) {
                         let (lo, hi) =
                             <core::primitive::f64 as FloatCarrier>::clamp_range_inward(min, max);
@@ -1292,8 +1292,8 @@ mod proptests {
 
                     #[test]
                     fn renders_all_four_variants_consistently(
-                        low in -1_000.0_f64..=0.0_f64,
-                        high in 1.0_f64..=1_000.0_f64,
+                        low in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 0.0),
+                        high in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(1.0, 1_000.0),
                     ) {
                         prop_assert_eq!(
                             format!("{}", FloatRangeError::<core::primitive::f64>::IsNan),
