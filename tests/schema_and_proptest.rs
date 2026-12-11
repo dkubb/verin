@@ -1724,8 +1724,29 @@ fn all_core_strategies_satisfy_zero_rejection_and_shrink_invariants() {
         assert_eq!(cs.intersect(*cs), *cs);
     });
     assert_zero_rejects_and_valid_shrinks(any::<verin::Schema>(), 256, |s| {
-        let norm = s.intersect(s);
-        assert_eq!(norm.intersect(&norm), norm);
+        assert_eq!(s.intersect(s), *s, "arbitrary Schema must already be canonical: {s:?}");
+        if let verin::Schema::Str {
+            min_chars,
+            max_chars,
+            min_bytes,
+            max_bytes,
+            charset,
+            opaque: false,
+        } = s
+        {
+            let lo_bpc = usize::from(charset.ascii_mask == 0 && charset.allow_non_ascii) + 1;
+            let hi_bpc = if charset.allow_non_ascii { 4 } else { 1 };
+            let eff_lo_c = (*min_chars).max(min_bytes.div_ceil(hi_bpc));
+            if charset.is_empty() {
+                assert_eq!(
+                    (*min_chars, *max_chars, *min_bytes, *max_bytes),
+                    (0, Some(0), 0, Some(0))
+                );
+            } else {
+                assert!(max_chars.is_none_or(|mx| eff_lo_c <= mx));
+                assert!(max_bytes.is_none_or(|mx| eff_lo_c * lo_bpc <= mx));
+            }
+        }
     });
     assert_zero_rejects_and_valid_shrinks(any::<CheckFreeModel>(), 256, |m| {
         assert!((1..=65535).contains(m.port().as_inner()));
@@ -2067,5 +2088,272 @@ fn normalized_string_domains_carry_postconditions_in_predicates_views_boundaries
         let back: BTreeMap<Name, u8> = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, map);
         assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+    }
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn utf8_path_separator_pool_support_and_empty_samplers_are_sound() {
+    use proptest::arbitrary::any;
+    use proptest::strategy::Strategy;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+    use verin::testing::{
+        normal_relative_path_strategy, normal_relative_path_strategy_with_lens,
+        str_domain_strategy_from_pred,
+    };
+
+    fn seeded_runner(seed: u64) -> TestRunner {
+        TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(seed),
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    // Ledger #10 & #11: punctuation/separator paths and empty UTF-8 domains.
+    #[verin::domain(normal_relative_path, each_char('.' | 'é' | '🦀'), chars(2), bytes(5))]
+    #[derive(Debug)]
+    struct MixedPath(String);
+
+    #[verin::domain(normal_relative_path, each_char('.' | 'é'), chars(3), bytes(3))]
+    #[derive(Debug)]
+    struct ThreeDots(String);
+
+    #[verin::domain(normal_relative_path, each_char(':' | 'é'), chars(1), bytes(1))]
+    #[derive(Debug)]
+    struct SingleColon(String);
+
+    #[verin::domain(normal_relative_path, each_char('/' | 'é'), chars(3), bytes(5))]
+    #[derive(Debug)]
+    struct SlashBetweenMultibyte(String);
+
+    #[verin::domain(normal_relative_path, each_char('/' | 'é'), chars(3), bytes(6))]
+    #[derive(Debug)]
+    struct MultibyteNoSlash(String);
+
+    #[verin::domain(each_char('a' | '中'), chars(1), bytes(2))]
+    #[derive(Debug)]
+    struct ImpossibleUtf8(String);
+
+    assert_zero_rejects_and_valid_shrinks(any::<MixedPath>(), 64, |v| {
+        assert!(matches!(v.as_str(), ".🦀" | "🦀."));
+    });
+    assert_zero_rejects_and_valid_shrinks(
+        str_domain_strategy_from_pred::<MixedPath>(false),
+        32,
+        |v| {
+            assert!(matches!(v.as_str(), ".🦀" | "🦀."));
+        },
+    );
+    assert_zero_rejects_and_valid_shrinks(any::<ThreeDots>(), 32, |v| {
+        assert_eq!(v.as_str(), "...");
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<SingleColon>(), 32, |v| {
+        assert_eq!(v.as_str(), ":");
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<SlashBetweenMultibyte>(), 32, |v| {
+        assert_eq!(v.as_str(), "é/é");
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<MultibyteNoSlash>(), 32, |v| {
+        assert_eq!(v.as_str(), "ééé");
+    });
+    assert!(any::<ImpossibleUtf8>().new_tree(&mut seeded_runner(42)).is_err());
+
+    // Ledger #19: standalone path helpers preserve predicate non-ASCII literal hints.
+    #[verin::domain(normal_relative_path, each_char('x' | 'λ' | '猫'), chars(1), bytes(2 | 3))]
+    #[derive(Debug)]
+    struct NonAsciiPath(String);
+
+    for strat in [
+        any::<NonAsciiPath>(),
+        str_domain_strategy_from_pred::<NonAsciiPath>(false),
+        normal_relative_path_strategy::<NonAsciiPath>(),
+        normal_relative_path_strategy_with_lens::<NonAsciiPath>(&[2, 3, 9]),
+    ] {
+        assert_zero_rejects_and_valid_shrinks(strat, 32, |v| {
+            assert!(matches!(v.as_str(), "λ" | "猫"));
+        });
+    }
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn mixed_unicode_string_samplers_cover_full_ascii_pool_past_64() {
+    use std::collections::BTreeSet;
+
+    use proptest::arbitrary::any;
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+    // Ledger #40: adding one Unicode literal keeps all 65 ASCII symbols reachable (including 'z').
+    #[verin::domain(chars(1), each_char(ascii_alphanumeric | '_' | '.' | '-' | 'é'))]
+    #[derive(Debug)]
+    struct Mixed66(String);
+
+    #[verin::domain(chars(1), bytes(1 | 2), each_char(ascii_alphanumeric | '_' | '.' | '-' | 'é'))]
+    #[derive(Debug)]
+    struct Discrete66(String);
+
+    let expected: BTreeSet<String> = (0_u8..=127)
+        .map(char::from)
+        .filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c))
+        .chain(['é'])
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(expected.len(), 66);
+
+    for strat in [
+        any::<Mixed66>().prop_map(Mixed66::into_inner).boxed(),
+        any::<Discrete66>().prop_map(Discrete66::into_inner).boxed(),
+    ] {
+        let mut seen = BTreeSet::new();
+        for seed in [0_u64, 1, 42, 123_456] {
+            let mut r = TestRunner::new(Config {
+                rng_seed: RngSeed::Fixed(seed),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            for _ in 0..1024 {
+                let mut tree = strat.new_tree(&mut r).unwrap();
+                let val = tree.current();
+                assert!(expected.contains(&val));
+                seen.insert(val);
+                for _ in 0..8 {
+                    if !tree.simplify() {
+                        break;
+                    }
+                    assert!(expected.contains(&tree.current()));
+                }
+            }
+        }
+        assert_eq!(seen, expected, "all 66 symbols including 'z' and 'é' must be reachable");
+    }
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn public_empty_interval_and_float_decimal_samplers_reject_without_substituting() {
+    use std::time::Duration;
+
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+    use verin::testing::{
+        FloatSample, bounded_int_strategy, bounded_str_strategy, duration_domain_strategy,
+    };
+
+    fn seeded_runner() -> TestRunner {
+        TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(42),
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    #[verin::domain(1ns..)]
+    #[derive(Debug)]
+    struct Wait(Duration);
+
+    // Ledger #20: FloatSample::range_strategy rejects empty/gap/infinite-only ranges & draws in-range.
+    assert!(
+        f32::range_strategy(1.000_000_01, 1.000_000_02).new_tree(&mut seeded_runner()).is_err()
+    );
+    assert!(
+        f32::range_strategy(f64::INFINITY, f64::INFINITY).new_tree(&mut seeded_runner()).is_err()
+    );
+    assert!(
+        f64::range_strategy(f64::NEG_INFINITY, f64::NEG_INFINITY)
+            .new_tree(&mut seeded_runner())
+            .is_err()
+    );
+    assert!(f64::range_strategy(f64::NAN, 1.0).new_tree(&mut seeded_runner()).is_err());
+    assert!(f64::range_strategy(1.0, f64::NAN).new_tree(&mut seeded_runner()).is_err());
+    assert!(f64::range_strategy(2.0, 1.0).new_tree(&mut seeded_runner()).is_err());
+    for (lo, hi) in [(f64::NEG_INFINITY, 0.0_f64), (0.0, f64::INFINITY), (f64::MIN, f64::MAX)] {
+        let mut r = seeded_runner();
+        let s = f64::range_strategy(lo, hi);
+        for _ in 0..32 {
+            let v = s.new_tree(&mut r).unwrap().current();
+            assert!(v.is_finite() && (lo..=hi).contains(&v));
+        }
+    }
+
+    // Ledger #22: Empty intervals reject instead of clamping into fabricated singletons.
+    assert!(bounded_int_strategy::<u8>(256, 257).new_tree(&mut seeded_runner()).is_err());
+    assert!(bounded_int_strategy::<u8>(-2, -1).new_tree(&mut seeded_runner()).is_err());
+    let beyond = Duration::MAX.as_nanos() + 1;
+    assert!(
+        duration_domain_strategy::<Wait>(beyond, beyond).new_tree(&mut seeded_runner()).is_err()
+    );
+    assert!(bounded_str_strategy(2, Some(2), 1, Some(1)).new_tree(&mut seeded_runner()).is_err());
+
+    // Partially overlapping controls still produce the sole valid boundary value.
+    assert_eq!(
+        bounded_int_strategy::<u8>(255, 257).new_tree(&mut seeded_runner()).unwrap().current(),
+        255
+    );
+    assert_eq!(
+        bounded_int_strategy::<u8>(-2, 0).new_tree(&mut seeded_runner()).unwrap().current(),
+        0
+    );
+    let max_ns = Duration::MAX.as_nanos();
+    assert_eq!(
+        *duration_domain_strategy::<Wait>(max_ns, max_ns + 1)
+            .new_tree(&mut seeded_runner())
+            .unwrap()
+            .current()
+            .as_inner(),
+        Duration::MAX
+    );
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::{Datelike, NaiveDate};
+        use verin::testing::date_range_strategy;
+
+        let end = NaiveDate::MAX.num_days_from_ce();
+        assert!(date_range_strategy(end + 1, end + 1).new_tree(&mut seeded_runner()).is_err());
+        assert_eq!(
+            date_range_strategy(end, end + 1).new_tree(&mut seeded_runner()).unwrap().current(),
+            NaiveDate::MAX
+        );
+    }
+
+    #[cfg(feature = "decimal")]
+    {
+        use rust_decimal::Decimal;
+        use verin::testing::decimal_domain_strategy;
+
+        #[verin::domain(0.0..=1.0, max_scale = 28)]
+        #[derive(Debug)]
+        struct TinyDec(Decimal);
+
+        // 10 * 10^-29 == 10^-28 (representable at scale 28).
+        let got = decimal_domain_strategy::<TinyDec>(10, 29, 10, 29, 28)
+            .new_tree(&mut seeded_runner())
+            .unwrap()
+            .current();
+        assert_eq!(*got.as_inner(), Decimal::from_i128_with_scale(1, 28));
+
+        // 1 * 10^-29 is strictly unrepresentable at scale <= 28 -> empty intersection.
+        assert!(
+            decimal_domain_strategy::<TinyDec>(1, 29, 1, 29, 28)
+                .new_tree(&mut seeded_runner())
+                .is_err()
+        );
+        // Huge scales (> 38) where 10^diff overflows i128 still compute exact ceil/floor bounds.
+        assert!(
+            decimal_domain_strategy::<TinyDec>(1, 40, -1, 40, 28)
+                .new_tree(&mut seeded_runner())
+                .is_err()
+        );
+        let zero = decimal_domain_strategy::<TinyDec>(0, 40, 0, 40, 28)
+            .new_tree(&mut seeded_runner())
+            .unwrap()
+            .current();
+        assert_eq!(*zero.as_inner(), Decimal::ZERO);
     }
 }
