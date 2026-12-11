@@ -5,6 +5,7 @@ use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
+use crate::bounds::OrderedRange;
 use crate::schema_emit::{
     emit_domain_json_schema, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
     emit_vec_json_schema,
@@ -22,9 +23,9 @@ pub struct CollectionDomainArgs {
 }
 
 pub enum CollectionKind {
-    VecLen { min: usize, max: usize, distinct: Option<VecDistinct> },
+    VecLen { len: OrderedRange<usize>, distinct: Option<VecDistinct> },
     VecDistinctOnly(VecDistinct),
-    Map { len_entries: (usize, usize) },
+    Map { len_entries: OrderedRange<usize> },
 }
 
 pub enum VecDistinct {
@@ -84,19 +85,20 @@ pub fn expand_collection_domain(
     let err_name = format_ident!("{name}Error");
 
     match &args.kind {
-        CollectionKind::Map { len_entries: (min, max) } => {
+        CollectionKind::Map { len_entries } => {
+            let (min, max) = (len_entries.min(), len_entries.max());
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
             let kv = extract_map_kv_types_opt(inner_ty);
             let schema_impls = if let Some((_k, v)) = kv {
-                emit_map_json_schema(name, v, *min, *max)
+                emit_map_json_schema(name, v, min, max)
             } else {
                 emit_domain_json_schema(name)
             };
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
             } else if let Some((k, v)) = kv {
-                emit_map_arbitrary(name, k, v, *min, *max)
+                emit_map_arbitrary(name, k, v, min, max)
             } else {
                 TokenStream::new()
             };
@@ -155,7 +157,7 @@ pub fn expand_collection_domain(
                 kv.filter(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v))
             {
                 let verus_tokens =
-                    emit_map_verus(vis, name, attrs, inner_ty, k, v, *min, *max, &err_name);
+                    emit_map_verus(vis, name, attrs, inner_ty, k, v, min, max, &err_name);
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
                 (plain_struct_and_impl, TokenStream::new())
@@ -260,13 +262,13 @@ pub fn expand_collection_domain(
                 #arb_impl
             })
         }
-        CollectionKind::VecLen { min, max, distinct } => expand_vec_domain(
+        CollectionKind::VecLen { len, distinct } => expand_vec_domain(
             vis,
             name,
             attrs,
             inner_ty,
             &err_name,
-            VecSpec::Len(*min, *max, distinct.as_ref()),
+            VecSpec::Len(len.min(), len.max(), distinct.as_ref()),
             args.no_proptest,
         ),
         CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
@@ -741,13 +743,15 @@ mod tests {
             let alias_map_ty: syn::Type = syn::parse_quote!(MyMapAlias);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
+            let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+
             let scalar_map_out = expand_collection_domain(
                 &vis,
                 &name,
                 &attrs,
                 &scalar_map_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: (1, 8) },
+                    kind: CollectionKind::Map { len_entries: r(1, 8) },
                     no_proptest: false,
                 },
             )
@@ -761,7 +765,7 @@ mod tests {
                 &attrs,
                 &map_bad_val_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    kind: CollectionKind::Map { len_entries: r(0, 8) },
                     no_proptest: false,
                 },
             )
@@ -775,7 +779,7 @@ mod tests {
                 &attrs,
                 &map_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    kind: CollectionKind::Map { len_entries: r(0, 8) },
                     no_proptest: false,
                 },
             )
@@ -790,7 +794,7 @@ mod tests {
                 &attrs,
                 &map_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    kind: CollectionKind::Map { len_entries: r(0, 8) },
                     no_proptest: true,
                 },
             )
@@ -804,7 +808,7 @@ mod tests {
                 &attrs,
                 &alias_map_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: (0, 8) },
+                    kind: CollectionKind::Map { len_entries: r(0, 8) },
                     no_proptest: false,
                 },
             )
@@ -818,7 +822,7 @@ mod tests {
                 &attrs,
                 &vec_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::VecLen { min: 0, max: 10, distinct: None },
+                    kind: CollectionKind::VecLen { len: r(0, 10), distinct: None },
                     no_proptest: true,
                 },
             )
@@ -834,11 +838,7 @@ mod tests {
                 &attrs,
                 &vec_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::VecLen {
-                        min: 1,
-                        max: 5,
-                        distinct: Some(VecDistinct::Ord),
-                    },
+                    kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
                     no_proptest: false,
                 },
             )
@@ -855,8 +855,7 @@ mod tests {
                 &qual_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen {
-                        min: 1,
-                        max: 64,
+                        len: r(1, 64),
                         distinct: Some(VecDistinct::By(key_fn.clone())),
                     },
                     no_proptest: false,
@@ -902,7 +901,7 @@ mod tests {
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
                     no_proptest: true,
                 },
             )
@@ -916,11 +915,7 @@ mod tests {
                 &attrs,
                 &str_vec_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::VecLen {
-                        min: 1,
-                        max: 4,
-                        distinct: Some(VecDistinct::Ord),
-                    },
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: Some(VecDistinct::Ord) },
                     no_proptest: true,
                 },
             )
@@ -948,7 +943,10 @@ mod tests {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("BadVec");
             let args = CollectionDomainArgs {
-                kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                kind: CollectionKind::VecLen {
+                    len: crate::bounds::OrderedRange::try_new(1, 4).unwrap(),
+                    distinct: None,
+                },
                 no_proptest: false,
             };
             for bad_ts in
@@ -1086,13 +1084,15 @@ mod proptests {
                 let alias_ty: syn::Type = syn::parse_quote!(CustomMap);
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
+                let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+                let range = r(min, max);
                 let m = expand_collection_domain(
                     &vis,
                     &name,
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        kind: CollectionKind::Map { len_entries: range },
                         no_proptest: false,
                     },
                 )
@@ -1106,7 +1106,7 @@ mod proptests {
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        kind: CollectionKind::Map { len_entries: range },
                         no_proptest: true,
                     },
                 )
@@ -1120,7 +1120,7 @@ mod proptests {
                     &[],
                     &alias_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: (min, max) },
+                        kind: CollectionKind::Map { len_entries: range },
                         no_proptest: false,
                     },
                 )
@@ -1134,7 +1134,7 @@ mod proptests {
                     &[],
                     &vec_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::VecLen { min, max, distinct: None },
+                        kind: CollectionKind::VecLen { len: range, distinct: None },
                         no_proptest: true,
                     },
                 )
@@ -1150,8 +1150,7 @@ mod proptests {
                     &vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen {
-                            min: min.max(1),
-                            max: max.max(1),
+                            len: r(min.max(1), max.max(1)),
                             distinct: Some(VecDistinct::Ord),
                         },
                         no_proptest: false,
@@ -1168,8 +1167,7 @@ mod proptests {
                     &qual_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen {
-                            min: 0,
-                            max,
+                            len: r(0, max),
                             distinct: Some(VecDistinct::By(key_fn.clone())),
                         },
                         no_proptest: false,
@@ -1212,12 +1210,12 @@ mod proptests {
                 let bad_val_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, Item>);
                 let str_vec_ty: syn::Type = syn::parse_quote!(Vec<String>);
                 for (ty, kind) in [
-                    (str_map_ty, CollectionKind::Map { len_entries: (min, max) }),
-                    (bad_val_map_ty, CollectionKind::Map { len_entries: (min, max) }),
-                    (qual_ty, CollectionKind::VecLen { min, max, distinct: None }),
+                    (str_map_ty, CollectionKind::Map { len_entries: range }),
+                    (bad_val_map_ty, CollectionKind::Map { len_entries: range }),
+                    (qual_ty, CollectionKind::VecLen { len: range, distinct: None }),
                     (
                         str_vec_ty.clone(),
-                        CollectionKind::VecLen { min, max, distinct: Some(VecDistinct::Ord) },
+                        CollectionKind::VecLen { len: range, distinct: Some(VecDistinct::Ord) },
                     ),
                     (str_vec_ty, CollectionKind::VecDistinctOnly(VecDistinct::Ord)),
                 ] {
@@ -1234,7 +1232,7 @@ mod proptests {
                 }
 
                 let bad_args = CollectionDomainArgs {
-                    kind: CollectionKind::VecLen { min: 1, max: 4, distinct: None },
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
                     no_proptest: false,
                 };
                 for bad_ts in [

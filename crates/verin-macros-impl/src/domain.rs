@@ -10,6 +10,7 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
+use crate::bounds::OrderedRange;
 use crate::domain_boundary::{
     BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
     expand_boundary_domain, looks_like_float_or_decimal_range, parse_decimal_or_float_range,
@@ -37,7 +38,7 @@ enum DomainKind {
 }
 
 pub(crate) enum NumericConstraint {
-    Within(i128, i128),
+    Within(OrderedRange<i128>),
     AtLeast(i128),
     AtMost(i128),
     IndexBelow(verin_core::Refined<usize, verin_core::AtLeast<1>>),
@@ -58,9 +59,9 @@ impl Parse for DomainArgs {
         let mut borrowed: Option<Ident> = None;
         let mut no_proptest = false;
         let mut error_copy = false;
-        let mut vec_len: Option<(usize, usize)> = None;
+        let mut vec_len: Option<OrderedRange<usize>> = None;
         let mut vec_distinct: Option<VecDistinct> = None;
-        let mut map_len: Option<(usize, usize)> = None;
+        let mut map_len: Option<OrderedRange<usize>> = None;
         let mut dec_range: Option<(DecimalLit, DecimalLit)> = None;
         let mut max_scale: Option<DecimalScale> = None;
         let mut finite = false;
@@ -241,7 +242,7 @@ impl Parse for DomainArgs {
 
         let has_str = !str_norms.is_empty() || !str_preds.is_empty() || borrowed.is_some();
         let vec_kind = match (vec_len, vec_distinct) {
-            (Some((min, max)), distinct) => Some(CollectionKind::VecLen { min, max, distinct }),
+            (Some(len), distinct) => Some(CollectionKind::VecLen { len, distinct }),
             (None, Some(distinct)) => Some(CollectionKind::VecDistinctOnly(distinct)),
             (None, None) => None,
         };
@@ -263,13 +264,13 @@ impl Parse for DomainArgs {
         };
         let (num_constraint, boundary_kind) = match (num_constraint, boundary_kind) {
             (
-                Some(NumericConstraint::Within(min, max)),
+                Some(NumericConstraint::Within(range)),
                 Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
             ) => (
                 None,
                 Some(BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: min, scale: DECIMAL_SCALE_ZERO },
-                    max: DecimalLit { mantissa: max, scale: DECIMAL_SCALE_ZERO },
+                    min: DecimalLit { mantissa: range.min(), scale: DECIMAL_SCALE_ZERO },
+                    max: DecimalLit { mantissa: range.max(), scale: DECIMAL_SCALE_ZERO },
                     max_scale: Some(ms),
                 }),
             ),
@@ -395,7 +396,12 @@ fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn:
 fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
     match (&range.start, &range.limits, &range.end) {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
-            Ok(NumericConstraint::Within(parse_i128_expr(start)?, parse_i128_expr(end)?))
+            let min = parse_i128_expr(start)?;
+            let max = parse_i128_expr(end)?;
+            let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
+                syn::Error::new(range.span(), "numeric range minimum must be <= maximum")
+            })?;
+            Ok(NumericConstraint::Within(ordered))
         }
         (None, RangeLimits::Closed(_), Some(end)) => {
             Ok(NumericConstraint::AtMost(parse_i128_expr(end)?))
@@ -506,61 +512,64 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // Auto-canonicalize `0..=MAX` on unsigned integers to `AtMost(MAX)` so no
     // dead `BelowMin` error variant or branch is ever generated.
     let constraint = match raw_constraint {
-        NumericConstraint::Within(0, max) if is_unsigned_int_type(inner_ty) => {
-            NumericConstraint::AtMost(max)
+        NumericConstraint::Within(range) if range.min() == 0 && is_unsigned_int_type(inner_ty) => {
+            NumericConstraint::AtMost(range.max())
         }
         other => other,
     };
 
     let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match constraint {
-        NumericConstraint::Within(min, max) => (
-            quote! { ::verin::Within<#min, #max> },
-            quote! { ::verin::__private::WithinGate<#inner_ty, #min, #max> },
-            quote! {
-                /// Domain validation error returned when constructing this type.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Value fell below the allowed inclusive minimum.
-                    BelowMin {
-                        /// Rejected value.
-                        value: #inner_ty,
-                    },
-                    /// Value exceeded the allowed inclusive maximum.
-                    AboveMax {
-                        /// Rejected value.
-                        value: #inner_ty,
-                    },
-                }
+        NumericConstraint::Within(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::Within<#min, #max> },
+                quote! { ::verin::__private::WithinGate<#inner_ty, #min, #max> },
+                quote! {
+                    /// Domain validation error returned when constructing this type.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Value fell below the allowed inclusive minimum.
+                        BelowMin {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                        /// Value exceeded the allowed inclusive maximum.
+                        AboveMax {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                    }
 
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::BelowMin { value } => {
-                                ::core::write!(f, "value {value} is below the allowed minimum")
-                            }
-                            Self::AboveMax { value } => {
-                                ::core::write!(f, "value {value} exceeds the allowed maximum")
+                    impl ::core::fmt::Display for #err_name {
+                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                            match self {
+                                Self::BelowMin { value } => {
+                                    ::core::write!(f, "value {value} is below the allowed minimum")
+                                }
+                                Self::AboveMax { value } => {
+                                    ::core::write!(f, "value {value} exceeds the allowed maximum")
+                                }
                             }
                         }
                     }
-                }
 
-                impl ::core::error::Error for #err_name {}
-            },
-            quote! {
-                match ::verin::Refined::<#inner_ty, ::verin::Within<#min, #max>>::const_try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
-                        ::core::result::Result::Err(#err_name::BelowMin { value })
+                    impl ::core::error::Error for #err_name {}
+                },
+                quote! {
+                    match ::verin::Refined::<#inner_ty, ::verin::Within<#min, #max>>::const_try_new(raw) {
+                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value })
+                        }
+                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                        }
                     }
-                    ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
-                        ::core::result::Result::Err(#err_name::AboveMax { value })
-                    }
-                }
-            },
-            quote! {},
-        ),
+                },
+                quote! {},
+            )
+        }
         NumericConstraint::AtLeast(min) => (
             quote! { ::verin::AtLeast<#min> },
             quote! { ::verin::__private::AtLeastGate<#inner_ty, #min> },
@@ -955,7 +964,9 @@ mod test_support {
                 let c = match constraint {
                     NumericConstraint::AtMost(hi) => format!("AtMost({hi})"),
                     NumericConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
-                    NumericConstraint::Within(lo, hi) => format!("Within({lo},{hi})"),
+                    NumericConstraint::Within(range) => {
+                        format!("Within({},{})", range.min(), range.max())
+                    }
                     NumericConstraint::IndexBelow(n) => format!("IndexBelow({})", n.as_inner()),
                 };
                 format!("Num:{c}:w={}:np={no_proptest}", widens_to.len())
@@ -964,8 +975,8 @@ mod test_support {
                 let c = match constraint {
                     DurationConstraint::AtMost(hi) => format!("AtMost({})", hi.as_nanos()),
                     DurationConstraint::AtLeast(lo) => format!("AtLeast({})", lo.as_nanos()),
-                    DurationConstraint::InRange(lo, hi) => {
-                        format!("InRange({},{})", lo.as_nanos(), hi.as_nanos())
+                    DurationConstraint::InRange(range) => {
+                        format!("InRange({},{})", range.min().as_nanos(), range.max().as_nanos())
                     }
                 };
                 format!("Dur:{c}:np={no_proptest}")
@@ -982,19 +993,21 @@ mod test_support {
             }
             DomainKind::Collection(c) => {
                 let k = match &c.kind {
-                    CollectionKind::VecLen { min, max, distinct } => {
+                    CollectionKind::VecLen { len, distinct } => {
                         let d = match distinct {
                             None => "None",
                             Some(VecDistinct::Ord) => "Ord",
                             Some(VecDistinct::By(_)) => "By",
                         };
-                        format!("VecLen({min},{max},{d})")
+                        format!("VecLen({},{},{d})", len.min(), len.max())
                     }
                     CollectionKind::VecDistinctOnly(d) => match d {
                         VecDistinct::Ord => "VecDist(Ord)".to_owned(),
                         VecDistinct::By(_) => "VecDist(By)".to_owned(),
                     },
-                    CollectionKind::Map { len_entries: (min, max) } => format!("Map({min},{max})"),
+                    CollectionKind::Map { len_entries } => {
+                        format!("Map({},{})", len_entries.min(), len_entries.max())
+                    }
                 };
                 format!("Col:{k}:np={}", c.no_proptest)
             }
@@ -1121,11 +1134,13 @@ mod tests {
             }
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn rejects_all_invalid_and_conflicting_domain_arguments() {
                 for (bad, expected_msg) in [
                     (quote!(), "requires at least one constraint"),
                     (quote!(unknown_clause), "unrecognized"),
                     (quote!(0..10), "use inclusive"),
+                    (quote!(10..=1), "numeric range minimum must be <= maximum"),
                     (quote!(..10), "use inclusive"),
                     (quote!(..), "unsupported unbounded range"),
                     (quote!(42), ""),
@@ -1687,6 +1702,7 @@ mod proptests {
                         (quote!(), "requires at least one constraint"),
                         (quote!(#unknown), "unrecognized"),
                         (quote!(0..10), "use inclusive"),
+                        (quote!(10..=1), "numeric range minimum must be <= maximum"),
                         (quote!(..10), "use inclusive"),
                         (quote!(..), "unsupported unbounded range"),
                         (quote!(42), ""),

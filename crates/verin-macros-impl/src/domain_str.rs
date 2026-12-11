@@ -8,6 +8,7 @@ use syn::{
     Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Token, Type, Visibility, parenthesized,
 };
 
+use crate::bounds::{DistinctPair, OrderedRange};
 use crate::schema_emit::{
     emit_domain_json_schema, emit_normal_relative_path_arbitrary, emit_str_arbitrary,
     emit_str_arbitrary_with_lens,
@@ -40,7 +41,7 @@ pub enum CharAtom {
 pub enum StrPredSpec {
     Chars(usize, usize),
     Bytes(usize, usize),
-    BytesEither(usize, usize),
+    BytesEither(DistinctPair<usize>),
     NonEmpty,
     EachChar(CharAtom, Vec<CharAtom>),
     PrintableLine,
@@ -181,7 +182,13 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
                 if !content.is_empty() {
                     return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
                 }
-                return Ok(StrPredSpec::BytesEither(a, b));
+                let pair = DistinctPair::try_new(a, b).ok_or_else(|| {
+                    syn::Error::new(
+                        second.span(),
+                        "`bytes(A | B)` requires two distinct lengths; use `bytes(N)` for a single exact length",
+                    )
+                })?;
+                return Ok(StrPredSpec::BytesEither(pair));
             }
             if !content.is_empty() {
                 return Err(content.error("unexpected extra tokens inside `bytes(...)`"));
@@ -209,10 +216,13 @@ fn parse_inclusive_range(content: ParseStream<'_>) -> syn::Result<(usize, usize)
     }
 }
 
-pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<(usize, usize)> {
+pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usize>> {
     let content;
     parenthesized!(content in input);
-    parse_inclusive_range(&content)
+    let span = content.span();
+    let (min, max) = parse_inclusive_range(&content)?;
+    OrderedRange::try_new(min, max)
+        .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
@@ -448,7 +458,8 @@ fn compile_single_pred(
                 }],
             }
         }
-        StrPredSpec::BytesEither(a, b) => {
+        StrPredSpec::BytesEither(pair) => {
+            let (a, b) = (pair.first(), pair.second());
             let pat = wrapper(quote!(::verin::ByteLenError { actual }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytesEither<#a, #b>),
@@ -617,7 +628,8 @@ fn pred_schema_expr(pred: &StrPredSpec) -> TokenStream {
         StrPredSpec::Bytes(min, max) => {
             quote!(<::verin::LenBytes<#min, #max> as ::verin::StrSchemaOf>::str_schema())
         }
-        StrPredSpec::BytesEither(a, b) => {
+        StrPredSpec::BytesEither(pair) => {
+            let (a, b) = (pair.first(), pair.second());
             quote!(<::verin::LenBytesEither<#a, #b> as ::verin::StrSchemaOf>::str_schema())
         }
         StrPredSpec::NonEmpty => quote!(<::verin::NonEmpty as ::verin::StrSchemaOf>::str_schema()),
@@ -687,7 +699,9 @@ pub fn expand_string_domain(
         let cap = args.predicates().fold(verin_core::StrCap::Uncapped, |acc, pred| {
             let next = match *pred {
                 StrPredSpec::Bytes(_, max) => verin_core::StrCap::Bytes(max),
-                StrPredSpec::BytesEither(a, b) => verin_core::StrCap::Bytes(a.max(b)),
+                StrPredSpec::BytesEither(pair) => {
+                    verin_core::StrCap::Bytes(pair.first().max(pair.second()))
+                }
                 StrPredSpec::Chars(_, max) => verin_core::StrCap::Chars(max),
                 _ => return acc,
             };
@@ -704,7 +718,7 @@ pub fn expand_string_domain(
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
     let schema_impls = emit_domain_json_schema(name);
     let bytes_either_lens = args.predicates().find_map(|p| match *p {
-        StrPredSpec::BytesEither(a, b) => Some((a, b)),
+        StrPredSpec::BytesEither(pair) => Some((pair.first(), pair.second())),
         _ => None,
     });
     let is_path_domain = args.predicates().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
@@ -722,7 +736,7 @@ pub fn expand_string_domain(
     let requires_non_empty = args.predicates().any(|pred| match *pred {
         StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
         StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
-        StrPredSpec::BytesEither(a, b) => a.min(b) > 0,
+        StrPredSpec::BytesEither(pair) => pair.first().min(pair.second()) > 0,
         _ => false,
     });
     if combined_charset.is_empty() && requires_non_empty {
@@ -789,7 +803,7 @@ pub fn expand_string_domain(
 
     let preds_verus_eligible = args.predicates().all(|pred| match pred {
         StrPredSpec::Bytes(_, _)
-        | StrPredSpec::BytesEither(_, _)
+        | StrPredSpec::BytesEither(_)
         | StrPredSpec::Chars(_, _)
         | StrPredSpec::NonEmpty
         | StrPredSpec::PrintableLine
@@ -1106,6 +1120,7 @@ mod tests {
             use quote::format_ident;
 
             use super::super::super::{BuiltinVariantKey, CharAtom, StrPredSpec};
+            use crate::bounds::DistinctPair;
 
             #[test]
             fn returns_expected_keys_for_every_predicate_variant() {
@@ -1118,7 +1133,8 @@ mod tests {
                     &[BuiltinVariantKey::ByteLen]
                 );
                 assert_eq!(
-                    StrPredSpec::BytesEither(4, 8).builtin_variant_keys(),
+                    StrPredSpec::BytesEither(DistinctPair::try_new(4, 8).unwrap())
+                        .builtin_variant_keys(),
                     &[BuiltinVariantKey::ByteLen]
                 );
                 assert_eq!(
@@ -1223,13 +1239,14 @@ mod tests {
         use syn::parse::Parser;
 
         use super::super::{StrPredSpec, parse_bytes_spec};
+        use crate::bounds::DistinctPair;
 
         #[test]
         fn parses_exact_either_and_range_bytes_and_rejects_invalid_inputs() {
             assert_eq!(parse_bytes_spec.parse2(quote!((40))).unwrap(), StrPredSpec::Bytes(40, 40));
             assert_eq!(
                 parse_bytes_spec.parse2(quote!((40 | 64))).unwrap(),
-                StrPredSpec::BytesEither(40, 64)
+                StrPredSpec::BytesEither(DistinctPair::try_new(40, 64).unwrap())
             );
             assert_eq!(
                 parse_bytes_spec.parse2(quote!((1..=16))).unwrap(),
@@ -1240,6 +1257,7 @@ mod tests {
                 quote!(40),
                 quote!(("x")),
                 quote!((40 extra)),
+                quote!((40 | 40)),
                 quote!((40 | 64 extra)),
                 quote!((40 | "x")),
                 quote!((999999999999999999999999999999999999)),
@@ -1257,14 +1275,22 @@ mod tests {
         use syn::parse::Parser;
 
         use super::super::parse_usize_range;
+        use crate::bounds::OrderedRange;
 
         #[test]
         fn parses_inclusive_usize_ranges_and_rejects_invalid_ranges() {
-            assert_eq!(parse_usize_range.parse2(quote!((0..=10))).unwrap(), (0, 10));
-            assert_eq!(parse_usize_range.parse2(quote!((1..=64))).unwrap(), (1, 64));
+            assert_eq!(
+                parse_usize_range.parse2(quote!((0..=10))).unwrap(),
+                OrderedRange::try_new(0, 10).unwrap()
+            );
+            assert_eq!(
+                parse_usize_range.parse2(quote!((1..=64))).unwrap(),
+                OrderedRange::try_new(1, 64).unwrap()
+            );
 
             for bad in [
                 quote!(1..=10),
+                quote!((10..=1)),
                 quote!((1..10)),
                 quote!((..)),
                 quote!(("a"..=10)),
@@ -1470,7 +1496,9 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::BytesEither(40, 64),
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(40, 64).unwrap(),
+                    ),
                     rest_preds: vec![],
                     borrowed: None,
                     no_proptest: false,
@@ -1652,7 +1680,9 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::BytesEither(2, 4),
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(2, 4).unwrap(),
+                    ),
                     rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
@@ -1910,7 +1940,10 @@ mod proptests {
                         &[BuiltinVariantKey::ByteLen]
                     );
                     prop_assert_eq!(
-                        StrPredSpec::BytesEither(min, max).builtin_variant_keys(),
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(min, max + 1).unwrap()
+                        )
+                        .builtin_variant_keys(),
                         &[BuiltinVariantKey::ByteLen]
                     );
                     prop_assert_eq!(
@@ -2019,6 +2052,7 @@ mod proptests {
         use syn::parse::Parser;
 
         use super::super::{StrPredSpec, parse_bytes_spec};
+        use crate::bounds::DistinctPair;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2033,11 +2067,15 @@ mod proptests {
                 span in 0usize..200usize,
             ) {
                 let b = a + span;
+                let b_distinct = a + span + 1;
                 let exact = parse_bytes_spec.parse2(quote!((#a))).unwrap();
                 prop_assert_eq!(exact, StrPredSpec::Bytes(a, a));
 
-                let either = parse_bytes_spec.parse2(quote!((#a | #b))).unwrap();
-                prop_assert_eq!(either, StrPredSpec::BytesEither(a, b));
+                let either = parse_bytes_spec.parse2(quote!((#a | #b_distinct))).unwrap();
+                prop_assert_eq!(
+                    either,
+                    StrPredSpec::BytesEither(DistinctPair::try_new(a, b_distinct).unwrap())
+                );
 
                 let range = parse_bytes_spec.parse2(quote!((#a..=#b))).unwrap();
                 prop_assert_eq!(range, StrPredSpec::Bytes(a, b));
@@ -2046,7 +2084,8 @@ mod proptests {
                     quote!(#a),
                     quote!(("x")),
                     quote!((#a extra)),
-                    quote!((#a | #b extra)),
+                    quote!((#a | #a)),
+                    quote!((#a | #b_distinct extra)),
                     quote!((#a | "x")),
                     quote!((999999999999999999999999999999999999)),
                     quote!((#a | 999999999999999999999999999999999999)),
@@ -2065,6 +2104,7 @@ mod proptests {
         use syn::parse::Parser;
 
         use super::super::parse_usize_range;
+        use crate::bounds::OrderedRange;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2079,9 +2119,14 @@ mod proptests {
                 span in 0usize..200usize,
             ) {
                 let b = a + span;
-                prop_assert_eq!(parse_usize_range.parse2(quote!((#a..=#b))).unwrap(), (a, b));
+                let b_gt = b + 1;
+                prop_assert_eq!(
+                    parse_usize_range.parse2(quote!((#a..=#b))).unwrap(),
+                    OrderedRange::try_new(a, b).unwrap()
+                );
                 for bad in [
                     quote!(#a..=#b),
+                    quote!((#b_gt..=#a)),
                     quote!((#a..#b)),
                     quote!((..)),
                     quote!(("a"..=#b)),
@@ -2336,7 +2381,9 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::BytesEither(min, max_bytes),
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(min, max_bytes).unwrap(),
+                        ),
                         rest_preds: vec![],
                         borrowed: None,
                         no_proptest: false,
@@ -2578,7 +2625,9 @@ mod proptests {
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::BytesEither(min, max_bytes),
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(min, max_bytes).unwrap(),
+                        ),
                         rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),

@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bounds;
 /// Expansion engine for `#[verin::closed_set]`.
 pub mod closed_set;
 /// Expansion engine for `#[verin::domain]`.

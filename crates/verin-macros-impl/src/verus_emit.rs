@@ -167,9 +167,12 @@ fn bounds_expr(
     expr: &TokenStream,
 ) -> TokenStream {
     match *constraint {
-        NumericConstraint::Within(min, max) => quote! {
-            (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int)
-        },
+        NumericConstraint::Within(range) => {
+            let (min, max) = (range.min(), range.max());
+            quote! {
+                (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int)
+            }
+        }
         NumericConstraint::AtLeast(min) => quote! {
             (#min as int) <= (#expr as int)
         },
@@ -205,7 +208,7 @@ fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<&Ident> {
 fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Option<TokenStream> {
     let ident = extract_const_gate_int_ident(inner_ty)?;
     let (min, max) = match constraint {
-        NumericConstraint::Within(lo, hi) => (*lo, *hi),
+        NumericConstraint::Within(range) => (range.min(), range.max()),
         NumericConstraint::AtLeast(lo) => (*lo, i128::MAX),
         NumericConstraint::AtMost(hi) => (i128::MIN, *hi),
         NumericConstraint::IndexBelow(n) => (0_i128, (*n.as_inner() - 1) as i128),
@@ -382,7 +385,7 @@ pub fn emit_numeric_verus(
                 }
             }
         }
-        NumericConstraint::Within(_, _)
+        NumericConstraint::Within(_)
         | NumericConstraint::AtLeast(_)
         | NumericConstraint::AtMost(_) => quote! {},
     };
@@ -1980,7 +1983,7 @@ mod tests {
                 &u8_ty,
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
-                &NumericConstraint::Within(1, 100),
+                &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
                 true,
                 &try_new,
                 std::slice::from_ref(&target_a),
@@ -2067,7 +2070,9 @@ mod tests {
                     &qual_ty,
                     &quote!(::verin::Within<1, 100>),
                     &err_name,
-                    &NumericConstraint::Within(1, 100),
+                    &NumericConstraint::Within(
+                        crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
+                    ),
                     false,
                     &try_new,
                     &[],
@@ -2094,7 +2099,9 @@ mod tests {
                     &fallback_ty,
                     &quote!(::verin::Within<1, 100>),
                     &err_name,
-                    &NumericConstraint::Within(1, 100),
+                    &NumericConstraint::Within(
+                        crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
+                    ),
                     false,
                     &try_new,
                     &[],
@@ -2125,7 +2132,7 @@ mod tests {
                 &u8_ty,
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
-                &NumericConstraint::Within(1, 100),
+                &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
                 true,
                 &try_new,
                 std::slice::from_ref(&target_a),
@@ -2204,7 +2211,9 @@ mod tests {
                     &fallback_ty,
                     &quote!(::verin::Within<0, 10>),
                     &err_name,
-                    &NumericConstraint::Within(0, 10),
+                    &NumericConstraint::Within(
+                        crate::bounds::OrderedRange::try_new(0, 10).unwrap(),
+                    ),
                     true,
                     &try_new,
                     &[],
@@ -3003,7 +3012,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
-                    &NumericConstraint::Within(lo, hi),
+                    &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
                     false,
                     &try_new,
                     std::slice::from_ref(&target_a),
@@ -3029,7 +3038,7 @@ mod proptests {
                         &qual_ty,
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
-                        &NumericConstraint::Within(lo, hi),
+                        &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
                         false,
                         &try_new,
                         &[],
@@ -3057,7 +3066,7 @@ mod proptests {
                         &fallback_ty,
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
-                        &NumericConstraint::Within(lo, hi),
+                        &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
                         false,
                         &try_new,
                         &[],
@@ -3153,7 +3162,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
-                    &NumericConstraint::Within(lo, hi),
+                    &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
                     false,
                     &try_new,
                     std::slice::from_ref(&target_a),

@@ -7,6 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
+use crate::bounds::OrderedRange;
 use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
 use crate::schema_emit::{
@@ -79,15 +80,15 @@ type NaiveDateCeDays = verin_core::Refined<
 >;
 
 enum FieldConstraint {
-    DateRange(NaiveDateCeDays, NaiveDateCeDays),
+    DateRange(OrderedRange<NaiveDateCeDays>),
     DateAtLeast(NaiveDateCeDays),
     DateAtMost(NaiveDateCeDays),
-    LenItems(usize, usize),
-    LenEntries(usize, usize),
-    Bytes(usize, usize),
-    Chars(usize, usize),
+    LenItems(OrderedRange<usize>),
+    LenEntries(OrderedRange<usize>),
+    Bytes(OrderedRange<usize>),
+    Chars(OrderedRange<usize>),
     NonEmpty,
-    NumWithin(i128, i128),
+    NumWithin(OrderedRange<i128>),
     NumAtLeast(i128),
     NumAtMost(i128),
 }
@@ -134,22 +135,10 @@ impl Parse for FieldConstraint {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let constraint = if let Ok(ident) = input.parse::<Ident>() {
             match ident.to_string().as_str() {
-                "len" => {
-                    let (min, max) = parse_usize_range(input)?;
-                    Self::LenItems(min, max)
-                }
-                "len_entries" => {
-                    let (min, max) = parse_usize_range(input)?;
-                    Self::LenEntries(min, max)
-                }
-                "bytes" => {
-                    let (min, max) = parse_usize_range(input)?;
-                    Self::Bytes(min, max)
-                }
-                "chars" => {
-                    let (min, max) = parse_usize_range(input)?;
-                    Self::Chars(min, max)
-                }
+                "len" => Self::LenItems(parse_usize_range(input)?),
+                "len_entries" => Self::LenEntries(parse_usize_range(input)?),
+                "bytes" => Self::Bytes(parse_usize_range(input)?),
+                "chars" => Self::Chars(parse_usize_range(input)?),
                 "non_empty" => Self::NonEmpty,
                 other => {
                     return Err(syn::Error::new(
@@ -170,13 +159,13 @@ impl Parse for FieldConstraint {
             let (min_days, span) = parse_date_literal(input)?;
             if input.parse::<Token![..=]>().is_ok() {
                 let (max_days, _) = parse_date_literal(input)?;
-                if min_days > max_days {
-                    return Err(syn::Error::new(
+                let ordered = OrderedRange::try_new(min_days, max_days).ok_or_else(|| {
+                    syn::Error::new(
                         span,
                         "date range minimum must be less than or equal to maximum",
-                    ));
-                }
-                Self::DateRange(min_days, max_days)
+                    )
+                })?;
+                Self::DateRange(ordered)
             } else if input.parse::<Token![..]>().is_ok() {
                 if !input.is_empty() {
                     return Err(input
@@ -187,10 +176,14 @@ impl Parse for FieldConstraint {
                 return Err(input.error("expected `..=` or `..` after date literal"));
             }
         } else {
+            let span = input.span();
             let min = parse_signed_i128(input)?;
             if input.parse::<Token![..=]>().is_ok() {
                 let max = parse_signed_i128(input)?;
-                Self::NumWithin(min, max)
+                let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
+                    syn::Error::new(span, "numeric range minimum must be <= maximum")
+                })?;
+                Self::NumWithin(ordered)
             } else if input.parse::<Token![..]>().is_ok() {
                 if !input.is_empty() {
                     return Err(input.error("use inclusive `..=` numeric ranges like `0..=100`"));
@@ -305,9 +298,9 @@ fn constraint_tokens(
     field_ty: &Type,
 ) -> (TokenStream, TokenStream, TokenStream) {
     match constraint {
-        FieldConstraint::DateRange(min, max) => {
-            let min = *min.as_inner();
-            let max = *max.as_inner();
+        FieldConstraint::DateRange(range) => {
+            let min = *range.min().as_inner();
+            let max = *range.max().as_inner();
             (
                 quote! { ::verin::DateInRange<#min, #max> },
                 quote! { ::verin::RangeError<#field_ty> },
@@ -330,36 +323,51 @@ fn constraint_tokens(
                 quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#max>>(); },
             )
         }
-        FieldConstraint::LenItems(min, max) => (
-            quote! { ::verin::LenItems<#min, #max> },
-            quote! { ::verin::LenError },
-            quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
-        ),
-        FieldConstraint::LenEntries(min, max) => (
-            quote! { ::verin::LenEntries<#min, #max> },
-            quote! { ::verin::LenError },
-            quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
-        ),
-        FieldConstraint::Bytes(min, max) => (
-            quote! { ::verin::StrRule<::verin::LenBytes<#min, #max>> },
-            quote! { ::verin::ByteLenError },
-            quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
-        ),
-        FieldConstraint::Chars(min, max) => (
-            quote! { ::verin::StrRule<::verin::LenChars<#min, #max>> },
-            quote! { ::verin::CharLenError },
-            quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
-        ),
+        FieldConstraint::LenItems(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::LenItems<#min, #max> },
+                quote! { ::verin::LenError },
+                quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
+            )
+        }
+        FieldConstraint::LenEntries(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::LenEntries<#min, #max> },
+                quote! { ::verin::LenError },
+                quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
+            )
+        }
+        FieldConstraint::Bytes(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::StrRule<::verin::LenBytes<#min, #max>> },
+                quote! { ::verin::ByteLenError },
+                quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
+            )
+        }
+        FieldConstraint::Chars(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::StrRule<::verin::LenChars<#min, #max>> },
+                quote! { ::verin::CharLenError },
+                quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
+            )
+        }
         FieldConstraint::NonEmpty => (
             quote! { ::verin::StrRule<::verin::NonEmpty> },
             quote! { ::verin::EmptyError },
             quote! {},
         ),
-        FieldConstraint::NumWithin(min, max) => (
-            quote! { ::verin::Within<#min, #max> },
-            quote! { ::verin::RangeError<#field_ty> },
-            quote! { ::verin::__private::force_gate::<::verin::__private::WithinGate<#field_ty, #min, #max>>(); },
-        ),
+        FieldConstraint::NumWithin(range) => {
+            let (min, max) = (range.min(), range.max());
+            (
+                quote! { ::verin::Within<#min, #max> },
+                quote! { ::verin::RangeError<#field_ty> },
+                quote! { ::verin::__private::force_gate::<::verin::__private::WithinGate<#field_ty, #min, #max>>(); },
+            )
+        }
         FieldConstraint::NumAtLeast(min) => (
             quote! { ::verin::AtLeast<#min> },
             quote! { ::verin::BelowMin<#field_ty> },
@@ -386,9 +394,9 @@ fn field_arb_spec<'a>(
         return fallback_any();
     };
     let strat_expr = match c {
-        FieldConstraint::DateRange(min, max) => {
-            let min = *min.as_inner();
-            let max = *max.as_inner();
+        FieldConstraint::DateRange(range) => {
+            let min = *range.min().as_inner();
+            let max = *range.max().as_inner();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtLeast(min) => {
@@ -401,36 +409,44 @@ fn field_arb_spec<'a>(
             let min = max.saturating_sub(36_500);
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
-        FieldConstraint::LenItems(min, max) => {
+        FieldConstraint::LenItems(range) => {
             if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
+                let (min, max) = (range.min(), range.max());
                 quote! { ::verin::__private::bounded_vec_strategy::<#elem_ty>(#min, #max) }
             } else {
                 return fallback_any();
             }
         }
-        FieldConstraint::LenEntries(min, max) => {
+        FieldConstraint::LenEntries(range) => {
             if let Some((k, v)) = extract_map_kv_types_opt(field_ty) {
+                let (min, max) = (range.min(), range.max());
                 quote! { ::verin::__private::bounded_map_strategy::<#k, #v>(#min, #max) }
             } else {
                 return fallback_any();
             }
         }
-        FieldConstraint::Bytes(min, max) => quote! {
-            ::verin::__private::bounded_str_strategy(
-                0,
-                ::core::option::Option::None,
-                #min,
-                ::core::option::Option::Some(#max),
-            )
-        },
-        FieldConstraint::Chars(min, max) => quote! {
-            ::verin::__private::bounded_str_strategy(
-                #min,
-                ::core::option::Option::Some(#max),
-                0,
-                ::core::option::Option::None,
-            )
-        },
+        FieldConstraint::Bytes(range) => {
+            let (min, max) = (range.min(), range.max());
+            quote! {
+                ::verin::__private::bounded_str_strategy(
+                    0,
+                    ::core::option::Option::None,
+                    #min,
+                    ::core::option::Option::Some(#max),
+                )
+            }
+        }
+        FieldConstraint::Chars(range) => {
+            let (min, max) = (range.min(), range.max());
+            quote! {
+                ::verin::__private::bounded_str_strategy(
+                    #min,
+                    ::core::option::Option::Some(#max),
+                    0,
+                    ::core::option::Option::None,
+                )
+            }
+        }
         FieldConstraint::NonEmpty => quote! {
             ::verin::__private::bounded_str_strategy(
                 1,
@@ -439,7 +455,8 @@ fn field_arb_spec<'a>(
                 ::core::option::Option::None,
             )
         },
-        FieldConstraint::NumWithin(min, max) => {
+        FieldConstraint::NumWithin(range) => {
+            let (min, max) = (range.min(), range.max());
             quote! { ::verin::__private::bounded_int_strategy::<#field_ty>(#min, #max) }
         }
         FieldConstraint::NumAtLeast(min) => quote! {
@@ -478,8 +495,9 @@ fn field_schema_spec(
             schema_expr: quote! { ::verin::__private::date_field_schemars() },
             uses_generator: false,
         },
-        FieldConstraint::LenItems(min, max) => {
+        FieldConstraint::LenItems(range) => {
             if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
+                let (min, max) = (range.min(), range.max());
                 ModelSchemaField {
                     ident,
                     schema_expr: quote! {
@@ -503,8 +521,9 @@ fn field_schema_spec(
                 }
             }
         }
-        FieldConstraint::LenEntries(min, max) => {
+        FieldConstraint::LenEntries(range) => {
             if let Some((_k, val_ty)) = extract_map_kv_types_opt(field_ty) {
+                let (min, max) = (range.min(), range.max());
                 ModelSchemaField {
                     ident,
                     schema_expr: quote! {
@@ -616,7 +635,7 @@ fn verus_field_spec(
     };
 
     let int_bound = match *constraint {
-        FieldConstraint::NumWithin(min, max) => Some(IntBound::Within(min, max)),
+        FieldConstraint::NumWithin(range) => Some(IntBound::Within(range.min(), range.max())),
         FieldConstraint::NumAtLeast(min) => Some(IntBound::AtLeast(min)),
         FieldConstraint::NumAtMost(max) => Some(IntBound::AtMost(max)),
         _ => None,
@@ -647,8 +666,14 @@ fn verus_field_spec(
                 return None;
             }
             let str_pred = match *constraint {
-                FieldConstraint::Bytes(min, max) => quote! { ::verin::LenBytes<#min, #max> },
-                FieldConstraint::Chars(min, max) => quote! { ::verin::LenChars<#min, #max> },
+                FieldConstraint::Bytes(range) => {
+                    let (min, max) = (range.min(), range.max());
+                    quote! { ::verin::LenBytes<#min, #max> }
+                }
+                FieldConstraint::Chars(range) => {
+                    let (min, max) = (range.min(), range.max());
+                    quote! { ::verin::LenChars<#min, #max> }
+                }
                 _ => quote! { ::verin::NonEmpty },
             };
             Some(mk_from_check(
@@ -656,16 +681,16 @@ fn verus_field_spec(
                 quote! { <#str_pred as VerusStrPred>::verus_check_str(#ident.as_str()) },
             ))
         }
-        FieldConstraint::LenItems(min, max)
+        FieldConstraint::LenItems(range)
             if extract_vec_elem_type_opt(field_ty).is_some_and(is_verus_builtin_type) =>
         {
-            Some(mk_len_bounds(min, max))
+            Some(mk_len_bounds(range.min(), range.max()))
         }
-        FieldConstraint::LenEntries(min, max)
+        FieldConstraint::LenEntries(range)
             if extract_map_kv_types_opt(field_ty)
                 .is_some_and(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v)) =>
         {
-            Some(mk_len_bounds(min, max))
+            Some(mk_len_bounds(range.min(), range.max()))
         }
         _ => None,
     }
@@ -1168,15 +1193,15 @@ mod test_support {
 
     pub(super) fn summarize(fc: &FieldConstraint) -> String {
         match fc {
-            FieldConstraint::DateRange(a, b) => format!("DateRange({a},{b})"),
+            FieldConstraint::DateRange(r) => format!("DateRange({},{})", r.min(), r.max()),
             FieldConstraint::DateAtLeast(a) => format!("DateAtLeast({a})"),
             FieldConstraint::DateAtMost(b) => format!("DateAtMost({b})"),
-            FieldConstraint::LenItems(a, b) => format!("LenItems({a},{b})"),
-            FieldConstraint::LenEntries(a, b) => format!("LenEntries({a},{b})"),
-            FieldConstraint::Bytes(a, b) => format!("Bytes({a},{b})"),
-            FieldConstraint::Chars(a, b) => format!("Chars({a},{b})"),
+            FieldConstraint::LenItems(r) => format!("LenItems({},{})", r.min(), r.max()),
+            FieldConstraint::LenEntries(r) => format!("LenEntries({},{})", r.min(), r.max()),
+            FieldConstraint::Bytes(r) => format!("Bytes({},{})", r.min(), r.max()),
+            FieldConstraint::Chars(r) => format!("Chars({},{})", r.min(), r.max()),
             FieldConstraint::NonEmpty => "NonEmpty".to_owned(),
-            FieldConstraint::NumWithin(a, b) => format!("NumWithin({a},{b})"),
+            FieldConstraint::NumWithin(r) => format!("NumWithin({},{})", r.min(), r.max()),
             FieldConstraint::NumAtLeast(a) => format!("NumAtLeast({a})"),
             FieldConstraint::NumAtMost(b) => format!("NumAtMost({b})"),
         }
@@ -1331,6 +1356,7 @@ mod tests {
                     (quote!(2025 - x), "expected `..=` or `..` after numeric bound"),
                     (quote!(1), "expected `..=` or `..` after numeric bound"),
                     (quote!(1..10), "use inclusive `..=` numeric ranges"),
+                    (quote!(10..=1), "numeric range minimum must be <= maximum"),
                     (quote!(2025 - 01 - 01), "expected `..=` or `..` after date literal"),
                     (quote!(2025 - 01 - 01..2026 - 01 - 01), "use inclusive `..=` date ranges"),
                     (
@@ -2143,6 +2169,7 @@ mod proptests {
                         (quote!(2025 - x), "expected `..=` or `..` after numeric bound"),
                         (quote!(1), "expected `..=` or `..` after numeric bound"),
                         (quote!(1..10), "use inclusive `..=` numeric ranges"),
+                        (quote!(10..=1), "numeric range minimum must be <= maximum"),
                         (quote!(2025 - 01 - 01), "expected `..=` or `..` after date literal"),
                         (quote!(2025 - 01 - 01..2026 - 01 - 01), "use inclusive `..=` date ranges"),
                         (
