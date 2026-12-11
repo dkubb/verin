@@ -1302,3 +1302,41 @@ fn assert_boundaries_and_proptest_handle_trimmed_printable_and_multibyte_utf8() 
         assert!(p.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
     });
 }
+
+#[test]
+fn same_named_domains_in_distinct_modules_do_not_collide_in_json_schema() {
+    mod product {
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Id(u32);
+    }
+
+    mod order {
+        #[verin::domain(100..=200)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Id(u32);
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LineItem {
+        product: product::Id,
+        order: order::Id,
+        #[verin(1..=5)]
+        quantity: u8,
+    }
+
+    let json_schema = serde_json::to_value(schemars::schema_for!(LineItem)).unwrap();
+    let validator = jsonschema::validator_for(&json_schema).unwrap();
+
+    for (raw, expected) in [
+        (r#"{"product":1,"order":100,"quantity":1}"#, true),
+        (r#"{"product":10,"order":200,"quantity":5}"#, true),
+        (r#"{"product":1,"order":1,"quantity":1}"#, false),
+        (r#"{"product":100,"order":100,"quantity":1}"#, false),
+    ] {
+        let json: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::from_str::<LineItem>(raw).is_ok(), expected, "serde for {raw}");
+        assert_eq!(validator.is_valid(&json), expected, "jsonschema for {raw}: {json_schema}");
+    }
+}

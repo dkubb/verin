@@ -15,6 +15,10 @@ fn emit_json_schema_impl(name: &Ident, gen_param: &TokenStream, body: &TokenStre
                 ::verin::__private::Cow::Borrowed(#schema_name)
             }
 
+            fn schema_id() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(::core::any::type_name::<Self>())
+            }
+
             fn json_schema(
                 #gen_param: &mut ::verin::__private::SchemarsGenerator,
             ) -> ::verin::__private::schemars::Schema {
@@ -505,6 +509,8 @@ mod tests {
             {
                 assert!(rendered.contains("JsonSchema for DiscountRate"));
                 assert!(rendered.contains("\"DiscountRate\""));
+                assert!(rendered.contains("fn schema_id"));
+                assert!(rendered.contains("type_name :: < Self > ()"));
                 assert!(rendered.contains("DomainType > :: schema"));
             }
             #[cfg(not(feature = "schemars"))]
@@ -943,6 +949,8 @@ mod proptests {
                     let expected_name = format!("\"{name}\"");
                     prop_assert!(rendered.contains(&expected_impl));
                     prop_assert!(rendered.contains(&expected_name));
+                    prop_assert!(rendered.contains("fn schema_id"));
+                    prop_assert!(rendered.contains("type_name :: < Self > ()"));
                 }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());
