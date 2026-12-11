@@ -30,7 +30,7 @@ fn emit_json_schema_impl(
             }
 
             fn schema_id() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(::core::any::type_name::<Self>())
+                ::verin::__private::type_schema_id::<Self>()
             }
 
             #inline_method
@@ -559,7 +559,7 @@ mod tests {
                 assert!(rendered.contains("JsonSchema for DiscountRate"));
                 assert!(rendered.contains("\"DiscountRate\""));
                 assert!(rendered.contains("fn schema_id"));
-                assert!(rendered.contains("type_name :: < Self > ()"));
+                assert!(rendered.contains("type_schema_id :: < Self > ()"));
                 assert!(rendered.contains("DomainType > :: schema"));
             }
             #[cfg(not(feature = "schemars"))]
@@ -1019,7 +1019,7 @@ mod proptests {
                     prop_assert!(rendered.contains(&expected_impl));
                     prop_assert!(rendered.contains(&expected_name));
                     prop_assert!(rendered.contains("fn schema_id"));
-                    prop_assert!(rendered.contains("type_name :: < Self > ()"));
+                    prop_assert!(rendered.contains("type_schema_id :: < Self > ()"));
                 }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());

@@ -1,7 +1,8 @@
 //! `schemars` JSON Schema / `OpenAPI` adapter derived directly from
 //! [`crate::Schema`].
 
-use alloc::string::String;
+use alloc::borrow::Cow;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub use ::schemars;
@@ -23,34 +24,59 @@ fn f64_step_up_nonzero(x: f64) -> f64 {
     if x > 0.0 { f64::from_bits(bits + 1) } else { f64::from_bits(bits - 1) }
 }
 
+/// Compare a serialized finite scientific-notation JSON number (`|f| >= 2^63`,
+/// same sign as `target`) against `target` using exact `u128` integer
+/// arithmetic, avoiding binary `f64` round-trip cancellation.
+fn compare_large_json_decimal(token: &str, target: i128) -> core::cmp::Ordering {
+    let body = token.strip_prefix('-').unwrap_or(token);
+    let (mantissa, exp_str) = body.split_once('e').unwrap_or((body, "0"));
+    let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mut digits = 0_u128;
+    for b in whole.bytes().chain(frac.bytes()) {
+        digits = digits * 10 + u128::from(b - b'0');
+    }
+    let exp = exp_str.trim_start_matches('+').parse::<u32>().unwrap_or(0);
+    let frac_len = u32::try_from(frac.len()).unwrap_or(0);
+    let mag = digits * 10_u128.pow(exp - frac_len);
+    let target_mag = target.unsigned_abs();
+    if target < 0 { target_mag.cmp(&mag) } else { mag.cmp(&target_mag) }
+}
+
 /// Encode an `i128` bound into a JSON number without losing precision across
 /// `i64::MIN..=u64::MAX` (`i8..=i64`, `u8..=u64`, `isize`, `usize`). Values
-/// outside that range fall back to IEEE-754 `f64` rounded **outward** (`-∞`
-/// for `minimum`, `+∞` for `maximum`) so no valid serialized `i128` value is
-/// rejected by its own JSON Schema.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+/// outside that range fall back to IEEE-754 `f64` stepped **outward** (`-∞`
+/// for `minimum`, `+∞` for `maximum`) until the exact decimal value of the
+/// emitted JSON token encloses `v`, guaranteeing no valid serialized `i128`
+/// value is ever rejected by exact-decimal JSON Schema validators.
+#[allow(clippy::cast_precision_loss)]
 fn i128_to_json_bound(v: i128, round_up: bool) -> Value {
     if let Ok(n) = i64::try_from(v) {
         Value::from(n)
     } else if let Ok(n) = u64::try_from(v) {
         Value::from(n)
     } else {
-        const TWO_POW_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
-        let f = v as f64;
-        let adjusted = if f >= TWO_POW_127 {
-            if round_up { f } else { f64_step_down_nonzero(f) }
-        } else {
-            let back = f as i128;
-            if !round_up && back > v {
-                f64_step_down_nonzero(f)
-            } else if round_up && back < v {
-                f64_step_up_nonzero(f)
+        let mut f = v as f64;
+        loop {
+            let val = Value::from(f);
+            let ord = compare_large_json_decimal(&val.to_string(), v);
+            if !round_up && ord.is_gt() {
+                f = f64_step_down_nonzero(f);
+            } else if round_up && ord.is_lt() {
+                f = f64_step_up_nonzero(f);
             } else {
-                f
+                return val;
             }
-        };
-        Value::from(adjusted)
+        }
     }
+}
+
+/// Compute a globally unique `schemars` schema ID for `T` by combining its
+/// diagnostic type name with its Rust [`core::any::TypeId`], preventing `$defs`
+/// collisions between identically named block-local models, vectors, and maps
+/// while keeping clean `schema_name()` keys in non-colliding schemas.
+#[must_use]
+pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
+    Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
 fn saturating_u32(n: usize) -> u32 {
@@ -187,6 +213,27 @@ pub fn date_field_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("date"));
+    JsonSchemaVal::from(obj)
+}
+
+/// Build a JSON Schema for a `chrono::NaiveDate` field whose range can extend
+/// outside four-digit years (`0000..=9999`), combining strict RFC 3339
+/// `"format": "date"` for 4-digit years with a disjoint signed extended-year
+/// pattern (`+YYYYY-MM-DD`, `-YYYY-MM-DD`, `-YYYYY-MM-DD`) so malformed strings
+/// and invalid 4-digit calendar dates remain rejected under strict validation.
+#[must_use]
+pub fn extended_date_field_schemars() -> JsonSchemaVal {
+    let mut extended = Map::new();
+    extended.insert(String::from("type"), Value::from("string"));
+    extended.insert(
+        String::from("pattern"),
+        Value::from(r"^([+-][0-9]{5,}|-[0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"),
+    );
+    let mut obj = Map::new();
+    obj.insert(
+        String::from("oneOf"),
+        Value::Array(alloc::vec![Value::from(date_field_schemars()), Value::Object(extended)]),
+    );
     JsonSchemaVal::from(obj)
 }
 
@@ -688,6 +735,40 @@ mod tests {
             assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
         }
     }
+
+    mod extended_date_field_schemars {
+        use serde_json::Value;
+
+        use super::super::extended_date_field_schemars;
+
+        #[test]
+        fn builds_disjoint_one_of_rfc3339_and_extended_year_pattern() {
+            let val = Value::from(extended_date_field_schemars());
+            let one_of = val.as_object().unwrap().get("oneOf").unwrap().as_array().unwrap();
+            assert_eq!(one_of.len(), 2);
+            assert_eq!(one_of[0].get("format"), Some(&Value::from("date")));
+            assert!(one_of[1].get("pattern").and_then(Value::as_str).unwrap().starts_with('^'));
+        }
+    }
+
+    mod type_schema_id {
+        use super::super::type_schema_id;
+
+        #[test]
+        fn distinguishes_block_local_types_with_identical_type_names() {
+            let first = {
+                struct Entry;
+                type_schema_id::<Entry>()
+            };
+            let second = {
+                struct Entry;
+                type_schema_id::<Entry>()
+            };
+            assert_ne!(first, second);
+            assert!(first.contains("Entry#TypeId"));
+            assert!(second.contains("Entry#TypeId"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1136,6 +1217,56 @@ mod proptests {
                     f64_js.as_object().unwrap().get("minimum").and_then(Value::as_f64),
                     Some(f64::from(lo_f32))
                 );
+            }
+        }
+    }
+
+    mod extended_date_field_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::extended_date_field_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_two_branch_one_of(_n in 0u8..8u8) {
+                let val = Value::from(extended_date_field_schemars());
+                let one_of = val.as_object().unwrap().get("oneOf").unwrap().as_array().unwrap();
+                prop_assert_eq!(one_of.len(), 2);
+                prop_assert_eq!(one_of[0].get("format"), Some(&Value::from("date")));
+                prop_assert!(one_of[1].get("pattern").is_some());
+            }
+        }
+    }
+
+    mod type_schema_id {
+        use proptest::prelude::*;
+
+        use super::super::type_schema_id;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn distinct_types_always_yield_distinct_ids(pick in 0u8..2u8) {
+                let id_u8 = type_schema_id::<u8>();
+                let id_u16 = type_schema_id::<u16>();
+                prop_assert_ne!(id_u8.as_ref(), id_u16.as_ref());
+                if pick == 0 {
+                    prop_assert!(id_u8.contains("u8#TypeId"));
+                } else {
+                    prop_assert!(id_u16.contains("u16#TypeId"));
+                }
             }
         }
     }

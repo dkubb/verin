@@ -808,7 +808,7 @@ mod tests {
                 (&["test", "--skip-ui"], "--skip", 3),
                 (&["ui-tests"], "compile_fail", 1),
                 (&["examples"], "--example", 2),
-                (&["doc-build"], "doc", 1),
+                (&["doc-build"], "doc", 2),
                 (&["deny"], "deny", 1),
                 (&["msrv"], "test", 1),
                 (&["kani"], "kani", 1),
@@ -904,7 +904,7 @@ mod tests {
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
-            assert_eq!(cir.status_calls.len(), 12);
+            assert_eq!(cir.status_calls.len(), 13);
         }
     }
 }
@@ -1083,7 +1083,7 @@ mod proptests {
                     (&["test", "--skip-ui"], "--skip", 3),
                     (&["ui-tests"], "compile_fail", 1),
                     (&["examples"], "--example", 2),
-                    (&["doc-build"], "doc", 1),
+                    (&["doc-build"], "doc", 2),
                     (&["deny"], "deny", 1),
                     (&["msrv"], "test", 1),
                     (&["kani"], "kani", 1),
@@ -1172,7 +1172,7 @@ mod proptests {
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
-                prop_assert_eq!(cir.status_calls.len(), 12);
+                prop_assert_eq!(cir.status_calls.len(), 13);
             }
         }
     }

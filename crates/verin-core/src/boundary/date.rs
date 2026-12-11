@@ -1,6 +1,6 @@
 //! Quarantined `chrono::NaiveDate` range predicates.
 //!
-//! Dates are compared via [`chrono::Datelike::num_days_from_ce`] against
+//! Dates are compared via `chrono::Datelike::num_days_from_ce` against
 //! compile-time validated CE day bounds.
 
 #[cfg(feature = "chrono")]

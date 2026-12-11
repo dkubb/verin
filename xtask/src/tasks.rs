@@ -351,11 +351,20 @@ pub fn docs(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
     runner.run_status(&Program::Tool(Tool::Mado), &args, &[], &[], StdinMode::Null, Some(repo_root))
 }
 
-/// Verifies rustdoc builds cleanly without warnings.
+/// Verifies rustdoc builds cleanly without warnings in both all-features
+/// workspace mode and isolated `verin-core` no-default-features mode.
 pub fn doc_build(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["doc", "--all-features", "--no-deps", "--workspace"],
+        &[(EnvVar::RustdocFlags, EnvArg::Static(StaticEnvValue::RustdocDenyWarnings))],
+        &[],
+        StdinMode::Inherit,
+        Some(repo_root),
+    )?;
+    runner.run_status(
+        &Program::Tool(Tool::Cargo),
+        &["doc", "--no-default-features", "--no-deps", "--package", "verin-core"],
         &[(EnvVar::RustdocFlags, EnvArg::Static(StaticEnvValue::RustdocDenyWarnings))],
         &[],
         StdinMode::Inherit,
@@ -895,14 +904,21 @@ mod tests {
         fn builds_workspace_docs_with_deny_warnings_and_propagates_errors() {
             let mut r = FakeRunner::default();
             doc_build(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
             assert_eq!(
                 r.status_calls[0].envs,
                 vec![(EnvVar::RustdocFlags, "--deny warnings".to_owned())]
             );
+            assert!(r.status_calls[1].args.contains(&"--no-default-features".to_owned()));
 
-            let mut fail = FakeRunner::default();
-            fail.push_status(Err("doc".to_owned()));
-            assert_eq!(doc_build(Path::new("/repo"), &mut fail).unwrap_err(), "doc");
+            let mut fail_first = FakeRunner::default();
+            fail_first.push_status(Err("doc1".to_owned()));
+            assert_eq!(doc_build(Path::new("/repo"), &mut fail_first).unwrap_err(), "doc1");
+
+            let mut fail_second = FakeRunner::default();
+            fail_second.push_status(Ok(()));
+            fail_second.push_status(Err("doc2".to_owned()));
+            assert_eq!(doc_build(Path::new("/repo"), &mut fail_second).unwrap_err(), "doc2");
         }
     }
 
@@ -1420,10 +1436,10 @@ mod tests {
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 12);
+            assert_eq!(r.status_calls.len(), 13);
 
             // Propagates failures across fmt_check, lint, test, examples, doc_build, and docs.
-            for fail_status in [0usize, 2, 5, 8, 10, 11] {
+            for fail_status in [0usize, 2, 5, 8, 10, 11, 12] {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -1743,10 +1759,16 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 doc_build(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
                 prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustdocFlags, "--deny warnings".to_owned())]);
+                prop_assert!(r.status_calls[1].args.contains(&"--no-default-features".to_owned()));
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
                 prop_assert!(doc_build(&root, &mut fail).is_err());
+                let mut fail2 = FakeRunner::default();
+                fail2.push_status(Ok(()));
+                fail2.push_status(Err("e2".to_owned()));
+                prop_assert!(doc_build(&root, &mut fail2).is_err());
             }
         }
     }
@@ -2294,9 +2316,9 @@ mod proptests {
                 r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 ci(root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 12);
+                prop_assert_eq!(r.status_calls.len(), 13);
 
-                for fail_status in [0usize, 2, 5, 8, 10, 11] {
+                for fail_status in [0usize, 2, 5, 8, 10, 11, 12] {
                     let mut f = FakeRunner::default();
                     f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                     f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));

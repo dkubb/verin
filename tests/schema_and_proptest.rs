@@ -1732,3 +1732,241 @@ fn all_core_strategies_satisfy_zero_rejection_and_shrink_invariants() {
         assert!((1..=10).contains(m.retries()));
     });
 }
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn block_local_containers_preserve_distinct_json_schemas_in_both_orders() {
+    use std::collections::BTreeMap;
+
+    fn assert_pair<T: schemars::JsonSchema + serde::Serialize + serde::de::DeserializeOwned>(
+        valid: &serde_json::Value,
+        invalid: &serde_json::Value,
+    ) {
+        let parsed: T = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), valid);
+        assert!(serde_json::from_value::<T>(invalid.clone()).is_err());
+        let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(valid), "valid rejected: {valid} against {schema}");
+        assert!(!validator.is_valid(invalid), "invalid accepted: {invalid} against {schema}");
+    }
+
+    // Two block-local models named `Entry`.
+    {
+        #[verin::model]
+        #[derive(Debug)]
+        struct Entry {
+            #[verin(1..=10)]
+            number: u16,
+        }
+        type First = Entry;
+        {
+            #[verin::model]
+            #[derive(Debug)]
+            struct Entry {
+                #[verin(100..=200)]
+                number: u16,
+            }
+            #[verin::model]
+            #[derive(Debug)]
+            struct Forward {
+                first: First,
+                second: Entry,
+                #[verin(1..=9)]
+                quantity: u8,
+            }
+            #[verin::model]
+            #[derive(Debug)]
+            struct Reverse {
+                second: Entry,
+                first: First,
+                #[verin(1..=9)]
+                quantity: u8,
+            }
+            assert_pair::<Forward>(
+                &serde_json::json!({"first": {"number": 1}, "second": {"number": 100}, "quantity": 1}),
+                &serde_json::json!({"first": {"number": 1}, "second": {"number": 1}, "quantity": 1}),
+            );
+            assert_pair::<Reverse>(
+                &serde_json::json!({"second": {"number": 100}, "first": {"number": 1}, "quantity": 1}),
+                &serde_json::json!({"second": {"number": 1}, "first": {"number": 1}, "quantity": 1}),
+            );
+        }
+    }
+
+    // Two block-local vector domains named `Items`.
+    {
+        #[verin::domain(len(1..=1))]
+        #[derive(Debug)]
+        struct Items(Vec<u8>);
+        type First = Items;
+        {
+            #[verin::domain(len(2..=2))]
+            #[derive(Debug)]
+            struct Items(Vec<u8>);
+            #[verin::model]
+            #[derive(Debug)]
+            struct Envelope {
+                first: First,
+                second: Items,
+                #[verin(1..=9)]
+                quantity: u8,
+            }
+            assert_pair::<Envelope>(
+                &serde_json::json!({"first": [1], "second": [1, 2], "quantity": 1}),
+                &serde_json::json!({"first": [1], "second": [1], "quantity": 1}),
+            );
+        }
+    }
+
+    // Two block-local map domains named `Directory`.
+    {
+        #[verin::domain(len_entries(1..=1))]
+        #[derive(Debug)]
+        struct Directory(BTreeMap<String, u8>);
+        type First = Directory;
+        {
+            #[verin::domain(len_entries(2..=2))]
+            #[derive(Debug)]
+            struct Directory(BTreeMap<String, u8>);
+            #[verin::model]
+            #[derive(Debug)]
+            struct Envelope {
+                first: First,
+                second: Directory,
+                #[verin(1..=9)]
+                quantity: u8,
+            }
+            assert_pair::<Envelope>(
+                &serde_json::json!({"first": {"a": 1}, "second": {"a": 1, "b": 2}, "quantity": 1}),
+                &serde_json::json!({"first": {"a": 1}, "second": {"a": 1}, "quantity": 1}),
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn i128_json_schema_tokens_enclose_exact_singleton_values() {
+    use core::cmp::Ordering;
+
+    fn compare_exact_decimal(token: &str, target: i128) -> Ordering {
+        let neg = token.starts_with('-');
+        let body = token.trim_start_matches('-');
+        let (base, exp) =
+            body.split_once('e').map_or((body, 0_i32), |(b, e)| (b, e.parse::<i32>().unwrap()));
+        let (whole, frac) = base.split_once('.').unwrap_or((base, ""));
+        let digits: u128 = format!("{whole}{frac}").parse().unwrap();
+        let power = exp - i32::try_from(frac.len()).unwrap();
+        let mut target_mag = target.unsigned_abs();
+        let mut exact = digits;
+        if power < 0 {
+            target_mag = target_mag.checked_mul(10_u128.pow(power.unsigned_abs())).unwrap();
+        } else {
+            exact = exact.checked_mul(10_u128.pow(power.unsigned_abs())).unwrap();
+        }
+        match (neg, target < 0) {
+            (false, false) => exact.cmp(&target_mag),
+            (true, true) => target_mag.cmp(&exact),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+        }
+    }
+
+    #[verin::domain(18446744073709551616..=18446744073709551616)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct ExactlyTwoTo64(i128);
+
+    let n = 1_i128 << 64;
+    let val = ExactlyTwoTo64::try_new(n).unwrap();
+    let wire = serde_json::to_string(&val).unwrap();
+    assert_eq!(wire, n.to_string());
+    assert_eq!(serde_json::from_str::<ExactlyTwoTo64>(&wire).unwrap(), val);
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<ExactlyTwoTo64>(&wire).unwrap()).unwrap(),
+        wire
+    );
+
+    let mut targets = vec![
+        i128::MIN,
+        i128::MIN + 1,
+        i128::from(i64::MIN),
+        -1,
+        0,
+        1,
+        i128::from(u64::MAX),
+        i128::MAX - 1,
+        i128::MAX,
+    ];
+    for power in 64..=126 {
+        let p = 1_i128 << power;
+        for offset in [-1, 0, 1] {
+            targets.extend([p + offset, -(p + offset)]);
+        }
+    }
+    for v in targets {
+        let js = verin::schema_to_schemars(&verin::Schema::IntInterval { min: v, max: v });
+        let lo = js.get("minimum").unwrap().to_string();
+        let hi = js.get("maximum").unwrap().to_string();
+        assert!(
+            compare_exact_decimal(&lo, v).is_le() && compare_exact_decimal(&hi, v).is_ge(),
+            "exact decimal bounds [{lo}, {hi}] failed to enclose {v}"
+        );
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "chrono-serde"))]
+#[test]
+fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
+    use chrono::NaiveDate;
+
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Period {
+        #[verin(0000-01-01..=9999-12-31)]
+        bounded: NaiveDate,
+        #[verin(9999-12-31..=10000-01-01)]
+        extended: NaiveDate,
+        #[verin(..=2024-12-31)]
+        past: NaiveDate,
+        #[verin(2025-01-01..)]
+        future: NaiveDate,
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(Period)).unwrap();
+    let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
+
+    for (y, m, d) in [(0, 1, 1), (0, 2, 29), (2000, 2, 29), (9999, 12, 31)] {
+        let value = Period::try_new(
+            NaiveDate::from_ymd_opt(y, m, d).unwrap(),
+            NaiveDate::from_ymd_opt(10000, 1, 1).unwrap(),
+            NaiveDate::MIN,
+            NaiveDate::MAX,
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&value).unwrap();
+        let back: Period = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, value);
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+        assert!(validator.is_valid(&serde_json::to_value(&value).unwrap()));
+    }
+
+    let valid = serde_json::json!({
+        "bounded": "2000-02-29",
+        "extended": "9999-12-31",
+        "past": "2024-02-29",
+        "future": "2025-01-01"
+    });
+    assert!(validator.is_valid(&valid));
+    for field in ["bounded", "extended", "past", "future"] {
+        for malformed in ["x", "2025-02-29", "2024-13-01", "2024-00-00", ""] {
+            let mut candidate = valid.clone();
+            candidate[field] = serde_json::json!(malformed);
+            assert!(serde_json::from_value::<Period>(candidate.clone()).is_err());
+            assert!(
+                !validator.is_valid(&candidate),
+                "strict schema accepted malformed date {malformed:?} in `{field}`: {schema}"
+            );
+        }
+    }
+}

@@ -531,16 +531,7 @@ fn field_schema_spec(
         | FieldConstraint::DateAtLeast(_)
         | FieldConstraint::DateAtMost(_) => ModelSchemaField {
             ident,
-            schema_expr: quote! {
-                ::verin::__private::schema_to_schemars(&::verin::Schema::Str {
-                    min_chars: 1,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: 1,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::ANY,
-                    opaque: false,
-                })
-            },
+            schema_expr: quote! { ::verin::__private::extended_date_field_schemars() },
             uses_generator: false,
         },
         FieldConstraint::LenItems(range) => {
@@ -1580,7 +1571,9 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(!ext_date.contains("date_field_schemars"));
+            assert!(ext_date.contains("DateInRange"));
+            #[cfg(feature = "schemars")]
+            assert!(ext_date.contains("extended_date_field_schemars"));
             assert!(!multi.contains("const _ : () = { } ;"));
             assert!(!multi.contains("__verin_if_not_verus"));
             #[cfg(feature = "proptest")]
