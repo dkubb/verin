@@ -56,21 +56,6 @@ pub struct NormalRelativePath;
 
 impl Sealed for NormalRelativePath {}
 
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> Result<(), PathError> {
-    let seg_len = end - start;
-    if seg_len == 0 {
-        return Err(PathError::EmptySegment);
-    }
-    if seg_len == 1 && bytes[start] == b'.' {
-        return Err(PathError::CurrentSegment);
-    }
-    if seg_len == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.' {
-        return Err(PathError::ParentSegment);
-    }
-    Ok(())
-}
-
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Byte is allowed in a `NormalRelativePath` (not `\`, not control `< 0x20`, not DEL `0x7F`).
@@ -296,39 +281,46 @@ vstd::prelude::verus! {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl Predicate<str> for NormalRelativePath {
     type Error = PathError;
 
     fn check(value: &str) -> Result<(), Self::Error> {
         let bytes = value.as_bytes();
-        let len = bytes.len();
-        if len == 0 {
+        if bytes.is_empty() {
             return Err(PathError::Empty);
         }
 
-        let mut i: usize = 0;
-        while i < len {
-            let byte = bytes[i];
+        for (byte_offset, &byte) in bytes.iter().enumerate() {
             if byte == b'\\' || byte < 0x20 || byte == 0x7F {
-                return Err(PathError::ForbiddenByte { byte_offset: i, byte });
+                return Err(PathError::ForbiddenByte { byte_offset, byte });
             }
-            i += 1;
         }
 
-        if bytes[0] == b'/' || (len >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
+        if matches!(bytes, [b'/', ..])
+            || matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic())
+        {
             return Err(PathError::AbsoluteRoot);
         }
 
-        let mut seg_start: usize = 0;
-        let mut pos: usize = seg_start;
-        while pos < len {
-            if bytes[pos] == b'/' {
-                check_path_segment(bytes, seg_start, pos)?;
-                seg_start = pos + 1;
+        for seg in bytes.split(|&b| b == b'/') {
+            match seg {
+                b"" => return Err(PathError::EmptySegment),
+                b"." => return Err(PathError::CurrentSegment),
+                b".." => return Err(PathError::ParentSegment),
+                _ => {}
             }
-            pos += 1;
         }
-        check_path_segment(bytes, seg_start, len)
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl Predicate<str> for NormalRelativePath {
+    type Error = PathError;
+
+    fn check(value: &str) -> Result<(), Self::Error> {
+        check_normal_relative_path_bytes(value.as_bytes())
     }
 }
 
