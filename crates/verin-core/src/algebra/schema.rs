@@ -785,9 +785,12 @@ vstd::prelude::verus! {
         cs2: CharSet,
     ) -> (out: Option<StrBounds>)
         ensures
-            out matches Some((_, _, _, _, cs)) ==> (
+            out matches Some((cmin, cmax, bmin, bmax, cs)) ==> (
                 cs.ascii_mask == (cs1.ascii_mask & cs2.ascii_mask)
                 && cs.allow_non_ascii == (cs1.allow_non_ascii && cs2.allow_non_ascii)
+                && (spec_charset_is_empty(cs) ==> (
+                    cmin == 0 && bmin == 0 && cmax == Some(0usize) && bmax == Some(0usize)
+                ))
             ),
             out matches Some((cmin, cmax, bmin, bmax, cs)) ==> (
                 forall|nc: int, nb: int|
@@ -1008,6 +1011,56 @@ vstd::prelude::verus! {
             }
             out
         }
+    }
+
+    /// Commutativity and idempotence of `usize` length-bound intersection semantics.
+    pub proof fn lemma_usize_bounds_intersection_algebra(
+        a1: usize,
+        b1: Option<usize>,
+        a2: usize,
+        b2: Option<usize>,
+        x: int,
+    )
+        ensures
+            (spec_in_usize_bounds(x, a1, b1) && spec_in_usize_bounds(x, a2, b2))
+                <==> (spec_in_usize_bounds(x, a2, b2) && spec_in_usize_bounds(x, a1, b1)),
+            (spec_in_usize_bounds(x, a1, b1) && spec_in_usize_bounds(x, a1, b1))
+                <==> spec_in_usize_bounds(x, a1, b1),
+    {
+    }
+
+    /// Commutativity and idempotence of UTF-8 string-bound intersection semantics
+    /// and underlying [`CharSet`] bitmask intersection.
+    #[allow(clippy::too_many_arguments)]
+    pub proof fn lemma_str_bounds_intersection_algebra(
+        cmin1: usize,
+        cmax1: Option<usize>,
+        bmin1: usize,
+        bmax1: Option<usize>,
+        cs1: CharSet,
+        cmin2: usize,
+        cmax2: Option<usize>,
+        bmin2: usize,
+        bmax2: Option<usize>,
+        cs2: CharSet,
+        nc: int,
+        nb: int,
+    )
+        ensures
+            (cs1.ascii_mask & cs2.ascii_mask) == (cs2.ascii_mask & cs1.ascii_mask),
+            (cs1.ascii_mask & cs1.ascii_mask) == cs1.ascii_mask,
+            (spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2))
+                <==> (spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2)
+                    && spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)),
+            (spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                && spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1))
+                <==> spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1),
+    {
+        let m1 = cs1.ascii_mask;
+        let m2 = cs2.ascii_mask;
+        assert((m1 & m2) == (m2 & m1)) by (bit_vector);
+        assert((m1 & m1) == m1) by (bit_vector);
     }
 }
 

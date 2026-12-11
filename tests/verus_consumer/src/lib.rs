@@ -13,7 +13,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::{nat, old};
+use vstd::prelude::{int, nat, old};
+#[cfg(verus_keep_ghost)]
+use vstd::utf8::encode_utf8;
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
@@ -541,7 +543,18 @@ verin::verus! {
     /// Downstream proof exercising zero-allocation `FlightCodeRef::try_new(&str)`.
     pub fn parse_flight_code_ref<'a>(raw: &'a str) -> (out: Option<u8>)
         ensures
-            out matches Some(b) ==> ((b'A' <= b && b <= b'Z') || (b'0' <= b && b <= b'9')),
+            out matches Some(b) ==> (
+                b == encode_utf8(raw@)[0]
+                && ((b'A' <= b && b <= b'Z') || (b'0' <= b && b <= b'9'))
+            ),
+            out.is_some() <==> (
+                2 <= encode_utf8(raw@).len() && encode_utf8(raw@).len() <= 4
+                && (forall|i: int|
+                    0 <= i && i < encode_utf8(raw@).len() ==> (
+                        (b'A' <= #[trigger] encode_utf8(raw@)[i] && encode_utf8(raw@)[i] <= b'Z')
+                        || (b'0' <= encode_utf8(raw@)[i] && encode_utf8(raw@)[i] <= b'9')
+                    ))
+            ),
     {
         match FlightCodeRef::try_new(raw) {
             Ok(view) => Some(view.as_str().as_bytes()[0]),
@@ -651,12 +664,43 @@ verin::verus! {
         code.as_str().as_bytes()[0]
     }
 
+    /// Verified helper doubling a fare with wrapping arithmetic.
+    fn double_u32(v: u32) -> (res: u32)
+        ensures
+            res == v.wrapping_mul(2),
+    {
+        v.wrapping_mul(2)
+    }
+
+    /// Verified helper mapping each [`CabinClass`] to its default fare.
+    fn cabin_default_fare(cabin: CabinClass) -> (fare: u32)
+        ensures
+            fare == match cabin {
+                CabinClass::Economy => 100u32,
+                CabinClass::Business => 300u32,
+                CabinClass::First => 900u32,
+            },
+    {
+        match cabin {
+            CabinClass::Economy => 100u32,
+            CabinClass::Business => 300u32,
+            CabinClass::First => 900u32,
+        }
+    }
+
     /// Downstream proof exercising verified `TotalMap<CabinClass, u32>` parity (`verus_try_from_pairs`, `from_fn`, `map`, `Clone`).
     pub fn build_and_double_cabin_fares(
         eco: u32,
         biz: u32,
         first: u32,
-    ) -> (out: Option<verin::TotalMap<CabinClass, u32>>) {
+    ) -> (out: Option<verin::TotalMap<CabinClass, u32>>)
+        ensures
+            out matches Some(tbl)
+                && tbl@.len() == 3
+                && tbl@[0] == eco.wrapping_mul(2)
+                && tbl@[1] == biz.wrapping_mul(2)
+                && tbl@[2] == first.wrapping_mul(2),
+    {
         let mut pairs: Vec<(CabinClass, u32)> = Vec::new();
         pairs.push((CabinClass::Economy, eco));
         pairs.push((CabinClass::Business, biz));
@@ -664,10 +708,35 @@ verin::verus! {
         match verin::TotalMap::verus_try_from_pairs(pairs) {
             Ok(tbl) => {
                 let cloned = tbl.clone();
-                let doubled = cloned.map(|v: u32| v.wrapping_mul(2));
+                let doubled = cloned.map(double_u32);
                 Some(doubled)
             }
-            Err(_) => None,
+            Err(_err) => {
+                proof {
+                    use verin::__private::__verus_internal::VerusClosedSet;
+                    match _err {
+                        verin::TotalMapError::DuplicateKey(_) => {
+                            assert(pairs@[0].0.spec_index() == 0);
+                            assert(pairs@[1].0.spec_index() == 1);
+                            assert(pairs@[2].0.spec_index() == 2);
+                        }
+                        verin::TotalMapError::MissingKey(miss) => {
+                            match miss {
+                                CabinClass::Economy => {
+                                    assert(pairs@[0].0.spec_index() == miss.spec_index());
+                                }
+                                CabinClass::Business => {
+                                    assert(pairs@[1].0.spec_index() == miss.spec_index());
+                                }
+                                CabinClass::First => {
+                                    assert(pairs@[2].0.spec_index() == miss.spec_index());
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 
@@ -675,12 +744,11 @@ verin::verus! {
     pub fn default_cabin_fares() -> (out: verin::TotalMap<CabinClass, u32>)
         ensures
             out@.len() == 3,
+            out@[0] == 100u32,
+            out@[1] == 300u32,
+            out@[2] == 900u32,
     {
-        verin::TotalMap::from_fn(|cabin: CabinClass| match cabin {
-            CabinClass::Economy => 100u32,
-            CabinClass::Business => 300u32,
-            CabinClass::First => 900u32,
-        })
+        verin::TotalMap::from_fn(cabin_default_fare)
     }
 
     /// Downstream proof exercising verified `BTreeMap<u32, u64>` (`len(1..=4)` + verified `Clone`).
@@ -742,22 +810,27 @@ verin::verus! {
     }
 
     /// Downstream proof exercising field-constrained `VerifiedRecord` getters with ZERO `requires`.
-    pub fn inspect_verified_record(rec: &VerifiedRecord) -> (out: (u16, usize, usize, u8))
+    pub fn inspect_verified_record(rec: &VerifiedRecord) -> (out: (u16, usize, usize, u8, u8))
         ensures
+            out.0 == rec.spec_score(),
             1 <= out.0 && out.0 <= 100,
+            out.1 as nat == rec.spec_tags()@.len(),
             1 <= out.1 && out.1 <= 4,
+            out.2 as nat == rec.spec_meta()@.len(),
             1 <= out.2 && out.2 <= 4,
+            out.3 == encode_utf8(rec.spec_note()@)[0],
+            out.4 == encode_utf8(rec.spec_code()@)[0],
     {
         let score = *rec.score();
         let tags_len = rec.tags().len();
         let meta_len = rec.meta().len();
         let first_note_byte = rec.note().as_str().as_bytes()[0];
         let _ = rec.tags()[0];
-        let _ = rec.code().as_str().as_bytes()[0];
+        let first_code_byte = rec.code().as_str().as_bytes()[0];
         let _ = rec.attempts();
         let _ = rec.retries();
         let _ = rec.title();
-        (score, tags_len, meta_len, first_note_byte)
+        (score, tags_len, meta_len, first_note_byte, first_code_byte)
     }
 
     /// Downstream proof exercising verified `Clone::clone` postconditions on
@@ -778,6 +851,8 @@ verin::verus! {
 mod visibility_regression {
     use alloc::collections::BTreeMap;
     use alloc::vec::Vec;
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::nat;
 
     #[verin::domain(1..=100)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -824,8 +899,12 @@ mod visibility_regression {
             ensures
                 out.0 == n@,
                 10 <= out.0 && out.0 <= 50,
+                out.1 == arr[idx@],
+                out.2 as nat == items@.len(),
                 1 <= out.2 && out.2 <= 4,
+                out.3 as nat == map@.len(),
                 1 <= out.3 && out.3 <= 4,
+                out.4 == model.spec_score(),
                 1 <= out.4 && out.4 <= 100,
         {
             let _ = *n.as_inner();
