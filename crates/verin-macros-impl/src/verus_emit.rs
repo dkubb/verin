@@ -159,28 +159,45 @@ fn bounds_expr(
     }
 }
 
-fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> TokenStream {
+fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<&Ident> {
     let Type::Path(tp) = inner_ty else {
-        return TokenStream::new();
+        return None;
     };
-    let Some(ident) = tp.path.get_ident() else {
-        return TokenStream::new();
-    };
-    if !matches!(
-        ident.to_string().as_str(),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
-    ) {
-        return TokenStream::new();
+    if tp.qself.is_some() {
+        return None;
     }
+    let seg = match tp.path.segments.len() {
+        1 => &tp.path.segments[0],
+        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "core" | "std")
+            && tp.path.segments[1].ident == "primitive"
+            && tp.path.segments[0].arguments.is_empty()
+            && tp.path.segments[1].arguments.is_empty() =>
+        {
+            &tp.path.segments[2]
+        }
+        _ => return None,
+    };
+    if !seg.arguments.is_empty() {
+        return None;
+    }
+    matches!(
+        seg.ident.to_string().as_str(),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+    )
+    .then_some(&seg.ident)
+}
+
+fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Option<TokenStream> {
+    let ident = extract_const_gate_int_ident(inner_ty)?;
     let (min, max) = match constraint {
         NumericConstraint::Within(lo, hi) => (*lo, *hi),
         NumericConstraint::AtLeast(lo) => (*lo, i128::MAX),
         NumericConstraint::AtMost(hi) => (i128::MIN, *hi),
         NumericConstraint::IndexBelow(n) => (0_i128, (*n.as_inner() - 1) as i128),
     };
-    quote! {
+    Some(quote! {
         ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
-    }
+    })
 }
 
 pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
@@ -414,7 +431,36 @@ pub fn emit_numeric_verus(
         quote! {}
     };
 
-    let const_gate_stmt = const_value_gate_stmt(inner_ty, constraint);
+    let const_new_method = const_value_gate_stmt(inner_ty, constraint).map(|const_gate_stmt| {
+        quote! {
+            /// Verified compile-time constant constructor requiring `N` to
+            /// satisfy the domain invariant at the call site.
+            #[inline]
+            #[must_use]
+            #mvis const fn const_new<const N: #inner_ty>() -> (out: Self)
+                requires
+                    #bounds_on_n,
+                ensures
+                    out@ == (N as int),
+                    #bounds_on_n,
+            {
+                #const_gate_stmt
+                match Self::try_new(N) {
+                    ::core::result::Result::Ok(value) => value,
+                    ::core::result::Result::Err(_) => {
+                        proof {
+                            assert(false);
+                        }
+                        loop
+                            invariant
+                                false,
+                            decreases 0int,
+                        {}
+                    }
+                }
+            }
+        }
+    });
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -479,32 +525,7 @@ pub fn emit_numeric_verus(
                             #try_new_map
                         }
 
-                        /// Verified compile-time constant constructor requiring `N` to
-                        /// satisfy the domain invariant at the call site.
-                        #[inline]
-                        #[must_use]
-                        #mvis const fn const_new<const N: #inner_ty>() -> (out: Self)
-                            requires
-                                #bounds_on_n,
-                            ensures
-                                out@ == (N as int),
-                                #bounds_on_n,
-                        {
-                            #const_gate_stmt
-                            match Self::try_new(N) {
-                                ::core::result::Result::Ok(value) => value,
-                                ::core::result::Result::Err(_) => {
-                                    proof {
-                                        assert(false);
-                                    }
-                                    loop
-                                        invariant
-                                            false,
-                                        decreases 0int,
-                                    {}
-                                }
-                            }
-                        }
+                        #const_new_method
 
                         /// Zero-cost shared borrow of the underlying value, exposing
                         /// the carried `#[verifier::type_invariant]` bounds to Z3.
@@ -1898,6 +1919,62 @@ mod tests {
         }
 
         #[test]
+        fn emits_const_new_only_for_gated_primitive_integer_paths() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Rate");
+            let err_name = format_ident!("RateError");
+            let try_new = quote!(Ok(Self(refined)));
+
+            for (qual_ty, expected_gate) in [
+                (syn::parse_quote!(core::primitive::u8), "const_value_gate :: u8"),
+                (syn::parse_quote!(::std::primitive::i16), "const_value_gate :: i16"),
+            ] {
+                let q_out = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &qual_ty,
+                    &quote!(::verin::Within<1, 100>),
+                    &err_name,
+                    &NumericConstraint::Within(1, 100),
+                    false,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                assert!(q_out.contains("const fn const_new"));
+                assert!(q_out.contains(expected_gate));
+            }
+            for fallback_ty in [
+                syn::parse_quote!((u8,)),
+                syn::parse_quote!(<u8 as Copy>::Item),
+                syn::parse_quote!(crate::Alias),
+                syn::parse_quote!(crate::primitive::u8),
+                syn::parse_quote!(core::other::u8),
+                syn::parse_quote!(core::<u8>::primitive::u8),
+                syn::parse_quote!(core::primitive::<u8>::u8),
+                syn::parse_quote!(u8<T>),
+                syn::parse_quote!(CustomInt),
+            ] {
+                let fb = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &fallback_ty,
+                    &quote!(::verin::Within<1, 100>),
+                    &err_name,
+                    &NumericConstraint::Within(1, 100),
+                    false,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                assert!(!fb.contains("const_value_gate"));
+                assert!(!fb.contains("const fn const_new"));
+            }
+        }
+
+        #[test]
         fn preserves_private_and_crate_visibilities_without_pub_leaks() {
             let name = format_ident!("Rate");
             let err_name = format_ident!("RateError");
@@ -2701,9 +2778,36 @@ mod proptests {
                 prop_assert!(w.contains("out matches Ok (res) ==> ("));
                 prop_assert!(w.contains("const_value_gate :: i8"));
 
+                for (qual_ty, expected_gate) in [
+                    (syn::parse_quote!(core::primitive::u8), "const_value_gate :: u8"),
+                    (syn::parse_quote!(::std::primitive::i16), "const_value_gate :: i16"),
+                ] {
+                    let q_out = emit_numeric_verus(
+                        &vis,
+                        &name,
+                        &[],
+                        &qual_ty,
+                        &quote!(::verin::Within<#lo, #hi>),
+                        &err_name,
+                        &NumericConstraint::Within(lo, hi),
+                        false,
+                        &try_new,
+                        &[],
+                    )
+                    .to_string();
+                    prop_assert!(q_out.contains("const fn const_new"));
+                    prop_assert!(q_out.contains(expected_gate));
+                }
+
                 for fallback_ty in [
                     syn::parse_quote!((u8,)),
+                    syn::parse_quote!(<u8 as Copy>::Item),
                     syn::parse_quote!(crate::Alias),
+                    syn::parse_quote!(crate::primitive::u8),
+                    syn::parse_quote!(core::other::u8),
+                    syn::parse_quote!(core::<u8>::primitive::u8),
+                    syn::parse_quote!(core::primitive::<u8>::u8),
+                    syn::parse_quote!(u8<T>),
                     syn::parse_quote!(CustomInt),
                 ] {
                     let fb = emit_numeric_verus(
@@ -2720,6 +2824,7 @@ mod proptests {
                     )
                     .to_string();
                     prop_assert!(!fb.contains("const_value_gate"));
+                    prop_assert!(!fb.contains("const fn const_new"));
                 }
 
                 let non_path: syn::Type = syn::parse_quote!((u8,));
