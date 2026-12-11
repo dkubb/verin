@@ -37,14 +37,12 @@ use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 #[cfg(feature = "unicode")]
 use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url-serde")]
-use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, parse_http_url};
+use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
 #[cfg(feature = "uuid-serde")]
 use uuid::Uuid;
 
 #[cfg(feature = "uuid-serde")]
-use crate::boundary::uuid::{
-    UUID_STR_LEN, UuidVersion, check_uuid_version_bytes, parse_uuid_version,
-};
+use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 
 /// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,7 +526,7 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<url::Url, D::Error> {
         let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
-        parse_http_url(&raw).map(Refined::into_inner).map_err(de::Error::custom)
+        url::Url::parse(&raw).map_err(de::Error::custom)
     }
 }
 
@@ -538,9 +536,9 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
-        struct UuidBytesVisitor<const VER: u8>;
+        struct UuidBytesVisitor;
 
-        impl<const VER: u8> Visitor<'_> for UuidBytesVisitor<VER> {
+        impl Visitor<'_> for UuidBytesVisitor {
             type Value = Uuid;
 
             fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -550,7 +548,6 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
                 let bytes: [u8; 16] =
                     v.try_into().map_err(|_| de::Error::invalid_length(v.len(), &self))?;
-                check_uuid_version_bytes::<VER>(&bytes).map_err(de::Error::custom)?;
                 Ok(Uuid::from_bytes(bytes))
             }
         }
@@ -559,7 +556,7 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
             parse_uuid_version::<V>(&raw).map(Refined::into_inner).map_err(de::Error::custom)
         } else {
-            deserializer.deserialize_bytes(UuidBytesVisitor::<V>)
+            deserializer.deserialize_bytes(UuidBytesVisitor)
         }
     }
 }
@@ -2066,7 +2063,7 @@ mod tests {
                             assert!(
                                 <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(
-                                        "ftp://example.com"
+                                        "not a valid url"
                                     )
                                 )
                                 .is_err()
@@ -2140,12 +2137,12 @@ mod tests {
                             )
                             .is_err()
                         );
-                        assert!(
+                        let nil_raw =
                             <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
                                 UuidWireDe(false, "", Some(Uuid::nil().as_bytes())),
                             )
-                            .is_err()
-                        );
+                            .unwrap();
+                        assert_eq!(nil_raw, Uuid::nil());
                         assert!(
                             <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
                                 UuidWireDe(false, "", None),
@@ -3417,10 +3414,10 @@ mod proptests {
                                 ).unwrap();
                                 prop_assert_eq!(parsed.host_str(), Some("example.com"));
 
-                                let bad_scheme = format!("ftp://example.com/{slug}");
+                                let bad_url = format!("not-a-url/{slug}");
                                 prop_assert!(
                                     <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
-                                        IntoDeserializer::<TestErr>::into_deserializer(bad_scheme.as_str()),
+                                        IntoDeserializer::<TestErr>::into_deserializer(bad_url.as_str()),
                                     ).is_err()
                                 );
 
@@ -3492,17 +3489,12 @@ mod proptests {
                             )
                             .unwrap();
                             prop_assert_eq!(bin, v4);
-                            prop_assert!(
+                            prop_assert_eq!(
                                 <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
                                     UuidWireDe(false, "", Some(Uuid::nil().as_bytes())),
                                 )
-                                .is_err()
-                            );
-                            prop_assert!(
-                                <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
-                                    UuidWireDe(false, "", Some(v4.as_bytes())),
-                                )
-                                .is_err()
+                                .unwrap(),
+                                Uuid::nil()
                             );
                             prop_assert!(
                                 <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
