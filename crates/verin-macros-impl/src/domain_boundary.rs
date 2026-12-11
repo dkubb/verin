@@ -115,10 +115,8 @@ pub fn parse_decimal_or_float_range(range: &ExprRange) -> syn::Result<(DecimalLi
 }
 
 fn is_binary_float_type(ty: &Type) -> bool {
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    tp.path.get_ident().is_some_and(|id| matches!(id.to_string().as_str(), "f32" | "f64"))
+    crate::verus_emit::extract_primitive_ident(ty)
+        .is_some_and(|id| matches!(id.to_string().as_str(), "f32" | "f64"))
 }
 
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {

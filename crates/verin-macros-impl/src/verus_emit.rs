@@ -32,21 +32,37 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
     }
 }
 
+/// Extract the final primitive identifier from `T`, `core::primitive::T`,
+/// `std::primitive::T`, `::core::primitive::T`, or `::std::primitive::T`.
+pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
+    let Type::Path(tp) = ty else {
+        return None;
+    };
+    if tp.qself.is_some() {
+        return None;
+    }
+    let seg = match tp.path.segments.len() {
+        1 => &tp.path.segments[0],
+        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "core" | "std")
+            && tp.path.segments[1].ident == "primitive"
+            && tp.path.segments[0].arguments.is_empty()
+            && tp.path.segments[1].arguments.is_empty() =>
+        {
+            &tp.path.segments[2]
+        }
+        _ => return None,
+    };
+    seg.arguments.is_empty().then_some(&seg.ident)
+}
+
 /// Returns `true` when `ty` is one of the 12 primitive integer types for which
 /// `vstd::laws_cmp::group_laws_cmp` and `vstd::std_specs::btree::group_btree_axioms`
 /// provide built-in `key_obeys_cmp_spec`.
 #[must_use]
 pub fn is_verus_int_key_type(ty: &Type) -> bool {
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    if tp.qself.is_some() || tp.path.segments.len() != 1 {
-        return false;
-    }
-    let seg = &tp.path.segments[0];
-    seg.arguments.is_empty()
-        && matches!(
-            seg.ident.to_string().as_str(),
+    extract_primitive_ident(ty).is_some_and(|id| {
+        matches!(
+            id.to_string().as_str(),
             "i8" | "i16"
                 | "i32"
                 | "i64"
@@ -59,6 +75,7 @@ pub fn is_verus_int_key_type(ty: &Type) -> bool {
                 | "u128"
                 | "usize"
         )
+    })
 }
 
 /// Returns `true` when `ty` is one of the primitive scalar types (`bool`, `char`,
@@ -69,14 +86,7 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
     if is_verus_int_key_type(ty) {
         return true;
     }
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    if tp.qself.is_some() || tp.path.segments.len() != 1 {
-        return false;
-    }
-    let seg = &tp.path.segments[0];
-    seg.arguments.is_empty() && matches!(seg.ident.to_string().as_str(), "bool" | "char")
+    extract_primitive_ident(ty).is_some_and(|id| matches!(id.to_string().as_str(), "bool" | "char"))
 }
 
 /// Returns `true` when `ty` is a Verus-known built-in type (`vstd` supplies
@@ -160,31 +170,12 @@ fn bounds_expr(
 }
 
 fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<&Ident> {
-    let Type::Path(tp) = inner_ty else {
-        return None;
-    };
-    if tp.qself.is_some() {
-        return None;
-    }
-    let seg = match tp.path.segments.len() {
-        1 => &tp.path.segments[0],
-        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "core" | "std")
-            && tp.path.segments[1].ident == "primitive"
-            && tp.path.segments[0].arguments.is_empty()
-            && tp.path.segments[1].arguments.is_empty() =>
-        {
-            &tp.path.segments[2]
-        }
-        _ => return None,
-    };
-    if !seg.arguments.is_empty() {
-        return None;
-    }
+    let ident = extract_primitive_ident(inner_ty)?;
     matches!(
-        seg.ident.to_string().as_str(),
+        ident.to_string().as_str(),
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
     )
-    .then_some(&seg.ident)
+    .then_some(ident)
 }
 
 fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Option<TokenStream> {
@@ -1676,8 +1667,20 @@ mod tests {
         #[test]
         fn accepts_only_unqualified_primitive_integer_types() {
             for ty_str in [
-                "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+                "i8",
+                "i16",
+                "i32",
+                "i64",
+                "i128",
+                "isize",
+                "u8",
+                "u16",
+                "u32",
+                "u64",
+                "u128",
                 "usize",
+                "core::primitive::u8",
+                "::std::primitive::i32",
             ] {
                 let ty: syn::Type = syn::parse_str(ty_str).unwrap();
                 assert!(is_verus_int_key_type(&ty), "expected int key: {ty_str}");
@@ -1687,7 +1690,10 @@ mod tests {
                 "char",
                 "String",
                 "f64",
-                "core::primitive::u8",
+                "crate::primitive::u8",
+                "core::other::u8",
+                "core::<u8>::primitive::u8",
+                "core::primitive::<u8>::u8",
                 "<u8 as Into<u8>>::Output",
                 "u8<i32>",
                 "(u8,)",
@@ -1705,8 +1711,22 @@ mod tests {
         #[test]
         fn accepts_only_unqualified_primitive_scalar_types() {
             for ty_str in [
-                "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
-                "u64", "u128", "usize",
+                "bool",
+                "char",
+                "i8",
+                "i16",
+                "i32",
+                "i64",
+                "i128",
+                "isize",
+                "u8",
+                "u16",
+                "u32",
+                "u64",
+                "u128",
+                "usize",
+                "core::primitive::u8",
+                "::std::primitive::bool",
             ] {
                 let ty: syn::Type = syn::parse_str(ty_str).unwrap();
                 assert!(is_verus_scalar_type(&ty), "expected scalar: {ty_str}");
@@ -1714,7 +1734,10 @@ mod tests {
             for ty_str in [
                 "String",
                 "f64",
-                "core::primitive::u8",
+                "crate::primitive::u8",
+                "core::other::bool",
+                "core::<u8>::primitive::bool",
+                "core::primitive::<u8>::bool",
                 "<u8 as Into<u8>>::Output",
                 "u8<i32>",
                 "(u8,)",
@@ -2525,12 +2548,21 @@ mod proptests {
                 ];
                 let int_ty: syn::Type = syn::parse_str(INTS[idx]).unwrap();
                 prop_assert!(is_verus_int_key_type(&int_ty));
+                let qual_ty: syn::Type =
+                    syn::parse_str(&format!("core::primitive::{}", INTS[idx])).unwrap();
+                prop_assert!(is_verus_int_key_type(&qual_ty));
+                let std_ty: syn::Type =
+                    syn::parse_str(&format!("::std::primitive::{}", INTS[idx])).unwrap();
+                prop_assert!(is_verus_int_key_type(&std_ty));
 
                 for bad in [
                     "bool",
                     "char",
                     "String",
-                    "core::primitive::u8",
+                    "crate::primitive::u8",
+                    "core::other::u8",
+                    "core::<u8>::primitive::u8",
+                    "core::primitive::<u8>::u8",
                     "<u8 as Into<u8>>::Output",
                     "u8<i32>",
                     "(u8,)",
@@ -2562,10 +2594,19 @@ mod proptests {
                 ];
                 let scalar: syn::Type = syn::parse_str(SCALARS[idx]).unwrap();
                 prop_assert!(is_verus_scalar_type(&scalar));
+                let qual_scalar: syn::Type =
+                    syn::parse_str(&format!("::std::primitive::{}", SCALARS[idx])).unwrap();
+                prop_assert!(is_verus_scalar_type(&qual_scalar));
+                let core_scalar: syn::Type =
+                    syn::parse_str(&format!("core::primitive::{}", SCALARS[idx])).unwrap();
+                prop_assert!(is_verus_scalar_type(&core_scalar));
 
                 for bad in [
                     "String",
-                    "core::primitive::u8",
+                    "crate::primitive::u8",
+                    "core::other::bool",
+                    "core::<u8>::primitive::bool",
+                    "core::primitive::<u8>::bool",
                     "<u8 as Into<u8>>::Output",
                     "u8<i32>",
                     "(u8,)",

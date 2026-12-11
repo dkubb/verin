@@ -455,11 +455,7 @@ fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
 }
 
 fn is_unsigned_int_type(ty: &Type) -> bool {
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    tp.path
-        .get_ident()
+    crate::verus_emit::extract_primitive_ident(ty)
         .is_some_and(|id| matches!(id.to_string().as_str(), "u8" | "u16" | "u32" | "u64" | "usize"))
 }
 
@@ -1303,7 +1299,7 @@ mod tests {
             }
 
             for non_unsigned in
-                [quote!(i8), quote!(i32), quote!(core::primitive::u8), quote!((u8, u8))]
+                [quote!(i8), quote!(i32), quote!(crate::primitive::u8), quote!((u8, u8))]
             {
                 let kept_within =
                     expand(quote!(0..=100), quote!(pub struct KeptWithin(#non_unsigned);))
@@ -1828,7 +1824,7 @@ mod proptests {
                 }
 
                 for non_unsigned in
-                    [quote!(i8), quote!(i16), quote!(core::primitive::u8), quote!((u8, u8))]
+                    [quote!(i8), quote!(i16), quote!(crate::primitive::u8), quote!((u8, u8))]
                 {
                     let kept_within = expand(
                         quote!(0..=#hi_lit),
