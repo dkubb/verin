@@ -21,8 +21,12 @@ use std::path::Path;
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
+use verin::TotalMap;
 use walkdir::WalkDir;
+
+use crate::cmd::parse_repo_rel_path;
 
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,14 +39,163 @@ enum TcbDirective {
     TraitSpecification,
 }
 
-#[verin::domain(1..)]
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TcbFile {
+    #[verin(wire = "crates/verin-core/src/kernel/carrier.rs")]
+    KernelCarrier,
+    #[verin(wire = "crates/verin-core/src/kernel/traits.rs")]
+    KernelTraits,
+    #[verin(wire = "crates/verin-core/src/verus_proofs.rs")]
+    VerusProofs,
+    #[verin(wire = "crates/verin-macros-impl/src/verus_emit.rs")]
+    VerusEmit,
+}
+
+#[verin::domain(1..=1024)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PinnedSiteCount(usize);
 
-struct ManifestEntry {
-    file: &'static str,
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, verin::Value,
+)]
+struct TcbSiteKey {
+    file: TcbFile,
     directive: TcbDirective,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
+struct ManifestEntry {
+    key: TcbSiteKey,
     count: PinnedSiteCount,
+}
+
+impl ManifestEntry {
+    const fn new(file: TcbFile, directive: TcbDirective, count: PinnedSiteCount) -> Self {
+        Self { key: TcbSiteKey { file, directive }, count }
+    }
+
+    const fn key(&self) -> &TcbSiteKey {
+        &self.key
+    }
+}
+
+#[verin::domain(len(1..=64), distinct_by(ManifestEntry::key))]
+#[derive(Debug, Clone)]
+struct TcbManifest(Vec<ManifestEntry>);
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuditRoot {
+    #[verin(wire = "src")]
+    CrateRoot,
+    #[verin(wire = "crates")]
+    WorkspaceCrates,
+    #[verin(wire = "tests/verus_consumer/src")]
+    VerusConsumer,
+    #[verin(wire = "tests/plain_consumer/src")]
+    PlainConsumer,
+    #[verin(wire = "tests/no_std_consumer/src")]
+    NoStdConsumer,
+    #[verin(wire = "xtask/src")]
+    Xtask,
+}
+
+#[verin::domain(1..=4096)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AuditedFileCount(usize);
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerusItemMacro {
+    #[verin(wire = "verus")]
+    Verus,
+    #[verin(wire = "verus_")]
+    VerusUnderscore,
+    #[verin(wire = "verus_keep_ghost")]
+    VerusKeepGhost,
+    #[verin(wire = "verus_erase_ghost")]
+    VerusEraseGhost,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForbiddenVerusMacro {
+    #[verin(wire = "verus_impl")]
+    VerusImpl,
+    #[verin(wire = "verus_trait_impl")]
+    VerusTraitImpl,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerinItemMacro {
+    #[verin(wire = "closed_set")]
+    ClosedSet,
+    #[verin(wire = "domain")]
+    Domain,
+    #[verin(wire = "model")]
+    Model,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForbiddenVerifierDirective {
+    #[verin(wire = "external")]
+    External,
+    #[verin(wire = "external_derive")]
+    ExternalDerive,
+    #[verin(wire = "external_fn_specification")]
+    ExternalFnSpecification,
+    #[verin(wire = "external_trait_extension")]
+    ExternalTraitExtension,
+    #[verin(wire = "assume_termination")]
+    AssumeTermination,
+    #[verin(wire = "exec_allows_no_decreases_clause")]
+    ExecAllowsNoDecreasesClause,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForbiddenSoundnessToken {
+    #[verin(wire = "admit")]
+    Admit,
+    #[verin(wire = "assume")]
+    Assume,
+    #[verin(wire = "assume_")]
+    AssumeUnderscore,
+    #[verin(wire = "fndecl")]
+    Fndecl,
+    #[verin(wire = "exec_spec_unverified")]
+    ExecSpecUnverified,
+    #[verin(wire = "inline_air_stmt")]
+    InlineAirStmt,
+    #[verin(wire = "verus_verify")]
+    VerusVerify,
+    #[verin(wire = "assume_specification")]
+    AssumeSpecification,
+    #[verin(wire = "uninterp")]
+    Uninterp,
+}
+
+fn soundness_token_messages() -> TotalMap<ForbiddenSoundnessToken, &'static str> {
+    TotalMap::from_fn(|tok| match tok {
+        ForbiddenSoundnessToken::Admit => "forbidden Verus soundness escape `admit`",
+        ForbiddenSoundnessToken::Assume => "forbidden Verus soundness escape `assume`",
+        ForbiddenSoundnessToken::AssumeUnderscore => "forbidden Verus soundness escape `assume_`",
+        ForbiddenSoundnessToken::Fndecl => "forbidden Verus soundness escape `fndecl!`",
+        ForbiddenSoundnessToken::ExecSpecUnverified => {
+            "forbidden Verus TCB bypass `exec_spec_unverified`"
+        }
+        ForbiddenSoundnessToken::InlineAirStmt => {
+            "forbidden Verus soundness escape `inline_air_stmt`"
+        }
+        ForbiddenSoundnessToken::VerusVerify => "forbidden Verus attribute/import `verus_verify`",
+        ForbiddenSoundnessToken::AssumeSpecification => {
+            "forbidden Verus soundness escape `assume_specification`"
+        }
+        ForbiddenSoundnessToken::Uninterp => "forbidden Verus soundness escape `uninterp`",
+    })
 }
 
 /// Exact audited Verus TCB directive manifest matching `docs/verification.md`.
@@ -50,36 +203,32 @@ struct ManifestEntry {
 /// Any addition, removal, or count drift fails verification until audited and
 /// updated in both this manifest and `docs/verification.md`.
 const TCB_MANIFEST: &[ManifestEntry] = &[
-    ManifestEntry {
-        file: "crates/verin-core/src/kernel/carrier.rs",
-        directive: TcbDirective::Body,
-        count: PinnedSiteCount::const_new::<3>(),
-    },
-    ManifestEntry {
-        file: "crates/verin-core/src/kernel/traits.rs",
-        directive: TcbDirective::Body,
-        count: PinnedSiteCount::const_new::<1>(),
-    },
-    ManifestEntry {
-        file: "crates/verin-core/src/verus_proofs.rs",
-        directive: TcbDirective::Body,
-        count: PinnedSiteCount::const_new::<7>(),
-    },
-    ManifestEntry {
-        file: "crates/verin-core/src/verus_proofs.rs",
-        directive: TcbDirective::TraitSpecification,
-        count: PinnedSiteCount::const_new::<6>(),
-    },
-    ManifestEntry {
-        file: "crates/verin-core/src/verus_proofs.rs",
-        directive: TcbDirective::TypeSpecification,
-        count: PinnedSiteCount::const_new::<47>(),
-    },
-    ManifestEntry {
-        file: "crates/verin-macros-impl/src/verus_emit.rs",
-        directive: TcbDirective::TypeSpecification,
-        count: PinnedSiteCount::const_new::<5>(),
-    },
+    ManifestEntry::new(
+        TcbFile::KernelCarrier,
+        TcbDirective::Body,
+        PinnedSiteCount::const_new::<3>(),
+    ),
+    ManifestEntry::new(
+        TcbFile::KernelTraits,
+        TcbDirective::Body,
+        PinnedSiteCount::const_new::<1>(),
+    ),
+    ManifestEntry::new(TcbFile::VerusProofs, TcbDirective::Body, PinnedSiteCount::const_new::<7>()),
+    ManifestEntry::new(
+        TcbFile::VerusProofs,
+        TcbDirective::TraitSpecification,
+        PinnedSiteCount::const_new::<6>(),
+    ),
+    ManifestEntry::new(
+        TcbFile::VerusProofs,
+        TcbDirective::TypeSpecification,
+        PinnedSiteCount::const_new::<47>(),
+    ),
+    ManifestEntry::new(
+        TcbFile::VerusEmit,
+        TcbDirective::TypeSpecification,
+        PinnedSiteCount::const_new::<5>(),
+    ),
 ];
 
 struct HygieneVisitor {
@@ -230,14 +379,6 @@ struct VerusAstVisitor<'a> {
     errors: &'a mut Vec<String>,
 }
 
-fn is_verus_item_macro(name: &str) -> bool {
-    matches!(name, "verus" | "verus_" | "verus_keep_ghost" | "verus_erase_ghost")
-}
-
-fn is_forbidden_verus_macro(name: &str) -> bool {
-    matches!(name, "verus_impl" | "verus_trait_impl")
-}
-
 fn check_verus_macro_name(
     file: &str,
     last_ident: Option<&proc_macro2::Ident>,
@@ -248,11 +389,12 @@ fn check_verus_macro_name(
         return;
     };
     let name = ident_name(ident);
-    if is_verus_item_macro(&name) {
+    if VerusItemMacro::parse(&name).is_ok() {
         audit_verus_macro_ast(file, tokens, errors);
-    } else if is_forbidden_verus_macro(&name) {
+    } else if let Ok(forbidden) = ForbiddenVerusMacro::parse(&name) {
         errors.push(format!(
-            "{file}: forbidden un-audited Verus macro `{name}!` (use `verus!` directly)"
+            "{file}: forbidden un-audited Verus macro `{}!` (use `verus!` directly)",
+            forbidden.as_str()
         ));
     }
 }
@@ -313,7 +455,7 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
 
     fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
         let orig = ident_name(&node.ident);
-        if is_verus_item_macro(&orig) || is_forbidden_verus_macro(&orig) {
+        if VerusItemMacro::parse(&orig).is_ok() || ForbiddenVerusMacro::parse(&orig).is_ok() {
             self.errors.push(format!(
                 "{}: forbidden aliased Verus macro import `{orig} as {}` (cannot bypass AST audit)",
                 self.file, node.rename
@@ -342,7 +484,7 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
             &self.file,
             &node.ident,
             &node.attrs,
-            &["closed_set"],
+            &[VerinItemMacro::ClosedSet],
             &mut self.errors,
         );
         visit::visit_item_enum(self, node);
@@ -353,7 +495,7 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
             &self.file,
             &node.ident,
             &node.attrs,
-            &["domain", "model"],
+            &[VerinItemMacro::Domain, VerinItemMacro::Model],
             &mut self.errors,
         );
         visit::visit_item_struct(self, node);
@@ -391,20 +533,24 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 }
 
-fn verin_item_macro_name<'a>(attr: &syn::Attribute, allowed: &[&'a str]) -> Option<&'a str> {
+fn parse_verin_item_macro(
+    attr: &syn::Attribute,
+    allowed: &[VerinItemMacro],
+) -> Option<VerinItemMacro> {
     let segs: Vec<String> = attr.path().segments.iter().map(|seg| ident_name(&seg.ident)).collect();
     let candidate = match segs.as_slice() {
         [name] => name.as_str(),
         [.., prefix, name] if prefix == "verin" => name.as_str(),
         _ => return None,
     };
-    allowed.iter().copied().find(|&name| name == candidate)
+    let parsed = VerinItemMacro::parse(candidate).ok()?;
+    allowed.contains(&parsed).then_some(parsed)
 }
 
 fn scan_meta_for_forbidden_derive(
     file: &str,
     item_ident: &syn::Ident,
-    macro_name: &str,
+    verin_macro: VerinItemMacro,
     meta: &syn::Meta,
     errors: &mut Vec<String>,
 ) {
@@ -420,10 +566,11 @@ fn scan_meta_for_forbidden_derive(
                     let trait_name = path.segments.last().map(|seg| ident_name(&seg.ident));
                     let forbidden = match trait_name.as_deref() {
                         Some("Deserialize") => Some("Deserialize"),
-                        Some("Default") if macro_name == "model" => Some("Default"),
+                        Some("Default") if verin_macro == VerinItemMacro::Model => Some("Default"),
                         _ => None,
                     };
                     if let Some(trait_name) = forbidden {
+                        let macro_name = verin_macro.as_str();
                         errors.push(format!(
                             "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (place `#[verin::{macro_name}]` as the outermost attribute)"
                         ));
@@ -435,7 +582,7 @@ fn scan_meta_for_forbidden_derive(
             let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
             if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
                 for nested in items.iter().skip(1) {
-                    scan_meta_for_forbidden_derive(file, item_ident, macro_name, nested, errors);
+                    scan_meta_for_forbidden_derive(file, item_ident, verin_macro, nested, errors);
                 }
             }
         }
@@ -447,31 +594,19 @@ fn check_forbidden_derives_above_verin_macro(
     file: &str,
     item_ident: &syn::Ident,
     attrs: &[syn::Attribute],
-    allowed_macros: &[&str],
+    allowed_macros: &[VerinItemMacro],
     errors: &mut Vec<String>,
 ) {
-    let Some((verin_idx, macro_name)) = attrs
+    let Some((verin_idx, verin_macro)) = attrs
         .iter()
         .enumerate()
-        .find_map(|(idx, attr)| verin_item_macro_name(attr, allowed_macros).map(|m| (idx, m)))
+        .find_map(|(idx, attr)| parse_verin_item_macro(attr, allowed_macros).map(|m| (idx, m)))
     else {
         return;
     };
     for attr in &attrs[..verin_idx] {
-        scan_meta_for_forbidden_derive(file, item_ident, macro_name, &attr.meta, errors);
+        scan_meta_for_forbidden_derive(file, item_ident, verin_macro, &attr.meta, errors);
     }
-}
-
-fn is_forbidden_verifier_directive(name: &str) -> bool {
-    matches!(
-        name,
-        "external"
-            | "external_derive"
-            | "external_fn_specification"
-            | "external_trait_extension"
-            | "assume_termination"
-            | "exec_allows_no_decreases_clause"
-    )
 }
 
 fn record_verifier_directive(
@@ -480,9 +615,10 @@ fn record_verifier_directive(
     tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
     errors: &mut Vec<String>,
 ) {
-    if is_forbidden_verifier_directive(directive) {
+    if let Ok(forbidden) = ForbiddenVerifierDirective::parse(directive) {
         errors.push(format!(
-            "{file}: forbidden Verus TCB/soundness directive `verifier::{directive}`"
+            "{file}: forbidden Verus TCB/soundness directive `verifier::{}`",
+            forbidden.as_str()
         ));
     } else if let Ok(audited) = TcbDirective::try_from(directive) {
         *tcb_counts.entry((file.to_owned(), audited)).or_insert(0) += 1;
@@ -680,34 +816,11 @@ fn scan_code_tokens(
                             "{file}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
                         ));
                     }
-                    "admit" | "assume" | "assume_" => {
-                        errors.push(format!("{file}: forbidden Verus soundness escape `{name}`"));
-                    }
-                    "fndecl" => {
-                        errors.push(format!("{file}: forbidden Verus soundness escape `fndecl!`"));
-                    }
-                    "exec_spec_unverified" => {
-                        errors.push(format!(
-                            "{file}: forbidden Verus TCB bypass `exec_spec_unverified`"
-                        ));
-                    }
-                    "inline_air_stmt" => {
-                        errors.push(format!(
-                            "{file}: forbidden Verus soundness escape `inline_air_stmt`"
-                        ));
-                    }
-                    "verus_verify" => {
-                        errors.push(format!(
-                            "{file}: forbidden Verus attribute/import `verus_verify`"
-                        ));
-                    }
-                    "assume_specification" => {
-                        errors.push(format!(
-                            "{file}: forbidden Verus soundness escape `assume_specification`"
-                        ));
-                    }
-                    "uninterp" => {
-                        errors.push(format!("{file}: forbidden Verus soundness escape `uninterp`"));
+                    other if ForbiddenSoundnessToken::parse(other).is_ok() => {
+                        if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
+                            let msgs = soundness_token_messages();
+                            errors.push(format!("{file}: {}", msgs[tok]));
+                        }
                     }
                     "spec" if !in_trait_body => {
                         let fn_start = if matches!(
@@ -863,9 +976,16 @@ fn check_tcb_manifest(
     observed: &BTreeMap<(String, TcbDirective), usize>,
     errors: &mut Vec<String>,
 ) {
+    let manifest = match TcbManifest::try_new(TCB_MANIFEST.to_vec()) {
+        Ok(m) => m,
+        Err(err) => {
+            errors.push(format!("invalid TCB_MANIFEST configuration: {err}"));
+            return;
+        }
+    };
     let mut expected: BTreeMap<(String, TcbDirective), PinnedSiteCount> = BTreeMap::new();
-    for entry in TCB_MANIFEST {
-        expected.insert((entry.file.to_owned(), entry.directive), entry.count);
+    for entry in manifest.as_inner() {
+        expected.insert((entry.key.file.as_str().to_owned(), entry.key.directive), entry.count);
     }
 
     for ((file, directive), &actual) in observed {
@@ -1257,32 +1377,38 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         return Err(format!("VERIFY SELF-TEST ERRORS:\n{}", failures.join("\n")));
     }
 
-    let roots = [
-        "src",
-        "crates",
-        "tests/verus_consumer/src",
-        "tests/plain_consumer/src",
-        "tests/no_std_consumer/src",
-        "xtask/src",
-    ];
     let mut all_errors = Vec::new();
     let mut tcb_counts: BTreeMap<(String, TcbDirective), usize> = BTreeMap::new();
-    let mut checked_files = 0_usize;
+    let mut per_root_counts: Vec<(AuditRoot, AuditedFileCount)> = Vec::new();
 
-    for root in roots {
-        let root_path = repo_root.join(root);
+    for &root in AuditRoot::members() {
+        let root_str = root.as_str();
+        let root_path = repo_root.join(root_str);
         if !root_path.exists() {
-            all_errors.push(format!("missing required audit root `{root}`"));
+            all_errors.push(format!("missing required audit root `{root_str}`"));
             continue;
         }
-        for entry in WalkDir::new(&root_path)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "rs"))
-        {
+        let mut root_files = 0_usize;
+        for entry_res in WalkDir::new(&root_path) {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    all_errors.push(format!("{root_str}: directory walk failed: {err}"));
+                    continue;
+                }
+            };
             let path = entry.path();
-            let rel = path.strip_prefix(repo_root).unwrap_or(path);
-            let path_str = rel.to_string_lossy().replace('\\', "/");
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let rel = match parse_repo_rel_path(repo_root, path) {
+                Ok(r) => r,
+                Err(err) => {
+                    all_errors.push(err);
+                    continue;
+                }
+            };
+            let path_str = rel.as_inner();
             let source = match fs::read_to_string(path) {
                 Ok(s) => s,
                 Err(err) => {
@@ -1290,10 +1416,26 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                     continue;
                 }
             };
-            all_errors.extend(check_source(&path_str, &source, &mut tcb_counts));
-            checked_files += 1;
+            all_errors.extend(check_source(path_str, &source, &mut tcb_counts));
+            root_files += 1;
+        }
+        match AuditedFileCount::try_new(root_files) {
+            Ok(count) => per_root_counts.push((root, count)),
+            Err(err) => {
+                all_errors.push(format!(
+                    "audit root `{root_str}` audited {root_files} Rust files (expected 1..=4096): {err}"
+                ));
+            }
         }
     }
+
+    let root_totals = match TotalMap::<AuditRoot, AuditedFileCount>::try_new(per_root_counts) {
+        Ok(map) => Some(map),
+        Err(err) => {
+            all_errors.push(format!("incomplete audit root coverage: {err}"));
+            None
+        }
+    };
 
     check_tcb_manifest(&tcb_counts, &mut all_errors);
 
@@ -1301,19 +1443,36 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         return Err(format!("VERIFY ERRORS:\n{}", all_errors.join("\n")));
     }
 
+    let checked_files: usize =
+        root_totals.map_or(0, |m| AuditRoot::members().iter().map(|&r| *m[r].as_inner()).sum());
     let total_tcb: usize = tcb_counts.values().sum();
     println!(
-        "verify: {checked_files} Rust files checked, {total_tcb} pinned TCB sites verified — 0 hygiene violations"
+        "verify: {checked_files} Rust files checked across {} roots, {total_tcb} pinned TCB sites verified — 0 hygiene violations",
+        AuditRoot::members().len()
     );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::run_self_tests;
+    use super::{
+        ManifestEntry, PinnedSiteCount, TCB_MANIFEST, TcbDirective, TcbFile, TcbManifest,
+        run_self_tests,
+    };
 
     #[test]
     fn hygiene_and_tcb_self_tests_pass() {
         run_self_tests().unwrap();
+    }
+
+    #[test]
+    fn tcb_manifest_accepts_canonical_and_rejects_duplicates() {
+        assert!(TcbManifest::try_new(TCB_MANIFEST.to_vec()).is_ok());
+        let dup = ManifestEntry::new(
+            TcbFile::KernelTraits,
+            TcbDirective::Body,
+            PinnedSiteCount::const_new::<1>(),
+        );
+        assert!(TcbManifest::try_new(vec![dup, dup]).is_err());
     }
 }
