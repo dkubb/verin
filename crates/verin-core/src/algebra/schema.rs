@@ -1189,7 +1189,7 @@ impl Schema {
 /// [`crate::boundary::testing::RefinedSample`] so `NormalRelativePath`,
 /// `LenBytesEither`, and non-ASCII `CharLiteral` predicates sample with zero
 /// rejections.
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 #[doc(hidden)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StrSampleHint {
@@ -1201,12 +1201,12 @@ pub struct StrSampleHint {
     pub non_ascii_literals: Option<Vec<char>>,
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 fn non_ascii_literal_opt(c: char) -> Option<Vec<char>> {
     (!c.is_ascii()).then(|| alloc::vec![c])
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 fn union_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char>> {
     match (a, b) {
         (Some(mut xs), Some(ys)) => {
@@ -1222,7 +1222,7 @@ fn union_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char
     }
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 fn intersect_usize_opt(a: Option<Vec<usize>>, b: Option<Vec<usize>>) -> Option<Vec<usize>> {
     match (a, b) {
         (Some(xs), Some(ys)) => Some(xs.into_iter().filter(|x| ys.contains(x)).collect()),
@@ -1231,7 +1231,7 @@ fn intersect_usize_opt(a: Option<Vec<usize>>, b: Option<Vec<usize>>) -> Option<V
     }
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 fn intersect_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char>> {
     match (a, b) {
         (Some(xs), Some(ys)) => Some(xs.into_iter().filter(|x| ys.contains(x)).collect()),
@@ -1240,7 +1240,7 @@ fn intersect_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<
     }
 }
 
-#[cfg(feature = "proptest")]
+#[cfg(any(test, feature = "proptest"))]
 fn intersect_str_sample_hints(a: StrSampleHint, b: StrSampleHint) -> StrSampleHint {
     StrSampleHint {
         is_normal_relative_path: a.is_normal_relative_path || b.is_normal_relative_path,
@@ -1262,7 +1262,7 @@ pub trait CharSetOf: CharPredicate {
 
     /// Non-ASCII literal characters admitted by this predicate, if bounded to a
     /// finite literal set.
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     #[doc(hidden)]
     #[must_use]
     fn __non_ascii_literals() -> Option<Vec<char>> {
@@ -1301,7 +1301,7 @@ impl<const C: char> CharSetOf for CharLiteral<C> {
     const CHAR_SET: CharSet = CharSet::literal(C);
     const IS_EXACT: bool = C.is_ascii();
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __non_ascii_literals() -> Option<Vec<char>> {
         non_ascii_literal_opt(C)
     }
@@ -1316,7 +1316,7 @@ impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
     const CHAR_SET: CharSet = A::CHAR_SET.union(B::CHAR_SET);
     const IS_EXACT: bool = A::IS_EXACT && B::IS_EXACT;
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __non_ascii_literals() -> Option<Vec<char>> {
         union_char_opt(A::__non_ascii_literals(), B::__non_ascii_literals())
     }
@@ -1328,7 +1328,7 @@ pub trait StrSchemaOf {
     fn str_schema() -> Schema;
 
     /// Constructive sampling hint for [`crate::boundary::testing::RefinedSample`].
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     #[doc(hidden)]
     #[must_use]
     fn __str_sample_hint() -> StrSampleHint {
@@ -1377,7 +1377,7 @@ impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
         }
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         force_gate::<LenEitherGate<A, B>>();
         StrSampleHint {
@@ -1413,7 +1413,7 @@ impl<C: CharSetOf> StrSchemaOf for EachChar<C> {
         }
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         StrSampleHint {
             is_normal_relative_path: false,
@@ -1435,7 +1435,7 @@ impl StrSchemaOf for NormalRelativePath {
         }
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         StrSampleHint {
             is_normal_relative_path: true,
@@ -1450,7 +1450,7 @@ impl<L: StrSchemaOf, R: StrSchemaOf> StrSchemaOf for And<L, R> {
         L::str_schema().intersect(&R::str_schema())
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
     }
@@ -1462,7 +1462,7 @@ pub trait PredicateSchema<T: ?Sized> {
     fn schema() -> Schema;
 
     /// Constructive sampling hint for [`crate::boundary::testing::RefinedSample`].
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     #[doc(hidden)]
     #[must_use]
     fn __str_sample_hint() -> StrSampleHint {
@@ -1550,7 +1550,7 @@ impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
         P::str_schema()
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         P::__str_sample_hint()
     }
@@ -1690,7 +1690,7 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
         L::schema().intersect(&R::schema())
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
     }
@@ -3175,7 +3175,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     mod str_sample_hint {
         use alloc::format;
         use alloc::vec;
@@ -5121,7 +5121,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "proptest")]
+    #[cfg(any(test, feature = "proptest"))]
     mod str_sample_hint {
         use alloc::vec;
         use alloc::vec::Vec;
