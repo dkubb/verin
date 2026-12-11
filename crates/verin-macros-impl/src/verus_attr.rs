@@ -127,12 +127,15 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
 fn is_clause_continuation(next: Option<&TokenTree>) -> bool {
     match next {
         Some(TokenTree::Punct(p)) => {
-            matches!(p.as_char(), ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-')
+            matches!(
+                p.as_char(),
+                ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
+            )
         }
         Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
         Some(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            s == "else" || is_verus_clause(&s)
+            s == "else" || s == "as" || is_verus_clause(&s)
         }
         _ => false,
     }
@@ -345,6 +348,9 @@ mod tests {
                     pub fn with_ensures_eof(a: u64) -> (out: u64)
                         ensures true
                     { a }
+                    pub fn with_clause_arith_and_cast(a: u64) -> (out: u64)
+                        ensures { out }.wrapping_add(0) == { out } as u64 && { out } * 1 == { out } / 1 && { out } % 2 == 0
+                    { a }
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
@@ -363,6 +369,7 @@ mod tests {
                         pub fn with_path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
                         pub fn with_impl_ret() -> impl Copy { 0u8 }
                         pub fn with_ensures_eof(a: u64) -> u64 { a }
+                        pub fn with_clause_arith_and_cast(a: u64) -> u64 { a }
                     }
                 }
             }
@@ -468,6 +475,9 @@ mod proptests {
                         pub fn path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
                         pub fn impl_ret() -> impl Copy { 0u8 }
                         pub fn ensures_eof(a: u64) -> (out: u64) ensures true { a }
+                        pub fn clause_arith_and_cast(a: u64) -> (out: u64)
+                            ensures { out }.wrapping_add(0) == { out } as u64 && { out } * 1 == { out } / 1 && { out } % 2 == 0
+                        { a }
                     }
                 };
                 let rendered = expand(&input).unwrap().to_string();
@@ -504,6 +514,7 @@ mod proptests {
                             pub fn path_tuple() -> (core::option::Option<u8>, bool) { (None, true) }
                             pub fn impl_ret() -> impl Copy { 0u8 }
                             pub fn ensures_eof(a: u64) -> u64 { a }
+                            pub fn clause_arith_and_cast(a: u64) -> u64 { a }
                         }
                     }
                 }
