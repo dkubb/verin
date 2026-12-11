@@ -15,13 +15,12 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::Value;
 use walkdir::WalkDir;
 use yaml_rust2::{Yaml, YamlLoader};
 
-use crate::cmd::{TempFileGuard, run_stdin_tool};
+use crate::cmd::{Program, TempEntryName, TempFileGuard, Tool, run_output, run_stdin_tool};
 
 const STRICT_SHELL: &[&str] = &[
     "bash",
@@ -52,20 +51,26 @@ fn strict_workflow_shell() -> String {
 }
 
 fn has_just_cli() -> bool {
-    Command::new("just").arg("--version").output().is_ok_and(|o| o.status.success())
+    run_output(&Program::Tool(Tool::Just), &["--version"], &[], None).is_ok_and(|out| out.success)
 }
 
 fn dump_justfile_json(path: &Path) -> Result<Value, String> {
-    let output = Command::new("just")
-        .args(["--dump", "--dump-format", "json", "--justfile"])
-        .arg(path)
-        .output()
-        .map_err(|e| format!("failed to run `just --dump`: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("`just --dump` failed on {}: {}", path.display(), stderr.trim()));
+    let path_str = path.to_string_lossy();
+    let output = run_output(
+        &Program::Tool(Tool::Just),
+        &["--dump", "--dump-format", "json", "--justfile", path_str.as_ref()],
+        &[],
+        None,
+    )
+    .map_err(|e| format!("failed to run `just --dump`: {e}"))?;
+    if !output.success {
+        return Err(format!(
+            "`just --dump` failed on {}: {}",
+            path.display(),
+            output.stderr.trim()
+        ));
     }
-    serde_json::from_slice(&output.stdout)
+    serde_json::from_str(&output.stdout)
         .map_err(|e| format!("failed to parse `just --dump` JSON: {e}"))
 }
 
@@ -630,7 +635,7 @@ fn extract_workflow_runs(
 
 fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
     if let Err(err) = run_stdin_tool(
-        "shellcheck",
+        Tool::Shellcheck,
         &["--enable=all", "--severity=style", "--shell=bash", "-"],
         content,
     ) {
@@ -638,7 +643,7 @@ fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
     }
 
     if let Err(err) = run_stdin_tool(
-        "shfmt",
+        Tool::Shfmt,
         &[
             "--binary-next-line",
             "--case-indent",
@@ -773,38 +778,47 @@ fn run_self_tests(
             ),
             shebang = expected_shebang,
         );
-        let guard = TempFileGuard::new(
-            std::env::temp_dir()
-                .join(format!("verin_check_shell_selftest_{}.just", std::process::id())),
-        );
-        if let Err(err) = fs::write(guard.path(), &test_justfile) {
-            failures.push(format!("self-test `justfile_write` failed: {err}"));
-        } else {
-            match dump_justfile_json(guard.path()) {
-                Err(err) => failures.push(format!("self-test `justfile_dump` failed: {err}")),
-                Ok(doc) => {
-                    let mut j_errs = Vec::new();
-                    let recs = extract_justfile_recipes_json(
-                        &doc,
-                        "",
-                        strict_interp,
-                        expected_shebang,
-                        &mut j_errs,
-                    );
-                    if recs.len() != 8 {
-                        failures.push(format!(
-                            "self-test `justfile_count` failed: expected 8 recipes, got {}",
-                            recs.len()
-                        ));
-                    }
-                    let shebang_errs = j_errs.iter().filter(|e| e.starts_with("[shebang]")).count();
-                    let script_errs =
-                        j_errs.iter().filter(|e| e.starts_with("[script-attr]")).count();
-                    let tmpl_errs = j_errs.iter().filter(|e| e.starts_with("[template]")).count();
-                    if shebang_errs != 2 || script_errs != 2 || tmpl_errs != 1 {
-                        failures.push(format!(
-                            "self-test `justfile_bypasses` failed: expected (2 shebang, 2 script-attr, 1 template), got ({shebang_errs}, {script_errs}, {tmpl_errs}): {j_errs:?}"
-                        ));
+        match TempEntryName::try_new(format!(
+            "verin_check_shell_selftest_{}.just",
+            std::process::id()
+        )) {
+            Err(err) => failures.push(format!("self-test `justfile_temp_name` failed: {err}")),
+            Ok(temp_name) => {
+                let guard = TempFileGuard::in_system_temp(&temp_name);
+                if let Err(err) = fs::write(guard.path(), &test_justfile) {
+                    failures.push(format!("self-test `justfile_write` failed: {err}"));
+                } else {
+                    match dump_justfile_json(guard.path()) {
+                        Err(err) => {
+                            failures.push(format!("self-test `justfile_dump` failed: {err}"));
+                        }
+                        Ok(doc) => {
+                            let mut j_errs = Vec::new();
+                            let recs = extract_justfile_recipes_json(
+                                &doc,
+                                "",
+                                strict_interp,
+                                expected_shebang,
+                                &mut j_errs,
+                            );
+                            if recs.len() != 8 {
+                                failures.push(format!(
+                                    "self-test `justfile_count` failed: expected 8 recipes, got {}",
+                                    recs.len()
+                                ));
+                            }
+                            let shebang_errs =
+                                j_errs.iter().filter(|e| e.starts_with("[shebang]")).count();
+                            let script_errs =
+                                j_errs.iter().filter(|e| e.starts_with("[script-attr]")).count();
+                            let tmpl_errs =
+                                j_errs.iter().filter(|e| e.starts_with("[template]")).count();
+                            if shebang_errs != 2 || script_errs != 2 || tmpl_errs != 1 {
+                                failures.push(format!(
+                                    "self-test `justfile_bypasses` failed: expected (2 shebang, 2 script-attr, 1 template), got ({shebang_errs}, {script_errs}, {tmpl_errs}): {j_errs:?}"
+                                ));
+                            }
+                        }
                     }
                 }
             }

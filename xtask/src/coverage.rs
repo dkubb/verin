@@ -3,13 +3,15 @@
 //! Invokes `cargo llvm-cov --branch --json --summary-only --output-path ...`
 //! and parses the LLVM JSON export directly into `verin` domain types and models.
 
-use std::env;
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cmd::{TempFileGuard, run_status};
+use crate::cmd::{
+    EnvValue, EnvVar, Program, StdinMode, TempEntryName, TempFileGuard, Tool, read_env_value,
+    run_status,
+};
 
 const DEFAULT_COVERAGE_TOOLCHAIN: &str = "nightly-2026-12-09";
 
@@ -214,17 +216,19 @@ fn validate_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, Strin
 
 /// Runs `cargo llvm-cov` and enforces 100.00% coverage across all 4 axes.
 pub fn run(repo_root: &Path) -> Result<(), String> {
-    let toolchain = env::var("VERIN_COVERAGE_TOOLCHAIN")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_COVERAGE_TOOLCHAIN.to_owned());
+    let toolchain = match read_env_value(EnvVar::VerinCoverageToolchain)? {
+        Some(value) => value,
+        None => EnvValue::try_new(DEFAULT_COVERAGE_TOOLCHAIN.to_owned())
+            .map_err(|e| format!("invalid default coverage toolchain: {e}"))?,
+    };
 
-    let tmp_path = env::temp_dir().join(format!("verin-llvm-cov-{}.json", std::process::id()));
-    let guard = TempFileGuard::new(tmp_path);
+    let tmp_name = TempEntryName::try_new(format!("verin-llvm-cov-{}.json", std::process::id()))
+        .map_err(|e| format!("invalid coverage temp filename: {e}"))?;
+    let guard = TempFileGuard::in_system_temp(&tmp_name);
     let output_path = guard.path().display().to_string();
 
     run_status(
-        "cargo",
+        &Program::Tool(Tool::Cargo),
         &[
             "llvm-cov",
             "--all-features",
@@ -238,8 +242,9 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
             "--skip",
             "compile_fail_guards",
         ],
-        &[("RUSTUP_TOOLCHAIN", toolchain)],
+        &[(EnvVar::RustupToolchain, toolchain)],
         &[],
+        StdinMode::Inherit,
         Some(repo_root),
     )?;
 

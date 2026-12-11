@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cmd::run_status;
+use crate::cmd::{Program, StdinMode, Tool, run_status};
 
 #[verin::domain(non_empty)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,15 +46,17 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
     let examples = parse_examples(&raw)?;
 
+    let cargo = Program::Tool(Tool::Cargo);
     for entry in examples.as_inner() {
         let name = entry.name.as_inner();
         if entry.required_features.is_empty() {
             println!("Running example (no-default-features): {name}");
             run_status(
-                "cargo",
+                &cargo,
                 &["run", "--example", name, "--no-default-features", "--quiet"],
                 &[],
                 &[],
+                StdinMode::Inherit,
                 Some(repo_root),
             )?;
         } else {
@@ -66,7 +68,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                 .join(",");
             println!("Running example (minimal features {feats}): {name}");
             run_status(
-                "cargo",
+                &cargo,
                 &[
                     "run",
                     "--example",
@@ -78,16 +80,18 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                 ],
                 &[],
                 &[],
+                StdinMode::Inherit,
                 Some(repo_root),
             )?;
         }
 
         println!("Running example (all-features): {name}");
         run_status(
-            "cargo",
+            &cargo,
             &["run", "--all-features", "--example", name, "--quiet"],
             &[],
             &[],
+            StdinMode::Inherit,
             Some(repo_root),
         )?;
     }
