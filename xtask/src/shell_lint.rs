@@ -1316,6 +1316,10 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         }
     }
 
+    if let Err(err) = crate::verify_justfile_parity(repo_root) {
+        errors.push(ShellLintViolation::new(ShellLintTag::ShellLint, err));
+    }
+
     let checked = match CheckedBlockCount::try_new(checked_blocks) {
         Ok(count) => Some(count),
         Err(err) => {

@@ -134,106 +134,87 @@ struct CommandDoc {
 }
 
 impl CommandDoc {
-    const fn new(section: UsageSection, synopsis: &'static str, summary: &'static str) -> Self {
-        Self { section, synopsis, summary }
+    const fn core(synopsis: &'static str, summary: &'static str) -> Self {
+        Self { section: UsageSection::Core, synopsis, summary }
+    }
+
+    const fn formal(synopsis: &'static str, summary: &'static str) -> Self {
+        Self { section: UsageSection::Formal, synopsis, summary }
+    }
+
+    const fn deep(synopsis: &'static str, summary: &'static str) -> Self {
+        Self { section: UsageSection::Deep, synopsis, summary }
     }
 }
 
 fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
-    use UsageSection::{Core, Deep, Formal};
+    use CommandDoc as D;
     use XtaskCommand as C;
 
     TotalMap::from_fn(|cmd| match cmd {
-        C::Check => CommandDoc::new(Core, "check", "Fast type-check across workspace and xtask"),
-        C::FmtCheck => {
-            CommandDoc::new(Core, "fmt-check", "Check rustfmt across workspace and xtask")
+        C::Check => D::core("check", "Fast type-check across workspace and xtask"),
+        C::FmtCheck => D::core("fmt-check", "Check rustfmt formatting across workspace and xtask"),
+        C::Lint => {
+            D::core("lint", "Run clippy across all-features, no-default-features, and xtask")
         }
-        C::Lint => CommandDoc::new(
-            Core,
-            "lint",
-            "Run clippy (--all-features, --no-default-features, xtask)",
+        C::Test => D::core(
+            "test [--skip-ui]",
+            "Run unit, integration, and doc tests across workspace and xtask",
         ),
-        C::Test => CommandDoc::new(Core, "test [--skip-ui]", "Run workspace and xtask tests"),
-        C::UiTests => {
-            CommandDoc::new(Core, "ui-tests", "Run trybuild compile-fail and pass UI suite")
-        }
-        C::Examples => CommandDoc::new(Core, "examples", "Build and run every registered example"),
-        C::Docs => CommandDoc::new(Core, "docs", "Check markdown formatting with mado"),
-        C::DocBuild => CommandDoc::new(Core, "doc-build", "Build rustdoc with warnings denied"),
-        C::Verify => {
-            CommandDoc::new(Core, "verify", "Run AST hygiene and Verus TCB manifest verifier")
-        }
-        C::ShellLint => CommandDoc::new(
-            Core,
-            "shell-lint",
-            "Run shellcheck, shfmt, and strict-shell parity checks",
+        C::UiTests => D::core("ui-tests", "Run trybuild compile-fail and pass UI suite"),
+        C::Examples => D::core(
+            "examples",
+            "Build and run every registered example under minimal and all features",
         ),
-        C::Coverage => {
-            CommandDoc::new(Core, "coverage", "Enforce 100.00% 4-axis coverage via llvm-cov JSON")
+        C::Docs => D::core("docs", "Check markdown formatting with mado"),
+        C::DocBuild => D::core("doc-build", "Verify rustdoc builds cleanly without warnings"),
+        C::Verify => D::core("verify", "Run AST hygiene and Verus TCB manifest verifier"),
+        C::ShellLint => {
+            D::core("shell-lint", "Run shellcheck, shfmt, and strict-shell parity checks")
         }
-        C::LlmsFull => CommandDoc::new(
-            Core,
-            "llms-full [--check]",
-            "Regenerate llms-full.txt (pass --check to verify)",
-        ),
-        C::LlmsFullCheck => {
-            CommandDoc::new(Core, "llms-full-check", "Verify llms-full.txt is up to date")
+        C::Coverage => D::core("coverage", "Enforce 100.00% 4-axis coverage via llvm-cov JSON"),
+        C::LlmsFull => {
+            D::core("llms-full [--check]", "Regenerate llms-full.txt bundle from docs and examples")
         }
-        C::Ci => CommandDoc::new(Core, "ci", "Run the full local PR verification gate"),
-        C::VerusCore => {
-            CommandDoc::new(Formal, "verus-core", "Run Verus verification on verin-core")
+        C::LlmsFullCheck => D::core("llms-full-check", "Verify llms-full.txt is up to date"),
+        C::Ci => D::core("ci", "Run the full local PR verification gate"),
+        C::VerusCore => D::formal("verus-core", "Run Verus formal verification on verin-core"),
+        C::VerusConsumer => {
+            D::formal("verus-consumer", "Run Verus formal verification on tests/verus_consumer")
         }
-        C::VerusConsumer => CommandDoc::new(
-            Formal,
-            "verus-consumer",
-            "Run Verus verification on tests/verus_consumer",
-        ),
-        C::Verus => CommandDoc::new(
-            Formal,
-            "verus",
-            "Run Verus verification on verin-core and verus_consumer",
-        ),
-        C::PlainConsumers => CommandDoc::new(
-            Formal,
-            "plain-consumers",
-            "Verify plain_consumer and no_std_consumer (0 vstd)",
-        ),
-        C::Consumers => CommandDoc::new(
-            Formal,
-            "consumers",
-            "Verify all three downstream consumers (Verus + plain + no_std)",
-        ),
-        C::Deny => CommandDoc::new(Formal, "deny", "Run cargo-deny supply-chain check"),
-        C::Msrv => {
-            CommandDoc::new(Formal, "msrv", "Verify MSRV 1.85.0 on standalone plain_consumer")
+        C::Verus => {
+            D::formal("verus", "Run Verus formal verification on verin-core and verus_consumer")
         }
-        C::Kani => {
-            CommandDoc::new(Formal, "kani", "Run Kani CBMC bit-precise proofs on verin-core")
+        C::PlainConsumers => {
+            D::formal("plain-consumers", "Verify plain_consumer and no_std_consumer (zero vstd)")
         }
+        C::Consumers => {
+            D::formal("consumers", "Verify all three downstream consumers (Verus, plain, no_std)")
+        }
+        C::Deny => D::formal("deny", "Run cargo-deny supply-chain license and advisory check"),
+        C::Msrv => D::formal("msrv", "Verify MSRV 1.85.0 on standalone plain_consumer"),
+        C::Kani => D::formal("kani", "Run Kani CBMC bit-precise proofs on verin-core"),
         C::SkillDiff => {
-            CommandDoc::new(Formal, "skill-diff", "Run skills/verin-to-rust differential proptests")
+            D::formal("skill-diff", "Run skills/verin-to-rust differential property tests")
         }
-        C::Mutants => CommandDoc::new(Deep, "mutants [args]", "Run workspace cargo-mutants sweep"),
+        C::Mutants => D::deep("mutants [args]", "Run workspace cargo-mutants sweep (opt-in)"),
         C::VerusMutants => {
-            CommandDoc::new(Deep, "verus-mutants [args]", "Run Verus proof-mutation sweep")
+            D::deep("verus-mutants [args]", "Run Verus proof-mutation sweep (opt-in)")
         }
         C::Rti => {
-            CommandDoc::new(Deep, "rti [args]", "Run diff-scoped RTI coverage/mutation audit")
+            D::deep("rti [args]", "Run diff-scoped RTI isolated coverage/mutation audit (opt-in)")
         }
-        C::RtiAll => CommandDoc::new(
-            Deep,
+        C::RtiAll => D::deep(
             "rti-all [args]",
-            "Run full-workspace RTI coverage/mutation audit",
+            "Run full-workspace RTI isolated coverage/mutation audit (opt-in)",
         ),
-        C::Fuzz => CommandDoc::new(
-            Deep,
+        C::Fuzz => D::deep(
             "fuzz [target] [seconds]",
-            "Run cargo-fuzz targets (default: all, 15s)",
+            "Run differential cargo-fuzz targets (default: all, 15s; opt-in)",
         ),
-        C::SkillFuzz => CommandDoc::new(
-            Deep,
+        C::SkillFuzz => D::deep(
             "skill-fuzz [seconds]",
-            "Run skills/verin-to-rust fuzz target (default: 15s)",
+            "Run skills/verin-to-rust fuzz target (default: 15s; opt-in)",
         ),
     })
 }
@@ -255,6 +236,79 @@ fn usage_text() -> String {
 
 fn print_usage() {
     print!("{}", usage_text());
+}
+
+fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String> {
+    let mut recipes = Vec::new();
+    let mut pending_doc: Option<String> = None;
+
+    for raw_line in src.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            pending_doc = None;
+            continue;
+        }
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            continue;
+        }
+        if let Some(comment) = raw_line.strip_prefix('#') {
+            pending_doc = Some(comment.trim().to_owned());
+            continue;
+        }
+        if raw_line.starts_with('[') {
+            continue;
+        }
+        if raw_line.starts_with("set ") {
+            pending_doc = None;
+            continue;
+        }
+
+        let Some(head) = trimmed.split(':').next() else {
+            return Err(format!("justfile: malformed recipe header `{trimmed}`"));
+        };
+        let Some(name) = head.split_whitespace().next() else {
+            return Err(format!("justfile: empty recipe name in `{trimmed}`"));
+        };
+        let doc = pending_doc.take();
+        if name == "default" {
+            continue;
+        }
+        let Some(summary) = doc else {
+            return Err(format!(
+                "justfile: recipe `{name}` is missing a `# <summary>` doc comment"
+            ));
+        };
+        recipes.push((name.to_owned(), summary));
+    }
+    Ok(recipes)
+}
+
+pub(crate) fn verify_justfile_parity(root: &Path) -> Result<(), String> {
+    let path = root.join("justfile");
+    let src = std::fs::read_to_string(&path)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let parsed = parse_justfile_recipe_docs(&src)?;
+    let docs = command_docs();
+    let expected: Vec<(String, String)> = XtaskCommand::members()
+        .iter()
+        .map(|&cmd| (cmd.as_str().to_owned(), docs[cmd].summary.to_owned()))
+        .collect();
+    if parsed == expected {
+        return Ok(());
+    }
+    let mut diffs = Vec::new();
+    let len = parsed.len().max(expected.len());
+    for idx in 0..len {
+        let got = parsed.get(idx);
+        let want = expected.get(idx);
+        if got != want {
+            diffs.push(format!("  index {idx}: justfile={got:?} != xtask={want:?}"));
+        }
+    }
+    Err(format!(
+        "justfile recipes/descriptions drifted from xtask `command_docs()`:\n{}",
+        diffs.join("\n")
+    ))
 }
 
 fn repo_root() -> Result<PathBuf, String> {
@@ -519,7 +573,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{CliRequest, XtaskCommand, parse_cli, usage_text};
+    use super::{
+        CliRequest, XtaskCommand, parse_cli, parse_justfile_recipe_docs, repo_root, usage_text,
+        verify_justfile_parity,
+    };
     use crate::llms_full::LlmsFullMode;
     use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, TestScope};
 
@@ -537,6 +594,14 @@ mod tests {
                 cmd.as_str()
             );
         }
+    }
+
+    #[test]
+    fn justfile_recipes_match_xtask_commands_in_order_and_summary() {
+        let root = repo_root().unwrap();
+        verify_justfile_parity(&root).unwrap();
+        let err = parse_justfile_recipe_docs("check:\n    cargo xtask check\n").unwrap_err();
+        assert!(err.contains("missing a `# <summary>` doc comment"));
     }
 
     #[test]
