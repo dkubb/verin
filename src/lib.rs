@@ -164,8 +164,8 @@ pub mod __private {
     };
     #[cfg(feature = "schemars")]
     pub use verin_core::{
-        date_field_schemars, domain_seq_schemars, model_map_schemars, model_object_schemars,
-        model_seq_schemars, schema_to_schemars,
+        date_field_schemars, domain_seq_schemars, http_url_schemars, model_map_schemars,
+        model_object_schemars, model_seq_schemars, schema_to_schemars,
     };
 }
 

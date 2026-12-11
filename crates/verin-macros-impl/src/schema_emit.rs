@@ -31,6 +31,31 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for an HTTP/HTTPS URL domain
+/// (`"format": "uri"`, `minLength: 1`, `maxLength: 2048`).
+#[cfg(feature = "schemars")]
+pub fn emit_http_url_json_schema(name: &Ident) -> TokenStream {
+    let schema_name = name.to_string();
+    quote! {
+        impl ::verin::__private::schemars::JsonSchema for #name {
+            fn schema_name() -> ::verin::__private::Cow<'static, str> {
+                ::verin::__private::Cow::Borrowed(#schema_name)
+            }
+
+            fn json_schema(
+                _gen: &mut ::verin::__private::SchemarsGenerator,
+            ) -> ::verin::__private::schemars::Schema {
+                ::verin::__private::http_url_schemars()
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_http_url_json_schema(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for an RFC 9562 versioned UUID domain
 /// (`"format": "uuid"`, 36-byte length, exact version + variant pattern).
 #[cfg(feature = "schemars")]
@@ -661,6 +686,25 @@ mod tests {
         }
     }
 
+    mod emit_http_url_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_http_url_json_schema;
+
+        #[test]
+        fn emits_http_url_json_schema_according_to_feature() {
+            let name = format_ident!("WebhookUrl");
+            let rendered = emit_http_url_json_schema(&name).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for WebhookUrl"));
+                assert!(rendered.contains("http_url_schemars"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
     mod emit_int_arbitrary {
         use quote::format_ident;
 
@@ -1172,6 +1216,35 @@ mod proptests {
                     prop_assert!(rendered.contains(&expected_b));
                 }
                 #[cfg(not(feature = "proptest"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_http_url_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_http_url_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_uri_schema_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("UrlDom{suffix}");
+                let rendered = emit_http_url_json_schema(&name).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    let expected_impl = format!("JsonSchema for {name}");
+                    prop_assert!(rendered.contains(&expected_impl));
+                    prop_assert!(rendered.contains("http_url_schemars"));
+                }
+                #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());
             }
         }

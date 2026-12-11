@@ -11,8 +11,8 @@ use syn::{
 
 use crate::schema_emit::{
     emit_decimal_arbitrary, emit_domain_json_schema, emit_float_finite_arbitrary,
-    emit_float_range_arbitrary, emit_http_url_arbitrary, emit_uuid_arbitrary,
-    emit_uuid_json_schema,
+    emit_float_range_arbitrary, emit_http_url_arbitrary, emit_http_url_json_schema,
+    emit_uuid_arbitrary, emit_uuid_json_schema,
 };
 use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde, emit_uuid_serde};
 
@@ -871,7 +871,7 @@ fn expand_http_url(
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::HttpUrl };
     let serde_impls = emit_url_serde(name);
-    let schema_impls = emit_domain_json_schema(name);
+    let schema_impls = emit_http_url_json_schema(name);
     quote! {
         #(#attrs)*
         #[repr(transparent)]

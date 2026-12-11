@@ -150,6 +150,19 @@ pub fn date_field_schemars() -> JsonSchemaVal {
     JsonSchemaVal::from(obj)
 }
 
+/// Build an HTTP/HTTPS URL JSON Schema (`{"type": "string", "format": "uri", "minLength": 1, "maxLength": 2048}`).
+#[must_use]
+pub fn http_url_schemars() -> JsonSchemaVal {
+    #[cfg(feature = "url")]
+    const _: () = assert!(crate::boundary::url::HTTP_URL_MAX_LEN == 2048);
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("string"));
+    obj.insert(String::from("format"), Value::from("uri"));
+    obj.insert(String::from("minLength"), Value::from(1_u32));
+    obj.insert(String::from("maxLength"), Value::from(2048_u32));
+    JsonSchemaVal::from(obj)
+}
+
 /// Build an RFC 9562 versioned UUID JSON Schema (`"format": "uuid"`, exact
 /// 36-byte canonical hyphenated length, and version + RFC 4122/9562 variant pattern).
 ///
@@ -524,6 +537,22 @@ mod tests {
             assert_eq!(obj.get("additionalProperties"), Some(&Value::from(true)));
         }
     }
+
+    mod http_url_schemars {
+        use serde_json::Value;
+
+        use super::super::http_url_schemars;
+
+        #[test]
+        fn builds_uri_format_string_schema_with_http_url_bounds() {
+            let val = Value::from(http_url_schemars());
+            let obj = val.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("string")));
+            assert_eq!(obj.get("format"), Some(&Value::from("uri")));
+            assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
+            assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -890,6 +919,31 @@ mod proptests {
                 prop_assert_eq!(obj.get("minProperties"), Some(&Value::from(u32::try_from(min).unwrap())));
                 prop_assert_eq!(obj.get("maxProperties"), Some(&Value::from(u32::try_from(max).unwrap())));
                 prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(flag)));
+            }
+        }
+    }
+
+    mod http_url_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::http_url_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_uri_format_with_bounds(_n in 0u8..8u8) {
+                let val = Value::from(http_url_schemars());
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                prop_assert_eq!(obj.get("format"), Some(&Value::from("uri")));
+                prop_assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
+                prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
             }
         }
     }
