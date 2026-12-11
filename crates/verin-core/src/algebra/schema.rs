@@ -414,6 +414,18 @@ impl CharSet {
     pub const PRINTABLE_LINE: Self =
         Self { ascii_mask: mask_range(0x20, 0x7E), allow_non_ascii: false };
 
+    /// Printable ASCII characters that can appear freely inside a
+    /// [`crate::NormalRelativePath`] segment without creating path separators,
+    /// dot segments, drive prefixes, or backslashes
+    /// (`' '..='-' | '0'..='9' | ';'..='[' | ']'..='~'`).
+    pub const PATH_SEGMENT_SAFE: Self = Self {
+        ascii_mask: mask_range(b' ', b'-')
+            | mask_range(b'0', b'9')
+            | mask_range(b';', b'[')
+            | mask_range(b']', b'~'),
+        allow_non_ascii: false,
+    };
+
     /// Character set containing a single character literal.
     #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]

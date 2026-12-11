@@ -191,11 +191,7 @@ fn path_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>, bool) {
                 .unwrap_or_else(|| lo.saturating_add(31))
                 .max(lo);
             let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-            let ascii = charset.ascii_chars();
-            let safe: Vec<char> = ascii
-                .into_iter()
-                .filter(|c| matches!(c, ' '..='-' | '0'..='9' | ';'..='[' | ']'..='~'))
-                .collect();
+            let safe = charset.intersect(CharSet::PATH_SEGMENT_SAFE).ascii_chars();
             let pool = if safe.is_empty() { default_chars() } else { safe };
             (lo, hi, pool, charset.contains('/'))
         }

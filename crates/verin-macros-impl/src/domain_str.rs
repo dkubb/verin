@@ -728,10 +728,7 @@ pub fn expand_string_domain(
     }
     if is_path_domain
         && !combined_charset.allow_non_ascii
-        && !combined_charset
-            .ascii_chars()
-            .into_iter()
-            .any(|c| matches!(c, ' '..='-' | '0'..='9' | ';'..='[' | ']'..='~'))
+        && combined_charset.intersect(verin_core::CharSet::PATH_SEGMENT_SAFE).is_empty()
     {
         return syn::Error::new(
             name.span(),
