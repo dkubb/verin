@@ -132,3 +132,72 @@ fn refined_try_push_rolls_back_element_on_predicate_panic() {
         "try_push must pop the unvalidated element during unwind"
     );
 }
+
+#[cfg(feature = "proptest")]
+#[test]
+fn distinct_collections_and_maps_respect_min_len_and_full_carrier_cardinality() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    fn id_key(x: &u8) -> &u8 {
+        x
+    }
+
+    #[verin::domain(len(256..=256), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Permutation(Vec<u8>);
+
+    #[verin::domain(len(256..=256), distinct_by(id_key))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PermutationByKey(Vec<u8>);
+
+    #[verin::domain(len_entries(256..=256))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AllKeys(BTreeMap<u8, u8>);
+
+    let cfg = || Config {
+        cases: 8,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..Config::default()
+    };
+
+    // Finding 10: bounded_map_strategy::<bool, u8>(2, 2) must always return 2 entries.
+    TestRunner::new(Config {
+        cases: 128,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..Config::default()
+    })
+    .run(&verin::testing::bounded_map_strategy::<bool, u8>(2, 2), |m| {
+        assert_eq!(m.len(), 2);
+        Ok(())
+    })
+    .unwrap();
+
+    // Finding 11: full-cardinality distinct collections/maps succeed with 0 local rejects.
+    TestRunner::new(cfg())
+        .run(&any::<Permutation>(), |p| {
+            assert_eq!(p.as_inner().len(), 256);
+            assert_eq!(p.as_inner().iter().copied().collect::<BTreeSet<u8>>().len(), 256);
+            Ok(())
+        })
+        .unwrap();
+    TestRunner::new(cfg())
+        .run(&any::<PermutationByKey>(), |p| {
+            assert_eq!(p.as_inner().len(), 256);
+            assert_eq!(p.as_inner().iter().copied().collect::<BTreeSet<u8>>().len(), 256);
+            Ok(())
+        })
+        .unwrap();
+    TestRunner::new(cfg())
+        .run(&any::<AllKeys>(), |m| {
+            assert_eq!(m.as_inner().len(), 256);
+            Ok(())
+        })
+        .unwrap();
+}

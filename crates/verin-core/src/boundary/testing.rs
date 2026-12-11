@@ -5,6 +5,7 @@
 //! every constructive strategy samples directly from [`Schema`] with **zero
 //! rejection loops**.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +14,8 @@ use core::time::Duration;
 pub use ::proptest;
 use proptest::arbitrary::Arbitrary;
 use proptest::prelude::{BoxedStrategy, Strategy};
-use proptest::test_runner::{Config, TestRunner};
+use proptest::strategy::{NewTree, ValueTree};
+use proptest::test_runner::{Config, Reason, TestRunner};
 
 use crate::algebra::schema::StrSampleHint;
 use crate::algebra::{CharSet, PredicateSchema, Schema};
@@ -944,50 +946,208 @@ where
         .boxed()
 }
 
+fn distinct_attempt_budget(target_len: usize) -> usize {
+    if target_len == 0 { 0 } else { target_len.saturating_mul(32).max(64) }
+}
+
+fn check_min_cardinality(actual: usize, min_len: usize) -> Result<(), Reason> {
+    if actual < min_len {
+        Err(Reason::from("carrier exhausted before reaching minimum distinct cardinality"))
+    } else {
+        Ok(())
+    }
+}
+
+struct DistinctVecTree<T>(Vec<Box<dyn ValueTree<Value = T>>>);
+
+impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
+    type Value = Vec<T>;
+
+    fn current(&self) -> Self::Value {
+        self.0.iter().map(ValueTree::current).collect()
+    }
+
+    fn simplify(&mut self) -> bool {
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        false
+    }
+}
+
+struct DistinctMapTree<K, V>(Vec<Box<dyn ValueTree<Value = (K, V)>>>);
+
+impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTree<K, V> {
+    type Value = BTreeMap<K, V>;
+
+    fn current(&self) -> Self::Value {
+        self.0.iter().map(ValueTree::current).collect()
+    }
+
+    fn simplify(&mut self) -> bool {
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        false
+    }
+}
+
+struct DistinctVecStrategy<T> {
+    len_strat: BoxedStrategy<usize>,
+    elem_strat: BoxedStrategy<T>,
+    min_len: usize,
+}
+
+impl<T> core::fmt::Debug for DistinctVecStrategy<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DistinctVecStrategy")
+    }
+}
+
+impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
+    type Tree = DistinctVecTree<T>;
+    type Value = Vec<T>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.len_strat.new_tree(runner).and_then(|len_tree| {
+            let target_len = len_tree.current();
+            let mut first_seen: BTreeMap<T, (usize, Box<dyn ValueTree<Value = T>>)> =
+                BTreeMap::new();
+            for (idx, tree) in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
+                .take(distinct_attempt_budget(target_len))
+                .filter_map(Result::ok)
+                .enumerate()
+            {
+                if first_seen.len() == target_len {
+                    break;
+                }
+                let val = tree.current();
+                first_seen.entry(val).or_insert((idx, tree));
+            }
+            let mut ordered: Vec<(usize, Box<dyn ValueTree<Value = T>>)> =
+                first_seen.into_values().collect();
+            ordered.sort_unstable_by_key(|(i, _)| *i);
+            let trees: Vec<Box<dyn ValueTree<Value = T>>> =
+                ordered.into_iter().map(|(_, t)| t).collect();
+            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+        })
+    }
+}
+
+struct DistinctByVecStrategy<T, K: ?Sized, F> {
+    len_strat: BoxedStrategy<usize>,
+    elem_strat: BoxedStrategy<T>,
+    min_len: usize,
+    key_fn: F,
+    _key: core::marker::PhantomData<fn(&T) -> &K>,
+}
+
+impl<T, K: ?Sized, F> core::fmt::Debug for DistinctByVecStrategy<T, K, F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DistinctByVecStrategy")
+    }
+}
+
+impl<T, K, F> Strategy for DistinctByVecStrategy<T, K, F>
+where
+    T: core::fmt::Debug + 'static,
+    K: Ord + ?Sized + 'static,
+    F: Fn(&T) -> &K + 'static,
+{
+    type Tree = DistinctVecTree<T>;
+    type Value = Vec<T>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.len_strat.new_tree(runner).and_then(|len_tree| {
+            let target_len = len_tree.current();
+            let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::with_capacity(target_len);
+            for tree in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
+                .take(distinct_attempt_budget(target_len))
+                .filter_map(Result::ok)
+            {
+                if kept.len() == target_len {
+                    break;
+                }
+                let val = tree.current();
+                let key = (self.key_fn)(&val);
+                let is_fresh = !kept.iter().any(|(existing, _)| (self.key_fn)(existing) == key);
+                kept.extend(is_fresh.then_some((val, tree)));
+            }
+            let trees: Vec<Box<dyn ValueTree<Value = T>>> =
+                kept.into_iter().map(|(_, t)| t).collect();
+            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+        })
+    }
+}
+
+struct DistinctMapStrategy<K, V> {
+    len_strat: BoxedStrategy<usize>,
+    entry_strat: BoxedStrategy<(K, V)>,
+    min_len: usize,
+}
+
+impl<K, V> core::fmt::Debug for DistinctMapStrategy<K, V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DistinctMapStrategy")
+    }
+}
+
+impl<K, V> Strategy for DistinctMapStrategy<K, V>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    type Tree = DistinctMapTree<K, V>;
+    type Value = BTreeMap<K, V>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.len_strat.new_tree(runner).and_then(|len_tree| {
+            let target_len = len_tree.current();
+            let mut seen: BTreeMap<K, Box<dyn ValueTree<Value = (K, V)>>> = BTreeMap::new();
+            for tree in core::iter::repeat_with(|| self.entry_strat.new_tree(runner))
+                .take(distinct_attempt_budget(target_len))
+                .filter_map(Result::ok)
+            {
+                if seen.len() == target_len {
+                    break;
+                }
+                let (k, _) = tree.current();
+                seen.entry(k).or_insert(tree);
+            }
+            let trees: Vec<Box<dyn ValueTree<Value = (K, V)>>> = seen.into_values().collect();
+            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctMapTree(trees))
+        })
+    }
+}
+
 /// Boundary-biased constructive `proptest` strategy for distinct `Vec<T>`
 /// [`DomainType`]s with `T: Ord` and length in `min_len..=max_len`.
 ///
-/// Deduplicates in place while preserving arbitrary insertion order so tests
-/// explore the full permutation space without `btree_set` rejection loops.
+/// Draws distinct items incrementally while preserving arbitrary insertion
+/// order so tests explore the full permutation space (including full-carrier
+/// permutations like `256..=256` on `u8`) with zero local rejections.
 pub fn vec_distinct_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
 where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
-    len_strat
-        .prop_flat_map(move |len| {
-            let draw = oversampled_len(lo, len);
-            proptest::collection::vec(proptest::arbitrary::any::<T>(), draw..=draw).prop_map(
-                move |items| {
-                    let mut first_seen: BTreeMap<T, usize> = BTreeMap::new();
-                    for (idx, item) in items.into_iter().enumerate() {
-                        if first_seen.len() == len {
-                            break;
-                        }
-                        first_seen.entry(item).or_insert(idx);
-                    }
-                    let mut ordered: Vec<(usize, T)> =
-                        first_seen.into_iter().map(|(v, i)| (i, v)).collect();
-                    ordered.sort_unstable_by_key(|(i, _)| *i);
-                    ordered.into_iter().map(|(_, v)| v).collect::<Vec<T>>()
-                },
-            )
-        })
-        .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
-        .boxed()
+    DistinctVecStrategy {
+        len_strat: boundary_len_strategy(lo, hi),
+        elem_strat: proptest::arbitrary::any::<T>().boxed(),
+        min_len: lo,
+    }
+    .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
+    .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for key-distinct `Vec<T>`
 /// [`DomainType`]s (`distinct_by(key_fn)`) with length in `min_len..=max_len`.
 ///
-/// Deduplicates by `key_fn` in place while preserving arbitrary insertion order
-/// without requiring `T: Clone` or `K: Clone`.
+/// Draws key-distinct items incrementally while preserving arbitrary insertion
+/// order without requiring `T: Clone` or `K: Clone`.
 pub fn vec_distinct_by_domain_strategy<D, T, K, F>(
     min_len: usize,
     max_len: usize,
@@ -996,41 +1156,19 @@ pub fn vec_distinct_by_domain_strategy<D, T, K, F>(
 where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + core::fmt::Debug + 'static,
-    K: Ord + ?Sized,
+    K: Ord + ?Sized + 'static,
     F: Fn(&T) -> &K + Clone + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
-    len_strat
-        .prop_flat_map(move |len| {
-            let draw = oversampled_len(lo, len);
-            let key_fn = key_fn.clone();
-            proptest::collection::vec(proptest::arbitrary::any::<T>(), draw..=draw).prop_map(
-                move |items| {
-                    let mut first_seen: BTreeMap<&K, usize> = BTreeMap::new();
-                    for (idx, item) in items.iter().enumerate() {
-                        if first_seen.len() == len {
-                            break;
-                        }
-                        first_seen.entry(key_fn(item)).or_insert(idx);
-                    }
-                    let mut keep: Vec<usize> = first_seen.into_values().collect();
-                    keep.sort_unstable();
-                    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
-                    keep.into_iter().filter_map(|i| slots[i].take()).collect::<Vec<T>>()
-                },
-            )
-        })
-        .prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok())
-        .boxed()
-}
-
-fn oversampled_len(lo: usize, len: usize) -> usize {
-    if len == 0 { 0 } else { len.saturating_add(lo.max(1)) }
+    DistinctByVecStrategy {
+        len_strat: boundary_len_strategy(lo, hi),
+        elem_strat: proptest::arbitrary::any::<T>().boxed(),
+        min_len: lo,
+        key_fn,
+        _key: core::marker::PhantomData,
+    }
+    .prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok())
+    .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
@@ -1041,30 +1179,12 @@ where
     V: Arbitrary + core::fmt::Debug + 'static,
 {
     let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
-    len_strat
-        .prop_flat_map(move |len| {
-            let draw = oversampled_len(lo, len);
-            proptest::collection::vec(
-                (proptest::arbitrary::any::<K>(), proptest::arbitrary::any::<V>()),
-                draw..=draw,
-            )
-            .prop_map(move |pairs| {
-                let mut map = BTreeMap::new();
-                for (k, v) in pairs {
-                    if map.len() == len {
-                        break;
-                    }
-                    map.entry(k).or_insert(v);
-                }
-                map
-            })
-        })
-        .boxed()
+    DistinctMapStrategy {
+        len_strat: boundary_len_strategy(lo, hi),
+        entry_strat: (proptest::arbitrary::any::<K>(), proptest::arbitrary::any::<V>()).boxed(),
+        min_len: lo,
+    }
+    .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>`
@@ -3224,8 +3344,14 @@ mod tests {
                 failure_persistence: None,
                 ..Config::default()
             };
+            let strat = vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4);
+            assert!(alloc::format!("{strat:?}").contains("DistinctVecStrategy"));
+            let mut runner = TestRunner::new(cfg.clone());
+            let mut tree = proptest::strategy::Strategy::new_tree(&strat, &mut runner).unwrap();
+            assert!(!proptest::strategy::ValueTree::simplify(&mut tree));
+            assert!(!proptest::strategy::ValueTree::complicate(&mut tree));
             TestRunner::new(cfg)
-                .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
+                .run(&strat, |v| {
                     let slice = v.as_inner();
                     assert!((1..=4).contains(&slice.len()));
                     let unique: BTreeSet<u16> = slice.iter().copied().collect();
@@ -3274,17 +3400,17 @@ mod tests {
                 failure_persistence: None,
                 ..Config::default()
             };
+            let strat =
+                vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(1, 4, pair_key);
+            assert!(alloc::format!("{strat:?}").contains("DistinctByVecStrategy"));
             TestRunner::new(cfg)
-                .run(
-                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(1, 4, pair_key),
-                    |v| {
-                        let slice = v.as_inner();
-                        assert!((1..=4).contains(&slice.len()));
-                        let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
-                        assert_eq!(unique.len(), slice.len());
-                        Ok(())
-                    },
-                )
+                .run(&strat, |v| {
+                    let slice = v.as_inner();
+                    assert!((1..=4).contains(&slice.len()));
+                    let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
+                    assert_eq!(unique.len(), slice.len());
+                    Ok(())
+                })
                 .unwrap();
         }
     }
@@ -3303,9 +3429,22 @@ mod tests {
                 failure_persistence: None,
                 ..Config::default()
             };
+            let strat_bool = bounded_map_strategy::<bool, u8>(2, 2);
+            assert!(alloc::format!("{strat_bool:?}").contains("DistinctMapStrategy"));
+            let mut runner = TestRunner::new(cfg());
+            let mut map_tree =
+                proptest::strategy::Strategy::new_tree(&strat_bool, &mut runner).unwrap();
+            assert!(!proptest::strategy::ValueTree::simplify(&mut map_tree));
+            assert!(!proptest::strategy::ValueTree::complicate(&mut map_tree));
             TestRunner::new(cfg())
-                .run(&bounded_map_strategy::<u8, u16>(1, 3), |m| {
-                    assert!((1..=3).contains(&m.len()));
+                .run(&strat_bool, |m| {
+                    assert_eq!(m.len(), 2);
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_map_strategy::<u8, u16>(0, 3), |m| {
+                    assert!(m.len() <= 3);
                     Ok(())
                 })
                 .unwrap();
@@ -3315,6 +3454,14 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            // Uninhabited min_len > carrier cardinality must reject instead of violating min_len.
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &bounded_map_strategy::<bool, u8>(3, 3),
+                    &mut runner
+                )
+                .is_err()
+            );
         }
     }
 
