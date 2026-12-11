@@ -1125,6 +1125,12 @@ impl Schema {
                     v1.iter().copied().filter(|v| v2.contains(v)).collect();
                 if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
             }
+            (str_s @ Self::Str { .. }, Self::ClosedSet { variants })
+            | (Self::ClosedSet { variants }, str_s @ Self::Str { .. }) => {
+                let common: Vec<&'static str> =
+                    variants.iter().copied().filter(|v| str_s.denotes_str(v)).collect();
+                if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
+            }
             (
                 Self::Seq { min_items: a1, max_items: b1, unique_items: u1 },
                 Self::Seq { min_items: a2, max_items: b2, unique_items: u2 },
@@ -1934,6 +1940,7 @@ mod tests {
             }
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn opaque_intervals_closed_set_seq_map_and_mismatch_arms() {
                 let int_a = Schema::IntInterval { min: 1, max: 10 };
                 let int_b = Schema::IntInterval { min: 5, max: 20 };
@@ -1982,6 +1989,30 @@ mod tests {
                 let cs3 = Schema::ClosedSet { variants: vec!["z"] };
                 assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b", "c"] });
                 assert_eq!(cs1.intersect(&cs3), Schema::Empty);
+
+                // Str ∩ ClosedSet and ClosedSet ∩ Str preserve declaration order and exact membership.
+                let tiers = Schema::ClosedSet { variants: vec!["free", "pro", "vip"] };
+                let three_lower = Schema::Str {
+                    min_chars: 3,
+                    max_chars: Some(3),
+                    min_bytes: 3,
+                    max_bytes: Some(3),
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                let one_lower = Schema::Str {
+                    min_chars: 1,
+                    max_chars: Some(1),
+                    min_bytes: 1,
+                    max_bytes: Some(1),
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                let expected = Schema::ClosedSet { variants: vec!["pro", "vip"] };
+                assert_eq!(three_lower.intersect(&tiers), expected);
+                assert_eq!(tiers.intersect(&three_lower), expected);
+                assert_eq!(one_lower.intersect(&tiers), Schema::Empty);
+                assert_eq!(tiers.intersect(&one_lower), Schema::Empty);
 
                 // Cover all 4 `min_opt` arms + `unique_items` OR logic across Seq and Map:
                 let seq_some =
@@ -3837,6 +3868,24 @@ mod proptests {
                     let cs1 = Schema::ClosedSet { variants: vec!["a", "b"] };
                     let cs2 = Schema::ClosedSet { variants: vec!["b", "c"] };
                     let cs3 = Schema::ClosedSet { variants: vec!["z"] };
+                    let tiers = Schema::ClosedSet { variants: vec!["free", "pro", "vip"] };
+                    let str_s = Schema::Str {
+                        min_chars: a_min,
+                        max_chars: a_max.map(|d| a_min + d),
+                        min_bytes: 0,
+                        max_bytes: None,
+                        charset: CharSet::ASCII_LOWERCASE,
+                        opaque: false,
+                    };
+                    let lr = str_s.intersect(&tiers);
+                    let rl = tiers.intersect(&str_s);
+                    proptest::prop_assert_eq!(&lr, &rl);
+                    for probe in ["free", "pro", "vip", "other"] {
+                        proptest::prop_assert_eq!(
+                            lr.denotes_str(probe),
+                            str_s.denotes_str(probe) && tiers.denotes_str(probe)
+                        );
+                    }
                     proptest::prop_assert_eq!(
                         cs1.intersect(&cs2),
                         Schema::ClosedSet { variants: vec!["b"] }
