@@ -91,7 +91,7 @@ pub use boundary::schemars::{
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
-    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCapPolicy, deserialize_capped_map,
+    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCap, StrCapPolicy, deserialize_capped_map,
     deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
 };
 #[cfg(all(feature = "proptest", feature = "chrono"))]

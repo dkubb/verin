@@ -56,7 +56,7 @@ pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, Decimal
 #[cfg(feature = "chrono")]
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
-pub use verin_core::{DeserializeRule, StrCapPolicy, deserialize_normalized_str};
+pub use verin_core::{DeserializeRule, StrCap, StrCapPolicy, deserialize_normalized_str};
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 #[cfg(feature = "unicode")]
@@ -147,7 +147,7 @@ pub mod __private {
     pub use verin_core::vstd::prelude::verus;
     #[cfg(feature = "serde")]
     pub use verin_core::{
-        CapPolicy, RefinedFieldSeed, deserialize_capped_map, deserialize_capped_string,
+        CapPolicy, RefinedFieldSeed, StrCap, deserialize_capped_map, deserialize_capped_string,
         deserialize_capped_vec, deserialize_normalized_str,
     };
     #[cfg(feature = "chrono")]

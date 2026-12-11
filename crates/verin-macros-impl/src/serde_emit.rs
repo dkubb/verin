@@ -121,7 +121,7 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
             ) -> ::core::result::Result<Self, D::Error> {
                 let raw = ::verin::__private::deserialize_capped_string(
                     deserializer,
-                    ::verin::__private::CapPolicy::StrBytes(::verin::HTTP_URL_MAX_LEN),
+                    ::verin::__private::StrCap::Bytes(::verin::HTTP_URL_MAX_LEN),
                 )?;
                 <Self as ::core::str::FromStr>::from_str(&raw)
                     .map_err(::verin::__private::serde::de::Error::custom)
@@ -170,7 +170,7 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
             ) -> ::core::result::Result<Self, D::Error> {
                 let raw = ::verin::__private::deserialize_capped_string(
                     deserializer,
-                    ::verin::__private::CapPolicy::StrBytes(#max_wire_bytes),
+                    ::verin::__private::StrCap::Bytes(#max_wire_bytes),
                 )?;
                 <Self as ::verin::ClosedSet>::parse(&raw)
                     .map_err(::verin::__private::serde::de::Error::custom)
@@ -311,7 +311,7 @@ pub fn emit_model_serde(
                     ) -> ::core::result::Result<Self::Value, D2::Error> {
                         ::verin::__private::deserialize_capped_string(
                             deserializer,
-                            ::verin::__private::CapPolicy::StrBytes(#max_field_key_bytes),
+                            ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
                         )
                     }
                 }
@@ -403,7 +403,7 @@ mod tests {
         #[test]
         fn emits_string_serde_with_and_without_normalizers() {
             let name = format_ident!("FlightCode");
-            let cap = quote!(::verin::__private::CapPolicy::StrBytes(16));
+            let cap = quote!(::verin::__private::StrCap::Bytes(16));
             let without_norm = emit_string_serde(&name, &cap, false).to_string();
             let with_norm = emit_string_serde(&name, &cap, true).to_string();
             #[cfg(feature = "serde")]
@@ -594,7 +594,7 @@ mod proptests {
                 has_norm in any::<bool>(),
             ) {
                 let name = format_ident!("Str{suffix}");
-                let cap = quote!(::verin::__private::CapPolicy::Uncapped);
+                let cap = quote!(::verin::__private::StrCap::Uncapped);
                 let rendered = emit_string_serde(&name, &cap, has_norm).to_string();
                 #[cfg(feature = "serde")]
                 {

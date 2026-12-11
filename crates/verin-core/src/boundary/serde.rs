@@ -44,6 +44,75 @@ use uuid::Uuid;
 #[cfg(feature = "uuid-serde")]
 use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 
+/// String-only wire-ingress `DoS` cap policy declared by every [`StrCapPolicy`].
+///
+/// Keeping string caps distinct from sequence/map caps makes it impossible at
+/// compile time to pass `SeqItems` or `MapEntries` to string deserialization or
+/// string predicate combinators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrCap {
+    /// Explicitly unbounded string predicate.
+    Uncapped,
+    /// Pre-allocation UTF-8 byte cap (`<= max` bytes).
+    Bytes(usize),
+    /// Pre-allocation UTF-8 char cap (`<= max` chars, implying `<= 4 * max` bytes).
+    Chars(usize),
+}
+
+impl StrCap {
+    /// Combine two string caps under logical conjunction (`And`), keeping the
+    /// tighter bound.
+    #[must_use]
+    pub const fn tightest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Uncapped, p) | (p, Self::Uncapped) => p,
+            (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a <= b { a } else { b }),
+            (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a <= b { a } else { b }),
+            (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                if b <= c.saturating_mul(4) { Self::Bytes(b) } else { Self::Chars(c) }
+            }
+        }
+    }
+
+    /// Combine two string caps under logical disjunction (`Or`), keeping the
+    /// wider bound so valid inputs matching either branch are never spuriously
+    /// cut off.
+    #[must_use]
+    pub const fn widest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Uncapped, _) | (_, Self::Uncapped) => Self::Uncapped,
+            (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a >= b { a } else { b }),
+            (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a >= b { a } else { b }),
+            (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                let char_bytes = c.saturating_mul(4);
+                Self::Bytes(if b >= char_bytes { b } else { char_bytes })
+            }
+        }
+    }
+
+    /// Expand a string cap with bounded headroom for ingress normalizers
+    /// (such as `trim`), preventing whitespace bombs while allowing reasonable
+    /// leading/trailing padding.
+    #[must_use]
+    pub const fn with_normalization_slack(self) -> Self {
+        match self {
+            Self::Uncapped => Self::Uncapped,
+            Self::Bytes(n) => Self::Bytes(n.saturating_add(64)),
+            Self::Chars(n) => Self::Chars(n.saturating_add(64)),
+        }
+    }
+
+    /// Lift this string cap into the general [`CapPolicy`] enum.
+    #[must_use]
+    pub const fn into_cap_policy(self) -> CapPolicy {
+        match self {
+            Self::Uncapped => CapPolicy::Uncapped,
+            Self::Bytes(n) => CapPolicy::StrBytes(n),
+            Self::Chars(n) => CapPolicy::StrChars(n),
+        }
+    }
+}
+
 /// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapPolicy {
@@ -66,10 +135,14 @@ impl CapPolicy {
     pub const fn tightest(self, other: Self) -> Self {
         match (self, other) {
             (Self::Uncapped, p) | (p, Self::Uncapped) => p,
-            (Self::StrBytes(a), Self::StrBytes(b)) => Self::StrBytes(if a <= b { a } else { b }),
-            (Self::StrChars(a), Self::StrChars(b)) => Self::StrChars(if a <= b { a } else { b }),
+            (Self::StrBytes(a), Self::StrBytes(b)) => {
+                StrCap::Bytes(a).tightest(StrCap::Bytes(b)).into_cap_policy()
+            }
+            (Self::StrChars(a), Self::StrChars(b)) => {
+                StrCap::Chars(a).tightest(StrCap::Chars(b)).into_cap_policy()
+            }
             (Self::StrBytes(b), Self::StrChars(c)) | (Self::StrChars(c), Self::StrBytes(b)) => {
-                if b <= c.saturating_mul(4) { Self::StrBytes(b) } else { Self::StrChars(c) }
+                StrCap::Bytes(b).tightest(StrCap::Chars(c)).into_cap_policy()
             }
             (Self::SeqItems(a), Self::SeqItems(b)) => Self::SeqItems(if a <= b { a } else { b }),
             (Self::MapEntries(a), Self::MapEntries(b)) => {
@@ -78,51 +151,30 @@ impl CapPolicy {
             (a, _) => a,
         }
     }
-
-    /// Combine two policies under logical disjunction (`Or`), keeping the wider
-    /// bound so valid inputs matching either branch are never spuriously cut off.
-    #[must_use]
-    pub const fn widest(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::StrBytes(a), Self::StrBytes(b)) => Self::StrBytes(if a >= b { a } else { b }),
-            (Self::StrChars(a), Self::StrChars(b)) => Self::StrChars(if a >= b { a } else { b }),
-            (Self::StrBytes(b), Self::StrChars(c)) | (Self::StrChars(c), Self::StrBytes(b)) => {
-                let char_bytes = c.saturating_mul(4);
-                Self::StrBytes(if b >= char_bytes { b } else { char_bytes })
-            }
-            (Self::SeqItems(a), Self::SeqItems(b)) => Self::SeqItems(if a >= b { a } else { b }),
-            (Self::MapEntries(a), Self::MapEntries(b)) => {
-                Self::MapEntries(if a >= b { a } else { b })
-            }
-            _ => Self::Uncapped,
-        }
-    }
-
-    /// Expand a string cap with bounded headroom for ingress normalizers
-    /// (such as `trim`), preventing whitespace bombs while allowing reasonable
-    /// leading/trailing padding.
-    #[must_use]
-    pub const fn with_normalization_slack(self) -> Self {
-        match self {
-            Self::StrBytes(n) => Self::StrBytes(n.saturating_add(64)),
-            Self::StrChars(n) => Self::StrChars(n.saturating_add(64)),
-            other => other,
-        }
-    }
 }
 
-fn check_str_cap(policy: CapPolicy, s: &str) -> Result<(), &'static str> {
+fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
     match policy {
-        CapPolicy::StrBytes(max) if s.len() > max => Err("string byte length exceeds ingress cap"),
-        CapPolicy::StrChars(max) if s.len() > max.saturating_mul(4) || s.chars().count() > max => {
-            Err("string character count exceeds ingress cap")
+        StrCap::Uncapped => Ok(()),
+        StrCap::Bytes(max) => {
+            if s.len() > max {
+                Err("string byte length exceeds ingress cap")
+            } else {
+                Ok(())
+            }
         }
-        _ => Ok(()),
+        StrCap::Chars(max) => {
+            if s.len() > max.saturating_mul(4) || s.chars().count() > max {
+                Err("string character count exceeds ingress cap")
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
-/// Deserialize a raw string enforcing `policy` (`StrBytes` or `StrChars`)
-/// **before** heap-allocating borrowed slices.
+/// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
+/// [`StrCap::Chars`]) **before** heap-allocating borrowed slices.
 ///
 /// # Errors
 ///
@@ -130,12 +182,12 @@ fn check_str_cap(policy: CapPolicy, s: &str) -> Result<(), &'static str> {
 /// configured byte/char cap.
 pub fn deserialize_capped_string<'de, D>(
     deserializer: D,
-    policy: CapPolicy,
+    policy: StrCap,
 ) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
-    struct CappedStringVisitor(CapPolicy);
+    struct CappedStringVisitor(StrCap);
 
     impl CappedStringVisitor {
         fn check_len<E: de::Error>(&self, s: &str) -> Result<(), E> {
@@ -279,57 +331,57 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
 /// (`Predicate<str>`).
 pub trait StrCapPolicy: Predicate<str> {
     /// Wire-ingress cap enforced when deserializing owned `String` values.
-    const CAP_POLICY: CapPolicy;
+    const CAP_POLICY: StrCap;
 }
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenBytes<MIN, MAX> {
-    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(MAX);
+    const CAP_POLICY: StrCap = StrCap::Bytes(MAX);
 }
 
 impl<const A: usize, const B: usize> StrCapPolicy for LenBytesEither<A, B> {
-    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(if A >= B { A } else { B });
+    const CAP_POLICY: StrCap = StrCap::Bytes(if A >= B { A } else { B });
 }
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenChars<MIN, MAX> {
-    const CAP_POLICY: CapPolicy = CapPolicy::StrChars(MAX);
+    const CAP_POLICY: StrCap = StrCap::Chars(MAX);
 }
 
 impl StrCapPolicy for NonEmpty {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 
 impl<C: CharPredicate> StrCapPolicy for EachChar<C> {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 
 impl StrCapPolicy for NormalRelativePath {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 
 #[cfg(feature = "regex")]
 impl<P: RegexPattern> StrCapPolicy for MatchesRegex<P> {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 
 #[cfg(feature = "unicode")]
 impl StrCapPolicy for IsNfc {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 
 impl<L: StrCapPolicy, R: StrCapPolicy> StrCapPolicy for And<L, R> {
-    const CAP_POLICY: CapPolicy = L::CAP_POLICY.tightest(R::CAP_POLICY);
+    const CAP_POLICY: StrCap = L::CAP_POLICY.tightest(R::CAP_POLICY);
 }
 
 impl<L: StrCapPolicy, R: StrCapPolicy> StrCapPolicy for Or<L, R> {
-    const CAP_POLICY: CapPolicy = L::CAP_POLICY.widest(R::CAP_POLICY);
+    const CAP_POLICY: StrCap = L::CAP_POLICY.widest(R::CAP_POLICY);
 }
 
 impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
-    const CAP_POLICY: CapPolicy = P::CAP_POLICY;
+    const CAP_POLICY: CapPolicy = P::CAP_POLICY.into_cap_policy();
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-        deserialize_capped_string(deserializer, Self::CAP_POLICY)
+        deserialize_capped_string(deserializer, P::CAP_POLICY)
     }
 }
 
@@ -525,7 +577,7 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<url::Url, D::Error> {
-        let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
+        let raw = deserialize_capped_string(deserializer, StrCap::Bytes(HTTP_URL_MAX_LEN))?;
         url::Url::parse(&raw).map_err(de::Error::custom)
     }
 }
@@ -553,7 +605,7 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
         }
 
         if deserializer.is_human_readable() {
-            let raw = deserialize_capped_string(deserializer, Self::CAP_POLICY)?;
+            let raw = deserialize_capped_string(deserializer, StrCap::Bytes(UUID_STR_LEN))?;
             parse_uuid_version::<V>(&raw).map(Refined::into_inner).map_err(de::Error::custom)
         } else {
             deserializer.deserialize_bytes(UuidBytesVisitor)
@@ -1077,6 +1129,74 @@ mod test_support {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod str_cap {
+        pub mod tightest {
+            use super::super::super::StrCap;
+
+            #[test]
+            fn selects_tighter_cap_across_all_variant_combinations() {
+                assert_eq!(StrCap::Uncapped.tightest(StrCap::Bytes(8)), StrCap::Bytes(8));
+                assert_eq!(StrCap::Bytes(8).tightest(StrCap::Uncapped), StrCap::Bytes(8));
+                assert_eq!(StrCap::Bytes(4).tightest(StrCap::Bytes(8)), StrCap::Bytes(4));
+                assert_eq!(StrCap::Bytes(8).tightest(StrCap::Bytes(4)), StrCap::Bytes(4));
+                assert_eq!(StrCap::Chars(4).tightest(StrCap::Chars(8)), StrCap::Chars(4));
+                assert_eq!(StrCap::Chars(8).tightest(StrCap::Chars(4)), StrCap::Chars(4));
+                assert_eq!(StrCap::Bytes(4).tightest(StrCap::Chars(8)), StrCap::Bytes(4));
+                assert_eq!(StrCap::Bytes(40).tightest(StrCap::Chars(4)), StrCap::Chars(4));
+                assert_eq!(StrCap::Chars(4).tightest(StrCap::Bytes(10)), StrCap::Bytes(10));
+                assert_eq!(StrCap::Chars(4).tightest(StrCap::Bytes(40)), StrCap::Chars(4));
+            }
+        }
+
+        pub mod widest {
+            use super::super::super::StrCap;
+
+            #[test]
+            fn selects_wider_cap_across_all_variant_combinations() {
+                assert_eq!(StrCap::Bytes(4).widest(StrCap::Bytes(8)), StrCap::Bytes(8));
+                assert_eq!(StrCap::Bytes(8).widest(StrCap::Bytes(4)), StrCap::Bytes(8));
+                assert_eq!(StrCap::Chars(4).widest(StrCap::Chars(8)), StrCap::Chars(8));
+                assert_eq!(StrCap::Chars(8).widest(StrCap::Chars(4)), StrCap::Chars(8));
+                assert_eq!(StrCap::Bytes(40).widest(StrCap::Chars(4)), StrCap::Bytes(40));
+                assert_eq!(StrCap::Bytes(4).widest(StrCap::Chars(8)), StrCap::Bytes(32));
+                assert_eq!(StrCap::Chars(4).widest(StrCap::Bytes(10)), StrCap::Bytes(16));
+                assert_eq!(StrCap::Chars(4).widest(StrCap::Bytes(40)), StrCap::Bytes(40));
+                assert_eq!(StrCap::Bytes(4).widest(StrCap::Uncapped), StrCap::Uncapped);
+                assert_eq!(StrCap::Uncapped.widest(StrCap::Chars(4)), StrCap::Uncapped);
+            }
+        }
+
+        pub mod with_normalization_slack {
+            use super::super::super::StrCap;
+
+            #[test]
+            fn adds_bounded_slack_saturating_on_overflow() {
+                assert_eq!(StrCap::Bytes(4).with_normalization_slack(), StrCap::Bytes(68));
+                assert_eq!(
+                    StrCap::Bytes(usize::MAX).with_normalization_slack(),
+                    StrCap::Bytes(usize::MAX)
+                );
+                assert_eq!(StrCap::Chars(4).with_normalization_slack(), StrCap::Chars(68));
+                assert_eq!(
+                    StrCap::Chars(usize::MAX).with_normalization_slack(),
+                    StrCap::Chars(usize::MAX)
+                );
+                assert_eq!(StrCap::Uncapped.with_normalization_slack(), StrCap::Uncapped);
+            }
+        }
+
+        pub mod into_cap_policy {
+            use super::super::super::{CapPolicy, StrCap};
+
+            #[test]
+            fn maps_all_three_string_caps_to_cap_policy() {
+                assert_eq!(StrCap::Uncapped.into_cap_policy(), CapPolicy::Uncapped);
+                assert_eq!(StrCap::Bytes(12).into_cap_policy(), CapPolicy::StrBytes(12));
+                assert_eq!(StrCap::Chars(6).into_cap_policy(), CapPolicy::StrChars(6));
+            }
+        }
+    }
+
     mod cap_policy {
         pub mod tightest {
             use super::super::super::CapPolicy;
@@ -1145,100 +1265,6 @@ mod tests {
                 );
             }
         }
-
-        pub mod widest {
-            use super::super::super::CapPolicy;
-
-            #[test]
-            fn selects_wider_cap_across_all_variant_combinations() {
-                assert_eq!(
-                    CapPolicy::StrBytes(4).widest(CapPolicy::StrBytes(8)),
-                    CapPolicy::StrBytes(8)
-                );
-                assert_eq!(
-                    CapPolicy::StrBytes(8).widest(CapPolicy::StrBytes(4)),
-                    CapPolicy::StrBytes(8)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(4).widest(CapPolicy::StrChars(8)),
-                    CapPolicy::StrChars(8)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(8).widest(CapPolicy::StrChars(4)),
-                    CapPolicy::StrChars(8)
-                );
-                assert_eq!(
-                    CapPolicy::StrBytes(40).widest(CapPolicy::StrChars(4)),
-                    CapPolicy::StrBytes(40)
-                );
-                assert_eq!(
-                    CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)),
-                    CapPolicy::StrBytes(32)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)),
-                    CapPolicy::StrBytes(16)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(40)),
-                    CapPolicy::StrBytes(40)
-                );
-                assert_eq!(
-                    CapPolicy::SeqItems(2).widest(CapPolicy::SeqItems(5)),
-                    CapPolicy::SeqItems(5)
-                );
-                assert_eq!(
-                    CapPolicy::SeqItems(5).widest(CapPolicy::SeqItems(2)),
-                    CapPolicy::SeqItems(5)
-                );
-                assert_eq!(
-                    CapPolicy::MapEntries(2).widest(CapPolicy::MapEntries(5)),
-                    CapPolicy::MapEntries(5)
-                );
-                assert_eq!(
-                    CapPolicy::MapEntries(5).widest(CapPolicy::MapEntries(2)),
-                    CapPolicy::MapEntries(5)
-                );
-                assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::Uncapped), CapPolicy::Uncapped);
-                assert_eq!(
-                    CapPolicy::SeqItems(2).widest(CapPolicy::MapEntries(3)),
-                    CapPolicy::Uncapped
-                );
-            }
-        }
-
-        pub mod with_normalization_slack {
-            use super::super::super::CapPolicy;
-
-            #[test]
-            fn adds_bounded_slack_to_string_policies_only() {
-                assert_eq!(
-                    CapPolicy::StrBytes(4).with_normalization_slack(),
-                    CapPolicy::StrBytes(68)
-                );
-                assert_eq!(
-                    CapPolicy::StrBytes(usize::MAX).with_normalization_slack(),
-                    CapPolicy::StrBytes(usize::MAX)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(4).with_normalization_slack(),
-                    CapPolicy::StrChars(68)
-                );
-                assert_eq!(
-                    CapPolicy::StrChars(usize::MAX).with_normalization_slack(),
-                    CapPolicy::StrChars(usize::MAX)
-                );
-                assert_eq!(CapPolicy::Uncapped.with_normalization_slack(), CapPolicy::Uncapped);
-                assert_eq!(
-                    CapPolicy::SeqItems(5).with_normalization_slack(),
-                    CapPolicy::SeqItems(5)
-                );
-                assert_eq!(
-                    CapPolicy::MapEntries(5).with_normalization_slack(),
-                    CapPolicy::MapEntries(5)
-                );
-            }
-        }
     }
 
     mod deserialize_capped_string {
@@ -1247,28 +1273,25 @@ mod tests {
         use serde::de::IntoDeserializer;
 
         use super::super::test_support::{OwnedStringDe, TestErr};
-        use super::super::{CapPolicy, deserialize_capped_string};
+        use super::super::{StrCap, deserialize_capped_string};
 
         #[test]
         fn enforces_byte_char_uncapped_borrowed_owned_and_wrong_type() {
             // Borrowed visit_str path (under, exact max, max+1, max+2):
             let de_ok = IntoDeserializer::<TestErr>::into_deserializer("ok");
-            assert_eq!(deserialize_capped_string(de_ok, CapPolicy::StrBytes(4)).unwrap(), "ok");
+            assert_eq!(deserialize_capped_string(de_ok, StrCap::Bytes(4)).unwrap(), "ok");
             let de_exact = IntoDeserializer::<TestErr>::into_deserializer("1234");
-            assert_eq!(
-                deserialize_capped_string(de_exact, CapPolicy::StrBytes(4)).unwrap(),
-                "1234"
-            );
+            assert_eq!(deserialize_capped_string(de_exact, StrCap::Bytes(4)).unwrap(), "1234");
             let de_over = IntoDeserializer::<TestErr>::into_deserializer("12345");
-            assert!(deserialize_capped_string(de_over, CapPolicy::StrBytes(4)).is_err());
+            assert!(deserialize_capped_string(de_over, StrCap::Bytes(4)).is_err());
             let de_way_over = IntoDeserializer::<TestErr>::into_deserializer("123456");
-            assert!(deserialize_capped_string(de_way_over, CapPolicy::StrBytes(4)).is_err());
+            assert!(deserialize_capped_string(de_way_over, StrCap::Bytes(4)).is_err());
 
             // Exact 4-byte-UTF-8 char ceiling (`s.len() == max * 4`, `chars == max`) + `max + 2`:
             assert_eq!(
                 deserialize_capped_string(
                     OwnedStringDe(alloc::string::String::from("😀😀")),
-                    CapPolicy::StrChars(2),
+                    StrCap::Chars(2),
                 )
                 .unwrap(),
                 "😀😀"
@@ -1276,31 +1299,25 @@ mod tests {
             assert!(
                 deserialize_capped_string(
                     OwnedStringDe(alloc::string::String::from("abcd")),
-                    CapPolicy::StrChars(2),
+                    StrCap::Chars(2),
                 )
                 .is_err()
             );
 
             // Owned visit_string path + UTF-8 char ceiling:
             assert_eq!(
-                deserialize_capped_string(
-                    OwnedStringDe(String::from("éé")),
-                    CapPolicy::StrChars(2)
-                )
-                .unwrap(),
+                deserialize_capped_string(OwnedStringDe(String::from("éé")), StrCap::Chars(2))
+                    .unwrap(),
                 "éé"
             );
             assert!(
-                deserialize_capped_string(
-                    OwnedStringDe(String::from("abc")),
-                    CapPolicy::StrChars(2)
-                )
-                .is_err()
+                deserialize_capped_string(OwnedStringDe(String::from("abc")), StrCap::Chars(2))
+                    .is_err()
             );
             assert!(
                 deserialize_capped_string(
                     OwnedStringDe(String::from("123456789")),
-                    CapPolicy::StrChars(2)
+                    StrCap::Chars(2)
                 )
                 .is_err()
             );
@@ -1308,13 +1325,13 @@ mod tests {
             // Uncapped:
             let de_uncapped = IntoDeserializer::<TestErr>::into_deserializer("unlimited");
             assert_eq!(
-                deserialize_capped_string(de_uncapped, CapPolicy::Uncapped).unwrap(),
+                deserialize_capped_string(de_uncapped, StrCap::Uncapped).unwrap(),
                 "unlimited"
             );
 
             // Wrong wire type exercises Visitor::expecting:
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
-            let err = deserialize_capped_string(de_int, CapPolicy::StrBytes(4)).unwrap_err();
+            let err = deserialize_capped_string(de_int, StrCap::Bytes(4)).unwrap_err();
             assert!(alloc::format!("{err}").contains("a bounded UTF-8 string"));
         }
     }
@@ -2477,6 +2494,125 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod str_cap {
+        pub mod tightest {
+            use proptest::prelude::*;
+
+            use super::super::super::StrCap;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn tightest_is_commutative_and_respects_all_arms(
+                    a in 0_usize..=500_usize,
+                    b in 0_usize..=500_usize,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    prop_assert_eq!(StrCap::Uncapped.tightest(StrCap::Bytes(a)), StrCap::Bytes(a));
+                    prop_assert_eq!(StrCap::Bytes(a).tightest(StrCap::Uncapped), StrCap::Bytes(a));
+                    prop_assert_eq!(StrCap::Bytes(lo).tightest(StrCap::Bytes(hi)), StrCap::Bytes(lo));
+                    prop_assert_eq!(StrCap::Bytes(hi).tightest(StrCap::Bytes(lo)), StrCap::Bytes(lo));
+                    prop_assert_eq!(StrCap::Chars(lo).tightest(StrCap::Chars(hi)), StrCap::Chars(lo));
+                    prop_assert_eq!(StrCap::Chars(hi).tightest(StrCap::Chars(lo)), StrCap::Chars(lo));
+
+                    let chars = a.max(1);
+                    let tighter_bytes = chars * 4;
+                    let looser_bytes = chars * 4 + 1;
+                    prop_assert_eq!(StrCap::Bytes(tighter_bytes).tightest(StrCap::Chars(chars)), StrCap::Bytes(tighter_bytes));
+                    prop_assert_eq!(StrCap::Chars(chars).tightest(StrCap::Bytes(tighter_bytes)), StrCap::Bytes(tighter_bytes));
+                    prop_assert_eq!(StrCap::Bytes(looser_bytes).tightest(StrCap::Chars(chars)), StrCap::Chars(chars));
+                    prop_assert_eq!(StrCap::Chars(chars).tightest(StrCap::Bytes(looser_bytes)), StrCap::Chars(chars));
+                }
+            }
+        }
+
+        pub mod widest {
+            use proptest::prelude::*;
+
+            use super::super::super::StrCap;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn widest_is_commutative_and_respects_all_arms(
+                    a in 0_usize..=500_usize,
+                    b in 0_usize..=500_usize,
+                ) {
+                    let lo = a.min(b);
+                    let hi = a.max(b);
+                    prop_assert_eq!(StrCap::Bytes(lo).widest(StrCap::Bytes(hi)), StrCap::Bytes(hi));
+                    prop_assert_eq!(StrCap::Bytes(hi).widest(StrCap::Bytes(lo)), StrCap::Bytes(hi));
+                    prop_assert_eq!(StrCap::Chars(lo).widest(StrCap::Chars(hi)), StrCap::Chars(hi));
+                    prop_assert_eq!(StrCap::Chars(hi).widest(StrCap::Chars(lo)), StrCap::Chars(hi));
+
+                    let chars = a.max(1);
+                    let smaller_bytes = chars * 4 - 1;
+                    let larger_bytes = chars * 4;
+                    prop_assert_eq!(StrCap::Bytes(larger_bytes).widest(StrCap::Chars(chars)), StrCap::Bytes(larger_bytes));
+                    prop_assert_eq!(StrCap::Chars(chars).widest(StrCap::Bytes(larger_bytes)), StrCap::Bytes(larger_bytes));
+                    prop_assert_eq!(StrCap::Bytes(smaller_bytes).widest(StrCap::Chars(chars)), StrCap::Bytes(larger_bytes));
+                    prop_assert_eq!(StrCap::Chars(chars).widest(StrCap::Bytes(smaller_bytes)), StrCap::Bytes(larger_bytes));
+
+                    prop_assert_eq!(StrCap::Bytes(a).widest(StrCap::Uncapped), StrCap::Uncapped);
+                    prop_assert_eq!(StrCap::Uncapped.widest(StrCap::Chars(a)), StrCap::Uncapped);
+                }
+            }
+        }
+
+        pub mod with_normalization_slack {
+            use proptest::prelude::*;
+
+            use super::super::super::StrCap;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn adds_saturating_64_to_bounded_variants(n in any::<usize>()) {
+                    prop_assert_eq!(StrCap::Bytes(n).with_normalization_slack(), StrCap::Bytes(n.saturating_add(64)));
+                    prop_assert_eq!(StrCap::Chars(n).with_normalization_slack(), StrCap::Chars(n.saturating_add(64)));
+                    prop_assert_eq!(StrCap::Uncapped.with_normalization_slack(), StrCap::Uncapped);
+                }
+            }
+        }
+
+        pub mod into_cap_policy {
+            use proptest::prelude::*;
+
+            use super::super::super::{CapPolicy, StrCap};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn preserves_all_three_variants_without_loss(n in any::<usize>()) {
+                    prop_assert_eq!(StrCap::Uncapped.into_cap_policy(), CapPolicy::Uncapped);
+                    prop_assert_eq!(StrCap::Bytes(n).into_cap_policy(), CapPolicy::StrBytes(n));
+                    prop_assert_eq!(StrCap::Chars(n).into_cap_policy(), CapPolicy::StrChars(n));
+                }
+            }
+        }
+    }
+
     mod cap_policy {
         pub mod tightest {
             use proptest::prelude::*;
@@ -2521,70 +2657,6 @@ mod proptests {
                 }
             }
         }
-
-        pub mod widest {
-            use proptest::prelude::*;
-
-            use super::super::super::CapPolicy;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn widest_is_commutative_on_same_kind_and_respects_all_arms(
-                    a in 0_usize..=500_usize,
-                    b in 0_usize..=500_usize,
-                ) {
-                    let lo = a.min(b);
-                    let hi = a.max(b);
-                    prop_assert_eq!(CapPolicy::StrBytes(lo).widest(CapPolicy::StrBytes(hi)), CapPolicy::StrBytes(hi));
-                    prop_assert_eq!(CapPolicy::StrBytes(hi).widest(CapPolicy::StrBytes(lo)), CapPolicy::StrBytes(hi));
-                    prop_assert_eq!(CapPolicy::StrChars(lo).widest(CapPolicy::StrChars(hi)), CapPolicy::StrChars(hi));
-                    prop_assert_eq!(CapPolicy::StrChars(hi).widest(CapPolicy::StrChars(lo)), CapPolicy::StrChars(hi));
-
-                    let chars = a.max(1);
-                    let smaller_bytes = chars * 4 - 1;
-                    let larger_bytes = chars * 4;
-                    prop_assert_eq!(CapPolicy::StrBytes(larger_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(larger_bytes));
-                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(larger_bytes)), CapPolicy::StrBytes(larger_bytes));
-                    prop_assert_eq!(CapPolicy::StrBytes(smaller_bytes).widest(CapPolicy::StrChars(chars)), CapPolicy::StrBytes(larger_bytes));
-                    prop_assert_eq!(CapPolicy::StrChars(chars).widest(CapPolicy::StrBytes(smaller_bytes)), CapPolicy::StrBytes(larger_bytes));
-
-                    prop_assert_eq!(CapPolicy::SeqItems(lo).widest(CapPolicy::SeqItems(hi)), CapPolicy::SeqItems(hi));
-                    prop_assert_eq!(CapPolicy::SeqItems(hi).widest(CapPolicy::SeqItems(lo)), CapPolicy::SeqItems(hi));
-                    prop_assert_eq!(CapPolicy::MapEntries(lo).widest(CapPolicy::MapEntries(hi)), CapPolicy::MapEntries(hi));
-                    prop_assert_eq!(CapPolicy::MapEntries(hi).widest(CapPolicy::MapEntries(lo)), CapPolicy::MapEntries(hi));
-                    prop_assert_eq!(CapPolicy::StrBytes(a).widest(CapPolicy::Uncapped), CapPolicy::Uncapped);
-                }
-            }
-        }
-
-        pub mod with_normalization_slack {
-            use proptest::prelude::*;
-
-            use super::super::super::CapPolicy;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn adds_saturating_64_to_string_variants_only(n in any::<usize>()) {
-                    prop_assert_eq!(CapPolicy::StrBytes(n).with_normalization_slack(), CapPolicy::StrBytes(n.saturating_add(64)));
-                    prop_assert_eq!(CapPolicy::StrChars(n).with_normalization_slack(), CapPolicy::StrChars(n.saturating_add(64)));
-                    prop_assert_eq!(CapPolicy::Uncapped.with_normalization_slack(), CapPolicy::Uncapped);
-                    prop_assert_eq!(CapPolicy::SeqItems(n).with_normalization_slack(), CapPolicy::SeqItems(n));
-                    prop_assert_eq!(CapPolicy::MapEntries(n).with_normalization_slack(), CapPolicy::MapEntries(n));
-                }
-            }
-        }
     }
 
     mod deserialize_capped_string {
@@ -2594,7 +2666,7 @@ mod proptests {
         use serde::de::IntoDeserializer;
 
         use super::super::test_support::{OwnedStringDe, TestErr};
-        use super::super::{CapPolicy, deserialize_capped_string};
+        use super::super::{StrCap, deserialize_capped_string};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2615,14 +2687,14 @@ mod proptests {
                 prop_assert_eq!(
                     deserialize_capped_string(
                         IntoDeserializer::<TestErr>::into_deserializer(ok_ascii.as_str()),
-                        CapPolicy::StrBytes(max),
+                        StrCap::Bytes(max),
                     ).unwrap(),
                     ok_ascii
                 );
                 prop_assert!(
                     deserialize_capped_string(
                         IntoDeserializer::<TestErr>::into_deserializer(over_ascii.as_str()),
-                        CapPolicy::StrBytes(max),
+                        StrCap::Bytes(max),
                     ).is_err()
                 );
                 let exact_emoji = "😀".repeat(max);
@@ -2630,7 +2702,7 @@ mod proptests {
                 prop_assert_eq!(
                     deserialize_capped_string(
                         OwnedStringDe(exact_emoji.clone()),
-                        CapPolicy::StrChars(max),
+                        StrCap::Chars(max),
                     )
                     .unwrap(),
                     exact_emoji
@@ -2638,39 +2710,39 @@ mod proptests {
                 prop_assert!(
                     deserialize_capped_string(
                         OwnedStringDe(over_chars_2),
-                        CapPolicy::StrChars(max),
+                        StrCap::Chars(max),
                     )
                     .is_err()
                 );
                 prop_assert_eq!(
                     deserialize_capped_string(
                         OwnedStringDe(ok_utf8.clone()),
-                        CapPolicy::StrChars(max),
+                        StrCap::Chars(max),
                     ).unwrap(),
                     ok_utf8
                 );
                 prop_assert!(
                     deserialize_capped_string(
                         OwnedStringDe(over_ascii),
-                        CapPolicy::StrChars(max),
+                        StrCap::Chars(max),
                     ).is_err()
                 );
                 prop_assert!(
                     deserialize_capped_string(
                         OwnedStringDe(over_4x),
-                        CapPolicy::StrChars(max),
+                        StrCap::Chars(max),
                     ).is_err()
                 );
                 prop_assert_eq!(
                     deserialize_capped_string(
                         OwnedStringDe(String::from("any")),
-                        CapPolicy::Uncapped,
+                        StrCap::Uncapped,
                     ).unwrap(),
                     "any"
                 );
                 let res_type = deserialize_capped_string(
                     IntoDeserializer::<TestErr>::into_deserializer(0_u32),
-                    CapPolicy::StrBytes(max),
+                    StrCap::Bytes(max),
                 );
                 let msg = alloc::format!("{}", res_type.unwrap_err());
                 prop_assert!(msg.contains("a bounded UTF-8 string"));

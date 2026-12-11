@@ -22,7 +22,7 @@ use serde::de::{
 use verin::{
     And, AtLeast, AtMost, CapPolicy, Distinct, DistinctBy, DistinctChecker, DuplicateError,
     DurationAtLeast, DurationAtMost, DurationInRange, Finite, FloatInRange, IndexBelow, LenBytes,
-    LenChars, LenEntries, LenItems, NonEmpty, Refined, StrRule, Within, check_distinct_by,
+    LenChars, LenEntries, LenItems, NonEmpty, Refined, StrCap, StrRule, Within, check_distinct_by,
     deserialize_normalized_str,
 };
 
@@ -315,9 +315,9 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
         }
     }
 
-    // Symmetric StrChars / StrBytes CapPolicy combinations:
-    assert_eq!(CapPolicy::StrChars(4).tightest(CapPolicy::StrBytes(10)), CapPolicy::StrBytes(10));
-    assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrBytes(10)), CapPolicy::StrBytes(16));
+    // Symmetric StrCap Chars / Bytes combinations:
+    assert_eq!(StrCap::Chars(4).tightest(StrCap::Bytes(10)), StrCap::Bytes(10));
+    assert_eq!(StrCap::Chars(4).widest(StrCap::Bytes(10)), StrCap::Bytes(16));
 
     // Exercise every DeserializeRule impl on Refined:
     let within_val: Refined<u8, Within<1, 10>> = serde_json::from_str("5").unwrap();
@@ -381,21 +381,17 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
     );
     assert_eq!(CapPolicy::SeqItems(2).tightest(CapPolicy::StrBytes(5)), CapPolicy::SeqItems(2));
 
-    assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::StrBytes(8)), CapPolicy::StrBytes(8));
-    assert_eq!(CapPolicy::StrBytes(8).widest(CapPolicy::StrBytes(4)), CapPolicy::StrBytes(8));
-    assert_eq!(CapPolicy::StrChars(4).widest(CapPolicy::StrChars(8)), CapPolicy::StrChars(8));
-    assert_eq!(CapPolicy::StrChars(8).widest(CapPolicy::StrChars(4)), CapPolicy::StrChars(8));
-    assert_eq!(CapPolicy::StrBytes(40).widest(CapPolicy::StrChars(4)), CapPolicy::StrBytes(40));
-    assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::StrChars(8)), CapPolicy::StrBytes(32));
-    assert_eq!(CapPolicy::SeqItems(2).widest(CapPolicy::SeqItems(5)), CapPolicy::SeqItems(5));
-    assert_eq!(CapPolicy::SeqItems(5).widest(CapPolicy::SeqItems(2)), CapPolicy::SeqItems(5));
-    assert_eq!(CapPolicy::MapEntries(2).widest(CapPolicy::MapEntries(5)), CapPolicy::MapEntries(5));
-    assert_eq!(CapPolicy::MapEntries(5).widest(CapPolicy::MapEntries(2)), CapPolicy::MapEntries(5));
-    assert_eq!(CapPolicy::StrBytes(4).widest(CapPolicy::Uncapped), CapPolicy::Uncapped);
+    assert_eq!(StrCap::Bytes(4).widest(StrCap::Bytes(8)), StrCap::Bytes(8));
+    assert_eq!(StrCap::Bytes(8).widest(StrCap::Bytes(4)), StrCap::Bytes(8));
+    assert_eq!(StrCap::Chars(4).widest(StrCap::Chars(8)), StrCap::Chars(8));
+    assert_eq!(StrCap::Chars(8).widest(StrCap::Chars(4)), StrCap::Chars(8));
+    assert_eq!(StrCap::Bytes(40).widest(StrCap::Chars(4)), StrCap::Bytes(40));
+    assert_eq!(StrCap::Bytes(4).widest(StrCap::Chars(8)), StrCap::Bytes(32));
+    assert_eq!(StrCap::Bytes(4).widest(StrCap::Uncapped), StrCap::Uncapped);
 
-    assert_eq!(CapPolicy::StrBytes(4).with_normalization_slack(), CapPolicy::StrBytes(68));
-    assert_eq!(CapPolicy::StrChars(4).with_normalization_slack(), CapPolicy::StrChars(68));
-    assert_eq!(CapPolicy::Uncapped.with_normalization_slack(), CapPolicy::Uncapped);
+    assert_eq!(StrCap::Bytes(4).with_normalization_slack(), StrCap::Bytes(68));
+    assert_eq!(StrCap::Chars(4).with_normalization_slack(), StrCap::Chars(68));
+    assert_eq!(StrCap::Uncapped.with_normalization_slack(), StrCap::Uncapped);
 
     // Feature-gated foreign carriers:
     #[cfg(feature = "chrono-serde")]
