@@ -790,10 +790,18 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
-    let signedness = if is_unsigned_int_type(inner_ty) {
-        IntSignedness::Unsigned
+    let (signedness, unsigned_guard) = if is_unsigned_int_type(inner_ty) {
+        (
+            IntSignedness::Unsigned,
+            quote! {
+                const _: () = assert!(
+                    <#inner_ty as ::verin::Numeric>::MIN_I128 == 0,
+                    "unsigned integer carrier expected; shadowed signed type alias is not allowed"
+                );
+            },
+        )
     } else {
-        IntSignedness::Signed
+        (IntSignedness::Signed, TokenStream::new())
     };
     let verus_impls = emit_numeric_verus(
         vis,
@@ -810,6 +818,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     Ok(quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
+        #unsigned_guard
 
         ::verin::__verin_if_not_verus! {
             #(#attrs)*
@@ -1334,6 +1343,7 @@ mod tests {
             .to_string();
             assert!(pos_u8.contains(":: verin :: Within < 1i128 , 100i128 >"));
             assert!(!pos_u8.contains("fn widen"));
+            assert!(pos_u8.contains("MIN_I128 == 0"));
 
             let off = expand(
                 quote!(-10..=10),
@@ -1344,6 +1354,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(off.contains(":: verin :: Within < - 10i128 , 10i128 >"));
+            assert!(!off.contains("MIN_I128 == 0"));
 
             let min = expand(
                 quote!(5..),
@@ -1861,12 +1872,14 @@ mod proptests {
                 prop_assert!(signed_within.contains(":: verin :: Within"));
                 prop_assert!(signed_within.contains("BelowMin"));
                 prop_assert!(signed_within.contains("AboveMax"));
+                prop_assert!(!signed_within.contains("MIN_I128 == 0"));
                 #[cfg(feature = "proptest")]
                 prop_assert!(signed_within.contains("Arbitrary"));
 
                 let at_most =
                     expand(quote!(..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();
                 prop_assert!(at_most.contains(":: verin :: AtMost"));
+                prop_assert!(at_most.contains("MIN_I128 == 0"));
                 prop_assert!(!at_most.contains("fn widen"));
 
                 let at_least =
