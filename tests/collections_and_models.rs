@@ -233,3 +233,167 @@ fn model_supports_raw_keyword_field_identifiers() {
         assert_eq!(schema["required"], serde_json::json!(["type"]));
     }
 }
+
+#[test]
+fn aliased_and_shadowed_collections_preserve_exact_schema_and_bounded_sampling() {
+    type Octets = Vec<u8>;
+    type Lookup = BTreeMap<u16, u8>;
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AliasedModel {
+        #[verin(len(128..=128))]
+        bytes: Octets,
+        #[verin(len_entries(128..=128))]
+        table: Lookup,
+    }
+
+    #[verin::domain(len(128..=128))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AliasedVecDomain(Octets);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AliasedMapDomain(Lookup);
+
+    let ok_vec = vec![7_u8; 128];
+    let ok_map: BTreeMap<u16, u8> = (0_u8..128).map(|k| (u16::from(k), k)).collect();
+    assert!(AliasedModel::try_new(ok_vec.clone(), ok_map.clone()).is_ok());
+    assert!(AliasedVecDomain::try_new(ok_vec).is_ok());
+    assert!(AliasedMapDomain::try_new([(1_u16, 2_u8)].into_iter().collect()).is_ok());
+
+    #[cfg(feature = "schemars")]
+    {
+        let model_schema = serde_json::to_value(schemars::schema_for!(AliasedModel)).unwrap();
+        let model_validator = jsonschema::validator_for(&model_schema).unwrap();
+        let mut bad_bytes: Vec<serde_json::Value> = vec![serde_json::json!(1); 127];
+        bad_bytes.push(serde_json::json!("bad"));
+        let mut good_table = serde_json::Map::new();
+        for i in 0..128 {
+            good_table.insert(i.to_string(), serde_json::json!(1));
+        }
+        assert!(
+            !model_validator.is_valid(&serde_json::json!({
+                "bytes": bad_bytes,
+                "table": good_table,
+            })),
+            "aliased Vec items schema must reject strings: {model_schema}"
+        );
+        let mut bad_table = good_table.clone();
+        bad_table.insert("0".to_owned(), serde_json::json!("bad"));
+        assert!(
+            !model_validator.is_valid(&serde_json::json!({
+                "bytes": vec![1_u8; 128],
+                "table": bad_table,
+            })),
+            "aliased BTreeMap additionalProperties schema must reject strings: {model_schema}"
+        );
+
+        let map_dom_schema = serde_json::to_value(schemars::schema_for!(AliasedMapDomain)).unwrap();
+        let map_dom_validator = jsonschema::validator_for(&map_dom_schema).unwrap();
+        assert!(map_dom_validator.is_valid(&serde_json::json!({"1": 2})));
+        assert!(!map_dom_validator.is_valid(&serde_json::json!({"1": "two"})));
+
+        // Shadowed swapped BTreeMap alias resolves true Value type (`u8`, not `String`).
+        {
+            type BTreeMap<K, V> = std::collections::BTreeMap<V, K>;
+
+            #[verin::domain(len_entries(1..=2), no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct SwappedMap(BTreeMap<u8, String>);
+
+            let swapped_schema = serde_json::to_value(schemars::schema_for!(SwappedMap)).unwrap();
+            let swapped_validator = jsonschema::validator_for(&swapped_schema).unwrap();
+            assert!(swapped_validator.is_valid(&serde_json::json!({"k": 42})));
+            assert!(!swapped_validator.is_valid(&serde_json::json!({"k": "not-a-byte"})));
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::arbitrary::any;
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+        let cfg = || Config {
+            cases: 4,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            rng_seed: RngSeed::Fixed(42),
+            failure_persistence: None,
+            ..Config::default()
+        };
+        TestRunner::new(cfg())
+            .run(&any::<AliasedModel>(), |m| {
+                assert_eq!(m.bytes().len(), 128);
+                assert_eq!(m.table().len(), 128);
+                Ok(())
+            })
+            .unwrap();
+        TestRunner::new(cfg())
+            .run(&any::<AliasedVecDomain>(), |v| {
+                assert_eq!(v.as_inner().len(), 128);
+                Ok(())
+            })
+            .unwrap();
+        TestRunner::new(cfg())
+            .run(&any::<AliasedMapDomain>(), |m| {
+                assert!((1..=4).contains(&m.as_inner().len()));
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "schemars")]
+#[test]
+fn map_length_constraints_preserve_closed_set_key_schemas() {
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Cabin {
+        #[verin(wire = "first")]
+        FirstClass,
+        #[verin(wire = "economy")]
+        EconomyClass,
+    }
+
+    type CabinSeats = BTreeMap<Cabin, u8>;
+
+    #[verin::domain(len_entries(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CabinAllocation(BTreeMap<Cabin, u8>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CabinManifest {
+        #[verin(len_entries(1..=2))]
+        seats: CabinSeats,
+    }
+
+    let dom_schema = serde_json::to_value(schemars::schema_for!(CabinAllocation)).unwrap();
+    let dom_validator = jsonschema::validator_for(&dom_schema).unwrap();
+    assert!(dom_validator.is_valid(&serde_json::json!({"first": 1})));
+    assert!(dom_validator.is_valid(&serde_json::json!({"first": 1, "economy": 2})));
+    assert!(!dom_validator.is_valid(&serde_json::json!({})));
+    assert!(!dom_validator.is_valid(&serde_json::json!({"other": 4})));
+    assert!(!dom_validator.is_valid(&serde_json::json!({"first": "bad"})));
+
+    let mod_schema = serde_json::to_value(schemars::schema_for!(CabinManifest)).unwrap();
+    let mod_validator = jsonschema::validator_for(&mod_schema).unwrap();
+    assert!(mod_validator.is_valid(&serde_json::json!({"seats": {"first": 1}})));
+    assert!(!mod_validator.is_valid(&serde_json::json!({"seats": {}})));
+    assert!(!mod_validator.is_valid(&serde_json::json!({"seats": {"other": 4}})));
+    assert!(!mod_validator.is_valid(&serde_json::json!({"seats": {"first": "bad"}})));
+
+    #[cfg(feature = "serde")]
+    {
+        let valid = CabinAllocation::try_new(
+            [(Cabin::FirstClass, 1_u8), (Cabin::EconomyClass, 2_u8)].into_iter().collect(),
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&valid).unwrap();
+        let back: CabinAllocation = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, valid);
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+        assert!(serde_json::from_str::<CabinAllocation>(r#"{"other":4}"#).is_err());
+    }
+}

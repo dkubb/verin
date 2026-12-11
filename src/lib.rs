@@ -155,7 +155,7 @@ pub mod __private {
     pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
-    pub use verin_core::{FloatCarrierRangeGate, FloatRangeGate};
+    pub use verin_core::{FloatCarrierRangeGate, FloatRangeGate, MapCarrier, SeqCarrier};
     #[cfg(feature = "proptest")]
     pub use verin_core::{
         bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,

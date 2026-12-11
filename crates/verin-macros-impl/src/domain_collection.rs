@@ -2,13 +2,12 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
 use crate::bounds::OrderedRange;
 use crate::schema_emit::{
-    VecDistinctMode, emit_domain_json_schema, emit_map_arbitrary, emit_map_json_schema,
-    emit_vec_arbitrary, emit_vec_json_schema,
+    VecDistinctMode, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
+    emit_vec_json_schema,
 };
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::{
@@ -37,6 +36,9 @@ pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
     let Type::Path(tp) = ty else {
         return None;
     };
+    if tp.qself.is_some() {
+        return None;
+    }
     let PathArguments::AngleBracketed(ref args) =
         tp.path.segments.last().filter(|seg| seg.ident == "Vec")?.arguments
     else {
@@ -53,6 +55,9 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
     let Type::Path(tp) = ty else {
         return None;
     };
+    if tp.qself.is_some() {
+        return None;
+    }
     let PathArguments::AngleBracketed(ref args) =
         tp.path.segments.last().filter(|seg| seg.ident == "BTreeMap")?.arguments
     else {
@@ -65,15 +70,6 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
     }
 }
 
-fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {
-    extract_vec_elem_type_opt(ty).ok_or_else(|| {
-        syn::Error::new(
-            ty.span(),
-            "`len(...)` / `distinct` / `distinct_by(...)` require a `Vec<T>` inner field",
-        )
-    })
-}
-
 #[allow(clippy::too_many_lines)]
 pub fn expand_collection_domain(
     vis: &Visibility,
@@ -81,7 +77,7 @@ pub fn expand_collection_domain(
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &CollectionDomainArgs,
-) -> syn::Result<TokenStream> {
+) -> TokenStream {
     let err_name = format_ident!("{name}Error");
 
     match &args.kind {
@@ -90,17 +86,15 @@ pub fn expand_collection_domain(
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
             let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
             let kv = extract_map_kv_types_opt(inner_ty);
-            let schema_impls = if let Some((_k, v)) = kv {
-                emit_map_json_schema(name, v, min, max)
-            } else {
-                emit_domain_json_schema(name)
-            };
+            let key_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
+            let val_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
+            let schema_impls = emit_map_json_schema(name, inner_ty, min, max);
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
-            } else if let Some((k, v)) = kv {
-                emit_map_arbitrary(name, k, v, min, max)
             } else {
-                TokenStream::new()
+                emit_map_arbitrary(name, &key_ty, &val_ty, min, max)
             };
             let plain_struct_and_impl = quote! {
                 #(#attrs)*
@@ -162,7 +156,7 @@ pub fn expand_collection_domain(
             } else {
                 (plain_struct_and_impl, TokenStream::new())
             };
-            Ok(quote! {
+            quote! {
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
 
                 /// Domain validation error returned when constructing this map.
@@ -260,7 +254,7 @@ pub fn expand_collection_domain(
                 #serde_impls
                 #schema_impls
                 #arb_impl
-            })
+            }
         }
         CollectionKind::VecLen { len, distinct } => expand_vec_domain(
             vis,
@@ -343,8 +337,11 @@ fn expand_vec_domain(
     err_name: &Ident,
     spec: VecSpec<'_>,
     no_proptest: bool,
-) -> syn::Result<TokenStream> {
-    let elem_ty = extract_vec_elem_type(inner_ty)?;
+) -> TokenStream {
+    let resolved_elem_ty: Type =
+        syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
+    let elem_ty = &resolved_elem_ty;
+    let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
     let mut gates = Vec::new();
     let mut helper_items = Vec::new();
     let mut err_variants = Vec::new();
@@ -478,18 +475,18 @@ fn expand_vec_domain(
         emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_mode)
     };
 
-    let verus_kind = match spec {
-        VecSpec::Len(min, max, None) if is_verus_builtin_type(elem_ty) => {
-            Some(VecVerusKind::Len(min, max))
+    let verus_kind = verus_elem_ty.and_then(|v_elem| match spec {
+        VecSpec::Len(min, max, None) if is_verus_builtin_type(v_elem) => {
+            Some((v_elem, VecVerusKind::Len(min, max)))
         }
-        VecSpec::Len(min, max, Some(VecDistinct::Ord)) if is_verus_scalar_type(elem_ty) => {
-            Some(VecVerusKind::LenDistinct(min, max))
+        VecSpec::Len(min, max, Some(VecDistinct::Ord)) if is_verus_scalar_type(v_elem) => {
+            Some((v_elem, VecVerusKind::LenDistinct(min, max)))
         }
-        VecSpec::DistinctOnly(VecDistinct::Ord) if is_verus_scalar_type(elem_ty) => {
-            Some(VecVerusKind::Distinct)
+        VecSpec::DistinctOnly(VecDistinct::Ord) if is_verus_scalar_type(v_elem) => {
+            Some((v_elem, VecVerusKind::Distinct))
         }
         VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
-    };
+    });
 
     let plain_struct_and_impl = quote! {
         #(#attrs)*
@@ -543,13 +540,13 @@ fn expand_vec_domain(
         }
     };
 
-    let (struct_and_impl, verus_block) = if let Some(vk) = verus_kind {
+    let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
         let verus_tokens = emit_vec_verus(
             vis,
             name,
             attrs,
             inner_ty,
-            elem_ty,
+            v_elem,
             &pred_ty,
             err_name,
             vk,
@@ -560,7 +557,7 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
-    Ok(quote! {
+    quote! {
         #(#gates)*
         #(#helper_items)*
 
@@ -660,7 +657,7 @@ fn expand_vec_domain(
         #serde_impls
         #schema_impls
         #arb_impl
-    })
+    }
 }
 
 #[cfg(test)]
@@ -687,6 +684,7 @@ mod tests {
                 quote!(String),
                 quote!(Option<u8>),
                 quote!(a::b::Foo<u8>),
+                quote!(<T as Tr>::Vec<u8>),
                 quote!(Vec<u8>::Assoc),
                 quote!(alloc::vec::Vec<u8>::Assoc),
                 quote!(Vec),
@@ -720,6 +718,7 @@ mod tests {
                 quote!(String),
                 quote!(HashMap<u8, String>),
                 quote!(a::b::Foo<u8, String>),
+                quote!(<T as Tr>::BTreeMap<u8, String>),
                 quote!(BTreeMap < u8, String > ::Assoc),
                 quote!(alloc::collections::BTreeMap < u8, String > ::Assoc),
                 quote!(BTreeMap),
@@ -735,7 +734,7 @@ mod tests {
     }
 
     mod expand_collection_domain {
-        use quote::{format_ident, quote};
+        use quote::format_ident;
 
         use super::super::{
             CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
@@ -768,7 +767,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(scalar_map_out.contains("__verin_verus_map_Items"));
 
@@ -782,7 +780,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(!map_bad_val_out.contains("__verin_verus_map_Items"));
 
@@ -796,7 +793,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
             assert!(!map_out.contains("__verin_verus_map_Items"));
@@ -811,7 +807,6 @@ mod tests {
                     no_proptest: true,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(!map_no_prop.contains("Arbitrary"));
 
@@ -825,9 +820,15 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
-            assert!(!map_alias.contains("Arbitrary"));
+            assert!(map_alias.contains("LenEntries"));
+            #[cfg(feature = "schemars")]
+            assert!(map_alias.contains("model_map_schemars"));
+            #[cfg(feature = "proptest")]
+            {
+                assert!(map_alias.contains("MapCarrier"));
+                assert!(map_alias.contains("Arbitrary"));
+            }
 
             let len_empty_ok = expand_collection_domain(
                 &vis,
@@ -839,7 +840,6 @@ mod tests {
                     no_proptest: true,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(len_empty_ok.contains("LenItems < 0usize , 10usize >"));
             assert!(!len_empty_ok.contains("pub fn first"));
@@ -855,7 +855,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(len_distinct_ord.contains("Distinct"));
             assert!(len_distinct_ord.contains("pub fn first"));
@@ -874,7 +873,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(len_distinct_by.contains("DistinctBy"));
             assert!(len_distinct_by.contains("check_distinct_by"));
@@ -889,7 +887,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(distinct_only_ord.contains(":: verin :: Distinct"));
             assert!(!distinct_only_ord.contains("pub fn first"));
@@ -904,7 +901,6 @@ mod tests {
                     no_proptest: false,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(distinct_only_by.contains("DistinctBy"));
 
@@ -918,7 +914,6 @@ mod tests {
                     no_proptest: true,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(!vec_non_builtin.contains("__verin_verus_vec_Items"));
 
@@ -932,7 +927,6 @@ mod tests {
                     no_proptest: true,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(!str_vec_len_distinct.contains("__verin_verus_vec_Items"));
 
@@ -946,15 +940,14 @@ mod tests {
                     no_proptest: true,
                 },
             )
-            .unwrap()
             .to_string();
             assert!(!str_vec_distinct_only.contains("__verin_verus_vec_Items"));
         }
 
         #[test]
-        fn rejects_non_vec_inner_types_for_vec_domains() {
+        fn routes_aliased_vec_domains_through_seq_carrier_associated_type() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
-            let name = format_ident!("BadVec");
+            let name = format_ident!("AliasedVec");
             let args = CollectionDomainArgs {
                 kind: CollectionKind::VecLen {
                     len: crate::bounds::OrderedRange::try_new(1, 4).unwrap(),
@@ -962,12 +955,10 @@ mod tests {
                 },
                 no_proptest: false,
             };
-            for bad_ts in
-                [quote!(String), quote!((u8,)), quote!(Vec), quote!(Vec<u8, u8>), quote!(Vec<'a>)]
-            {
-                let ty: syn::Type = syn::parse2(bad_ts).unwrap();
-                assert!(expand_collection_domain(&vis, &name, &[], &ty, &args).is_err());
-            }
+            let alias_ty: syn::Type = syn::parse_quote!(Octets);
+            let rendered = expand_collection_domain(&vis, &name, &[], &alias_ty, &args).to_string();
+            assert!(rendered.contains("SeqCarrier > :: Elem"));
+            assert!(!rendered.contains("__verin_if_not_verus"));
         }
     }
 }
@@ -1006,6 +997,7 @@ mod proptests {
                     quote!(#elem),
                     quote!(Option<#elem>),
                     quote!(a::b::Foo<#elem>),
+                    quote!(<T as Tr>::Vec<#elem>),
                     quote!(Vec<#elem>::Assoc),
                     quote!(alloc::vec::Vec<#elem>::Assoc),
                     quote!(Vec),
@@ -1052,6 +1044,7 @@ mod proptests {
                     quote!(#k),
                     quote!(HashMap<#k, #v>),
                     quote!(a::b::Foo<#k, #v>),
+                    quote!(<T as Tr>::BTreeMap<#k, #v>),
                     quote!(BTreeMap<#k, #v>::Assoc),
                     quote!(alloc::collections::BTreeMap<#k, #v>::Assoc),
                     quote!(BTreeMap),
@@ -1069,7 +1062,7 @@ mod proptests {
 
     mod expand_collection_domain {
         use proptest::prelude::*;
-        use quote::{format_ident, quote};
+        use quote::format_ident;
 
         use super::super::{
             CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
@@ -1109,7 +1102,6 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(m.contains("LenEntries"));
 
@@ -1123,7 +1115,6 @@ mod proptests {
                         no_proptest: true,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(!m_no_prop.contains("Arbitrary"));
 
@@ -1137,9 +1128,15 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
-                prop_assert!(!m_alias.contains("Arbitrary"));
+                prop_assert!(m_alias.contains("LenEntries"));
+                #[cfg(feature = "schemars")]
+                prop_assert!(m_alias.contains("model_map_schemars"));
+                #[cfg(feature = "proptest")]
+                {
+                    prop_assert!(m_alias.contains("MapCarrier"));
+                    prop_assert!(m_alias.contains("Arbitrary"));
+                }
 
                 let v_plain = expand_collection_domain(
                     &vis,
@@ -1151,7 +1148,6 @@ mod proptests {
                         no_proptest: true,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert_eq!(v_plain.contains("pub fn first"), min >= 1);
                 prop_assert!(!v_plain.contains("Arbitrary"));
@@ -1169,7 +1165,6 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(v_ord.contains("pub fn first"));
 
@@ -1186,7 +1181,6 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(!v_by.contains("pub fn first"));
                 prop_assert!(v_by.contains("DistinctBy"));
@@ -1201,7 +1195,6 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(d_ord.contains("Distinct"));
 
@@ -1215,7 +1208,6 @@ mod proptests {
                         no_proptest: false,
                     },
                 )
-                .unwrap()
                 .to_string();
                 prop_assert!(d_by.contains("DistinctBy"));
 
@@ -1239,25 +1231,19 @@ mod proptests {
                         &ty,
                         &CollectionDomainArgs { kind, no_proptest: true },
                     )
-                    .unwrap()
                     .to_string();
                     prop_assert!(!out.contains("__verin_if_not_verus"));
                 }
 
-                let bad_args = CollectionDomainArgs {
+                let alias_args = CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
                     no_proptest: false,
                 };
-                for bad_ts in [
-                    quote!(String),
-                    quote!((u8,)),
-                    quote!(Vec),
-                    quote!(Vec<u8, u8>),
-                    quote!(Vec<'a>),
-                ] {
-                    let ty: syn::Type = syn::parse2(bad_ts).unwrap();
-                    prop_assert!(expand_collection_domain(&vis, &name, &[], &ty, &bad_args).is_err());
-                }
+                let alias_ty: syn::Type = syn::parse_quote!(Octets);
+                let alias_out = expand_collection_domain(&vis, &name, &[], &alias_ty, &alias_args)
+                    .to_string();
+                prop_assert!(alias_out.contains("SeqCarrier > :: Elem"));
+                prop_assert!(!alias_out.contains("__verin_if_not_verus"));
             }
         }
     }

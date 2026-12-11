@@ -262,18 +262,24 @@ pub fn model_seq_schemars(
     domain_seq_schemars(min_items, Some(max_items), false, items)
 }
 
-/// Build a bounded JSON Schema object map carrying an explicit `additionalProperties` value subschema.
+/// Narrow a resolved map JSON Schema with inclusive `minProperties` and
+/// `maxProperties` bounds while preserving all key and value constraints.
 #[must_use]
 pub fn model_map_schemars(
     min_entries: usize,
     max_entries: usize,
-    values: JsonSchemaVal,
+    base_map: JsonSchemaVal,
 ) -> JsonSchemaVal {
+    let mut bounds = Map::new();
+    bounds.insert(String::from("type"), Value::from("object"));
+    bounds.insert(String::from("minProperties"), Value::from(saturating_u32(min_entries)));
+    bounds.insert(String::from("maxProperties"), Value::from(saturating_u32(max_entries)));
+
     let mut obj = Map::new();
-    obj.insert(String::from("type"), Value::from("object"));
-    obj.insert(String::from("minProperties"), Value::from(saturating_u32(min_entries)));
-    obj.insert(String::from("maxProperties"), Value::from(saturating_u32(max_entries)));
-    obj.insert(String::from("additionalProperties"), Value::from(values));
+    obj.insert(
+        String::from("allOf"),
+        Value::Array(alloc::vec![Value::from(base_map), Value::Object(bounds)]),
+    );
     JsonSchemaVal::from(obj)
 }
 
@@ -654,13 +660,15 @@ mod tests {
         use super::super::model_map_schemars;
 
         #[test]
-        fn builds_bounded_object_with_additional_properties() {
+        fn narrows_base_map_schema_with_property_count_bounds() {
             let val = Value::from(model_map_schemars(0, 8, JsonSchemaVal::from(true)));
-            let obj = val.as_object().unwrap();
-            assert_eq!(obj.get("type"), Some(&Value::from("object")));
-            assert_eq!(obj.get("minProperties"), Some(&Value::from(0)));
-            assert_eq!(obj.get("maxProperties"), Some(&Value::from(8)));
-            assert_eq!(obj.get("additionalProperties"), Some(&Value::from(true)));
+            let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
+            assert_eq!(all_of.len(), 2);
+            assert_eq!(all_of[0], Value::from(true));
+            let bounds = all_of[1].as_object().unwrap();
+            assert_eq!(bounds.get("type"), Some(&Value::from("object")));
+            assert_eq!(bounds.get("minProperties"), Some(&Value::from(0)));
+            assert_eq!(bounds.get("maxProperties"), Some(&Value::from(8)));
         }
     }
 
@@ -1038,18 +1046,26 @@ mod proptests {
             })]
 
             #[test]
-            fn preserves_bounds_and_value_schema(
+            fn preserves_bounds_and_base_map_schema(
                 min in 0_usize..=100_usize,
                 span in 0_usize..=100_usize,
                 flag in any::<bool>(),
             ) {
                 let max = min + span;
                 let val = Value::from(model_map_schemars(min, max, JsonSchemaVal::from(flag)));
-                let obj = val.as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
-                prop_assert_eq!(obj.get("minProperties"), Some(&Value::from(u32::try_from(min).unwrap())));
-                prop_assert_eq!(obj.get("maxProperties"), Some(&Value::from(u32::try_from(max).unwrap())));
-                prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(flag)));
+                let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
+                prop_assert_eq!(all_of.len(), 2);
+                prop_assert_eq!(&all_of[0], &Value::from(flag));
+                let bounds = all_of[1].as_object().unwrap();
+                prop_assert_eq!(bounds.get("type"), Some(&Value::from("object")));
+                prop_assert_eq!(
+                    bounds.get("minProperties"),
+                    Some(&Value::from(u32::try_from(min).unwrap())),
+                );
+                prop_assert_eq!(
+                    bounds.get("maxProperties"),
+                    Some(&Value::from(u32::try_from(max).unwrap())),
+                );
             }
         }
     }

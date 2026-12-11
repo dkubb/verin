@@ -1371,8 +1371,6 @@ fn seq_bounds_from_schema(schema: &Schema) -> (usize, usize) {
     }
 }
 
-impl<T> Sealed for Vec<T> {}
-
 impl<T> RefinedSample for Vec<T>
 where
     T: Arbitrary + Value + core::fmt::Debug + 'static,
@@ -1451,8 +1449,6 @@ fn map_bounds_from_schema(schema: &Schema) -> (usize, usize) {
         _ => (0, MAX_COLLECTION_SAMPLE_SPAN),
     }
 }
-
-impl<K, V> Sealed for BTreeMap<K, V> {}
 
 impl<K, V> RefinedSample for BTreeMap<K, V>
 where

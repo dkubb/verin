@@ -145,11 +145,11 @@ pub use primitive::{
     CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS,
     Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAtLeast, DurationAtMost,
     DurationInRange, EachChar, EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, LenBytes,
-    LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenItems, NonEmpty,
+    LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenItems, MapCarrier, NonEmpty,
     NonEmptyGate, NonEmptyVec, NormalRelativePath, Numeric, ParseError, PathError, PrintableLine,
-    PrintableLineChar, RangeError, StrCarrier, StrRule, ToAsciiLowercase, ToAsciiUppercase,
-    TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector, ValidationReport, Within,
-    bytes_eq, check_distinct_by,
+    PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector,
+    ValidationReport, Within, bytes_eq, check_distinct_by,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};

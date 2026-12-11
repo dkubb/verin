@@ -499,7 +499,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             return Ok(expand_duration_domain(vis, name, attrs, inner_ty, &dur, no_proptest));
         }
         DomainKind::Collection(coll) => {
-            return expand_collection_domain(vis, name, attrs, inner_ty, &coll);
+            return Ok(expand_collection_domain(vis, name, attrs, inner_ty, &coll));
         }
         DomainKind::Boundary { args: boundary, no_proptest } => {
             return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary, no_proptest);
@@ -1547,12 +1547,6 @@ mod tests {
                     ),
                 ),
                 (
-                    quote!(len(1..=4)),
-                    quote!(
-                        pub struct NotVec(String);
-                    ),
-                ),
-                (
                     quote!(max_scale = 2),
                     quote!(
                         pub struct BadFloat(f64);
@@ -1956,7 +1950,6 @@ mod proptests {
                     (quote!(..=10), quote!(pub struct #name();)),
                     (quote!(..=10), quote!(pub struct #name(u8, u8);)),
                     (quote!(..=10), quote!(pub struct #name(pub u8);)),
-                    (quote!(len(1..=4)), quote!(pub struct #name(String);)),
                     (quote!(max_scale = 2), quote!(pub struct #name(f64);)),
                 ] {
                     prop_assert!(expand(attr, item).is_err());

@@ -417,19 +417,20 @@ fn field_arb_spec<'a>(
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::LenItems(range) => {
-            if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
-                let (min, max) = (range.min(), range.max());
-                quote! { ::verin::__private::bounded_vec_strategy::<#elem_ty>(#min, #max) }
-            } else {
-                return fallback_any();
+            let (min, max) = (range.min(), range.max());
+            quote! {
+                ::verin::__private::bounded_vec_strategy::<
+                    <#field_ty as ::verin::__private::SeqCarrier>::Elem,
+                >(#min, #max)
             }
         }
         FieldConstraint::LenEntries(range) => {
-            if let Some((k, v)) = extract_map_kv_types_opt(field_ty) {
-                let (min, max) = (range.min(), range.max());
-                quote! { ::verin::__private::bounded_map_strategy::<#k, #v>(#min, #max) }
-            } else {
-                return fallback_any();
+            let (min, max) = (range.min(), range.max());
+            quote! {
+                ::verin::__private::bounded_map_strategy::<
+                    <#field_ty as ::verin::__private::MapCarrier>::Key,
+                    <#field_ty as ::verin::__private::MapCarrier>::Value,
+                >(#min, #max)
             }
         }
         FieldConstraint::Bytes(range) => {
@@ -519,55 +520,33 @@ fn field_schema_spec(
             uses_generator: false,
         },
         FieldConstraint::LenItems(range) => {
-            if let Some(elem_ty) = extract_vec_elem_type_opt(field_ty) {
-                let (min, max) = (range.min(), range.max());
-                ModelSchemaField {
-                    ident,
-                    schema_expr: quote! {
-                        ::verin::__private::model_seq_schemars(
-                            #min,
-                            #max,
-                            generator.subschema_for::<#elem_ty>(),
-                        )
-                    },
-                    uses_generator: true,
-                }
-            } else {
-                ModelSchemaField {
-                    ident,
-                    schema_expr: quote! {
-                        ::verin::__private::schema_to_schemars(
-                            &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
-                        )
-                    },
-                    uses_generator: false,
-                }
+            let (min, max) = (range.min(), range.max());
+            ModelSchemaField {
+                ident,
+                schema_expr: quote! {
+                    ::verin::__private::model_seq_schemars(
+                        #min,
+                        #max,
+                        generator.subschema_for::<
+                            <#field_ty as ::verin::__private::SeqCarrier>::Elem,
+                        >(),
+                    )
+                },
+                uses_generator: true,
             }
         }
         FieldConstraint::LenEntries(range) => {
-            if let Some((_k, val_ty)) = extract_map_kv_types_opt(field_ty) {
-                let (min, max) = (range.min(), range.max());
-                ModelSchemaField {
-                    ident,
-                    schema_expr: quote! {
-                        ::verin::__private::model_map_schemars(
-                            #min,
-                            #max,
-                            generator.subschema_for::<#val_ty>(),
-                        )
-                    },
-                    uses_generator: true,
-                }
-            } else {
-                ModelSchemaField {
-                    ident,
-                    schema_expr: quote! {
-                        ::verin::__private::schema_to_schemars(
-                            &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
-                        )
-                    },
-                    uses_generator: false,
-                }
+            let (min, max) = (range.min(), range.max());
+            ModelSchemaField {
+                ident,
+                schema_expr: quote! {
+                    ::verin::__private::model_map_schemars(
+                        #min,
+                        #max,
+                        generator.subschema_for::<#field_ty>(),
+                    )
+                },
+                uses_generator: true,
             }
         }
         FieldConstraint::Bytes(..)
@@ -1626,8 +1605,10 @@ mod tests {
             ));
             #[cfg(feature = "proptest")]
             {
-                assert!(aliases.contains("proptest :: arbitrary :: any :: < MyVecAlias > ()"));
-                assert!(aliases.contains("proptest :: arbitrary :: any :: < MyMapAlias > ()"));
+                assert!(aliases.contains("bounded_vec_strategy"));
+                assert!(aliases.contains("SeqCarrier"));
+                assert!(aliases.contains("bounded_map_strategy"));
+                assert!(aliases.contains("MapCarrier"));
             }
 
             let verus_one = expand(
@@ -2516,12 +2497,10 @@ mod proptests {
                 prop_assert!(ok_aliases.contains(aliases_into_parts));
                 #[cfg(feature = "proptest")]
                 {
-                    prop_assert!(
-                        ok_aliases.contains("proptest :: arbitrary :: any :: < MyVecAlias > ()")
-                    );
-                    prop_assert!(
-                        ok_aliases.contains("proptest :: arbitrary :: any :: < MyMapAlias > ()")
-                    );
+                    prop_assert!(ok_aliases.contains("bounded_vec_strategy"));
+                    prop_assert!(ok_aliases.contains("SeqCarrier"));
+                    prop_assert!(ok_aliases.contains("bounded_map_strategy"));
+                    prop_assert!(ok_aliases.contains("MapCarrier"));
                 }
 
                 let ok_verus_one = expand(

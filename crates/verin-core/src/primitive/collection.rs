@@ -57,6 +57,35 @@ impl<const MIN: usize> Gate for NonEmptyGate<MIN> {
     };
 }
 
+/// Sealed carrier trait exposing the resolved element type of `Vec<T>` so
+/// macro-generated schemas, samplers, and element methods work identically
+/// across explicit, qualified, and type-aliased `Vec` spellings.
+pub trait SeqCarrier: Sealed {
+    /// Resolved sequence element type.
+    type Elem;
+}
+
+impl<T> Sealed for Vec<T> {}
+impl<T> SeqCarrier for Vec<T> {
+    type Elem = T;
+}
+
+/// Sealed carrier trait exposing the resolved key and value types of
+/// `BTreeMap<K, V>` so macro-generated schemas and samplers work identically
+/// across explicit, qualified, and type-aliased `BTreeMap` spellings.
+pub trait MapCarrier: Sealed {
+    /// Resolved map key type.
+    type Key;
+    /// Resolved map value type.
+    type Value;
+}
+
+impl<K, V> Sealed for BTreeMap<K, V> {}
+impl<K, V> MapCarrier for BTreeMap<K, V> {
+    type Key = K;
+    type Value = V;
+}
+
 /// Sealed marker for `Vec<T>` predicates that statically guarantee at least
 /// one element (`len >= 1`).
 pub trait NonEmptyVec: Sealed {

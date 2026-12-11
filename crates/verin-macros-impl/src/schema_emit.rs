@@ -165,12 +165,12 @@ pub fn emit_vec_json_schema(
     TokenStream::new()
 }
 
-/// Emit `impl schemars::JsonSchema` for a `BTreeMap<K, V>` domain carrying its
-/// `additionalProperties` value subschema alongside `minProperties` and `maxProperties`.
+/// Emit `impl schemars::JsonSchema` for a `BTreeMap<K, V>` domain by narrowing
+/// the carrier's full map schema with `minProperties` and `maxProperties`.
 #[cfg(feature = "schemars")]
 pub fn emit_map_json_schema(
     name: &Ident,
-    val_ty: &Type,
+    map_ty: &Type,
     min_entries: usize,
     max_entries: usize,
 ) -> TokenStream {
@@ -181,7 +181,7 @@ pub fn emit_map_json_schema(
             ::verin::__private::model_map_schemars(
                 #min_entries,
                 #max_entries,
-                generator.subschema_for::<#val_ty>(),
+                generator.subschema_for::<#map_ty>(),
             )
         },
         false,
@@ -191,7 +191,7 @@ pub fn emit_map_json_schema(
 #[cfg(not(feature = "schemars"))]
 pub fn emit_map_json_schema(
     _name: &Ident,
-    _val_ty: &Type,
+    _map_ty: &Type,
     _min_entries: usize,
     _max_entries: usize,
 ) -> TokenStream {
