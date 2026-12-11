@@ -74,8 +74,8 @@ pub fn bounded_int_strategy<T>(min: i128, max: i128) -> BoxedStrategy<T>
 where
     T: Numeric + core::fmt::Debug + 'static,
 {
-    let lo = min.max(T::MIN_I128);
-    let hi = max.min(T::MAX_I128).max(lo);
+    let lo = min.clamp(T::MIN_I128, T::MAX_I128);
+    let hi = max.clamp(lo, T::MAX_I128);
     let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
@@ -387,6 +387,84 @@ where
         .boxed()
 }
 
+#[cfg(feature = "decimal")]
+fn decimal_scale_bounds(
+    min_mant: i128,
+    min_scale: u32,
+    max_mant: i128,
+    max_scale: u32,
+    s: u32,
+) -> Option<(i128, i128)> {
+    const MAX_96: i128 = (1_i128 << 96) - 1;
+    let lo = if s >= min_scale {
+        let mul = 10_i128.saturating_pow(s - min_scale);
+        let v = min_mant.saturating_mul(mul);
+        if v > MAX_96 {
+            return None;
+        }
+        v.max(-MAX_96)
+    } else {
+        let div = 10_i128.saturating_pow(min_scale - s);
+        let q = min_mant / div;
+        let ceil = if min_mant % div > 0 { q + 1 } else { q };
+        ceil.max(-MAX_96)
+    };
+    let hi = if s >= max_scale {
+        let mul = 10_i128.saturating_pow(s - max_scale);
+        let v = max_mant.saturating_mul(mul);
+        if v < -MAX_96 {
+            return None;
+        }
+        v.min(MAX_96)
+    } else {
+        let div = 10_i128.saturating_pow(max_scale - s);
+        let q = max_mant / div;
+        let floor = if max_mant % div < 0 { q - 1 } else { q };
+        floor.min(MAX_96)
+    };
+    (lo <= hi).then_some((lo, hi))
+}
+
+#[cfg(feature = "decimal")]
+fn decimal_range_raw_strategy(
+    min_mant: i128,
+    min_scale: u32,
+    max_mant: i128,
+    max_scale: u32,
+    max_allowed_scale: u32,
+) -> BoxedStrategy<rust_decimal::Decimal> {
+    use rust_decimal::Decimal;
+
+    const MAX_96: i128 = (1_i128 << 96) - 1;
+    let min_s = min_scale.min(28);
+    let max_s = max_scale.min(28);
+    let allowed_s = max_allowed_scale.min(28);
+    let inhabited: Vec<(u32, i128, i128)> = (0..=allowed_s)
+        .filter_map(|s| {
+            decimal_scale_bounds(min_mant, min_s, max_mant, max_s, s).map(|(lo, hi)| (s, lo, hi))
+        })
+        .collect();
+    if inhabited.is_empty() {
+        return proptest::strategy::Just(Decimal::from_i128_with_scale(
+            min_mant.clamp(-MAX_96, MAX_96),
+            min_s,
+        ))
+        .boxed();
+    }
+    proptest::sample::select(inhabited)
+        .prop_flat_map(|(s, lo, hi)| {
+            let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
+            let near_lo = lo.saturating_add(1).min(hi);
+            let near_hi = hi.saturating_sub(1).max(lo);
+            proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+                6 => lo..=hi,
+            ]
+            .prop_map(move |m| Decimal::from_i128_with_scale(m, s))
+        })
+        .boxed()
+}
+
 /// Boundary-biased constructive `proptest` strategy for any
 /// `rust_decimal::Decimal` [`DomainType`] within inclusive fixed-point bounds
 /// and maximum fractional scale `max_allowed_scale`.
@@ -401,26 +479,9 @@ pub fn decimal_domain_strategy<D>(
 where
     D: DomainType<Raw = rust_decimal::Decimal> + core::fmt::Debug + 'static,
 {
-    use rust_decimal::Decimal;
-
-    let min = Decimal::from_i128_with_scale(min_mant, min_scale);
-    let max = Decimal::from_i128_with_scale(max_mant, max_scale);
-    let target_scale = min_scale.max(max_scale).min(max_allowed_scale);
-    let span = max.saturating_sub(min);
-    let interpolated = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![0_u32, 1, 5_000, 9_999, 10_000]),
-        6 => 0_u32..=10_000_u32,
-    ]
-    .prop_map(move |t| {
-        let factor = Decimal::new(i64::from(t), 4);
-        min.saturating_add(span.saturating_mul(factor)).round_dp(target_scale)
-    });
-    proptest::prop_oneof![
-        1 => proptest::sample::select(alloc::vec![min, max]),
-        7 => interpolated,
-    ]
-    .prop_filter_map("admissible decimal", |d| D::try_new(d).ok())
-    .boxed()
+    decimal_range_raw_strategy(min_mant, min_scale, max_mant, max_scale, max_allowed_scale)
+        .prop_filter_map("admissible decimal", |d| D::try_new(d).ok())
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `chrono::NaiveDate`
@@ -429,8 +490,10 @@ where
 pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono::NaiveDate> {
     use chrono::{Datelike, NaiveDate};
 
-    let lo = min_days.max(NaiveDate::MIN.num_days_from_ce());
-    let hi = max_days.min(NaiveDate::MAX.num_days_from_ce()).max(lo);
+    let min_ce = NaiveDate::MIN.num_days_from_ce();
+    let max_ce = NaiveDate::MAX.num_days_from_ce();
+    let lo = min_days.clamp(min_ce, max_ce);
+    let hi = max_days.clamp(lo, max_ce);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
     proptest::prop_oneof![
@@ -459,16 +522,11 @@ where
         .boxed()
 }
 
-/// Constructive `proptest` strategy for hardened HTTP/HTTPS URL [`DomainType`]s
-/// with zero rejections.
 #[cfg(feature = "url")]
-pub fn http_url_strategy<D>() -> BoxedStrategy<D>
-where
-    D: DomainType<Raw = url::Url> + core::fmt::Debug + 'static,
-{
+fn http_url_raw_strategy() -> BoxedStrategy<url::Url> {
     let scheme = proptest::sample::select(alloc::vec!["http", "https"]);
     let host =
-        proptest::sample::select(alloc::vec!["a.io", "example.com", "api.service-1.example.org",]);
+        proptest::sample::select(alloc::vec!["a.io", "example.com", "api.service-1.example.org"]);
     let seg_chars: Vec<char> = ('a'..='z').chain('0'..='9').chain(['-', '_']).collect();
     let seg = proptest::collection::vec(proptest::sample::select(seg_chars), 1..=8)
         .prop_map(|cs| cs.into_iter().collect::<String>());
@@ -482,13 +540,21 @@ where
         }),
     ];
     (scheme, host, path)
-        .prop_filter_map("admissible http url", |(sc, h, p)| {
+        .prop_filter_map("admissible raw http url", |(sc, h, p)| {
             let raw = alloc::format!("{sc}://{h}{p}");
-            crate::boundary::url::parse_http_url(&raw)
-                .ok()
-                .and_then(|u| D::try_new(u.into_inner()).ok())
+            crate::boundary::url::parse_http_url(&raw).ok().map(Refined::into_inner)
         })
         .boxed()
+}
+
+/// Constructive `proptest` strategy for hardened HTTP/HTTPS URL [`DomainType`]s
+/// with zero rejections.
+#[cfg(feature = "url")]
+pub fn http_url_strategy<D>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = url::Url> + core::fmt::Debug + 'static,
+{
+    http_url_raw_strategy().prop_filter_map("admissible http url", |u| D::try_new(u).ok()).boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
@@ -543,6 +609,10 @@ where
         .boxed()
 }
 
+fn oversampled_len(lo: usize, len: usize) -> usize {
+    if len == 0 { 0 } else { len.saturating_add(lo.max(1)) }
+}
+
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
 /// with entry count in `min_len..=max_len`.
 pub fn bounded_map_strategy<K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<BTreeMap<K, V>>
@@ -557,12 +627,22 @@ where
         6 => lo..=hi,
     ];
     len_strat
-        .prop_flat_map(|len| {
-            proptest::collection::btree_map(
-                proptest::arbitrary::any::<K>(),
-                proptest::arbitrary::any::<V>(),
-                len..=len,
+        .prop_flat_map(move |len| {
+            let draw = oversampled_len(lo, len);
+            proptest::collection::vec(
+                (proptest::arbitrary::any::<K>(), proptest::arbitrary::any::<V>()),
+                draw..=draw,
             )
+            .prop_map(move |pairs| {
+                let mut map = BTreeMap::new();
+                for (k, v) in pairs {
+                    if map.len() == len {
+                        break;
+                    }
+                    map.entry(k).or_insert(v);
+                }
+                map
+            })
         })
         .boxed()
 }
@@ -617,8 +697,9 @@ impl Arbitrary for Schema {
     fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
         let int_interval = (proptest::arbitrary::any::<i128>(), proptest::arbitrary::any::<i128>())
             .prop_map(|(a, b)| Self::IntInterval { min: a.min(b), max: a.max(b) });
-        let float_interval = (-1_000.0_f64..=1_000.0_f64, -1_000.0_f64..=1_000.0_f64)
-            .prop_map(|(a, b)| Self::FloatInterval { min: a.min(b), max: a.max(b) });
+        let float_interval =
+            (f64::range_strategy(-1_000.0, 1_000.0), f64::range_strategy(-1_000.0, 1_000.0))
+                .prop_map(|(a, b)| Self::FloatInterval { min: a.min(b), max: a.max(b) });
         let str_schema = (
             0_usize..=16_usize,
             proptest::option::of(0_usize..=16_usize),
@@ -659,6 +740,7 @@ impl Arbitrary for Schema {
             },
         );
         let opaque = proptest::strategy::Just(Self::Opaque);
+        let empty = proptest::strategy::Just(Self::Empty);
         proptest::prop_oneof![
             int_interval,
             float_interval,
@@ -667,6 +749,7 @@ impl Arbitrary for Schema {
             seq,
             map,
             opaque,
+            empty,
         ]
         .boxed()
     }
@@ -764,6 +847,103 @@ where
         let (min_len, max_len) = seq_bounds_from_schema(&P::schema());
         bounded_vec_strategy::<T>(min_len, max_len)
             .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
+            .boxed()
+    }
+}
+
+fn float_bounds_from_schema(
+    schema: &Schema,
+    finite_min: f64,
+    finite_max: f64,
+) -> Option<(f64, f64)> {
+    match *schema {
+        Schema::FloatInterval { min, max }
+            if (min.to_bits(), max.to_bits()) != (finite_min.to_bits(), finite_max.to_bits()) =>
+        {
+            Some((min, max))
+        }
+        _ => None,
+    }
+}
+
+fn raw_f32_schema_strategy(schema: &Schema) -> BoxedStrategy<f32> {
+    match float_bounds_from_schema(schema, f32::FINITE_MIN_F64, f32::FINITE_MAX_F64) {
+        Some((min, max)) => f32::range_strategy(min, max),
+        None => f32::finite_strategy(),
+    }
+}
+
+fn raw_f64_schema_strategy(schema: &Schema) -> BoxedStrategy<f64> {
+    match float_bounds_from_schema(schema, f64::FINITE_MIN_F64, f64::FINITE_MAX_F64) {
+        Some((min, max)) => f64::range_strategy(min, max),
+        None => f64::finite_strategy(),
+    }
+}
+
+impl RefinedSample for f32 {
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        raw_f32_schema_strategy(&P::schema())
+            .prop_filter_map("admissible refined f32", |v| Refined::<Self, P>::try_new(v).ok())
+            .boxed()
+    }
+}
+
+impl RefinedSample for f64 {
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        raw_f64_schema_strategy(&P::schema())
+            .prop_filter_map("admissible refined f64", |v| Refined::<Self, P>::try_new(v).ok())
+            .boxed()
+    }
+}
+
+fn map_bounds_from_schema(schema: &Schema) -> (usize, usize) {
+    match *schema {
+        Schema::Map { min_entries, max_entries } => (
+            min_entries,
+            match max_entries {
+                Some(mx) => mx,
+                None => min_entries.saturating_add(MAX_COLLECTION_SAMPLE_SPAN),
+            },
+        ),
+        _ => (0, MAX_COLLECTION_SAMPLE_SPAN),
+    }
+}
+
+impl<K, V> Sealed for BTreeMap<K, V> {}
+
+impl<K, V> RefinedSample for BTreeMap<K, V>
+where
+    K: Arbitrary + Ord + Value + core::fmt::Debug + 'static,
+    V: Arbitrary + Value + core::fmt::Debug + 'static,
+{
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        let (min_len, max_len) = map_bounds_from_schema(&P::schema());
+        bounded_map_strategy::<K, V>(min_len, max_len)
+            .prop_filter_map("admissible refined map", |m| Refined::<Self, P>::try_new(m).ok())
+            .boxed()
+    }
+}
+
+#[cfg(feature = "url")]
+impl Sealed for url::Url {}
+
+#[cfg(feature = "url")]
+impl RefinedSample for url::Url {
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        http_url_raw_strategy()
+            .prop_filter_map("admissible refined url", |u| Refined::<Self, P>::try_new(u).ok())
             .boxed()
     }
 }
@@ -1850,6 +2030,39 @@ mod tests {
                 }
             }
         }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::float::{Finite, FloatInRange};
+
+                #[test]
+                fn generates_admissible_refined_f32_with_zero_rejections() {
+                    let cfg = || Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
+                    TestRunner::new(cfg())
+                        .run(&f32::refined_strategy::<Finite>(), |v| {
+                            assert!(v.as_inner().is_finite());
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f32::refined_strategy::<FloatInRange<0, 1, 1, 10>>(), |v| {
+                            assert!(v.as_inner().is_finite());
+                            assert!((0.0_f64..=0.1_f64).contains(&f64::from(*v.as_inner())));
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
     }
 
     mod f64 {
@@ -1890,6 +2103,39 @@ mod tests {
                     TestRunner::new(cfg())
                         .run(&f64::range_strategy(2.5, 2.5), |v| {
                             assert_eq!(v.to_bits(), 2.5_f64.to_bits());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::float::{Finite, FloatInRange};
+
+                #[test]
+                fn generates_admissible_refined_f64_with_zero_rejections() {
+                    let cfg = || Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
+                    TestRunner::new(cfg())
+                        .run(&f64::refined_strategy::<Finite>(), |v| {
+                            assert!(v.as_inner().is_finite());
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f64::refined_strategy::<FloatInRange<-3, 2, 9, 4>>(), |v| {
+                            assert!(v.as_inner().is_finite());
+                            assert!((-1.5_f64..=2.25_f64).contains(v.as_inner()));
                             Ok(())
                         })
                         .unwrap();
@@ -1960,13 +2206,16 @@ mod tests {
         use rust_decimal::Decimal;
 
         use super::super::decimal_domain_strategy;
-        use super::super::test_support::DecDom;
+        use super::super::test_support::{DecDom, OpaqueSchema, TestDom};
+        use crate::boundary::decimal::DecimalMaxScale;
         use crate::kernel::DomainType;
+
+        type AnyDecDom = TestDom<Decimal, DecimalMaxScale<28>, OpaqueSchema>;
 
         #[test]
         fn generates_admissible_decimals_within_range_and_scale() {
-            let cfg = Config {
-                cases: 32,
+            let cfg = || Config {
+                cases: 64,
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
@@ -1974,11 +2223,57 @@ mod tests {
             };
             let min = Decimal::new(1, 2);
             let max = Decimal::new(10_000, 2);
-            TestRunner::new(cfg)
+            TestRunner::new(cfg())
                 .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
                     let v = *d.as_inner();
                     assert!((min..=max).contains(&v));
                     assert!(v.scale() <= 2);
+                    Ok(())
+                })
+                .unwrap();
+
+            // Bounds with finer scale than `max_allowed_scale` (both positive and negative).
+            let p_lo = Decimal::new(1, 3);
+            let p_hi = Decimal::new(999, 3);
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(1, 3, 999, 3, 2), |d| {
+                    let v = *d.as_inner();
+                    assert!((p_lo..=p_hi).contains(&v));
+                    assert!(v.scale() <= 2);
+                    Ok(())
+                })
+                .unwrap();
+            let n_lo = Decimal::new(-999, 3);
+            let n_hi = Decimal::new(-1, 3);
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(-999, 3, -1, 3, 2), |d| {
+                    let v = *d.as_inner();
+                    assert!((n_lo..=n_hi).contains(&v));
+                    assert!(v.scale() <= 2);
+                    Ok(())
+                })
+                .unwrap();
+
+            // High scale overflow skipping (`v > MAX_96` and `v < -MAX_96`) at scale 28.
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(10, 0, 20, 0, 28), |d| {
+                    let v = *d.as_inner();
+                    assert!((Decimal::from(10)..=Decimal::from(20)).contains(&v));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(-20, 0, -10, 0, 28), |d| {
+                    let v = *d.as_inner();
+                    assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(&v));
+                    Ok(())
+                })
+                .unwrap();
+
+            // Empty witness fallback when invoked directly with an uninhabited scale range.
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(1001, 3, 1009, 3, 2), |d| {
+                    assert_eq!(*d.as_inner(), Decimal::new(1001, 3));
                     Ok(())
                 })
                 .unwrap();
@@ -2124,10 +2419,22 @@ mod tests {
 
         #[test]
         fn generates_maps_within_entry_bounds() {
-            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
+            let cfg = || Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            TestRunner::new(cfg())
                 .run(&bounded_map_strategy::<u8, u16>(1, 3), |m| {
                     assert!((1..=3).contains(&m.len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_map_strategy::<u16, u8>(2, 4), |m| {
+                    assert!((2..=4).contains(&m.len()));
                     Ok(())
                 })
                 .unwrap();
@@ -2265,6 +2572,106 @@ mod tests {
                     TestRunner::new(cfg())
                         .run(&Vec::<u8>::refined_strategy::<OpaqueVecPred>(), |v| {
                             assert!(v.as_inner().len() <= 16);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod b_tree_map {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::collections::BTreeMap;
+
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::RefinedSample;
+                use crate::algebra::{PredicateSchema, Schema};
+                use crate::kernel::Predicate;
+                use crate::primitive::LenEntries;
+
+                struct UnboundedMapPred;
+                impl Predicate<BTreeMap<u16, u8>> for UnboundedMapPred {
+                    type Error = ();
+                    fn check(_value: &BTreeMap<u16, u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<BTreeMap<u16, u8>> for UnboundedMapPred {
+                    fn schema() -> Schema {
+                        Schema::Map { min_entries: 1, max_entries: None }
+                    }
+                }
+
+                struct OpaqueMapPred;
+                impl Predicate<BTreeMap<u16, u8>> for OpaqueMapPred {
+                    type Error = ();
+                    fn check(_value: &BTreeMap<u16, u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<BTreeMap<u16, u8>> for OpaqueMapPred {
+                    fn schema() -> Schema {
+                        Schema::Opaque
+                    }
+                }
+
+                #[test]
+                fn generates_admissible_refined_maps_for_bounded_unbounded_and_opaque_schemas() {
+                    let cfg = || Config {
+                        cases: 16,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
+                    TestRunner::new(cfg())
+                        .run(&BTreeMap::<u16, u8>::refined_strategy::<LenEntries<1, 4>>(), |m| {
+                            assert!((1..=4).contains(&m.as_inner().len()));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&BTreeMap::<u16, u8>::refined_strategy::<UnboundedMapPred>(), |m| {
+                            assert!(!m.as_inner().is_empty());
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&BTreeMap::<u16, u8>::refined_strategy::<OpaqueMapPred>(), |m| {
+                            assert!(m.as_inner().len() <= 16);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod url {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::test_runner::{Config, TestRunner};
+                use url::Url;
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::url::HttpUrl;
+
+                #[test]
+                fn generates_admissible_refined_http_urls_with_zero_rejections() {
+                    let cfg = Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
+                    TestRunner::new(cfg)
+                        .run(&Url::refined_strategy::<HttpUrl>(), |u| {
+                            assert!(matches!(u.as_inner().scheme(), "http" | "https"));
                             Ok(())
                         })
                         .unwrap();
@@ -3057,6 +3464,35 @@ mod proptests {
                 }
             }
         }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::prelude::*;
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::float::{Finite, FloatInRange};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_f32_values(
+                        finite in f32::refined_strategy::<Finite>(),
+                        ranged in f32::refined_strategy::<FloatInRange<0, 1, 1, 10>>(),
+                    ) {
+                        prop_assert!(finite.as_inner().is_finite());
+                        prop_assert!(ranged.as_inner().is_finite());
+                        prop_assert!((0.0_f64..=0.1_f64).contains(&f64::from(*ranged.as_inner())));
+                    }
+                }
+            }
+        }
     }
 
     mod f64 {
@@ -3118,6 +3554,35 @@ mod proptests {
                                 Ok(())
                             })
                             .unwrap();
+                    }
+                }
+            }
+        }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::prelude::*;
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::float::{Finite, FloatInRange};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_f64_values(
+                        finite in f64::refined_strategy::<Finite>(),
+                        ranged in f64::refined_strategy::<FloatInRange<-3, 2, 9, 4>>(),
+                    ) {
+                        prop_assert!(finite.as_inner().is_finite());
+                        prop_assert!(ranged.as_inner().is_finite());
+                        prop_assert!((-1.5_f64..=2.25_f64).contains(ranged.as_inner()));
                     }
                 }
             }
@@ -3205,8 +3670,11 @@ mod proptests {
         use rust_decimal::Decimal;
 
         use super::super::decimal_domain_strategy;
-        use super::super::test_support::DecDom;
+        use super::super::test_support::{DecDom, OpaqueSchema, TestDom};
+        use crate::boundary::decimal::DecimalMaxScale;
         use crate::kernel::DomainType;
+
+        type AnyDecPropDom = TestDom<Decimal, DecimalMaxScale<28>, OpaqueSchema>;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -3217,7 +3685,7 @@ mod proptests {
 
             #[test]
             fn produces_admissible_decimals(cases in 2_u32..=6_u32) {
-                let cfg = Config {
+                let cfg = || Config {
                     cases,
                     max_local_rejects: 0,
                     max_global_rejects: 0,
@@ -3226,11 +3694,45 @@ mod proptests {
                 };
                 let min = Decimal::new(1, 2);
                 let max = Decimal::new(10_000, 2);
-                TestRunner::new(cfg)
+                TestRunner::new(cfg())
                     .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
                         let v = *d.as_inner();
                         prop_assert!((min..=max).contains(&v));
                         prop_assert!(v.scale() <= 2);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&decimal_domain_strategy::<AnyDecPropDom>(1, 3, 999, 3, 2), |d| {
+                        let v = *d.as_inner();
+                        prop_assert!((Decimal::new(1, 3)..=Decimal::new(999, 3)).contains(&v));
+                        prop_assert!(v.scale() <= 2);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&decimal_domain_strategy::<AnyDecPropDom>(-999, 3, -1, 3, 2), |d| {
+                        let v = *d.as_inner();
+                        prop_assert!((Decimal::new(-999, 3)..=Decimal::new(-1, 3)).contains(&v));
+                        prop_assert!(v.scale() <= 2);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&decimal_domain_strategy::<AnyDecPropDom>(10, 0, 20, 0, 28), |d| {
+                        prop_assert!((Decimal::from(10)..=Decimal::from(20)).contains(d.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&decimal_domain_strategy::<AnyDecPropDom>(-20, 0, -10, 0, 28), |d| {
+                        prop_assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(d.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&decimal_domain_strategy::<AnyDecPropDom>(1001, 3, 1009, 3, 2), |d| {
+                        prop_assert_eq!(*d.as_inner(), Decimal::new(1001, 3));
                         Ok(())
                     })
                     .unwrap();
@@ -3586,6 +4088,96 @@ mod proptests {
                         prop_assert!((1..=4).contains(&bounded.as_inner().len()));
                         prop_assert!(Distinct::check(distinct.as_inner()).is_ok());
                         prop_assert!(opaque.as_inner().len() <= 16);
+                    }
+                }
+            }
+        }
+    }
+
+    mod b_tree_map {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::collections::BTreeMap;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::RefinedSample;
+                use crate::algebra::{PredicateSchema, Schema};
+                use crate::kernel::Predicate;
+                use crate::primitive::LenEntries;
+
+                struct UnboundedMapPropPred;
+                impl Predicate<BTreeMap<u16, u8>> for UnboundedMapPropPred {
+                    type Error = ();
+                    fn check(_value: &BTreeMap<u16, u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<BTreeMap<u16, u8>> for UnboundedMapPropPred {
+                    fn schema() -> Schema {
+                        Schema::Map { min_entries: 1, max_entries: None }
+                    }
+                }
+
+                struct OpaqueMapPropPred;
+                impl Predicate<BTreeMap<u16, u8>> for OpaqueMapPropPred {
+                    type Error = ();
+                    fn check(_value: &BTreeMap<u16, u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<BTreeMap<u16, u8>> for OpaqueMapPropPred {
+                    fn schema() -> Schema {
+                        Schema::Opaque
+                    }
+                }
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_maps(
+                        bounded in BTreeMap::<u16, u8>::refined_strategy::<LenEntries<1, 4>>(),
+                        unbounded in BTreeMap::<u16, u8>::refined_strategy::<UnboundedMapPropPred>(),
+                        opaque in BTreeMap::<u16, u8>::refined_strategy::<OpaqueMapPropPred>(),
+                    ) {
+                        prop_assert!((1..=4).contains(&bounded.as_inner().len()));
+                        prop_assert!(!unbounded.as_inner().is_empty());
+                        prop_assert!(opaque.as_inner().len() <= 16);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod url {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use proptest::prelude::*;
+                use url::Url;
+
+                use super::super::super::super::RefinedSample;
+                use crate::boundary::url::HttpUrl;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_urls(url in Url::refined_strategy::<HttpUrl>()) {
+                        prop_assert!(matches!(url.as_inner().scheme(), "http" | "https"));
                     }
                 }
             }
