@@ -688,6 +688,14 @@ fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
     }
 }
 
+struct ModelField {
+    clean: TokenStream,
+    ident: Ident,
+    ty: Type,
+    pred_ty: Option<TokenStream>,
+    constraint: Option<FieldConstraint>,
+}
+
 /// Expand `#[verin::model]` on a named-field struct.
 ///
 /// # Errors
@@ -713,10 +721,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         ));
     };
 
-    if named.named.is_empty() {
-        return Err(syn::Error::new(named.span(), "`#[verin::model]` requires at least one field"));
-    }
-
     let mut struct_attrs = Vec::new();
     let mut checks = Vec::new();
     for attr in &item_struct.attrs {
@@ -732,11 +736,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let name = &item_struct.ident;
     let err_name = format_ident!("{name}Error");
 
-    let mut clean_fields = Vec::new();
-    let mut field_idents = Vec::new();
-    let mut field_tys = Vec::new();
-    let mut field_preds: Vec<Option<TokenStream>> = Vec::new();
-    let mut field_constraints: Vec<Option<FieldConstraint>> = Vec::new();
+    let mut fields: Vec<ModelField> = Vec::with_capacity(named.named.len());
     let mut schema_fields: Vec<ModelSchemaField> = Vec::new();
     let mut verus_field_checks: Vec<ModelVerusField> = Vec::new();
     let mut all_fields_verus_eligible = true;
@@ -775,12 +775,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         }
 
-        clean_fields.push(quote! {
+        let clean = quote! {
             #(#kept_attrs)*
             #ident: #ty
-        });
-        field_idents.push(ident.clone());
-        field_tys.push(ty.clone());
+        };
 
         let getter_doc = format!("Borrow the validated `{ident}` field.");
         getters.push(quote! {
@@ -792,7 +790,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         });
 
-        if let Some(ref constraint) = field_constraint {
+        let pred_ty = if let Some(ref constraint) = field_constraint {
             if matches!(
                 constraint,
                 FieldConstraint::DateRange(..)
@@ -803,7 +801,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
             let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, ty);
             schema_fields.push(field_schema_spec(ident.clone(), ty, Some((constraint, &pred_ty))));
-            field_preds.push(Some(pred_ty.clone()));
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
             }
@@ -832,15 +829,30 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     __collector.push(#err_name::#variant(err));
                 }
             });
+            Some(pred_ty)
         } else {
             if !is_verus_builtin_type(ty) {
                 all_unconstrained_builtin = false;
             }
             schema_fields.push(field_schema_spec(ident.clone(), ty, None));
-            field_preds.push(None);
-        }
-        field_constraints.push(field_constraint);
+            None
+        };
+        fields.push(ModelField {
+            clean,
+            ident: ident.clone(),
+            ty: ty.clone(),
+            pred_ty,
+            constraint: field_constraint,
+        });
     }
+
+    let Some((first_field, rest_fields)) = fields.split_first() else {
+        return Err(syn::Error::new(named.span(), "`#[verin::model]` requires at least one field"));
+    };
+
+    let field_idents: Vec<Ident> = fields.iter().map(|f| f.ident.clone()).collect();
+    let field_tys: Vec<Type> = fields.iter().map(|f| f.ty.clone()).collect();
+    let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
 
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
     let any_plain_check = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
@@ -908,37 +920,35 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         ));
     }
 
-    let into_parts_ret = if field_tys.len() == 1 {
-        let ty = &field_tys[0];
+    let into_parts_ret = if let [single] = fields.as_slice() {
+        let ty = &single.ty;
         quote! { #ty }
     } else {
         quote! { (#(#field_tys),*) }
     };
-    let into_parts_body = if field_idents.len() == 1 {
-        let id = &field_idents[0];
+    let into_parts_body = if let [single] = fields.as_slice() {
+        let id = &single.ident;
         quote! { self.#id }
     } else {
         quote! { (#(self.#field_idents),*) }
     };
 
-    let serde_fields: Vec<ModelSerdeField<'_>> = field_idents
+    let serde_fields: Vec<ModelSerdeField<'_>> = fields
         .iter()
-        .zip(field_tys.iter())
-        .zip(field_preds)
-        .map(|((ident, ty), pred_ty)| ModelSerdeField { ident, ty, pred_ty })
+        .map(|f| ModelSerdeField { ident: &f.ident, ty: &f.ty, pred_ty: f.pred_ty.clone() })
         .collect();
     let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
     let schema_impls = emit_model_json_schema(name, &schema_fields);
     let arb_impls = if no_proptest {
         TokenStream::new()
     } else {
-        let arb_fields: Vec<ModelArbField<'_>> = field_idents
+        let first_arb =
+            field_arb_spec(&first_field.ident, &first_field.ty, first_field.constraint.as_ref());
+        let rest_arb: Vec<ModelArbField<'_>> = rest_fields
             .iter()
-            .zip(field_tys.iter())
-            .zip(field_constraints.iter())
-            .map(|((ident, ty), constraint)| field_arb_spec(ident, ty, constraint.as_ref()))
+            .map(|f| field_arb_spec(&f.ident, &f.ty, f.constraint.as_ref()))
             .collect();
-        emit_model_arbitrary(name, &arb_fields)
+        emit_model_arbitrary(name, &first_arb, &rest_arb)
     };
 
     let inv_all_block = if inv_all_checks.is_empty() {

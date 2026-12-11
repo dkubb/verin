@@ -584,10 +584,11 @@ pub struct ModelArbField<'a> {
 
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for `#[verin::model]`.
 #[cfg(feature = "proptest")]
-pub fn emit_model_arbitrary(name: &Ident, fields: &[ModelArbField<'_>]) -> TokenStream {
-    let Some((first, rest)) = fields.split_first() else {
-        return TokenStream::new();
-    };
+pub fn emit_model_arbitrary(
+    name: &Ident,
+    first: &ModelArbField<'_>,
+    rest: &[ModelArbField<'_>],
+) -> TokenStream {
     let mut combined_strat = first.strat_expr.clone();
     let first_ident = first.ident;
     let mut combined_pat = quote! { #first_ident };
@@ -597,7 +598,8 @@ pub fn emit_model_arbitrary(name: &Ident, fields: &[ModelArbField<'_>]) -> Token
         combined_strat = quote! { (#combined_strat, #strat) };
         combined_pat = quote! { (#combined_pat, #ident) };
     }
-    let idents: Vec<&Ident> = fields.iter().map(|f| f.ident).collect();
+    let idents: Vec<&Ident> =
+        core::iter::once(first.ident).chain(rest.iter().map(|f| f.ident)).collect();
     quote! {
         impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
             type Parameters = ();
@@ -617,7 +619,11 @@ pub fn emit_model_arbitrary(name: &Ident, fields: &[ModelArbField<'_>]) -> Token
 }
 
 #[cfg(not(feature = "proptest"))]
-pub fn emit_model_arbitrary(_name: &Ident, _fields: &[ModelArbField<'_>]) -> TokenStream {
+pub fn emit_model_arbitrary(
+    _name: &Ident,
+    _first: &ModelArbField<'_>,
+    _rest: &[ModelArbField<'_>],
+) -> TokenStream {
     TokenStream::new()
 }
 
@@ -1048,25 +1054,15 @@ mod tests {
         use super::super::{ModelArbField, emit_model_arbitrary};
 
         #[test]
-        fn emits_model_arbitrary_for_empty_single_and_multi_fields() {
+        fn emits_model_arbitrary_for_single_and_multi_fields() {
             let name = format_ident!("Window");
-            assert_eq!(emit_model_arbitrary(&name, &[]).to_string(), "");
 
             let a = format_ident!("a");
             let b = format_ident!("b");
-            let single = emit_model_arbitrary(
-                &name,
-                &[ModelArbField { ident: &a, strat_expr: quote!(strat_a()) }],
-            )
-            .to_string();
-            let multi = emit_model_arbitrary(
-                &name,
-                &[
-                    ModelArbField { ident: &a, strat_expr: quote!(strat_a()) },
-                    ModelArbField { ident: &b, strat_expr: quote!(strat_b()) },
-                ],
-            )
-            .to_string();
+            let field_a = ModelArbField { ident: &a, strat_expr: quote!(strat_a()) };
+            let field_b = ModelArbField { ident: &b, strat_expr: quote!(strat_b()) };
+            let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
+            let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(single.contains("Arbitrary for Window"));
@@ -1651,25 +1647,15 @@ mod proptests {
             })]
 
             #[test]
-            fn emits_model_strategy_for_empty_single_and_multi_fields(suffix in 1u32..500u32) {
+            fn emits_model_strategy_for_single_and_multi_fields(suffix in 1u32..500u32) {
                 let name = format_ident!("Mod{suffix}");
-                prop_assert!(emit_model_arbitrary(&name, &[]).is_empty());
 
                 let a = format_ident!("a");
                 let b = format_ident!("b");
-                let single = emit_model_arbitrary(
-                    &name,
-                    &[ModelArbField { ident: &a, strat_expr: quote!(strat_a()) }],
-                )
-                .to_string();
-                let multi = emit_model_arbitrary(
-                    &name,
-                    &[
-                        ModelArbField { ident: &a, strat_expr: quote!(strat_a()) },
-                        ModelArbField { ident: &b, strat_expr: quote!(strat_b()) },
-                    ],
-                )
-                .to_string();
+                let field_a = ModelArbField { ident: &a, strat_expr: quote!(strat_a()) };
+                let field_b = ModelArbField { ident: &b, strat_expr: quote!(strat_b()) };
+                let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
+                let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
                 #[cfg(feature = "proptest")]
                 {
                     prop_assert!(single.contains("try_new"));

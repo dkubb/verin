@@ -780,8 +780,7 @@ pub fn emit_model_verus(
         })
         .collect();
 
-    let into_parts_ensures = if spec_getters.len() == 1 {
-        let sg = &spec_getters[0];
+    let into_parts_ensures = if let [sg] = spec_getters.as_slice() {
         quote! { __verin_out == self.#sg() }
     } else {
         quote! { __verin_out == (#(self.#spec_getters()),*) }

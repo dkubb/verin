@@ -9,7 +9,7 @@
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream verbatim to `::verin::__private::verus! { ... }`.
 
-use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
 
 fn is_verus_clause(ident: &str) -> bool {
@@ -30,7 +30,7 @@ fn is_arrow(tokens: &[TokenTree], i: usize) -> bool {
     matches!(
         (tokens.get(i), tokens.get(i + 1)),
         (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
-            if a.as_char() == '-' && b.as_char() == '>'
+            if a.as_char() == '-' && a.spacing() == Spacing::Joint && b.as_char() == '>'
     )
 }
 
@@ -39,13 +39,13 @@ fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
         return None;
     }
     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-    match (inner.first(), inner.get(1)) {
-        (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon)))
+    match inner.as_slice() {
+        [TokenTree::Ident(_), TokenTree::Punct(colon), rest @ ..]
             if colon.as_char() == ':'
-                && inner.len() > 2
-                && !matches!(inner.get(2), Some(TokenTree::Punct(p)) if p.as_char() == ':') =>
+                && !rest.is_empty()
+                && !matches!(rest.first(), Some(TokenTree::Punct(p)) if p.as_char() == ':') =>
         {
-            Some(inner[2..].to_vec())
+            Some(rest.to_vec())
         }
         _ => None,
     }
@@ -278,7 +278,7 @@ mod tests {
                 fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 {
                     a
                 }
-                fn dash_not_arrow() -+ {}
+                fn dash_not_arrow() -= {}
                 fn unit_fn(a: u64) {
                     let _ = a;
                 }
@@ -309,7 +309,7 @@ mod tests {
                     fn empty_tuple() -> () {}
                     fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
                     fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 { a }
-                    fn dash_not_arrow() -+ {}
+                    fn dash_not_arrow() -= {}
                     fn unit_fn(a: u64) { let _ = a; }
                     #[inline]
                     pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
@@ -318,6 +318,10 @@ mod tests {
             }
             .to_string();
             assert_eq!(plain_part.trim(), expected_plain);
+            let spaced_ts: proc_macro2::TokenStream =
+                "fn spaced_arrow() - > (out: u64) {}".parse().unwrap();
+            let spaced_out = expand(&spaced_ts).unwrap().to_string();
+            assert!(spaced_out.contains("- > (out : u64)"));
             assert!(verus_part.contains(&input.to_string()));
         }
 
@@ -466,7 +470,7 @@ mod proptests {
                     fn empty_ret() -> () {}
                     fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
                     fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
-                    fn dash_non_arrow() -+ {}
+                    fn dash_non_arrow() -= {}
                     fn unit_fn(a: u64) { let _ = a; }
                     #[inline]
                     pub(crate) fn attr_named(a: u64) -> (out: (u64, u64))
@@ -525,7 +529,7 @@ mod proptests {
                         fn empty_ret() -> () {}
                         fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
                         fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
-                        fn dash_non_arrow() -+ {}
+                        fn dash_non_arrow() -= {}
                         fn unit_fn(a: u64) { let _ = a; }
                         #[inline]
                         pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
@@ -559,6 +563,10 @@ mod proptests {
                 let degen_ts: proc_macro2::TokenStream = degen_src.parse().unwrap();
                 let degen_out = expand(&degen_ts).unwrap().to_string();
                 prop_assert!(degen_out.contains("-> (out :)"));
+                let spaced_src = format!("fn spaced_{suffix}() - > (out: u64) {{}}");
+                let spaced_ts: proc_macro2::TokenStream = spaced_src.parse().unwrap();
+                let spaced_out = expand(&spaced_ts).unwrap().to_string();
+                prop_assert!(spaced_out.contains("- > (out : u64)"));
 
                 for bad in [
                     quote!(),
