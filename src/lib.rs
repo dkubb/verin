@@ -119,7 +119,6 @@ pub mod __private {
     pub use alloc::vec::Vec;
     #[cfg(feature = "verus")]
     pub use verin_core::__verus_internal;
-    pub use verin_core::FloatRangeGate;
     #[cfg(feature = "uuid")]
     pub use verin_core::UuidVersionGate;
     #[cfg(feature = "schemars")]
@@ -156,6 +155,7 @@ pub mod __private {
     pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
+    pub use verin_core::{FloatCarrierRangeGate, FloatRangeGate};
     #[cfg(feature = "proptest")]
     pub use verin_core::{
         bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,

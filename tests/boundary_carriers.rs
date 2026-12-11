@@ -72,6 +72,17 @@ fn float_domain_macros() {
         assert!(serde_json::from_str::<DyadicCap>("0.9007415771484375").is_ok());
         assert!(serde_json::from_str::<DyadicCap>("0.9007415771484376").is_err());
     }
+
+    // Shadowed `f64 as f32` must be resolved by Rust's FloatCarrierRangeGate, not syntactic `f32`.
+    {
+        use core::primitive::f64 as f32;
+
+        #[verin::domain(0.1..=0.1)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct ValidF64ViaF32Alias(f32);
+
+        assert!(ValidF64ViaF32Alias::try_new(0.1_f64).is_ok());
+    }
 }
 
 #[cfg(feature = "decimal")]

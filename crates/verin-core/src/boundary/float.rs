@@ -36,19 +36,28 @@ const fn f32_next_down(x: f32) -> f32 {
     }
 }
 
-/// Compute the tightest inclusive `f32` bounds `(lo, hi)` contained inside
-/// `[min, max]` in `f64`.
+/// Compute the tightest inclusive finite `f32` bounds `(lo, hi)` contained
+/// inside `[min, max]` in `f64`.
 ///
-/// If `lo > hi`, then no representable `f32` value lies in `[min, max]`.
+/// Intersects `[min, max]` with `[f32::MIN, f32::MAX]` first so non-finite
+/// inputs never produce `±inf` or `NaN`. If `lo > hi`, then no representable
+/// finite `f32` value lies in `[min, max]`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
 pub const fn f32_inward_bounds(min: f64, max: f64) -> (f32, f32) {
-    let mut lo = min as f32;
-    if (lo as f64) < min {
+    const F32_MIN_F64: f64 = f32::MIN as f64;
+    const F32_MAX_F64: f64 = f32::MAX as f64;
+    if min.is_nan() || max.is_nan() || min > max || max < F32_MIN_F64 || min > F32_MAX_F64 {
+        return (1.0, -1.0);
+    }
+    let min_c = if min < F32_MIN_F64 { F32_MIN_F64 } else { min };
+    let max_c = if max > F32_MAX_F64 { F32_MAX_F64 } else { max };
+    let mut lo = min_c as f32;
+    if (lo as f64) < min_c {
         lo = f32_next_up(lo);
     }
-    let mut hi = max as f32;
-    if (hi as f64) > max {
+    let mut hi = max_c as f32;
+    if (hi as f64) > max_c {
         hi = f32_next_down(hi);
     }
     (lo, hi)
@@ -783,10 +792,10 @@ mod tests {
             assert!(core::primitive::f64::from(neg_hi7) <= -0.7);
 
             // Negative non-dyadic bounds exercise x < 0.0 branches in next_up/next_down.
-            let (neg_lo, neg_hi) = f32_inward_bounds(-0.1, -0.3 + 0.0);
-            assert!(core::primitive::f64::from(neg_lo) >= -0.1);
-            assert!(core::primitive::f64::from(neg_hi) <= -0.3);
-            assert!(neg_lo > neg_hi);
+            let (neg_lo, neg_hi) = f32_inward_bounds(-0.3, -0.1);
+            assert!(core::primitive::f64::from(neg_lo) >= -0.3);
+            assert!(core::primitive::f64::from(neg_hi) <= -0.1);
+            assert!(neg_lo < neg_hi);
 
             // Subnormal rounding around 0.0 exercises x == 0.0 branches in next_up/next_down.
             let (sub_lo, _) = f32_inward_bounds(1e-46, 1.0);
@@ -797,6 +806,25 @@ mod tests {
             // Exact uninhabited singleton 0.1..=0.1 produces lo > hi.
             let (empty_lo, empty_hi) = f32_inward_bounds(0.1, 0.1);
             assert!(empty_lo > empty_hi);
+
+            // Infinite, NaN, inverted, and out-of-f32-range inputs always yield finite bounds.
+            assert_eq!(f32_inward_bounds(0.0, core::primitive::f64::INFINITY), (0.0_f32, f32::MAX));
+            assert_eq!(
+                f32_inward_bounds(core::primitive::f64::NEG_INFINITY, 0.0),
+                (f32::MIN, 0.0_f32)
+            );
+            for (a, b) in [
+                (core::primitive::f64::NAN, 1.0),
+                (0.0, core::primitive::f64::NAN),
+                (1.0, 0.0),
+                (core::primitive::f64::INFINITY, core::primitive::f64::INFINITY),
+                (core::primitive::f64::NEG_INFINITY, core::primitive::f64::NEG_INFINITY),
+            ] {
+                let (lo, hi) = f32_inward_bounds(a, b);
+                assert!(lo.is_finite());
+                assert!(hi.is_finite());
+                assert!(lo > hi);
+            }
         }
     }
 
@@ -1168,9 +1196,29 @@ mod proptests {
                 prop_assert_eq!(sub_lo.to_bits(), 1);
                 let (_, sub_hi) = f32_inward_bounds(-1.0, -1e-46);
                 prop_assert_eq!(sub_hi.to_bits(), 0x8000_0001);
-                let (neg_lo, neg_hi) = f32_inward_bounds(-0.1, -0.3);
-                prop_assert!(core::primitive::f64::from(neg_lo) >= -0.1);
-                prop_assert!(core::primitive::f64::from(neg_hi) <= -0.3);
+                let (neg_lo, neg_hi) = f32_inward_bounds(-0.3, -0.1);
+                prop_assert!(core::primitive::f64::from(neg_lo) >= -0.3);
+                prop_assert!(core::primitive::f64::from(neg_hi) <= -0.1);
+                prop_assert_eq!(
+                    f32_inward_bounds(0.0, core::primitive::f64::INFINITY),
+                    (0.0_f32, core::primitive::f32::MAX)
+                );
+                prop_assert_eq!(
+                    f32_inward_bounds(core::primitive::f64::NEG_INFINITY, 0.0),
+                    (core::primitive::f32::MIN, 0.0_f32)
+                );
+                for (ea, eb) in [
+                    (core::primitive::f64::NAN, 1.0),
+                    (0.0, core::primitive::f64::NAN),
+                    (1.0, 0.0),
+                    (core::primitive::f64::INFINITY, core::primitive::f64::INFINITY),
+                    (core::primitive::f64::NEG_INFINITY, core::primitive::f64::NEG_INFINITY),
+                ] {
+                    let (elo, ehi) = f32_inward_bounds(ea, eb);
+                    prop_assert!(elo.is_finite());
+                    prop_assert!(ehi.is_finite());
+                    prop_assert!(elo > ehi);
+                }
             }
         }
     }

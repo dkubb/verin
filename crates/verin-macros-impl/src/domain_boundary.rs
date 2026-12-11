@@ -180,10 +180,6 @@ fn is_binary_float_type(ty: &Type) -> bool {
         .is_some_and(|id| matches!(id.to_string().as_str(), "f32" | "f64"))
 }
 
-fn is_f32_type(ty: &Type) -> bool {
-    crate::verus_emit::extract_primitive_ident(ty).is_some_and(|id| id == "f32")
-}
-
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
     verin_core::reduce_decimal_to_rational(lit.mantissa, lit.scale).map_err(|err| match err {
         verin_core::DecimalRationalError::NumeratorOverflow => {
@@ -247,23 +243,6 @@ pub fn expand_boundary_domain(
                         name.span(),
                         "float range minimum must be <= maximum",
                     ));
-                }
-                if is_f32_type(inner_ty) {
-                    let min_f64 = verin_core::rational_to_f64_exact(
-                        min_num,
-                        core::num::NonZeroU64::new(min_den).unwrap_or(core::num::NonZeroU64::MIN),
-                    );
-                    let max_f64 = verin_core::rational_to_f64_exact(
-                        max_num,
-                        core::num::NonZeroU64::new(max_den).unwrap_or(core::num::NonZeroU64::MIN),
-                    );
-                    let (lo, hi) = verin_core::f32_inward_bounds(min_f64, max_f64);
-                    if lo > hi {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "float range contains no representable `f32` values",
-                        ));
-                    }
                 }
                 (
                     expand_float_range(
@@ -411,8 +390,9 @@ fn expand_float_range(
     max_den: u64,
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::FloatInRange<#min_num, #min_den, #max_num, #max_den> };
-    let gate_ty =
-        quote! { ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den> };
+    let gate_ty = quote! {
+        ::verin::__private::FloatCarrierRangeGate<#inner_ty, #min_num, #min_den, #max_num, #max_den>
+    };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_float_json_schema(name, inner_ty);
@@ -1519,21 +1499,21 @@ mod tests {
                 .is_err()
             );
             let f32_ty: syn::Type = syn::parse_quote!(f32);
-            assert!(
-                expand_boundary_domain(
-                    &vis,
-                    &name,
-                    &[],
-                    &f32_ty,
-                    &BoundaryDomainArgs::DecimalRange {
-                        min: dlit(1, 1),
-                        max: dlit(1, 1),
-                        max_scale: None,
-                    },
-                    false,
-                )
-                .is_err()
-            );
+            let gated_f32 = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f32_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: dlit(1, 1),
+                    max: dlit(1, 1),
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(gated_f32.contains("FloatCarrierRangeGate < f32"));
         }
 
         #[test]
@@ -2141,7 +2121,7 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_den_overflow);
-                let err_uninhabited_f32 = expand_boundary_domain(
+                let gated_f32 = expand_boundary_domain(
                     &vis,
                     &name,
                     &[],
@@ -2153,8 +2133,9 @@ mod proptests {
                     },
                     false,
                 )
-                .is_err();
-                prop_assert!(err_uninhabited_f32);
+                .unwrap()
+                .to_string();
+                prop_assert!(gated_f32.contains("FloatCarrierRangeGate < f32"));
 
                 let over_96 = 1_i128 << 96;
                 let err_dec_min_overflow = expand_boundary_domain(
