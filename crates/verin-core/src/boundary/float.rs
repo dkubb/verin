@@ -5,12 +5,56 @@
 
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
+use core::marker::PhantomData;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, force_gate};
 
+const fn f32_next_up(x: f32) -> f32 {
+    let bits = x.to_bits();
+    if x == 0.0 {
+        f32::from_bits(1)
+    } else if x > 0.0 {
+        f32::from_bits(bits + 1)
+    } else {
+        f32::from_bits(bits - 1)
+    }
+}
+
+const fn f32_next_down(x: f32) -> f32 {
+    let bits = x.to_bits();
+    if x == 0.0 {
+        f32::from_bits(0x8000_0001)
+    } else if x > 0.0 {
+        f32::from_bits(bits - 1)
+    } else {
+        f32::from_bits(bits + 1)
+    }
+}
+
+/// Compute the tightest inclusive `f32` bounds `(lo, hi)` contained inside
+/// `[min, max]` in `f64`.
+///
+/// If `lo > hi`, then no representable `f32` value lies in `[min, max]`.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub const fn f32_inward_bounds(min: f64, max: f64) -> (f32, f32) {
+    let mut lo = min as f32;
+    if (lo as f64) < min {
+        lo = f32_next_up(lo);
+    }
+    let mut hi = max as f32;
+    if (hi as f64) > max {
+        hi = f32_next_down(hi);
+    }
+    (lo, hi)
+}
+
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
 pub trait FloatCarrier: Sealed + Copy + Debug + Display {
+    /// Whether `Self` is `f32` (used by compile-time range inhabitedness gates).
+    const IS_F32: bool;
+
     /// Minimum finite value of `Self` widened losslessly into `f64`.
     const FINITE_MIN_F64: f64;
 
@@ -25,10 +69,16 @@ pub trait FloatCarrier: Sealed + Copy + Debug + Display {
 
     /// Convert to `f64` without precision loss.
     fn to_f64(self) -> f64;
+
+    /// Clamp inclusive `f64` bounds `[min, max]` inward to exact representable
+    /// `Self` endpoints widened into `f64`.
+    fn clamp_range_inward(min: f64, max: f64) -> (f64, f64);
 }
 
 impl Sealed for f32 {}
 impl FloatCarrier for f32 {
+    const IS_F32: bool = true;
+
     #[allow(clippy::cast_lossless)]
     const FINITE_MIN_F64: f64 = f32::MIN as f64;
 
@@ -49,13 +99,22 @@ impl FloatCarrier for f32 {
     fn to_f64(self) -> f64 {
         f64::from(self)
     }
+
+    #[inline]
+    fn clamp_range_inward(min: f64, max: f64) -> (f64, f64) {
+        let (lo, hi) = f32_inward_bounds(min, max);
+        (f64::from(lo), f64::from(hi))
+    }
 }
 
 impl Sealed for f64 {}
 impl FloatCarrier for f64 {
+    const IS_F32: bool = false;
+
     const FINITE_MIN_F64: f64 = f64::MIN;
 
     const FINITE_MAX_F64: f64 = f64::MAX;
+
     #[inline]
     fn is_nan(self) -> bool {
         f64::is_nan(self)
@@ -69,6 +128,11 @@ impl FloatCarrier for f64 {
     #[inline]
     fn to_f64(self) -> f64 {
         self
+    }
+
+    #[inline]
+    fn clamp_range_inward(min: f64, max: f64) -> (f64, f64) {
+        (min, max)
     }
 }
 
@@ -168,6 +232,47 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
     };
 }
 
+/// Compile-time carrier-aware gate enforcing [`FloatRangeGate`] and, for `f32`,
+/// that at least one representable `f32` value falls inside the interval.
+pub struct FloatCarrierRangeGate<
+    T: FloatCarrier,
+    const MIN_NUM: i64,
+    const MIN_DEN: u64,
+    const MAX_NUM: i64,
+    const MAX_DEN: u64,
+>(PhantomData<fn() -> T>);
+
+impl<
+    T: FloatCarrier,
+    const MIN_NUM: i64,
+    const MIN_DEN: u64,
+    const MAX_NUM: i64,
+    const MAX_DEN: u64,
+> Sealed for FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
+{
+}
+
+impl<
+    T: FloatCarrier,
+    const MIN_NUM: i64,
+    const MIN_DEN: u64,
+    const MAX_NUM: i64,
+    const MAX_DEN: u64,
+> Gate for FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
+{
+    const VALID: () = {
+        let () = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::VALID;
+        if T::IS_F32 {
+            #[allow(clippy::cast_precision_loss)]
+            let (lo, hi) = f32_inward_bounds(
+                (MIN_NUM as f64) / (MIN_DEN as f64),
+                (MAX_NUM as f64) / (MAX_DEN as f64),
+            );
+            assert!(lo <= hi, "float range contains no representable f32 values");
+        }
+    };
+}
+
 /// Predicate requiring a finite float in `[MIN_NUM / MIN_DEN, MAX_NUM / MAX_DEN]`.
 pub struct FloatInRange<
     const MIN_NUM: i64,
@@ -189,7 +294,7 @@ impl<
     #[inline]
     #[allow(clippy::cast_precision_loss)]
     fn check(value: &T) -> Result<(), Self::Error> {
-        force_gate::<FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
+        force_gate::<FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
         if value.is_nan() {
             return Err(FloatRangeError::IsNan);
         }
@@ -212,6 +317,40 @@ impl<
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod f32_inward_bounds {
+        use crate::boundary::float::f32_inward_bounds;
+
+        #[test]
+        fn clamps_positive_negative_and_subnormal_bounds_inward() {
+            // Non-dyadic upper bound 0.1 rounds down below 0.1_f64.
+            let (lo, hi) = f32_inward_bounds(0.0, 0.1);
+            assert_eq!(lo.to_bits(), 0.0_f32.to_bits());
+            assert!(core::primitive::f64::from(hi) <= 0.1);
+            assert!(lo <= hi);
+
+            // Non-dyadic lower bound 0.3 rounds up above 0.3_f64.
+            let (lo3, hi3) = f32_inward_bounds(0.3, 1.0);
+            assert!(core::primitive::f64::from(lo3) >= 0.3);
+            assert_eq!(hi3.to_bits(), 1.0_f32.to_bits());
+
+            // Negative non-dyadic bounds exercise x < 0.0 branches in next_up/next_down.
+            let (neg_lo, neg_hi) = f32_inward_bounds(-0.1, -0.3 + 0.0);
+            assert!(core::primitive::f64::from(neg_lo) >= -0.1);
+            assert!(core::primitive::f64::from(neg_hi) <= -0.3);
+            assert!(neg_lo > neg_hi);
+
+            // Subnormal rounding around 0.0 exercises x == 0.0 branches in next_up/next_down.
+            let (sub_lo, _) = f32_inward_bounds(1e-46, 1.0);
+            assert_eq!(sub_lo.to_bits(), 1);
+            let (_, sub_hi) = f32_inward_bounds(-1.0, -1e-46);
+            assert_eq!(sub_hi.to_bits(), 0x8000_0001);
+
+            // Exact uninhabited singleton 0.1..=0.1 produces lo > hi.
+            let (empty_lo, empty_hi) = f32_inward_bounds(0.1, 0.1);
+            assert!(empty_lo > empty_hi);
+        }
+    }
+
     mod f32 {
         pub(super) mod float_carrier {
             pub(super) mod is_nan {
@@ -246,6 +385,19 @@ mod tests {
                     assert_eq!(FloatCarrier::to_f64(0.25_f32).to_bits(), 0.25_f64.to_bits());
                     assert_eq!(FloatCarrier::to_f64(-1.5_f32).to_bits(), (-1.5_f64).to_bits());
                     assert!(FloatCarrier::to_f64(core::primitive::f32::NAN).is_nan());
+                }
+            }
+
+            pub(super) mod clamp_range_inward {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn clamps_f32_bounds_inward_in_f64() {
+                    let (lo, hi) =
+                        <core::primitive::f32 as FloatCarrier>::clamp_range_inward(0.0, 0.1);
+                    assert_eq!(lo.to_bits(), 0.0_f64.to_bits());
+                    assert!(hi <= 0.1);
+                    assert!(lo <= hi);
                 }
             }
         }
@@ -285,6 +437,18 @@ mod tests {
                     assert_eq!(FloatCarrier::to_f64(0.5_f64).to_bits(), 0.5_f64.to_bits());
                     assert_eq!(FloatCarrier::to_f64(-0.0_f64).to_bits(), (-0.0_f64).to_bits());
                     assert!(FloatCarrier::to_f64(core::primitive::f64::NAN).is_nan());
+                }
+            }
+
+            pub(super) mod clamp_range_inward {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn preserves_f64_bounds_identity() {
+                    let (lo, hi) =
+                        <core::primitive::f64 as FloatCarrier>::clamp_range_inward(0.0, 0.1);
+                    assert_eq!(lo.to_bits(), 0.0_f64.to_bits());
+                    assert_eq!(hi.to_bits(), 0.1_f64.to_bits());
                 }
             }
         }
@@ -437,6 +601,40 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod f32_inward_bounds {
+        use proptest::prelude::*;
+
+        use crate::boundary::float::f32_inward_bounds;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn inward_bounds_lie_inside_f64_interval_and_match_f32_membership(
+                a in -1_000.0_f64..=1_000.0_f64,
+                b in -1_000.0_f64..=1_000.0_f64,
+                probe in -1_000.0_f32..=1_000.0_f32,
+            ) {
+                let (min, max) = if a <= b { (a, b) } else { (b, a) };
+                let (lo, hi) = f32_inward_bounds(min, max);
+                let probe_f64 = core::primitive::f64::from(probe);
+                prop_assert_eq!(probe >= lo && probe <= hi, probe_f64 >= min && probe_f64 <= max);
+
+                let (sub_lo, _) = f32_inward_bounds(1e-46, 1.0);
+                prop_assert_eq!(sub_lo.to_bits(), 1);
+                let (_, sub_hi) = f32_inward_bounds(-1.0, -1e-46);
+                prop_assert_eq!(sub_hi.to_bits(), 0x8000_0001);
+                let (neg_lo, neg_hi) = f32_inward_bounds(-0.1, -0.3);
+                prop_assert!(core::primitive::f64::from(neg_lo) >= -0.1);
+                prop_assert!(core::primitive::f64::from(neg_hi) <= -0.3);
+            }
+        }
+    }
+
     mod f32 {
         pub(super) mod float_carrier {
             pub(super) mod is_nan {
@@ -506,6 +704,32 @@ mod proptests {
                     }
                 }
             }
+
+            pub(super) mod clamp_range_inward {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn clamps_arbitrary_f64_interval_inward_for_f32(
+                        a in -1_000.0_f64..=1_000.0_f64,
+                        b in -1_000.0_f64..=1_000.0_f64,
+                    ) {
+                        let (min, max) = if a <= b { (a, b) } else { (b, a) };
+                        let (lo, hi) =
+                            <core::primitive::f32 as FloatCarrier>::clamp_range_inward(min, max);
+                        prop_assert!(lo >= min);
+                        prop_assert!(hi <= max);
+                    }
+                }
+            }
         }
     }
 
@@ -567,6 +791,31 @@ mod proptests {
                     #[test]
                     fn preserves_exact_bit_pattern(x in any::<core::primitive::f64>()) {
                         prop_assert_eq!(FloatCarrier::to_f64(x).to_bits(), x.to_bits());
+                    }
+                }
+            }
+
+            pub(super) mod clamp_range_inward {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn returns_exact_f64_endpoints(
+                        min in -1_000.0_f64..=0.0_f64,
+                        max in 0.0_f64..=1_000.0_f64,
+                    ) {
+                        let (lo, hi) =
+                            <core::primitive::f64 as FloatCarrier>::clamp_range_inward(min, max);
+                        prop_assert_eq!(lo.to_bits(), min.to_bits());
+                        prop_assert_eq!(hi.to_bits(), max.to_bits());
                     }
                 }
             }

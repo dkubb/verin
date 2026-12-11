@@ -22,7 +22,7 @@ use crate::boundary::date::{DateAtLeast, DateAtMost, DateBoundGate, DateInRange,
 use crate::boundary::decimal::{
     DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalScaleGate,
 };
-use crate::boundary::float::{Finite, FloatCarrier, FloatInRange, FloatRangeGate};
+use crate::boundary::float::{Finite, FloatCarrier, FloatCarrierRangeGate, FloatInRange};
 #[cfg(feature = "regex")]
 use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 #[cfg(feature = "unicode")]
@@ -1011,11 +1011,12 @@ impl<
 {
     #[allow(clippy::cast_precision_loss)]
     fn schema() -> Schema {
-        force_gate::<FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
-        Schema::FloatInterval {
-            min: (MIN_NUM as f64) / (MIN_DEN as f64),
-            max: (MAX_NUM as f64) / (MAX_DEN as f64),
-        }
+        force_gate::<FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
+        let (min, max) = T::clamp_range_inward(
+            (MIN_NUM as f64) / (MIN_DEN as f64),
+            (MAX_NUM as f64) / (MAX_DEN as f64),
+        );
+        Schema::FloatInterval { min, max }
     }
 }
 

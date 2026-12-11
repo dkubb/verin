@@ -1243,3 +1243,24 @@ fn model_emits_strict_closed_object_json_schema() {
         assert_eq!(date_schema["properties"]["day"]["format"], serde_json::json!("date"));
     }
 }
+
+#[test]
+fn f32_non_dyadic_range_inward_bounds_match_runtime_jsonschema_and_proptest() {
+    #[verin::domain(0.0..=0.1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UpToTenth(f32);
+
+    let js = serde_json::to_value(schemars::schema_for!(UpToTenth)).unwrap();
+    let validator = jsonschema::validator_for(&js).unwrap();
+    assert!(!validator.is_valid(&serde_json::json!(0.1)));
+    assert!(UpToTenth::try_new(0.1_f32).is_err());
+
+    let (lo, hi) = verin_core::f32_inward_bounds(0.0, 0.1);
+    assert!(UpToTenth::try_new(lo).is_ok());
+    assert!(UpToTenth::try_new(hi).is_ok());
+    assert!(validator.is_valid(&serde_json::json!(f64::from(hi))));
+
+    prop_total(proptest::prelude::any::<UpToTenth>(), |v| {
+        assert!(f64::from(*v.as_inner()) >= 0.0 && f64::from(*v.as_inner()) <= 0.1);
+    });
+}

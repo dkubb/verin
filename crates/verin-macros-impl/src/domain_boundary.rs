@@ -119,6 +119,10 @@ fn is_binary_float_type(ty: &Type) -> bool {
         .is_some_and(|id| matches!(id.to_string().as_str(), "f32" | "f64"))
 }
 
+fn is_f32_type(ty: &Type) -> bool {
+    crate::verus_emit::extract_primitive_ident(ty).is_some_and(|id| id == "f32")
+}
+
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
     let mut num = lit.mantissa;
     let mut den: u128 = 10_u128.pow(lit.scale);
@@ -185,6 +189,19 @@ pub fn expand_boundary_domain(
                         name.span(),
                         "float range minimum must be <= maximum",
                     ));
+                }
+                if is_f32_type(inner_ty) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let (lo, hi) = verin_core::f32_inward_bounds(
+                        (min_num as f64) / (min_den as f64),
+                        (max_num as f64) / (max_den as f64),
+                    );
+                    if lo > hi {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "float range contains no representable `f32` values",
+                        ));
+                    }
                 }
                 (
                     expand_float_range(
@@ -1659,6 +1676,22 @@ mod tests {
                 )
                 .is_err()
             );
+            let f32_ty: syn::Type = syn::parse_quote!(f32);
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f32_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 1, scale: 1 },
+                        max: DecimalLit { mantissa: 1, scale: 1 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err()
+            );
         }
 
         #[test]
@@ -2199,6 +2232,20 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_den_overflow);
+                let err_uninhabited_f32 = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &f32_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: 1, scale: 1 },
+                        max: DecimalLit { mantissa: 1, scale: 1 },
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_err();
+                prop_assert!(err_uninhabited_f32);
 
                 let over_96 = 1_i128 << 96;
                 let err_dec_min_overflow = expand_boundary_domain(

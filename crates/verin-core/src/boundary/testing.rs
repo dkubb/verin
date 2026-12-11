@@ -16,7 +16,7 @@ use proptest::prelude::{BoxedStrategy, Strategy};
 use proptest::test_runner::{Config, TestRunner};
 
 use crate::algebra::{CharSet, Schema};
-use crate::boundary::float::FloatCarrier;
+use crate::boundary::float::{FloatCarrier, f32_inward_bounds};
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{DomainType, Value};
 use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
@@ -261,10 +261,8 @@ impl FloatSample for f32 {
     }
 
     fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self> {
-        #[allow(clippy::cast_possible_truncation)]
-        let lo = min as Self;
-        #[allow(clippy::cast_possible_truncation)]
-        let hi = (max as Self).max(lo);
+        let (lo, raw_hi) = f32_inward_bounds(min, max);
+        let hi = raw_hi.max(lo);
         if hi <= lo {
             return proptest::strategy::Just(lo).boxed();
         }

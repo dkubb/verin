@@ -9,7 +9,9 @@
 
 use core::time::Duration;
 
-use crate::boundary::float::{Finite, FiniteError, FloatInRange, FloatRangeError};
+use crate::boundary::float::{
+    Finite, FiniteError, FloatInRange, FloatRangeError, f32_inward_bounds,
+};
 use crate::kernel::{Predicate, Refined};
 use crate::primitive::{
     AboveMax, BelowMin, DurationAtLeast, DurationAtMost, DurationInRange, RangeError,
@@ -214,4 +216,19 @@ fn kani_parse_uuid_version_canonical_and_rejection() {
     ];
     let idx: usize = usize::from(kani::any::<u8>()) % 4;
     assert!(parse_uuid_version::<7>(BROKEN_HYPHENS[idx]) == Err(UuidVersionError::InvalidFormat));
+}
+
+#[kani::proof]
+fn kani_f32_inward_bounds_exact_equivalence() {
+    let x: f32 = kani::any();
+    for (min, max) in [(0.0_f64, 0.1_f64), (0.3_f64, 1.0_f64), (-0.1_f64, 0.1_f64)] {
+        let (lo, hi) = f32_inward_bounds(min, max);
+        assert!(lo <= hi);
+        let in_inward = x.is_finite() && x >= lo && x <= hi;
+        let in_f64 = x.is_finite() && f64::from(x) >= min && f64::from(x) <= max;
+        assert!(in_inward == in_f64);
+    }
+    let (empty_lo, empty_hi) = f32_inward_bounds(0.1_f64, 0.1_f64);
+    assert!(empty_lo > empty_hi);
+    assert!(!(x.is_finite() && f64::from(x) >= 0.1_f64 && f64::from(x) <= 0.1_f64));
 }
