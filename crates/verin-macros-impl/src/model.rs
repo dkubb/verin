@@ -288,7 +288,7 @@ fn is_verin_check_attr(attr: &Attribute) -> bool {
 
 fn snake_to_pascal(ident: &Ident) -> Ident {
     let mut out = String::new();
-    for part in ident.to_string().split('_').filter(|s| !s.is_empty()) {
+    for part in crate::unraw_ident(ident).split('_').filter(|s| !s.is_empty()) {
         for (idx, ch) in part.chars().enumerate() {
             if idx == 0 {
                 out.extend(ch.to_uppercase());
@@ -594,7 +594,7 @@ fn verus_field_spec(
         AtMost(i128),
     }
 
-    let spec_getter = format_ident!("spec_{ident}");
+    let spec_getter = format_ident!("spec_{}", crate::unraw_ident(ident));
     let self_field = quote! { self.#ident };
     let self_getter = quote! { self.#spec_getter() };
     let arg_ident = quote! { #ident };
@@ -842,7 +842,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             } else {
                 all_fields_verus_eligible = false;
             }
-            let field_label = ident.to_string();
+            let field_label = crate::unraw_ident(ident);
             let variant_doc = format!("Field `{ident}` violated its domain constraint.");
             err_variants.push(quote! {
                 #[doc = #variant_doc]

@@ -210,12 +210,12 @@ pub fn emit_model_serde(
 
     let struct_name_str = name.to_string();
     let field_count = fields.len();
-    let field_names: Vec<String> = fields.iter().map(|f| f.ident.to_string()).collect();
+    let field_names: Vec<String> = fields.iter().map(|f| crate::unraw_ident(f.ident)).collect();
     let ser_fields: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
             let ident = f.ident;
-            let key = ident.to_string();
+            let key = crate::unraw_ident(ident);
             quote! {
                 ::verin::__private::serde::ser::SerializeStruct::serialize_field(
                     &mut __state,
@@ -240,7 +240,7 @@ pub fn emit_model_serde(
         .map(|f| {
             let ident = f.ident;
             let ty = f.ty;
-            let key = ident.to_string();
+            let key = crate::unraw_ident(ident);
             let next_val = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
                     ::verin::__private::serde::de::MapAccess::next_value_seed(
@@ -270,7 +270,7 @@ pub fn emit_model_serde(
         .iter()
         .map(|f| {
             let ident = f.ident;
-            let key = ident.to_string();
+            let key = crate::unraw_ident(ident);
             quote! {
                 let #ident = #ident.ok_or_else(|| {
                     ::verin::__private::serde::de::Error::missing_field(#key)

@@ -672,7 +672,7 @@ pub fn emit_model_verus(
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let spec_getters: Vec<Ident> =
-        field_idents.iter().map(|id| format_ident!("spec_{id}")).collect();
+        field_idents.iter().map(|id| format_ident!("spec_{}", crate::unraw_ident(id))).collect();
 
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
     let spec_vis = if emit_verified_clone {

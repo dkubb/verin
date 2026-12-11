@@ -201,3 +201,35 @@ fn distinct_collections_and_maps_respect_min_len_and_full_carrier_cardinality() 
         })
         .unwrap();
 }
+
+#[test]
+fn model_supports_raw_keyword_field_identifiers() {
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Keyword {
+        #[verin(1..=10)]
+        r#type: u8,
+    }
+
+    let ok = Keyword::try_new(5).unwrap();
+    assert_eq!(*ok.r#type(), 5);
+    let err = Keyword::try_new(0).unwrap_err();
+    assert!(matches!(err, KeywordError::Type(_)));
+    assert!(err.to_string().contains("field `type`"));
+
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&ok).unwrap();
+        assert_eq!(json, r#"{"type":5}"#);
+        let roundtrip: Keyword = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, ok);
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let schema = serde_json::to_value(schemars::schema_for!(Keyword)).unwrap();
+        assert_eq!(schema["properties"]["type"]["minimum"], serde_json::json!(1));
+        assert_eq!(schema["properties"]["type"]["maximum"], serde_json::json!(10));
+        assert_eq!(schema["required"], serde_json::json!(["type"]));
+    }
+}

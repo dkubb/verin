@@ -70,7 +70,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
         variant.attrs = retained_attrs;
 
-        let wire_str = wire.unwrap_or_else(|| variant.ident.to_string());
+        let wire_str = wire.unwrap_or_else(|| crate::unraw_ident(&variant.ident));
         if !seen_wires.insert(wire_str.clone()) {
             return Err(syn::Error::new(
                 variant.ident.span(),

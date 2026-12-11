@@ -25,3 +25,58 @@ pub mod value;
 /// Expansion engine for `verin::verus!`.
 pub mod verus_attr;
 mod verus_emit;
+
+/// Return the identifier name with any leading `r#` raw-identifier prefix stripped.
+pub(crate) fn unraw_ident(ident: &syn::Ident) -> String {
+    let raw = ident.to_string();
+    raw.strip_prefix("r#").unwrap_or(&raw).to_owned()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod unraw_ident {
+        use quote::format_ident;
+
+        use super::super::unraw_ident;
+
+        #[test]
+        fn strips_raw_prefix_and_preserves_plain_identifiers() {
+            assert_eq!(unraw_ident(&format_ident!("r#type")), "type");
+            assert_eq!(unraw_ident(&format_ident!("r#match")), "match");
+            assert_eq!(unraw_ident(&format_ident!("quantity")), "quantity");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod unraw_ident {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::unraw_ident;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn strips_raw_prefix_for_keywords_and_preserves_plain_idents(
+                kw_idx in 0_usize..4_usize,
+                suffix in 1_u32..1000_u32,
+            ) {
+                const KWS: [&str; 4] = ["type", "match", "async", "fn"];
+                let kw = KWS[kw_idx];
+                let raw_ident = format_ident!("r#{kw}");
+                let plain_ident = format_ident!("field_{suffix}");
+                prop_assert_eq!(unraw_ident(&raw_ident), kw);
+                prop_assert_eq!(unraw_ident(&plain_ident), format!("field_{suffix}"));
+            }
+        }
+    }
+}

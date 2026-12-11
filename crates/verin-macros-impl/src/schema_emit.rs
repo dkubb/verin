@@ -204,7 +204,7 @@ pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> Toke
     let entries: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
-            let key = f.ident.to_string();
+            let key = crate::unraw_ident(&f.ident);
             let expr = &f.schema_expr;
             quote! { (#key, #expr) }
         })
