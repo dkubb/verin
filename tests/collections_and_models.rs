@@ -401,6 +401,38 @@ fn map_length_constraints_preserve_closed_set_key_schemas() {
 #[cfg(feature = "serde")]
 #[test]
 fn model_compact_sequence_and_named_serde_round_trips() {
+    struct NonHumanReadable<D>(D);
+
+    impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for NonHumanReadable<D> {
+        type Error = D::Error;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.deserialize_any(visitor)
+        }
+    }
+
+    fn from_compact_seq<T: serde::de::DeserializeOwned>(
+        json_array: &str,
+    ) -> Result<T, serde_json::Error> {
+        let mut de = serde_json::Deserializer::from_str(json_array);
+        let value = T::deserialize(NonHumanReadable(&mut de))?;
+        de.end()?;
+        Ok(value)
+    }
+
     #[verin::model]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Batch {
@@ -419,9 +451,12 @@ fn model_compact_sequence_and_named_serde_round_trips() {
     assert_eq!(named_back, model);
     assert_eq!(serde_json::to_string(&named_back).unwrap(), named_wire);
 
-    // Compact sequence decoding (matches MessagePack/bincode/JSON-array wire form).
+    // Strict JSON object rules reject human-readable JSON arrays for models.
     let seq_wire = r#"[3,[5,7],"ok"]"#;
-    let seq_back: Batch = serde_json::from_str(seq_wire).unwrap();
+    assert!(serde_json::from_str::<Batch>(seq_wire).is_err());
+
+    // Compact non-human-readable sequence decoding (MessagePack/bincode) succeeds.
+    let seq_back: Batch = from_compact_seq(seq_wire).unwrap();
     assert_eq!(seq_back, model);
     let seq_reencoded =
         serde_json::to_string(&(seq_back.channel(), seq_back.samples(), seq_back.note())).unwrap();
@@ -432,7 +467,7 @@ fn model_compact_sequence_and_named_serde_round_trips() {
         ["[3]", "[3,[5,7]]", r#"[3,[5,7],"ok",99]"#, r#"[0,[5,7],"ok"]"#, r#"[3,[5,7,9],"ok"]"#]
     {
         assert!(
-            serde_json::from_str::<Batch>(bad_seq).is_err(),
+            from_compact_seq::<Batch>(bad_seq).is_err(),
             "expected compact seq rejection for {bad_seq}"
         );
     }
@@ -472,7 +507,6 @@ fn model_fields_named_like_generated_locals_compile_and_round_trip() {
         let back: HygienicModel = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, ok);
         assert_eq!(serde_json::to_string(&back).unwrap(), wire);
-        let seq_back: HygienicModel = serde_json::from_str("[1,2,3,4,5,6,7]").unwrap();
-        assert_eq!(seq_back, ok);
+        assert!(serde_json::from_str::<HygienicModel>("[1,2,3,4,5,6,7]").is_err());
     }
 }

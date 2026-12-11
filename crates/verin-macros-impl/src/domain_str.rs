@@ -2097,6 +2097,7 @@ mod tests {
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn emits_verus_block_only_for_verus_eligible_string_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Token");

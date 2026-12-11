@@ -348,7 +348,9 @@ pub fn emit_model_serde(
                     }
                 }
 
-                struct __VerinVisitor;
+                struct __VerinVisitor {
+                    human_readable: bool,
+                }
                 impl<'de> ::verin::__private::serde::de::Visitor<'de> for __VerinVisitor {
                     type Value = #name;
 
@@ -363,6 +365,14 @@ pub fn emit_model_serde(
                         self,
                         mut __verin_seq: A,
                     ) -> ::core::result::Result<Self::Value, A::Error> {
+                        if self.human_readable {
+                            return ::core::result::Result::Err(
+                                ::verin::__private::serde::de::Error::invalid_type(
+                                    ::verin::__private::serde::de::Unexpected::Seq,
+                                    &self,
+                                ),
+                            );
+                        }
                         #(#seq_reads)*
                         if ::verin::__private::serde::de::SeqAccess::next_element::<
                             ::verin::__private::serde::de::IgnoredAny,
@@ -409,7 +419,12 @@ pub fn emit_model_serde(
                     }
                 }
 
-                deserializer.deserialize_struct(#struct_name_str, __VERIN_FIELDS, __VerinVisitor)
+                let __verin_human_readable = deserializer.is_human_readable();
+                deserializer.deserialize_struct(
+                    #struct_name_str,
+                    __VERIN_FIELDS,
+                    __VerinVisitor { human_readable: __verin_human_readable },
+                )
             }
         }
     }
