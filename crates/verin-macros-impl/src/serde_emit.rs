@@ -135,42 +135,17 @@ pub fn emit_url_serde(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
-/// Emit `Serialize` (zero-allocation canonical hyphenated lowercase) + 36-byte
-/// pre-allocation-capped `Deserialize` for a versioned UUID domain when
-/// `uuid-serde` is enabled.
+/// Emit transparent `Serialize` + `Deserialize` for a versioned UUID domain
+/// delegating to `Refined<Inner, UuidVersion<V>>` when `uuid-serde` is enabled
+/// (36-byte capped hyphenated string on human-readable formats, 16 raw bytes on
+/// binary formats).
 #[cfg(feature = "uuid-serde")]
-pub fn emit_uuid_serde(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            #[inline]
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                let mut buf = [0_u8; ::verin::UUID_STR_LEN];
-                let s = self.as_inner().hyphenated().encode_lower(&mut buf);
-                serializer.serialize_str(s)
-            }
-        }
-
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            #[inline]
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                let raw = ::verin::__private::deserialize_capped_string(
-                    deserializer,
-                    ::verin::__private::CapPolicy::StrBytes(::verin::UUID_STR_LEN),
-                )?;
-                <Self as ::core::str::FromStr>::from_str(&raw)
-                    .map_err(::verin::__private::serde::de::Error::custom)
-            }
-        }
-    }
+pub fn emit_uuid_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
+    emit_refined_serde(name, inner_ty, pred_ty)
 }
 
 #[cfg(not(feature = "uuid-serde"))]
-pub fn emit_uuid_serde(_name: &Ident) -> TokenStream {
+pub fn emit_uuid_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
     TokenStream::new()
 }
 
@@ -486,18 +461,22 @@ mod tests {
     }
 
     mod emit_uuid_serde {
-        use quote::format_ident;
+        use quote::{format_ident, quote};
 
         use super::super::emit_uuid_serde;
 
         #[test]
         fn emits_uuid_serde_according_to_feature() {
             let name = format_ident!("OrderId");
-            let rendered = emit_uuid_serde(&name).to_string();
+            let ty: syn::Type = syn::parse_quote!(uuid::Uuid);
+            let pred = quote!(::verin::UuidVersion<7u8>);
+            let rendered = emit_uuid_serde(&name, &ty, &pred).to_string();
             #[cfg(feature = "uuid-serde")]
             {
                 assert!(rendered.contains("Serialize for OrderId"));
-                assert!(rendered.contains("UUID_STR_LEN"));
+                assert!(
+                    rendered.contains("Refined < uuid :: Uuid , :: verin :: UuidVersion < 7u8 > >")
+                );
             }
             #[cfg(not(feature = "uuid-serde"))]
             assert_eq!(rendered, "");
@@ -689,7 +668,7 @@ mod proptests {
 
     mod emit_uuid_serde {
         use proptest::prelude::*;
-        use quote::format_ident;
+        use quote::{format_ident, quote};
 
         use super::super::emit_uuid_serde;
 
@@ -703,11 +682,14 @@ mod proptests {
             #[test]
             fn emits_uuid_serde_for_any_name(suffix in 1u32..1000u32) {
                 let name = format_ident!("UuidDom{suffix}");
-                let rendered = emit_uuid_serde(&name).to_string();
+                let ty: syn::Type = syn::parse_quote!(uuid::Uuid);
+                let pred = quote!(::verin::UuidVersion<4u8>);
+                let rendered = emit_uuid_serde(&name, &ty, &pred).to_string();
                 #[cfg(feature = "uuid-serde")]
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
+                    prop_assert!(rendered.contains("Refined < uuid :: Uuid"));
                 }
                 #[cfg(not(feature = "uuid-serde"))]
                 prop_assert!(rendered.is_empty());

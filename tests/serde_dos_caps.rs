@@ -645,9 +645,56 @@ impl<'de> Deserializer<'de> for CountingUuidSeqDe<'de> {
 
 #[cfg(feature = "uuid-serde")]
 #[test]
+fn uuid_serde_binary_wire_parity() {
+    use uuid::Uuid;
+    use verin::UuidVersion;
+
+    #[verin::domain(uuid_v7)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct EventId(Uuid);
+
+    let valid_v7 = Uuid::parse_str("0195f1a2-0000-7000-8000-000000000007").unwrap();
+    let valid_bytes = *valid_v7.as_bytes();
+
+    // Binary wire deserialization parity between Refined<Uuid, UuidVersion<7>> and EventId:
+    let from_bin =
+        Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&valid_bytes)).unwrap();
+    let domain_from_bin = EventId::deserialize(BinaryBytesDe(&valid_bytes)).unwrap();
+    assert_eq!(*from_bin.as_inner(), valid_v7);
+    assert_eq!(*domain_from_bin.as_inner(), valid_v7);
+
+    // Reject nil, max, truncated (15B), and oversized (17B) binary inputs on both:
+    let mut over_bin = [0u8; 17];
+    over_bin[..16].copy_from_slice(&valid_bytes);
+    for bad in [&[0u8; 16][..], &[0xffu8; 16][..], &valid_bytes[..15], &over_bin[..]] {
+        assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(bad)).is_err());
+        assert!(EventId::deserialize(BinaryBytesDe(bad)).is_err());
+    }
+
+    // Hostile binary sequence rejected with 0 elements read on both:
+    let pulled_seq = AtomicUsize::new(0);
+    assert!(
+        Refined::<Uuid, UuidVersion<7>>::deserialize(HostileBinarySeqDe {
+            total: 100_000,
+            pulled: &pulled_seq,
+        })
+        .is_err()
+    );
+    assert!(
+        EventId::deserialize(HostileBinarySeqDe { total: 100_000, pulled: &pulled_seq }).is_err()
+    );
+    assert_eq!(
+        pulled_seq.load(Ordering::SeqCst),
+        0,
+        "binary UUID visitor must reject hostile sequences before reading any element"
+    );
+}
+
+#[cfg(feature = "uuid-serde")]
+#[test]
 fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
     use uuid::Uuid;
-    use verin::{UUID_STR_LEN, UuidVersion};
+    use verin::UUID_STR_LEN;
 
     #[verin::domain(uuid_v7)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -690,35 +737,7 @@ fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
         );
     }
 
-    // 2. Binary wire format: exact 16-byte bytes & hostile CountingSeqDe cap at 17 bytes.
-    let valid_bytes = *parsed_owned.as_inner().as_bytes();
-    let from_bin =
-        Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&valid_bytes)).unwrap();
-    assert_eq!(*from_bin.as_inner(), *parsed_owned.as_inner());
-    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&[0u8; 16])).is_err());
-    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&[0xffu8; 16])).is_err());
-    assert!(
-        Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&valid_bytes[..15])).is_err()
-    );
-    let mut over_bin = [0u8; 17];
-    over_bin[..16].copy_from_slice(&valid_bytes);
-    assert!(Refined::<Uuid, UuidVersion<7>>::deserialize(BinaryBytesDe(&over_bin)).is_err());
-
-    let pulled_seq = AtomicUsize::new(0);
-    assert!(
-        Refined::<Uuid, UuidVersion<7>>::deserialize(HostileBinarySeqDe {
-            total: 100_000,
-            pulled: &pulled_seq,
-        })
-        .is_err()
-    );
-    assert_eq!(
-        pulled_seq.load(Ordering::SeqCst),
-        0,
-        "binary UUID visitor must reject hostile sequences before reading any element"
-    );
-
-    // Hostile sequence of EventId values under LenItems<1, 3> aborts at MAX + 1 = 4:
+    // 2. Hostile sequence of EventId values under LenItems<1, 3> aborts at MAX + 1 = 4:
     let pulled_vec = AtomicUsize::new(0);
     assert!(
         Refined::<Vec<EventId>, LenItems<1, 3>>::deserialize(CountingUuidSeqDe {

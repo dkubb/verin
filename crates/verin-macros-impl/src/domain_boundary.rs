@@ -1068,7 +1068,7 @@ fn expand_uuid_version(
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::UuidVersion<#version> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version> };
-    let serde_impls = emit_uuid_serde(name);
+    let serde_impls = emit_uuid_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_uuid_json_schema(name, version);
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
