@@ -973,9 +973,9 @@ mod proptests {
 
             #[test]
             fn routes_all_commands_help_and_errors_for_any_valid_parameters(
-                secs in 1u32..=86_400u32,
+                secs in any::<crate::tasks::FuzzSeconds>(),
                 too_big in 86_401u32..=200_000u32,
-                target_idx in 0usize..FuzzTarget::members().len(),
+                target in any::<FuzzTarget>(),
                 unknown in "zzz_[a-z]{1,10}",
             ) {
                 let repo = create_valid_fixture_repo("verin_rm_prop");
@@ -1031,8 +1031,8 @@ mod proptests {
 
                 // Invalid parameterized invocations.
                 let too_big_s = too_big.to_string();
-                let target = FuzzTarget::members()[target_idx].as_str().to_owned();
-                let secs_s = secs.to_string();
+                let target = target.as_str().to_owned();
+                let secs_s = secs.as_inner().to_string();
                 for bad in [
                     vec!["test".to_owned(), "--bad".to_owned()],
                     vec!["llms-full".to_owned(), "--bad".to_owned()],

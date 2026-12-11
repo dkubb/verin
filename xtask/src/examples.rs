@@ -33,7 +33,7 @@ impl ExampleEntry {
     }
 }
 
-#[verin::domain(len(1..=64), distinct_by(ExampleEntry::name))]
+#[verin::domain(len(1..=64), distinct_by(ExampleEntry::name), no_proptest)]
 #[derive(Debug, Clone)]
 struct ExampleList(Vec<ExampleEntry>);
 
@@ -212,7 +212,7 @@ mod proptests {
 
         use proptest::prelude::*;
 
-        use super::super::run;
+        use super::super::{FeatureName, run};
         use crate::cmd::test_support::FakeRunner;
         use crate::cmd::{TempDirGuard, TempEntryName};
 
@@ -227,8 +227,9 @@ mod proptests {
             fn runs_two_commands_per_example_and_enforces_manifest_invariants(
                 id in 0u32..100_000u32,
                 count in 1usize..=4usize,
-                feat in "[a-z][a-z0-9_-]{0,10}",
+                feat in any::<FeatureName>(),
             ) {
+                let feat = feat.as_inner();
                 let name = TempEntryName::try_new(format!(
                     "verin_prop_ex_{}_{id}",
                     std::process::id()

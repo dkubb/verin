@@ -1384,8 +1384,8 @@ mod proptests {
             fn verifies_clean_repos_and_rejects_every_hygiene_and_tcb_violation(
                 ident in "[a-z][a-z0-9_]{1,10}",
                 extra_tcb in 2usize..=5usize,
-                tok_idx in 0usize..ForbiddenSoundnessToken::members().len(),
-                dir_idx in 0usize..ForbiddenVerifierDirective::members().len(),
+                tok in any::<ForbiddenSoundnessToken>(),
+                dir in any::<ForbiddenVerifierDirective>(),
             ) {
                 // Clean repo with rich valid Rust/Verus/doc-hidden/derives/traits passes.
                 let clean = create_valid_fixture_repo("verin_vp_clean");
@@ -1431,7 +1431,6 @@ mod proptests {
                 prop_assert!(run(clean.path()).is_ok());
 
                 // Every soundness token and every forbidden verifier directive is rejected.
-                let tok = ForbiddenSoundnessToken::members()[tok_idx];
                 let r_tok = create_valid_fixture_repo("verin_vp_tok");
                 write_file(
                     r_tok.path(),
@@ -1440,7 +1439,6 @@ mod proptests {
                 );
                 prop_assert!(run(r_tok.path()).unwrap_err().contains(tok.as_str()));
 
-                let dir = ForbiddenVerifierDirective::members()[dir_idx];
                 let r_dir = create_valid_fixture_repo("verin_vp_dir");
                 write_file(
                     r_dir.path(),

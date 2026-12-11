@@ -1490,11 +1490,10 @@ mod proptests {
 
                 #[test]
                 fn roundtrips_all_targets_and_rejects_unknown_names(
-                    idx in 0usize..FuzzTarget::members().len(),
+                    target in any::<FuzzTarget>(),
                     bogus in "unknown_[a-z0-9]{1,12}",
                 ) {
                     prop_assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
-                    let target = FuzzTarget::members()[idx];
                     prop_assert_eq!(
                         FuzzTargetSelection::parse(target.as_str()),
                         Ok(FuzzTargetSelection::Single(target))
@@ -2069,7 +2068,7 @@ mod proptests {
 
         use super::super::mutants;
         use crate::cmd::test_support::FakeRunner;
-        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+        use crate::cmd::{CliArg, EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2081,14 +2080,14 @@ mod proptests {
             #[test]
             fn forwards_extra_args_and_sets_tmpdir(
                 id in 0u32..100_000u32,
-                arg in "--[a-z-]{1,10}",
+                arg in any::<CliArg>(),
             ) {
                 let name = TempEntryName::try_new(format!("verin_pmut_{}_{id}", std::process::id())).unwrap();
                 let repo = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
-                let extra = ExtraArgs::parse(std::slice::from_ref(&arg)).unwrap();
+                let extra = ExtraArgs::parse(std::slice::from_ref(arg.as_inner())).unwrap();
                 let mut r = FakeRunner::default();
                 mutants(repo.path(), &extra, &mut r).unwrap();
-                prop_assert!(r.status_calls[0].args.contains(&arg));
+                prop_assert!(r.status_calls[0].args.contains(arg.as_inner()));
                 prop_assert_eq!(&r.status_calls[0].unset_envs, &vec![EnvVar::CargoTargetDir]);
 
                 let bname = TempEntryName::try_new(format!("verin_pmutb_{}_{id}", std::process::id())).unwrap();
@@ -2111,7 +2110,7 @@ mod proptests {
 
         use super::super::verus_mutants;
         use crate::cmd::test_support::FakeRunner;
-        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+        use crate::cmd::{EnvVar, ExecutablePath, ExtraArgs, TempDirGuard, TempEntryName};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2123,7 +2122,7 @@ mod proptests {
             #[test]
             fn runs_both_verus_mutants_sweeps_and_handles_overrides(
                 id in 0u32..100_000u32,
-                bin in "/[a-z0-9/_-]{1,20}",
+                bin in any::<ExecutablePath>(),
             ) {
                 let extra = ExtraArgs::parse(&["--verbose".to_owned()]).unwrap();
                 let mut r = FakeRunner::default();
@@ -2132,9 +2131,9 @@ mod proptests {
                 prop_assert_eq!(r.status_calls[0].program.as_str(), "cargo-verus-mutants");
 
                 let mut custom = FakeRunner::default();
-                custom.set_env(EnvVar::VerusMutantsBin, &bin);
+                custom.set_env(EnvVar::VerusMutantsBin, bin.as_inner());
                 verus_mutants(Path::new("/repo"), &extra, &mut custom).unwrap();
-                prop_assert_eq!(custom.status_calls[0].program.as_str(), bin.as_str());
+                prop_assert_eq!(custom.status_calls[0].program.as_str(), bin.as_inner().as_str());
 
                 let mut bad = FakeRunner::default();
                 bad.set_env(EnvVar::VerusMutantsBin, &"a".repeat(4097));
@@ -2165,7 +2164,7 @@ mod proptests {
 
         use super::super::{RtiScope, rti};
         use crate::cmd::test_support::FakeRunner;
-        use crate::cmd::{EnvVar, ExtraArgs};
+        use crate::cmd::{CliArg, EnvVar, ExtraArgs};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2177,15 +2176,15 @@ mod proptests {
             #[test]
             fn invokes_rti_with_scope_flag_and_extra_args(
                 all in any::<bool>(),
-                flag in "--[a-z-]{1,10}",
+                flag in any::<CliArg>(),
             ) {
                 let scope = if all { RtiScope::AllFunctions } else { RtiScope::DiffScoped };
-                let extra = ExtraArgs::parse(std::slice::from_ref(&flag)).unwrap();
+                let extra = ExtraArgs::parse(std::slice::from_ref(flag.as_inner())).unwrap();
                 let mut r = FakeRunner::default();
                 rti(Path::new("/repo"), scope, &extra, &mut r).unwrap();
                 prop_assert_eq!(r.status_calls[0].args.contains(&"--all-functions".to_owned()), all);
                 prop_assert!(r.status_calls[0].args.contains(&"--coverage".to_owned()));
-                prop_assert!(r.status_calls[0].args.contains(&flag));
+                prop_assert!(r.status_calls[0].args.contains(flag.as_inner()));
 
                 let mut err_r = FakeRunner::default();
                 err_r.set_env_err(EnvVar::RtiBin, "e");
@@ -2211,15 +2210,14 @@ mod proptests {
 
             #[test]
             fn runs_expected_targets_for_any_valid_duration(
-                secs in 1u32..=86_400u32,
-                idx in 0usize..FuzzTarget::members().len(),
+                d in any::<FuzzSeconds>(),
+                target in any::<FuzzTarget>(),
             ) {
-                let d = FuzzSeconds::try_new(secs).unwrap();
+                let secs = *d.as_inner();
                 let mut all = FakeRunner::default();
                 fuzz(Path::new("/repo"), FuzzTargetSelection::All, d, &mut all).unwrap();
                 prop_assert_eq!(all.status_calls.len(), FuzzTarget::members().len());
 
-                let target = FuzzTarget::members()[idx];
                 let mut one = FakeRunner::default();
                 fuzz(Path::new("/repo"), FuzzTargetSelection::Single(target), d, &mut one).unwrap();
                 prop_assert_eq!(one.status_calls.len(), 1);
@@ -2249,8 +2247,8 @@ mod proptests {
             })]
 
             #[test]
-            fn passes_max_total_time_to_skill_fuzz(secs in 1u32..=86_400u32) {
-                let d = FuzzSeconds::try_new(secs).unwrap();
+            fn passes_max_total_time_to_skill_fuzz(d in any::<FuzzSeconds>()) {
+                let secs = *d.as_inner();
                 let mut r = FakeRunner::default();
                 skill_fuzz(Path::new("/repo"), d, &mut r).unwrap();
                 let max_time_arg = format!("-max_total_time={secs}");

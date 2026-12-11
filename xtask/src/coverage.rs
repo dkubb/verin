@@ -65,7 +65,7 @@ impl RawAxis {
     }
 }
 
-#[verin::model]
+#[verin::model(no_proptest)]
 #[verin::check(
     InconsistentCounts,
     "covered + notcovered must equal total count",
@@ -105,7 +105,7 @@ impl RawFileSummary {
     }
 }
 
-#[verin::domain(len(1..=1024), distinct_by(RawFileSummary::filename))]
+#[verin::domain(len(1..=1024), distinct_by(RawFileSummary::filename), no_proptest)]
 #[derive(Debug, Clone)]
 struct InstrumentedFiles(Vec<RawFileSummary>);
 
@@ -115,7 +115,7 @@ struct RawExportData {
     totals: RawSummary,
 }
 
-#[verin::domain(len(1..=1))]
+#[verin::domain(len(1..=1), no_proptest)]
 #[derive(Debug, Clone)]
 struct SingleExportData(Vec<RawExportData>);
 
@@ -126,7 +126,7 @@ struct RawCoverageReport {
     data: SingleExportData,
 }
 
-#[verin::model]
+#[verin::model(no_proptest)]
 #[verin::check(MissedItems, "covered count must equal total count", Self::is_complete)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PassingAxis {
@@ -586,6 +586,7 @@ mod proptests {
                 functions in 2u64..=1_000u64,
                 lines in 2u64..=10_000u64,
                 branches in 2u64..=1_000u64,
+                toolchain in any::<crate::cmd::ToolchainName>(),
             ) {
                 let r_ok = (regions, regions, 0, 100.0);
                 let f_ok = (functions, functions, 100.0);
@@ -601,7 +602,7 @@ mod proptests {
                     write_output_path: Some(ok_json),
                     ..FakeRunner::default()
                 };
-                custom.set_env(EnvVar::VerinCoverageToolchain, "nightly-2026-12-09");
+                custom.set_env(EnvVar::VerinCoverageToolchain, toolchain.as_inner());
                 prop_assert!(run(Path::new("/repo"), &mut custom).is_ok());
 
                 // Env / toolchain / spawn / missing-file errors.

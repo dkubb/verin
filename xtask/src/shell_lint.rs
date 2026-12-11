@@ -1607,13 +1607,13 @@ mod proptests {
 
             #[test]
             fn enforces_strict_shell_across_thin_json_scripts_and_workflows(
-                interp_idx in 0usize..ShellInterpreter::members().len(),
+                interp in any::<ShellInterpreter>(),
                 rec_name in "[a-z][a-z0-9_-]{1,10}",
                 step_cmd in "[a-z0-9]{1,12}",
             ) {
                 let shebang = strict_shebang_literal();
                 let wf_shell = strict_workflow_shell_literal();
-                let interp = ShellInterpreter::members()[interp_idx].as_str();
+                let interp = interp.as_str();
 
                 // Clean repo in both thin & JSON modes.
                 let ok_repo = create_valid_fixture_repo("verin_slp_ok");

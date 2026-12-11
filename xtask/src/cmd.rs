@@ -1143,9 +1143,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn roundtrips_any_bounded_non_empty_args(
-                    items in prop::collection::vec("[a-zA-Z0-9._=-]{1,32}", 0..=16),
-                ) {
+                fn roundtrips_any_bounded_non_empty_args(expected in any::<ExtraArgs>()) {
+                    let items: Vec<String> =
+                        expected.as_inner().iter().map(|a| a.as_inner().clone()).collect();
                     let parsed = ExtraArgs::parse(&items).unwrap();
                     let mut out = Vec::new();
                     parsed.extend_strings(&mut out);
@@ -1171,13 +1171,12 @@ mod proptests {
                 #[test]
                 fn preserves_existing_prefix_and_appends_parsed_args(
                     prefix in prop::collection::vec("[a-z0-9-]{1,12}", 0..=4),
-                    extra in prop::collection::vec("[a-z0-9-]{1,12}", 0..=8),
+                    parsed in any::<ExtraArgs>(),
                 ) {
-                    let parsed = ExtraArgs::parse(&extra).unwrap();
                     let mut out = prefix.clone();
                     parsed.extend_strings(&mut out);
                     let mut expected = prefix;
-                    expected.extend(extra);
+                    expected.extend(parsed.as_inner().iter().map(|a| a.as_inner().clone()));
                     prop_assert_eq!(out, expected);
                 }
             }
@@ -1201,18 +1200,17 @@ mod proptests {
 
                 #[test]
                 fn formats_static_owned_and_dir_variants(
-                    raw in "[a-zA-Z0-9._/-]{1,32}",
+                    member in any::<StaticEnvValue>(),
+                    owned in any::<EnvValue>(),
                     dir in "/[a-z0-9_-]{1,16}/[a-z0-9_-]{1,16}",
                 ) {
-                    for &member in StaticEnvValue::members() {
-                        let static_arg = EnvArg::Static(member);
-                        let static_str = static_arg.as_str();
-                        prop_assert_eq!(static_str.as_ref(), member.as_str());
-                    }
-                    let owned = EnvValue::try_new(raw.clone()).unwrap();
+                    let static_arg = EnvArg::Static(member);
+                    let static_str = static_arg.as_str();
+                    prop_assert_eq!(static_str.as_ref(), member.as_str());
+                    let expected = owned.as_inner().clone();
                     let owned_arg = EnvArg::Owned(owned);
                     let owned_str = owned_arg.as_str();
-                    prop_assert_eq!(owned_str.as_ref(), raw.as_str());
+                    prop_assert_eq!(owned_str.as_ref(), expected.as_str());
                     let dir_arg = EnvArg::Dir(PathBuf::from(&dir));
                     let dir_str = dir_arg.as_str();
                     prop_assert_eq!(dir_str.as_ref(), dir.as_str());
@@ -1235,14 +1233,15 @@ mod proptests {
                 })]
 
                 #[test]
-                fn returns_exact_custom_or_tool_string(path in "/[a-z0-9/_-]{1,40}") {
-                    let exec = ExecutablePath::try_new(path.clone()).unwrap();
+                fn returns_exact_custom_or_tool_string(
+                    exec in any::<ExecutablePath>(),
+                    tool in any::<Tool>(),
+                ) {
+                    let expected = exec.as_inner().clone();
                     let custom = Program::Custom(exec);
-                    prop_assert_eq!(custom.as_str(), path.as_str());
-                    for &tool in Tool::members() {
-                        let prog = Program::Tool(tool);
-                        prop_assert_eq!(prog.as_str(), tool.as_str());
-                    }
+                    prop_assert_eq!(custom.as_str(), expected.as_str());
+                    let prog = Program::Tool(tool);
+                    prop_assert_eq!(prog.as_str(), tool.as_str());
                 }
             }
         }
@@ -1253,7 +1252,7 @@ mod proptests {
 
         use proptest::prelude::*;
 
-        use super::super::parse_repo_rel_path;
+        use super::super::{RepoRelPath, parse_repo_rel_path};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1264,15 +1263,14 @@ mod proptests {
 
             #[test]
             fn accepts_clean_descendants_and_rejects_external_or_empty_paths(
-                dir in "[a-z][a-z0-9_-]{0,12}",
-                file in "[a-z][a-z0-9_-]{0,12}\\.rs",
+                rel_in in any::<RepoRelPath>(),
             ) {
                 let root = Path::new("/repo");
-                let inside = root.join(&dir).join(&file);
+                let inside = root.join(rel_in.as_inner());
                 let rel = parse_repo_rel_path(root, &inside).unwrap();
-                prop_assert_eq!(rel.as_inner(), &format!("{dir}/{file}"));
+                prop_assert_eq!(&rel, &rel_in);
 
-                let outside = Path::new("/other").join(&dir).join(&file);
+                let outside = Path::new("/other").join(rel.as_inner());
                 prop_assert!(parse_repo_rel_path(root, &outside).unwrap_err().contains("outside"));
                 prop_assert!(parse_repo_rel_path(root, root).unwrap_err().contains("invalid"));
             }
@@ -1287,7 +1285,7 @@ mod proptests {
 
         use proptest::prelude::*;
 
-        use super::super::{EnvVar, parse_env_var_result};
+        use super::super::{EnvValue, EnvVar, parse_env_var_result};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1298,13 +1296,12 @@ mod proptests {
 
             #[test]
             fn classifies_all_env_var_outcomes(
-                var_idx in 0usize..EnvVar::members().len(),
-                val in "[a-zA-Z0-9/_:-]{1,32}",
+                var in any::<EnvVar>(),
+                val in any::<EnvValue>(),
             ) {
-                let var = EnvVar::members()[var_idx];
                 prop_assert_eq!(parse_env_var_result(var, Ok(String::new())), Ok(None));
-                let ok = parse_env_var_result(var, Ok(val.clone())).unwrap().unwrap();
-                prop_assert_eq!(ok.as_inner(), &val);
+                let ok = parse_env_var_result(var, Ok(val.as_inner().clone())).unwrap().unwrap();
+                prop_assert_eq!(ok, val);
                 prop_assert!(parse_env_var_result(var, Ok("a".repeat(65_537))).is_err());
                 prop_assert_eq!(parse_env_var_result(var, Err(VarError::NotPresent)), Ok(None));
                 #[cfg(unix)]
@@ -1523,7 +1520,7 @@ mod proptests {
             #[test]
             fn resolves_verus_env_with_all_path_and_z3_combinations(
                 id in 0u32..100_000u32,
-                use_linux in any::<bool>(),
+                tool_dir in any::<super::super::VerusToolDir>(),
             ) {
                 let name = TempEntryName::try_new(format!(
                     "verin_prop_verus_env_{}_{id}",
@@ -1534,8 +1531,7 @@ mod proptests {
                 let mut runner = FakeRunner::default();
                 prop_assert!(verus_env(dir.path(), &runner).unwrap().is_empty());
 
-                let rel = if use_linux { ".tools/verus-x86-linux" } else { ".tools/verus-arm64-macos" };
-                let vdir = dir.path().join(rel);
+                let vdir = dir.path().join(tool_dir.as_str());
                 fs::create_dir_all(&vdir).unwrap();
 
                 let empty_env = verus_env(dir.path(), &runner).unwrap();
@@ -1578,11 +1574,11 @@ mod proptests {
 
                 #[test]
                 fn accepts_safe_ascii_names_and_rejects_slash_containing_names(
-                    stem in "[a-zA-Z0-9][a-zA-Z0-9_-]{0,24}",
+                    good in any::<TempEntryName>(),
+                    stem in "[a-zA-Z0-9]{1,8}",
                     ext in "[a-z0-9]{1,8}",
                 ) {
-                    let good = format!("{stem}.{ext}");
-                    prop_assert!(TempEntryName::try_new(good).is_ok());
+                    prop_assert_eq!(TempEntryName::try_new(good.as_inner().clone()).unwrap(), good);
                     let bad = format!("{stem}/{ext}");
                     prop_assert!(TempEntryName::try_new(bad).is_err());
                 }
@@ -1605,12 +1601,12 @@ mod proptests {
 
                 #[test]
                 fn accepts_valid_channel_names_and_rejects_spaces(
+                    good in any::<ToolchainName>(),
                     major in 1u8..=9u8,
                     minor in 0u8..=99u8,
                     patch in 0u8..=9u8,
                 ) {
-                    let good = format!("{major}.{minor}.{patch}");
-                    prop_assert!(ToolchainName::try_new(good).is_ok());
+                    prop_assert_eq!(ToolchainName::try_new(good.as_inner().clone()).unwrap(), good);
                     let bad = format!("{major}.{minor} {patch}");
                     prop_assert!(ToolchainName::try_new(bad).is_err());
                 }
@@ -1632,9 +1628,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn accepts_non_empty_bounded_values(val in "[a-zA-Z0-9/._:-]{1,64}") {
-                    let env = EnvValue::try_new(val.clone()).unwrap();
-                    prop_assert_eq!(env.as_inner(), &val);
+                fn accepts_non_empty_bounded_values(expected in any::<EnvValue>()) {
+                    let env = EnvValue::try_new(expected.as_inner().clone()).unwrap();
+                    prop_assert_eq!(env, expected);
                 }
             }
         }
@@ -1685,8 +1681,7 @@ mod proptests {
                 })]
 
                 #[test]
-                fn anchors_pid_json_for_any_prefix(idx in 0usize..TempFilePrefix::members().len()) {
-                    let prefix = TempFilePrefix::members()[idx];
+                fn anchors_pid_json_for_any_prefix(prefix in any::<TempFilePrefix>()) {
                     let temp_dir = std::env::temp_dir();
                     let path = {
                         let guard = TempFileGuard::in_system_temp_pid_json(prefix);
@@ -1715,10 +1710,9 @@ mod proptests {
 
                 #[test]
                 fn creates_pid_dir_for_any_prefix_and_rejects_file_parent(
-                    idx in 0usize..TempDirPrefix::members().len(),
+                    prefix in any::<TempDirPrefix>(),
                     id in 0u32..100_000u32,
                 ) {
-                    let prefix = TempDirPrefix::members()[idx];
                     let path = {
                         let guard =
                             TempDirGuard::create_under_pid(&std::env::temp_dir(), prefix).unwrap();
