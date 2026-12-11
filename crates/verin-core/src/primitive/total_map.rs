@@ -358,24 +358,25 @@ vstd::prelude::verus! {
                     filled <= count,
                     filled == idx_p,
                     spec_count_some(slots@) == filled as int,
-                    forall|j: int| idx_p <= j && j < plen ==>
+                    forall|j: int| 0 <= j && j < plen - idx_p ==>
                         #[trigger] boxed_pairs@[j] == Some(pairs@[plen - 1 - j]),
                     forall|j: int| 0 <= j && j < idx_p ==> {
-                        let orig = #[trigger] pairs@[plen - 1 - j];
+                        let orig = #[trigger] pairs@[j];
                         orig.0.spec_index() < K::spec_count()
                             && slots@[orig.0.spec_index() as int] == Some(orig.1)
                     },
                 decreases plen - idx_p,
             {
                 let ghost prev_slots = slots@;
+                let rev_slot = plen - 1 - idx_p;
                 let mut tmp_pair: Option<(K, V)> = None;
-                boxed_pairs.set_and_swap(idx_p, &mut tmp_pair);
+                boxed_pairs.set_and_swap(rev_slot, &mut tmp_pair);
                 let (key, val) = tmp_pair.unwrap();
                 let idx = key.verus_index();
                 proof {
-                    let rev_idx = plen - 1 - idx_p as int;
-                    assert(0 <= rev_idx && rev_idx < plen);
-                    assert(key == pairs@[rev_idx].0);
+                    assert(0 <= rev_slot && rev_slot < plen - idx_p);
+                    assert(plen - 1 - (rev_slot as int) == idx_p as int);
+                    assert(key == pairs@[idx_p as int].0);
                 }
                 if slots[idx].is_some() {
                     return Err(TotalMapError::DuplicateKey(key));
@@ -389,14 +390,12 @@ vstd::prelude::verus! {
                     lemma_count_some_set(prev_slots, idx as int, val);
                     assert(slots@ =~= prev_slots.update(idx as int, Some(val)));
                     assert forall|j: int| 0 <= j && j < idx_p + 1 implies ({
-                        let orig = #[trigger] pairs@[plen - 1 - j];
+                        let orig = #[trigger] pairs@[j];
                         orig.0.spec_index() < K::spec_count()
                             && slots@[orig.0.spec_index() as int] == Some(orig.1)
                     }) by {
-                        let rev_j = plen - 1 - j;
-                        assert(0 <= rev_j && rev_j < plen);
                         if j < idx_p {
-                            let orig = pairs@[rev_j];
+                            let orig = pairs@[j];
                             if orig.0.spec_index() == key.spec_index() {
                                 assert(prev_slots[idx as int] == Some(orig.1));
                                 assert(false);
@@ -438,9 +437,6 @@ vstd::prelude::verus! {
                     (#[trigger] pairs@[p_idx]).0.spec_index() < K::spec_count()
                     && values@[pairs@[p_idx].0.spec_index() as int] == pairs@[p_idx].1
                 ) by {
-                    let j = plen - 1 - p_idx;
-                    assert(0 <= j && j < plen);
-                    assert(pairs@[plen - 1 - j] == pairs@[p_idx]);
                     let orig = pairs@[p_idx];
                     assert(orig.0.spec_index() < K::spec_count());
                     assert(final_slots[orig.0.spec_index() as int] == Some(orig.1));
