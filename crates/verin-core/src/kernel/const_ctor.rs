@@ -40,6 +40,7 @@ use crate::verus_proofs::{VerusStrPred, spec_distinct};
 
 /// Construct a character-bounded `Refined<String, StrRule<LenChars<0, MAX>>>`
 /// by retaining at most `MAX` Unicode scalar values from `raw`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[inline]
 #[must_use]
 pub(crate) fn refined_truncated_chars<const MAX: usize>(
@@ -50,6 +51,66 @@ pub(crate) fn refined_truncated_chars<const MAX: usize>(
         out.push(ch);
     }
     Refined::from_proven(out)
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Verus-verified character-bounded constructor retaining at most `MAX`
+    /// Unicode scalar values from `raw` as an exact prefix.
+    #[inline]
+    #[must_use]
+    pub(crate) fn refined_truncated_chars<const MAX: usize>(
+        raw: &str,
+    ) -> (out: Refined<String, StrRule<LenChars<0, MAX>>>)
+        ensures
+            out.spec_inner()@.len() <= MAX as nat,
+            out.spec_inner()@.len() == if raw@.len() <= MAX as nat { raw@.len() } else { MAX as nat },
+            out.spec_inner()@ =~= raw@.subrange(0, out.spec_inner()@.len() as int),
+            <LenChars<0, MAX> as VerusStrPred>::spec_str_holds(out.spec_inner()@),
+    {
+        let mut out = String::new();
+        let mut it = raw.chars();
+        let mut count: usize = 0;
+        loop
+            invariant
+                0 <= count <= MAX,
+                count as int <= raw@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it)
+                    == raw@.subrange(count as int, raw@.len() as int),
+                out@.len() == count as int,
+                forall|j: int| 0 <= j && j < count as int ==> (#[trigger] out@[j]) == raw@[j],
+            ensures
+                out@.len() == if raw@.len() <= MAX as nat { raw@.len() } else { MAX as nat },
+                out@ =~= raw@.subrange(0, out@.len() as int),
+            decreases MAX - count,
+        {
+            if count == MAX {
+                proof {
+                    assert(out@ =~= raw@.subrange(0, MAX as int));
+                }
+                break;
+            }
+            match it.next() {
+                Some(ch) => {
+                    proof {
+                        assert(raw@.subrange(count as int, raw@.len() as int)[0] == raw@[count as int]);
+                        assert(raw@.subrange(count as int, raw@.len() as int).skip(1)
+                            =~= raw@.subrange(count as int + 1, raw@.len() as int));
+                    }
+                    out.push(ch);
+                    count += 1;
+                }
+                None => {
+                    proof {
+                        assert(raw@.subrange(count as int, raw@.len() as int).len() == 0);
+                        assert(out@ =~= raw@.subrange(0, raw@.len() as int));
+                    }
+                    break;
+                }
+            }
+        }
+        Refined::from_proven(out)
+    }
 }
 
 impl<const MIN_NANOS: u128, const MAX_NANOS: u128>
