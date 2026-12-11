@@ -1845,6 +1845,41 @@ mod tests {
         }
     }
 
+    mod extract_primitive_ident {
+        use super::super::extract_primitive_ident;
+
+        #[test]
+        fn extracts_unqualified_and_primitive_qualified_idents_and_rejects_others() {
+            let valid: &[(syn::Type, &str)] = &[
+                (syn::parse_quote!(u32), "u32"),
+                (syn::parse_quote!(core::primitive::f32), "f32"),
+                (syn::parse_quote!(std::primitive::bool), "bool"),
+                (syn::parse_quote!(::core::primitive::usize), "usize"),
+                (syn::parse_quote!(::std::primitive::char), "char"),
+            ];
+            for (ty, expected) in valid {
+                assert_eq!(
+                    extract_primitive_ident(ty).map(ToString::to_string).as_deref(),
+                    Some(*expected)
+                );
+            }
+            let rejected: &[syn::Type] = &[
+                syn::parse_quote!(&u32),
+                syn::parse_quote!(<T as Trait>::Item),
+                syn::parse_quote!(Vec<u8>),
+                syn::parse_quote!(std::u32),
+                syn::parse_quote!(other::primitive::u32),
+                syn::parse_quote!(core::other::u32),
+                syn::parse_quote!(core<u8>::primitive::u32),
+                syn::parse_quote!(core::primitive<u8>::u32),
+                syn::parse_quote!(core::primitive::u32<u8>),
+            ];
+            for ty in rejected {
+                assert!(extract_primitive_ident(ty).is_none());
+            }
+        }
+    }
+
     mod widen_target_fn_name {
         use super::super::widen_target_fn_name;
 
@@ -2748,6 +2783,48 @@ mod proptests {
                 for (vis_ts, expected) in cases {
                     let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
                     prop_assert_eq!(child_mod_vis(&vis).to_string(), expected);
+                }
+            }
+        }
+    }
+
+    mod extract_primitive_ident {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::extract_primitive_ident;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn extracts_only_plain_and_core_std_primitive_paths(idx in 0usize..6usize) {
+                let prims = ["u8", "u32", "i64", "usize", "f32", "bool"];
+                let ident = format_ident!("{}", prims[idx]);
+                let bare: syn::Type = syn::parse_quote!(#ident);
+                let core_ty: syn::Type = syn::parse_quote!(core::primitive::#ident);
+                let std_ty: syn::Type = syn::parse_quote!(::std::primitive::#ident);
+                prop_assert_eq!(extract_primitive_ident(&bare), Some(&ident));
+                prop_assert_eq!(extract_primitive_ident(&core_ty), Some(&ident));
+                prop_assert_eq!(extract_primitive_ident(&std_ty), Some(&ident));
+
+                let rejected: [syn::Type; 9] = [
+                    syn::parse_quote!(&#ident),
+                    syn::parse_quote!(<#ident as Trait>::Assoc),
+                    syn::parse_quote!(#ident<u8>),
+                    syn::parse_quote!(std::#ident),
+                    syn::parse_quote!(other::primitive::#ident),
+                    syn::parse_quote!(core::other::#ident),
+                    syn::parse_quote!(core<u8>::primitive::#ident),
+                    syn::parse_quote!(core::primitive<u8>::#ident),
+                    syn::parse_quote!(core::primitive::#ident<u8>),
+                ];
+                for ty in rejected {
+                    prop_assert!(extract_primitive_ident(&ty).is_none());
                 }
             }
         }
