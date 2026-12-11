@@ -373,6 +373,101 @@ impl<C: CharPredicate> Predicate<str> for EachChar<C> {
 /// Pure string predicate admitting single-line printable ASCII (`' '..='~'`).
 pub type PrintableLine = EachChar<PrintableLineChar>;
 
+/// Atomic error returned when a string is not already in canonical normalized form.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NotNormalizedError;
+
+/// Pure string predicate checking that a string has no leading or trailing
+/// ASCII whitespace (postcondition of [`crate::TrimAscii`]).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+pub struct IsAsciiTrimmed;
+
+/// Pure string predicate checking that a string contains no ASCII lowercase
+/// letters `'a'..='z'` (postcondition of [`crate::ToAsciiUppercase`]).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+pub struct IsAsciiUppercase;
+
+/// Pure string predicate checking that a string contains no ASCII uppercase
+/// letters `'A'..='Z'` (postcondition of [`crate::ToAsciiLowercase`]).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+pub struct IsAsciiLowercase;
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Atomic error returned when a string is not already in canonical normalized form.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct NotNormalizedError;
+
+    /// Pure string predicate checking that a string has no leading or trailing
+    /// ASCII whitespace (postcondition of [`crate::TrimAscii`]).
+    pub struct IsAsciiTrimmed;
+
+    /// Pure string predicate checking that a string contains no ASCII lowercase
+    /// letters `'a'..='z'` (postcondition of [`crate::ToAsciiUppercase`]).
+    pub struct IsAsciiUppercase;
+
+    /// Pure string predicate checking that a string contains no ASCII uppercase
+    /// letters `'A'..='Z'` (postcondition of [`crate::ToAsciiLowercase`]).
+    pub struct IsAsciiLowercase;
+}
+
+impl Display for NotNormalizedError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("string is not in canonical normalized form")
+    }
+}
+
+impl Error for NotNormalizedError {}
+
+/// Pure string predicate checking that a string has no leading or trailing
+/// Unicode whitespace (postcondition of [`crate::Trim`]).
+pub struct IsTrimmed;
+
+impl Sealed for IsTrimmed {}
+
+impl Predicate<str> for IsTrimmed {
+    type Error = NotNormalizedError;
+
+    #[inline]
+    fn check(value: &str) -> Result<(), Self::Error> {
+        if value.trim().len() == value.len() { Ok(()) } else { Err(NotNormalizedError) }
+    }
+}
+
+impl Sealed for IsAsciiTrimmed {}
+
+impl Predicate<str> for IsAsciiTrimmed {
+    type Error = NotNormalizedError;
+
+    #[inline]
+    fn check(value: &str) -> Result<(), Self::Error> {
+        if value.trim_ascii().len() == value.len() { Ok(()) } else { Err(NotNormalizedError) }
+    }
+}
+
+impl Sealed for IsAsciiUppercase {}
+
+impl Predicate<str> for IsAsciiUppercase {
+    type Error = NotNormalizedError;
+
+    #[inline]
+    fn check(value: &str) -> Result<(), Self::Error> {
+        if value.bytes().any(|b| b.is_ascii_lowercase()) { Err(NotNormalizedError) } else { Ok(()) }
+    }
+}
+
+impl Sealed for IsAsciiLowercase {}
+
+impl Predicate<str> for IsAsciiLowercase {
+    type Error = NotNormalizedError;
+
+    #[inline]
+    fn check(value: &str) -> Result<(), Self::Error> {
+        if value.bytes().any(|b| b.is_ascii_uppercase()) { Err(NotNormalizedError) } else { Ok(()) }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -934,6 +1029,108 @@ mod tests {
                             EachChar::<CharLiteral<'é'>>::check("ééx"),
                             Err(InvalidCharError { byte_offset: 4, ch: 'x' })
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    mod not_normalized_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::NotNormalizedError;
+
+                #[test]
+                fn formats_not_normalized_message() {
+                    assert_eq!(
+                        format!("{NotNormalizedError}"),
+                        "string is not in canonical normalized form"
+                    );
+                }
+            }
+        }
+    }
+
+    mod is_trimmed {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsTrimmed, NotNormalizedError, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_unicode_trimmed_and_rejects_outer_whitespace() {
+                        assert_eq!(IsTrimmed::check(""), Ok(()));
+                        assert_eq!(IsTrimmed::check("a b"), Ok(()));
+                        assert_eq!(IsTrimmed::check(" x"), Err(NotNormalizedError));
+                        assert_eq!(IsTrimmed::check("x "), Err(NotNormalizedError));
+                        assert_eq!(IsTrimmed::check("\u{000B}x"), Err(NotNormalizedError));
+                        assert_eq!(IsTrimmed::check("\u{00A0}x"), Err(NotNormalizedError));
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_trimmed {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiTrimmed, NotNormalizedError, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_ascii_trimmed_including_unicode_ws_and_rejects_ascii_ws() {
+                        assert_eq!(IsAsciiTrimmed::check(""), Ok(()));
+                        assert_eq!(IsAsciiTrimmed::check("a b"), Ok(()));
+                        assert_eq!(IsAsciiTrimmed::check("\u{000B}x"), Ok(()));
+                        assert_eq!(IsAsciiTrimmed::check("\u{00A0}x"), Ok(()));
+                        assert_eq!(IsAsciiTrimmed::check(" x"), Err(NotNormalizedError));
+                        assert_eq!(IsAsciiTrimmed::check("x\t"), Err(NotNormalizedError));
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_uppercase {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiUppercase, NotNormalizedError, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_strings_without_ascii_lowercase_and_rejects_lowercase() {
+                        assert_eq!(IsAsciiUppercase::check(""), Ok(()));
+                        assert_eq!(IsAsciiUppercase::check("AB12-é"), Ok(()));
+                        assert_eq!(IsAsciiUppercase::check("Ab"), Err(NotNormalizedError));
+                        assert_eq!(IsAsciiUppercase::check("z"), Err(NotNormalizedError));
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_lowercase {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiLowercase, NotNormalizedError, Predicate,
+                    };
+
+                    #[test]
+                    fn accepts_strings_without_ascii_uppercase_and_rejects_uppercase() {
+                        assert_eq!(IsAsciiLowercase::check(""), Ok(()));
+                        assert_eq!(IsAsciiLowercase::check("ab12-É"), Ok(()));
+                        assert_eq!(IsAsciiLowercase::check("aB"), Err(NotNormalizedError));
+                        assert_eq!(IsAsciiLowercase::check("Z"), Err(NotNormalizedError));
                     }
                 }
             }
@@ -1777,6 +1974,147 @@ mod proptests {
                                 EachChar::<AsciiDigit>::check(&failing),
                                 Err(InvalidCharError { byte_offset: prefix.len(), ch: bad_ch })
                             );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod not_normalized_error {
+        mod display {
+            mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::NotNormalizedError;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 8,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn displays_fixed_message(_n in 0u8..8u8) {
+                        proptest::prop_assert_eq!(
+                            format!("{NotNormalizedError}"),
+                            "string is not in canonical normalized form"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_trimmed {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsTrimmed, NotNormalizedError, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_str_trim_len(s in "[ a-z\t\u{000B}\u{00A0}]{0,8}") {
+                            let expected = if s.trim().len() == s.len() {
+                                Ok(())
+                            } else {
+                                Err(NotNormalizedError)
+                            };
+                            proptest::prop_assert_eq!(IsTrimmed::check(&s), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_trimmed {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiTrimmed, NotNormalizedError, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn agrees_with_str_trim_ascii_len(s in "[ a-z\t\u{000B}\u{00A0}]{0,8}") {
+                            let expected = if s.trim_ascii().len() == s.len() {
+                                Ok(())
+                            } else {
+                                Err(NotNormalizedError)
+                            };
+                            proptest::prop_assert_eq!(IsAsciiTrimmed::check(&s), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_uppercase {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiUppercase, NotNormalizedError, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn rejects_iff_any_ascii_lowercase_present(s in "[a-zA-Z0-9é]{0,8}") {
+                            let expected = if s.bytes().any(|b| b.is_ascii_lowercase()) {
+                                Err(NotNormalizedError)
+                            } else {
+                                Ok(())
+                            };
+                            proptest::prop_assert_eq!(IsAsciiUppercase::check(&s), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_lowercase {
+        mod predicate {
+            mod check {
+                mod str {
+                    use super::super::super::super::super::{
+                        IsAsciiLowercase, NotNormalizedError, Predicate,
+                    };
+
+                    proptest::proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+                        #[test]
+                        fn rejects_iff_any_ascii_uppercase_present(s in "[a-zA-Z0-9É]{0,8}") {
+                            let expected = if s.bytes().any(|b| b.is_ascii_uppercase()) {
+                                Err(NotNormalizedError)
+                            } else {
+                                Ok(())
+                            };
+                            proptest::prop_assert_eq!(IsAsciiLowercase::check(&s), expected);
                         }
                     }
                 }

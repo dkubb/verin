@@ -13,6 +13,7 @@ use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
 use crate::kernel::sealed::{Sealed, SealedImplies};
 use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
+use crate::primitive::normalize::spec_is_ascii_ws_char;
 use crate::primitive::path::{
     check_normal_relative_path_bytes, spec_normal_relative_path, spec_path_err,
 };
@@ -21,8 +22,9 @@ use crate::primitive::{
     AsciiHexDigit, AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast,
     AtLeastGate, AtMost, AtMostGate, BelowMin, ByteLenError, CharLenError, CharOr, Distinct,
     DuplicateError, EachChar, EmptyError, IndexBelow, IndexGate, IndexOutOfRange, InvalidCharError,
-    LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries, LenError, LenGate, LenItems,
-    NonEmpty, NonEmptyGate, NormalRelativePath, Numeric, PathError, PrintableLineChar, RangeError,
+    IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, LenBytes, LenBytesEither, LenChars,
+    LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
+    NormalRelativePath, NotNormalizedError, Numeric, PathError, PrintableLineChar, RangeError,
     StrRule, TotalMapError, Within, WithinGate,
 };
 
@@ -598,6 +600,171 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
                 return Err(InvalidCharError { byte_offset: i, ch });
             }
             i += 1;
+        }
+        Ok(())
+    }
+}
+
+impl VerusStrPred for IsAsciiTrimmed {
+    type VerusErr = NotNormalizedError;
+
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        chars.len() == 0
+            || (!spec_is_ascii_ws_char(chars[0]) && !spec_is_ascii_ws_char(chars.last()))
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, _err: NotNormalizedError) -> bool {
+        !Self::spec_str_holds(chars)
+    }
+
+    fn verus_check_str(s: &str) -> (out: Result<(), NotNormalizedError>) {
+        let mut it = s.chars();
+        let mut first: Option<char> = None;
+        let mut last: Option<char> = None;
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= s@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == s@.subrange(idx, s@.len() as int),
+                idx == 0 ==> (first.is_none() && last.is_none()),
+                idx > 0 ==> (first == Some(s@[0]) && last == Some(s@[idx - 1])),
+            ensures
+                idx == s@.len(),
+            decreases s@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int)[0] == s@[idx]);
+                        assert(
+                            s@.subrange(idx, s@.len() as int).skip(1)
+                                =~= s@.subrange(idx + 1, s@.len() as int)
+                        );
+                    }
+                    if first.is_none() {
+                        first = Some(c);
+                    }
+                    last = Some(c);
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
+        }
+        match (first, last) {
+            (Some(f), Some(l)) => {
+                let f_ws = f == ' ' || f == '\t' || f == '\n' || f == '\x0C' || f == '\r';
+                let l_ws = l == ' ' || l == '\t' || l == '\n' || l == '\x0C' || l == '\r';
+                if f_ws || l_ws { Err(NotNormalizedError) } else { Ok(()) }
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl VerusStrPred for IsAsciiUppercase {
+    type VerusErr = NotNormalizedError;
+
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        forall|i: int| 0 <= i && i < chars.len() ==> !('a' <= #[trigger] chars[i] && chars[i] <= 'z')
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, _err: NotNormalizedError) -> bool {
+        !Self::spec_str_holds(chars)
+    }
+
+    fn verus_check_str(s: &str) -> (out: Result<(), NotNormalizedError>) {
+        let mut it = s.chars();
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= s@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == s@.subrange(idx, s@.len() as int),
+                forall|j: int| 0 <= j && j < idx ==> !('a' <= #[trigger] s@[j] && s@[j] <= 'z'),
+            ensures
+                idx == s@.len(),
+            decreases s@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int)[0] == s@[idx]);
+                        assert(
+                            s@.subrange(idx, s@.len() as int).skip(1)
+                                =~= s@.subrange(idx + 1, s@.len() as int)
+                        );
+                    }
+                    if 'a' <= c && c <= 'z' {
+                        return Err(NotNormalizedError);
+                    }
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl VerusStrPred for IsAsciiLowercase {
+    type VerusErr = NotNormalizedError;
+
+    open spec fn spec_str_holds(chars: Seq<char>) -> bool {
+        forall|i: int| 0 <= i && i < chars.len() ==> !('A' <= #[trigger] chars[i] && chars[i] <= 'Z')
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, _err: NotNormalizedError) -> bool {
+        !Self::spec_str_holds(chars)
+    }
+
+    fn verus_check_str(s: &str) -> (out: Result<(), NotNormalizedError>) {
+        let mut it = s.chars();
+        let ghost mut idx: int = 0;
+        loop
+            invariant
+                0 <= idx <= s@.len(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it) == s@.subrange(idx, s@.len() as int),
+                forall|j: int| 0 <= j && j < idx ==> !('A' <= #[trigger] s@[j] && s@[j] <= 'Z'),
+            ensures
+                idx == s@.len(),
+            decreases s@.len() - idx,
+        {
+            match it.next() {
+                Some(c) => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int)[0] == s@[idx]);
+                        assert(
+                            s@.subrange(idx, s@.len() as int).skip(1)
+                                =~= s@.subrange(idx + 1, s@.len() as int)
+                        );
+                    }
+                    if 'A' <= c && c <= 'Z' {
+                        return Err(NotNormalizedError);
+                    }
+                    proof {
+                        idx = idx + 1;
+                    }
+                }
+                None => {
+                    proof {
+                        assert(s@.subrange(idx, s@.len() as int).len() == 0);
+                    }
+                    break;
+                }
+            }
         }
         Ok(())
     }

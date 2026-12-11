@@ -38,9 +38,10 @@ use crate::primitive::{
     AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtLeastGate, AtMost,
     AtMostGate, CharLiteral, CharOr, CharPredicate, ClosedSet, Distinct, DistinctBy,
     DistinctChecker, DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange,
-    DurationRangeGate, EachChar, IndexBelow, IndexGate, LenBytes, LenBytesEither, LenChars,
-    LenEitherGate, LenEntries, LenGate, LenItems, NonEmpty, NormalRelativePath, Numeric,
-    PrintableLineChar, StrRule, Within, WithinGate,
+    DurationRangeGate, EachChar, IndexBelow, IndexGate, IsAsciiLowercase, IsAsciiTrimmed,
+    IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries,
+    LenGate, LenItems, NonEmpty, NormalRelativePath, Numeric, PrintableLineChar, StrRule, Within,
+    WithinGate,
 };
 
 /// Compact character-class representation backed by a 128-bit ASCII bitmap.
@@ -1451,6 +1452,64 @@ impl StrSchemaOf for NormalRelativePath {
     }
 }
 
+impl StrSchemaOf for IsTrimmed {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet::ANY,
+            opaque: true,
+        }
+    }
+}
+
+impl StrSchemaOf for IsAsciiTrimmed {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet::ANY,
+            opaque: true,
+        }
+    }
+}
+
+impl StrSchemaOf for IsAsciiUppercase {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet {
+                ascii_mask: CharSet::ANY.ascii_mask & !CharSet::ASCII_LOWERCASE.ascii_mask,
+                allow_non_ascii: true,
+            },
+            opaque: false,
+        }
+    }
+}
+
+impl StrSchemaOf for IsAsciiLowercase {
+    fn str_schema() -> Schema {
+        Schema::Str {
+            min_chars: 0,
+            max_chars: None,
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet {
+                ascii_mask: CharSet::ANY.ascii_mask & !CharSet::ASCII_UPPERCASE.ascii_mask,
+                allow_non_ascii: true,
+            },
+            opaque: false,
+        }
+    }
+}
+
 impl<L: StrSchemaOf, R: StrSchemaOf> StrSchemaOf for And<L, R> {
     fn str_schema() -> Schema {
         L::str_schema().intersect(&R::str_schema())
@@ -2607,6 +2666,112 @@ mod tests {
                             opaque: true,
                         }
                     );
+                }
+            }
+        }
+    }
+
+    mod is_trimmed {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, IsTrimmed, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_opaque_any_str_schema() {
+                    assert_eq!(
+                        IsTrimmed::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod is_ascii_trimmed {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, IsAsciiTrimmed, Schema, StrSchemaOf};
+
+                #[test]
+                fn returns_opaque_any_str_schema() {
+                    assert_eq!(
+                        IsAsciiTrimmed::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    mod is_ascii_uppercase {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, IsAsciiUppercase, Schema, StrSchemaOf};
+
+                #[test]
+                fn excludes_ascii_lowercase_exactly() {
+                    let s = IsAsciiUppercase::str_schema();
+                    assert_eq!(
+                        s,
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet {
+                                ascii_mask: CharSet::ANY.ascii_mask
+                                    & !CharSet::ASCII_LOWERCASE.ascii_mask,
+                                allow_non_ascii: true,
+                            },
+                            opaque: false,
+                        }
+                    );
+                    assert!(s.denotes_str("AB09é"));
+                    assert!(!s.denotes_str("Ab"));
+                }
+            }
+        }
+    }
+
+    mod is_ascii_lowercase {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{CharSet, IsAsciiLowercase, Schema, StrSchemaOf};
+
+                #[test]
+                fn excludes_ascii_uppercase_exactly() {
+                    let s = IsAsciiLowercase::str_schema();
+                    assert_eq!(
+                        s,
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet {
+                                ascii_mask: CharSet::ANY.ascii_mask
+                                    & !CharSet::ASCII_UPPERCASE.ascii_mask,
+                                allow_non_ascii: true,
+                            },
+                            opaque: false,
+                        }
+                    );
+                    assert!(s.denotes_str("ab09É"));
+                    assert!(!s.denotes_str("aB"));
                 }
             }
         }
@@ -4338,6 +4503,104 @@ mod proptests {
                         if NormalRelativePath::check(&s).is_ok() {
                             proptest::prop_assert!(schema.denotes_str(&s));
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_trimmed {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{IsTrimmed, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn overapproximates_is_trimmed(s in "[ a-z\t]{0,8}") {
+                        let schema = IsTrimmed::str_schema();
+                        if IsTrimmed::check(&s).is_ok() {
+                            proptest::prop_assert!(schema.denotes_str(&s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_trimmed {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{IsAsciiTrimmed, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn overapproximates_is_ascii_trimmed(s in "[ a-z\t]{0,8}") {
+                        let schema = IsAsciiTrimmed::str_schema();
+                        if IsAsciiTrimmed::check(&s).is_ok() {
+                            proptest::prop_assert!(schema.denotes_str(&s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_uppercase {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{IsAsciiUppercase, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_is_ascii_uppercase(s in "[a-zA-Z0-9é]{0,8}") {
+                        let schema = IsAsciiUppercase::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            IsAsciiUppercase::check(&s).is_ok()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod is_ascii_lowercase {
+        mod str_schema_of {
+            mod str_schema {
+                use super::super::super::super::{IsAsciiLowercase, StrSchemaOf};
+                use crate::kernel::Predicate;
+
+                proptest::proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+                    #[test]
+                    fn denotes_agrees_with_is_ascii_lowercase(s in "[a-zA-Z0-9É]{0,8}") {
+                        let schema = IsAsciiLowercase::str_schema();
+                        proptest::prop_assert_eq!(
+                            schema.denotes_str(&s),
+                            IsAsciiLowercase::check(&s).is_ok()
+                        );
                     }
                 }
             }

@@ -11,7 +11,10 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
-use crate::kernel::Normalize;
+use crate::composition::{And, Chain};
+use crate::kernel::sealed::Sealed;
+use crate::kernel::{Normalize, Predicate};
+use crate::primitive::string::{IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed};
 
 /// Strip leading and trailing Unicode whitespace (`str::trim`).
 pub struct Trim;
@@ -60,6 +63,25 @@ impl Normalize<String> for ToAsciiLowercase {
         raw.make_ascii_lowercase();
         raw
     }
+}
+
+/// Sealed marker certifying that pure string predicate `Self` is guaranteed to
+/// hold on the output of ingress normalizer `N`.
+pub trait NormalizedPostcondition<N: Normalize<String>>: Sealed + Predicate<str> {}
+
+impl NormalizedPostcondition<Trim> for IsTrimmed {}
+impl NormalizedPostcondition<TrimAscii> for IsAsciiTrimmed {}
+impl NormalizedPostcondition<ToAsciiUppercase> for IsAsciiUppercase {}
+impl NormalizedPostcondition<ToAsciiLowercase> for IsAsciiLowercase {}
+impl NormalizedPostcondition<Chain<Trim, ToAsciiUppercase>> for And<IsTrimmed, IsAsciiUppercase> {}
+impl NormalizedPostcondition<Chain<Trim, ToAsciiLowercase>> for And<IsTrimmed, IsAsciiLowercase> {}
+impl NormalizedPostcondition<Chain<TrimAscii, ToAsciiUppercase>>
+    for And<IsAsciiTrimmed, IsAsciiUppercase>
+{
+}
+impl NormalizedPostcondition<Chain<TrimAscii, ToAsciiLowercase>>
+    for And<IsAsciiTrimmed, IsAsciiLowercase>
+{
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]

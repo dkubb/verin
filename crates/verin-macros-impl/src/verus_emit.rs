@@ -987,8 +987,10 @@ pub fn emit_str_verus(
     vis: &Visibility,
     name: &Ident,
     attrs: &[Attribute],
-    inner_pred_ty: &TokenStream,
+    user_pred_ty: &TokenStream,
+    post_pred_ty: Option<&TokenStream>,
     err_name: &Ident,
+    ref_err_name: Option<&Ident>,
     map_arms: &[TokenStream],
     verus_norm_fns: &[(TokenStream, TokenStream)],
     borrowed: Option<&Ident>,
@@ -997,6 +999,28 @@ pub fn emit_str_verus(
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let inner_pred_ty = match post_pred_ty {
+        Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
+        None => user_pred_ty.clone(),
+    };
+    let verus_try_new_call = if post_pred_ty.is_some() {
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_post(raw))
+    } else {
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw))
+    };
+    let verus_ref_err_def = ref_err_name.map(|ref_err| {
+        quote! {
+            /// Borrowed view validation error returned when constructing this view without allocation.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+            #[allow(clippy::exhaustive_enums)]
+            #vis enum #ref_err {
+                /// Borrowed input was not already in canonical normalized form.
+                NotNormalized,
+                /// Borrowed input violated a domain predicate.
+                Domain(#err_name),
+            }
+        }
+    });
 
     let verified_clone_impl = if emit_verified_clone {
         quote! {
@@ -1039,6 +1063,28 @@ pub fn emit_str_verus(
     let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) = if let Some(ref_name) =
         borrowed
     {
+        let (borrowed_err_ty, borrowed_err_match) = if let Some(ref_err) = ref_err_name {
+            (
+                quote!(#ref_err),
+                quote! {
+                    match err {
+                        ::verin::Either::Left(inner) => #ref_err::Domain(match inner {
+                            #(#map_arms)*
+                        }),
+                        ::verin::Either::Right(_) => #ref_err::NotNormalized,
+                    }
+                },
+            )
+        } else {
+            (
+                quote!(#err_name),
+                quote! {
+                    match err {
+                        #(#map_arms)*
+                    }
+                },
+            )
+        };
         (
             quote! {
                 /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
@@ -1073,7 +1119,7 @@ pub fn emit_str_verus(
 
                     /// Validate a borrowed `&str` directly with zero heap allocation.
                     #[inline]
-                    #mvis fn try_new(raw: &'a str) -> (out: Result<Self, #err_name>)
+                    #mvis fn try_new(raw: &'a str) -> (out: Result<Self, #borrowed_err_ty>)
                         ensures
                             out matches Ok(res) #imp (
                                 res.spec_chars() == raw@
@@ -1086,9 +1132,7 @@ pub fn emit_str_verus(
                     {
                         match ::verin::Refined::<&'a str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
-                                #(#map_arms)*
-                            }),
+                            ::core::result::Result::Err(err) => ::core::result::Result::Err(#borrowed_err_match),
                         }
                     }
 
@@ -1135,6 +1179,7 @@ pub fn emit_str_verus(
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>);
 
+                #verus_ref_err_def
                 #borrowed_struct_def
             }
 
@@ -1187,7 +1232,7 @@ pub fn emit_str_verus(
                                 #try_new_ensures
                         {
                             #norm_stmts
-                            match ::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw) {
+                            match #verus_try_new_call {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
                                     #(#map_arms)*
@@ -2443,12 +2488,16 @@ mod tests {
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
 
             let ref_name = format_ident!("CodeRef");
+            let ref_err_name = format_ident!("CodeRefError");
+            let post_ty = quote!(::verin::IsAsciiUppercase);
             let with_clone = emit_str_verus(
                 &vis,
                 &name,
                 &attrs_clone,
                 &pred_ty,
+                None,
                 &err_name,
+                None,
                 &map_arms,
                 &[],
                 Some(&ref_name),
@@ -2472,15 +2521,33 @@ mod tests {
                 &name,
                 &attrs_plain,
                 &pred_ty,
+                Some(&post_ty),
                 &err_name,
+                Some(&ref_err_name),
+                &map_arms,
+                &norm_fns,
+                Some(&ref_name),
+            )
+            .to_string();
+            assert!(!with_norm.contains("impl :: core :: clone :: Clone for Code"));
+            assert!(with_norm.contains("verus_try_new_post"));
+            assert!(with_norm.contains("pub enum CodeRefError"));
+            assert!(with_norm.contains("verus_ascii_uppercase_string"));
+
+            let with_norm_no_ref = emit_str_verus(
+                &vis,
+                &name,
+                &attrs_plain,
+                &pred_ty,
+                Some(&post_ty),
+                &err_name,
+                None,
                 &map_arms,
                 &norm_fns,
                 None,
             )
             .to_string();
-            assert!(!with_norm.contains("impl :: core :: clone :: Clone for Code"));
-            assert!(!with_norm.contains("as_domain_ref"));
-            assert!(with_norm.contains("verus_ascii_uppercase_string"));
+            assert!(!with_norm_no_ref.contains("as_domain_ref"));
             assert!(with_norm.contains("derive (Debug)"));
 
             let priv_vis: syn::Visibility = syn::Visibility::Inherited;
@@ -2489,7 +2556,9 @@ mod tests {
                 &name,
                 &attrs_plain,
                 &pred_ty,
+                None,
                 &err_name,
+                None,
                 &map_arms,
                 &[],
                 Some(&ref_name),
@@ -3419,12 +3488,16 @@ mod proptests {
 
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 let ref_name = format_ident!("Str{suffix}Ref");
+                let ref_err_name = format_ident!("Str{suffix}RefError");
+                let post_ty = quote!(::verin::IsAsciiUppercase);
                 let with_clone = emit_str_verus(
                     &vis,
                     &name,
                     &attrs_clone,
                     &pred_ty,
+                    None,
                     &err_name,
+                    None,
                     &map_arms,
                     &[],
                     Some(&ref_name),
@@ -3445,14 +3518,16 @@ mod proptests {
                     &name,
                     &attrs_plain,
                     &pred_ty,
+                    Some(&post_ty),
                     &err_name,
+                    Some(&ref_err_name),
                     &map_arms,
                     &norm_fns,
-                    None,
+                    Some(&ref_name),
                 )
                 .to_string();
                 prop_assert!(!with_norm.contains(&expected_clone));
-                prop_assert!(!with_norm.contains("as_domain_ref"));
+                prop_assert!(with_norm.contains("verus_try_new_post"));
                 prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
                 prop_assert!(with_norm.contains("verin_type_invariant"));
 
@@ -3462,7 +3537,9 @@ mod proptests {
                     &name,
                     &attrs_plain,
                     &pred_ty,
+                    None,
                     &err_name,
+                    None,
                     &map_arms,
                     &[],
                     Some(&ref_name),

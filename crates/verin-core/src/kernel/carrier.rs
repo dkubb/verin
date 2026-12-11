@@ -16,7 +16,8 @@ use vstd::prelude::*;
 
 use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
-use crate::primitive::{NonEmptyVec, StrRule};
+use crate::composition::And;
+use crate::primitive::{NonEmptyVec, NormalizedPostcondition, StrRule};
 
 /// Zero-sized, invariant predicate marker preserving `Send`/`Sync`/
 /// `Unpin` and `#[repr(transparent)]` layout while remaining Verus-friendly.
@@ -184,7 +185,29 @@ impl<T: Value, P> Refined<T, P> {
         let canonical = N::normalize(raw);
         Self::try_new(canonical)
     }
+}
 
+impl<U: Predicate<str>, Post: Predicate<str>> Refined<String, StrRule<And<U, Post>>> {
+    /// Normalize `raw` once with `N`, carry `Post` (guaranteed by `N`'s
+    /// idempotent postcondition), and check `U`, returning only `U::Error`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `U::Error` when the normalized string violates `U`.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+    #[inline]
+    pub fn try_new_normalized_post<N>(raw: String) -> Result<Self, U::Error>
+    where
+        N: Normalize<String>,
+        Post: NormalizedPostcondition<N>,
+    {
+        let canonical = N::normalize(raw);
+        U::check(&canonical)?;
+        Ok(Self::from_proven(canonical))
+    }
+}
+
+impl<T: Value, P> Refined<T, P> {
     /// Zero-cost shared borrow of the inner value.
     #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
@@ -457,6 +480,33 @@ mod tests {
                 assert_eq!(ok.as_inner(), "hi");
 
                 let err = Refined::<String, StrRule<NonEmpty>>::try_new_normalized::<Trim>(
+                    String::from("   "),
+                )
+                .unwrap_err();
+                assert_eq!(err, EmptyError);
+            }
+        }
+
+        pub(super) mod try_new_normalized_post {
+            use alloc::string::String;
+
+            use crate::composition::{And, Chain};
+            use crate::kernel::Refined;
+            use crate::primitive::{
+                EmptyError, IsAsciiUppercase, IsTrimmed, NonEmpty, StrRule, ToAsciiUppercase, Trim,
+            };
+
+            #[test]
+            fn normalizes_and_checks_user_predicate_with_carried_postcondition() {
+                type NormStr =
+                    Refined<String, StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>>;
+                let ok = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
+                    String::from("  ab  "),
+                )
+                .unwrap();
+                assert_eq!(ok.as_inner(), "AB");
+
+                let err = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
                     String::from("   "),
                 )
                 .unwrap_err();
@@ -948,6 +998,53 @@ mod proptests {
                         >(blank)
                         .unwrap_err();
                     prop_assert_eq!(err, EmptyError);
+                }
+            }
+        }
+
+        pub(super) mod try_new_normalized_post {
+            use alloc::format;
+            use alloc::string::String;
+
+            use proptest::prelude::*;
+
+            use crate::composition::{And, Chain};
+            use crate::kernel::Refined;
+            use crate::primitive::{
+                AsciiAlphanumeric, EachChar, EmptyError, IsAsciiUppercase, IsTrimmed, LenChars,
+                NonEmpty, StrRule, ToAsciiUppercase, Trim,
+            };
+
+            type CoreAlnum =
+                Refined<String, StrRule<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>>;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn normalizes_and_carries_postcondition_without_extra_error_arm(
+                    pad_left in "[ \t]{0,3}",
+                    core_str in any::<CoreAlnum>(),
+                    pad_right in "[ \t]{0,3}",
+                    blank in "[ \t\n]{0,5}",
+                ) {
+                    type NormStr =
+                        Refined<String, StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>>;
+                    let core_str = core_str.into_inner();
+                    let expected = core_str.to_ascii_uppercase();
+                    let ok = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
+                        format!("{pad_left}{core_str}{pad_right}"),
+                    )
+                    .unwrap();
+                    prop_assert_eq!(ok.as_inner(), &expected);
+                    prop_assert_eq!(
+                        NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(blank),
+                        Err(EmptyError)
+                    );
                 }
             }
         }

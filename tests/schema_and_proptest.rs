@@ -1970,3 +1970,102 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
         }
     }
 }
+
+#[test]
+fn normalized_string_domains_carry_postconditions_in_predicates_views_boundaries_and_sampling() {
+    use core::any::TypeId;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(chars(1..=4))]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Text(String);
+
+    #[verin::domain(normalize(trim), chars(1..=4))]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Name(String);
+
+    #[verin::domain(normalize(trim, ascii_uppercase), bytes(2..=4), each_char(ascii_alphanumeric), borrowed = CodeRef)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Code(String);
+
+    #[verin::domain(normalize(trim), chars(1..=4), borrowed = LabelRef)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Label(String);
+
+    #[verin::domain(normalize(ascii_uppercase, ascii_lowercase), chars(1..=4), borrowed = LowerRef)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct LowerChain(String);
+
+    #[verin::domain(normalize(ascii_uppercase), chars(32), each_char('a' | '0'))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct ZeroCode(String);
+
+    #[verin::domain(normalize(ascii_lowercase), chars(1), each_char('A' | 'b'))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct LowerOnly(String);
+
+    #[verin::domain(normalize(trim_ascii), chars(1), each_char('\u{b}' | 'x'))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct AsciiTrimmed(String);
+
+    #[verin::domain(normalize(trim), chars(1), each_char('\u{b}' | 'x'))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct UnicodeTrimmed(String);
+
+    #[verin::domain(normalize(trim), chars(0..=2), each_char(' '))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct BlankTrimmed(String);
+
+    // Ledger #29: unnormalized vs normalized domains carry distinct Predicate types,
+    // making cross-domain `Name::from_refined(Text::...into_refined())` a compile-time error.
+    assert_ne!(
+        TypeId::of::<<Text as DomainType>::Predicate>(),
+        TypeId::of::<<Name as DomainType>::Predicate>()
+    );
+    let name = Name::try_from(" x ").unwrap();
+    assert_eq!(name.as_str(), "x");
+    let same = Name::from_refined(name.into_refined());
+    assert_eq!(same.as_str(), "x");
+
+    // Borrowed views enforce normalization fixed-point postconditions.
+    let code = Code::try_from(" ab ").unwrap();
+    assert_eq!(code.as_domain_ref(), CodeRef::try_new("AB").unwrap());
+    assert_eq!(CodeRef::try_new("ab"), Err(CodeRefError::NotNormalized));
+    assert!(matches!(
+        CodeRef::try_new("A!"),
+        Err(CodeRefError::Domain(CodeError::InvalidChar { .. }))
+    ));
+    assert_eq!(LabelRef::try_from(" x "), Err(LabelRefError::NotNormalized));
+    assert_eq!(LabelRef::try_new("x").unwrap().as_str(), "x");
+    assert_eq!(LowerRef::try_new("Ab"), Err(LowerRefError::NotNormalized));
+    assert_eq!(LowerRef::try_new("ab").unwrap().as_str(), "ab");
+
+    // Ledger #30: assert_boundaries passes on all inhabited normalized domains.
+    assert_boundaries::<LowerOnly>();
+    assert_boundaries::<AsciiTrimmed>();
+    assert_boundaries::<UnicodeTrimmed>();
+    assert_boundaries::<BlankTrimmed>();
+
+    // Ledger #16: effective case postcondition narrows sampling alphabet to '0' at 0 rejects.
+    #[cfg(feature = "proptest")]
+    {
+        assert_zero_rejects_and_valid_shrinks(proptest::arbitrary::any::<ZeroCode>(), 64, |c| {
+            assert_eq!(c.as_str(), "0".repeat(32));
+        });
+        assert_zero_rejects_and_valid_shrinks(proptest::arbitrary::any::<LowerOnly>(), 64, |c| {
+            assert_eq!(c.as_str(), "b");
+        });
+    }
+
+    // Bidirectional Serde round-trip for canonical normalized values and maps.
+    #[cfg(feature = "serde")]
+    {
+        let left = Name::try_from(" x ").unwrap();
+        let right = Name::try_from(" y ").unwrap();
+        let map = BTreeMap::from([(left, 1_u8), (right, 2_u8)]);
+        let wire = serde_json::to_string(&map).unwrap();
+        let back: BTreeMap<Name, u8> = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, map);
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+    }
+}

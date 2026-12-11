@@ -23,7 +23,7 @@ pub use duration::{
     DurationRangeGate,
 };
 pub use index::{IndexBelow, IndexGate, IndexOutOfRange};
-pub use normalize::{ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};
+pub use normalize::{NormalizedPostcondition, ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};
 pub use numeric::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, Numeric, ParseError, RangeError,
     Within, WithinGate, const_value_gate,
@@ -33,8 +33,8 @@ pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationRepor
 pub use string::{
     AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit, AsciiHexDigit,
     AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, ByteLenError, CharLenError,
-    CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError, LenBytes,
-    LenBytesEither, LenChars, LenEitherGate, LenGate, NonEmpty, PrintableLine, PrintableLineChar,
-    StrCarrier, StrRule,
+    CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError, IsAsciiLowercase,
+    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate,
+    LenGate, NonEmpty, NotNormalizedError, PrintableLine, PrintableLineChar, StrCarrier, StrRule,
 };
 pub use total_map::{TotalMap, TotalMapError};

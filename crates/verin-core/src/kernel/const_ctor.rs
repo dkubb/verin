@@ -530,6 +530,30 @@ vstd::prelude::verus! {
         }
     }
 
+    impl<U: VerusStrPred, Post: VerusStrPred> Refined<String, StrRule<And<U, Post>>> {
+        /// Verified checked constructor for a pre-normalized string whose
+        /// postcondition `Post::spec_str_holds(raw@)` is already proved by Z3.
+        #[inline]
+        pub fn verus_try_new_post(raw: String) -> (out: Result<Self, U::VerusErr>)
+            requires
+                Post::spec_str_holds(raw@),
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && And::<U, Post>::spec_str_holds(raw@)
+                ),
+                out matches Err(err) ==> (
+                    !And::<U, Post>::spec_str_holds(raw@)
+                    && U::spec_str_err(raw@, err)
+                ),
+        {
+            match U::verus_check_str(raw.as_str()) {
+                Ok(()) => Ok(Self::from_proven(raw)),
+                Err(err) => Err(err),
+            }
+        }
+    }
+
     impl<'a, P: VerusStrPred> Refined<&'a str, StrRule<P>> {
         /// Verified checked constructor for borrowed `Refined<&'a str, StrRule<P>>`.
         #[inline]

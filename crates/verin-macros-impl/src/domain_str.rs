@@ -314,15 +314,109 @@ fn char_pred_tokens(first: &CharAtom, rest: &[CharAtom]) -> TokenStream {
     })
 }
 
-fn norm_chain_tokens(norms: &[StrNorm]) -> Option<TokenStream> {
-    let mut iter = norms.iter().map(|n| match n {
-        StrNorm::Trim => quote!(::verin::Trim),
-        StrNorm::TrimAscii => quote!(::verin::TrimAscii),
-        StrNorm::AsciiUppercase => quote!(::verin::ToAsciiUppercase),
-        StrNorm::AsciiLowercase => quote!(::verin::ToAsciiLowercase),
-    });
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, next| quote!(::verin::Chain<#acc, #next>)))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectiveTrim {
+    Unicode,
+    Ascii,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectiveCase {
+    Upper,
+    Lower,
+}
+
+struct EffectiveNormPlan {
+    norm_ty: TokenStream,
+    post_pred_ty: TokenStream,
+    case: Option<EffectiveCase>,
+    verus_fns: Option<Vec<(TokenStream, TokenStream)>>,
+}
+
+fn plan_effective_normalizers(norms: &[StrNorm]) -> Option<EffectiveNormPlan> {
+    let mut trim: Option<EffectiveTrim> = None;
+    let mut case: Option<EffectiveCase> = None;
+    for norm in norms {
+        match norm {
+            StrNorm::Trim => trim = Some(EffectiveTrim::Unicode),
+            StrNorm::TrimAscii => {
+                if trim.is_none() {
+                    trim = Some(EffectiveTrim::Ascii);
+                }
+            }
+            StrNorm::AsciiUppercase => case = Some(EffectiveCase::Upper),
+            StrNorm::AsciiLowercase => case = Some(EffectiveCase::Lower),
+        }
+    }
+    let (norm_ty, post_pred_ty, verus_fns) = match (trim, case) {
+        (None, None) => return None,
+        (Some(EffectiveTrim::Unicode), None) => {
+            (quote!(::verin::Trim), quote!(::verin::IsTrimmed), None)
+        }
+        (Some(EffectiveTrim::Ascii), None) => (
+            quote!(::verin::TrimAscii),
+            quote!(::verin::IsAsciiTrimmed),
+            Some(vec![(
+                quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+                quote!(::verin::__private::__verus_internal::spec_trim_ascii_chars),
+            )]),
+        ),
+        (None, Some(EffectiveCase::Upper)) => (
+            quote!(::verin::ToAsciiUppercase),
+            quote!(::verin::IsAsciiUppercase),
+            Some(vec![(
+                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
+                quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
+            )]),
+        ),
+        (None, Some(EffectiveCase::Lower)) => (
+            quote!(::verin::ToAsciiLowercase),
+            quote!(::verin::IsAsciiLowercase),
+            Some(vec![(
+                quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string),
+                quote!(::verin::__private::__verus_internal::spec_ascii_lower_chars),
+            )]),
+        ),
+        (Some(EffectiveTrim::Unicode), Some(EffectiveCase::Upper)) => (
+            quote!(::verin::Chain<::verin::Trim, ::verin::ToAsciiUppercase>),
+            quote!(::verin::And<::verin::IsTrimmed, ::verin::IsAsciiUppercase>),
+            None,
+        ),
+        (Some(EffectiveTrim::Unicode), Some(EffectiveCase::Lower)) => (
+            quote!(::verin::Chain<::verin::Trim, ::verin::ToAsciiLowercase>),
+            quote!(::verin::And<::verin::IsTrimmed, ::verin::IsAsciiLowercase>),
+            None,
+        ),
+        (Some(EffectiveTrim::Ascii), Some(EffectiveCase::Upper)) => (
+            quote!(::verin::Chain<::verin::TrimAscii, ::verin::ToAsciiUppercase>),
+            quote!(::verin::And<::verin::IsAsciiTrimmed, ::verin::IsAsciiUppercase>),
+            Some(vec![
+                (
+                    quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+                    quote!(::verin::__private::__verus_internal::spec_trim_ascii_chars),
+                ),
+                (
+                    quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
+                    quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
+                ),
+            ]),
+        ),
+        (Some(EffectiveTrim::Ascii), Some(EffectiveCase::Lower)) => (
+            quote!(::verin::Chain<::verin::TrimAscii, ::verin::ToAsciiLowercase>),
+            quote!(::verin::And<::verin::IsAsciiTrimmed, ::verin::IsAsciiLowercase>),
+            Some(vec![
+                (
+                    quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+                    quote!(::verin::__private::__verus_internal::spec_trim_ascii_chars),
+                ),
+                (
+                    quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string),
+                    quote!(::verin::__private::__verus_internal::spec_ascii_lower_chars),
+                ),
+            ]),
+        ),
+    };
+    Some(EffectiveNormPlan { norm_ty, post_pred_ty, case, verus_fns })
 }
 
 struct CompiledPred {
@@ -682,10 +776,17 @@ pub fn expand_string_domain(
         compiled.variants.into_iter().map(|spec| (spec.def, spec.display)).unzip();
     let map_arms = compiled.map_arms;
 
-    let rule_ty = quote!(::verin::StrRule<#str_pred_ty>);
-    let try_new_call = match norm_chain_tokens(&args.normalizers) {
-        Some(norm_ty) => {
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new_normalized::<#norm_ty>(raw))
+    let norm_plan = plan_effective_normalizers(&args.normalizers);
+    let post_pred_ty = norm_plan.as_ref().map(|p| p.post_pred_ty.clone());
+    let carried_pred_ty = match &post_pred_ty {
+        Some(post) => quote!(::verin::And<#str_pred_ty, #post>),
+        None => str_pred_ty.clone(),
+    };
+    let rule_ty = quote!(::verin::StrRule<#carried_pred_ty>);
+    let try_new_call = match &norm_plan {
+        Some(plan) => {
+            let norm_ty = &plan.norm_ty;
+            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new_normalized_post::<#norm_ty>(raw))
         }
         None => {
             quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new(raw))
@@ -744,6 +845,19 @@ pub fn expand_string_domain(
             StrPredSpec::PrintableLine => acc.intersect(verin_core::CharSet::PRINTABLE_LINE),
             _ => acc,
         });
+    let combined_charset = match norm_plan.as_ref().and_then(|p| p.case) {
+        Some(EffectiveCase::Upper) => combined_charset.intersect(verin_core::CharSet {
+            ascii_mask: verin_core::CharSet::ANY.ascii_mask
+                & !verin_core::CharSet::ASCII_LOWERCASE.ascii_mask,
+            allow_non_ascii: true,
+        }),
+        Some(EffectiveCase::Lower) => combined_charset.intersect(verin_core::CharSet {
+            ascii_mask: verin_core::CharSet::ANY.ascii_mask
+                & !verin_core::CharSet::ASCII_UPPERCASE.ascii_mask,
+            allow_non_ascii: true,
+        }),
+        None => combined_charset,
+    };
     let requires_non_empty = args.predicates().any(|pred| match *pred {
         StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
         StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
@@ -788,11 +902,17 @@ pub fn expand_string_domain(
         emit_str_arbitrary_from_pred(name, is_trimmed)
     };
 
-    let schema_expr =
+    let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred), |acc, pred| {
             let next = pred_schema_expr(pred);
             quote!((#acc).intersect(&(#next)))
         });
+    let schema_expr = match &post_pred_ty {
+        Some(post) => {
+            quote!((#base_schema_expr).intersect(&<#post as ::verin::StrSchemaOf>::str_schema()))
+        }
+        None => base_schema_expr,
+    };
 
     let err_derives = if has_custom && !args.error_copy {
         quote!(#[derive(Debug, Clone, PartialEq, Eq)])
@@ -800,25 +920,10 @@ pub fn expand_string_domain(
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
     };
 
-    let verus_norm_fns: Option<Vec<(TokenStream, TokenStream)>> = args
-        .normalizers
-        .iter()
-        .map(|norm| match norm {
-            StrNorm::Trim => None,
-            StrNorm::TrimAscii => Some((
-                quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
-                quote!(::verin::__private::__verus_internal::spec_trim_ascii_chars),
-            )),
-            StrNorm::AsciiUppercase => Some((
-                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
-                quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
-            )),
-            StrNorm::AsciiLowercase => Some((
-                quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string),
-                quote!(::verin::__private::__verus_internal::spec_ascii_lower_chars),
-            )),
-        })
-        .collect();
+    let verus_norm_fns: Option<Vec<(TokenStream, TokenStream)>> = match &norm_plan {
+        Some(plan) => plan.verus_fns.clone(),
+        None => Some(Vec::new()),
+    };
 
     let preds_verus_eligible = args.predicates().all(|pred| match pred {
         StrPredSpec::Bytes(_, _)
@@ -838,8 +943,52 @@ pub fn expand_string_domain(
     });
     let verus_enabled = verus_norm_fns.is_some() && preds_verus_eligible;
 
+    let ref_err_name: Option<Ident> = if post_pred_ty.is_some() {
+        args.borrowed
+            .as_ref()
+            .map(|ref_name| format_ident!("{}Error", crate::unraw_ident(ref_name)))
+    } else {
+        None
+    };
+
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
+        let (ref_err_def, ref_err_ty, ref_err_match) = if let Some(ref_err) = &ref_err_name {
+            (
+                quote! {
+                    /// Borrowed view validation error returned when constructing this view without allocation.
+                    #err_derives
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #ref_err {
+                        /// Borrowed input was not already in canonical normalized form.
+                        NotNormalized,
+                        /// Borrowed input violated a domain predicate.
+                        Domain(#err_name),
+                    }
+                },
+                quote!(#ref_err),
+                quote! {
+                    match err {
+                        ::verin::Either::Left(inner) => #ref_err::Domain(match inner {
+                            #(#map_arms)*
+                        }),
+                        ::verin::Either::Right(_) => #ref_err::NotNormalized,
+                    }
+                },
+            )
+        } else {
+            (
+                TokenStream::new(),
+                quote!(#err_name),
+                quote! {
+                    match err {
+                        #(#map_arms)*
+                    }
+                },
+            )
+        };
         let plain_borrowed_struct_and_impl = quote! {
+            #ref_err_def
+
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
             #[repr(transparent)]
@@ -852,12 +1001,10 @@ pub fn expand_string_domain(
                 ///
                 /// Returns an error variant when `raw` violates the domain invariant.
                 #[inline]
-                #vis fn try_new(raw: &'a str) -> ::core::result::Result<Self, #err_name> {
+                #vis fn try_new(raw: &'a str) -> ::core::result::Result<Self, #ref_err_ty> {
                     match ::verin::Refined::<&'a str, #rule_ty>::try_new(raw) {
                         ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
-                            #(#map_arms)*
-                        }),
+                        ::core::result::Result::Err(err) => ::core::result::Result::Err(#ref_err_match),
                     }
                 }
 
@@ -883,8 +1030,32 @@ pub fn expand_string_domain(
         } else {
             plain_borrowed_struct_and_impl
         };
+        let ref_err_trait_impls = if let Some(ref_err) = &ref_err_name {
+            quote! {
+                impl ::core::fmt::Display for #ref_err {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        match self {
+                            Self::NotNormalized => f.write_str("string is not in canonical normalized form"),
+                            Self::Domain(inner) => ::core::fmt::Display::fmt(inner, f),
+                        }
+                    }
+                }
+
+                impl ::core::error::Error for #ref_err {}
+
+                impl ::core::convert::From<#err_name> for #ref_err {
+                    #[inline]
+                    fn from(err: #err_name) -> Self {
+                        Self::Domain(err)
+                    }
+                }
+            }
+        } else {
+            TokenStream::new()
+        };
         quote! {
             #gated_borrowed
+            #ref_err_trait_impls
 
             impl ::verin::Value for #ref_name<'_> {}
 
@@ -910,7 +1081,7 @@ pub fn expand_string_domain(
             }
 
             impl<'a> ::core::convert::TryFrom<&'a str> for #ref_name<'a> {
-                type Error = #err_name;
+                type Error = #ref_err_ty;
 
                 #[inline]
                 fn try_from(raw: &'a str) -> ::core::result::Result<Self, Self::Error> {
@@ -974,7 +1145,9 @@ pub fn expand_string_domain(
                 name,
                 attrs,
                 &str_pred_ty,
+                post_pred_ty.as_ref(),
                 &err_name,
+                ref_err_name.as_ref(),
                 &map_arms,
                 &norm_fns,
                 args.borrowed.as_ref(),
@@ -1484,8 +1657,9 @@ mod tests {
                 )
             );
             assert!(full.contains(
-                "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
+                "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (raw)"
             ));
+            assert!(full.contains("pub enum CodeRefError"));
             assert!(full.contains("LenChars < 3usize , 8usize >"));
             assert!(full.contains("LenBytes < 1usize , 16usize >"));
             assert!(full.contains(&expected_each_char));
@@ -1958,10 +2132,54 @@ mod tests {
             .to_string();
             assert!(eligible.contains("__verin_verus_str_Token"));
             assert!(eligible.contains("verus_trim_ascii_string"));
-            assert!(eligible.contains("verus_ascii_uppercase_string"));
+            assert!(!eligible.contains("verus_ascii_uppercase_string"));
             assert!(eligible.contains("verus_ascii_lowercase_string"));
             assert!(eligible.contains(":: verin :: TrimAscii"));
             assert!(eligible.contains("verus_as_str_refined"));
+
+            for norm_combo in [
+                vec![StrNorm::Trim, StrNorm::TrimAscii],
+                vec![StrNorm::TrimAscii],
+                vec![StrNorm::AsciiUppercase],
+                vec![StrNorm::AsciiLowercase],
+                vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                vec![StrNorm::TrimAscii, StrNorm::AsciiUppercase],
+            ] {
+                let out = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: norm_combo,
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![],
+                        borrowed: None,
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                assert!(out.contains("try_new_normalized_post"));
+            }
+
+            let unnorm_borrowed = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
+                    borrowed: Some(format_ident!("TokenRef")),
+                    no_proptest: true,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!unnorm_borrowed.contains("TokenRefError"));
+            assert!(unnorm_borrowed.contains("pub struct TokenRef < 'a >"));
 
             for ineligible_args in [
                 StrDomainArgs {
@@ -2495,7 +2713,7 @@ mod proptests {
                     "const _ : fn (:: verin :: __private :: String) -> String = | v | v ;"
                 ));
                 prop_assert!(full.contains(
-                    "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
+                    "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (raw)"
                 ));
                 prop_assert!(full.contains(&expected_len_chars));
                 prop_assert!(full.contains(&expected_len_bytes));

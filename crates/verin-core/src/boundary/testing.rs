@@ -1574,7 +1574,7 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
         let probe = alphabet
             .iter()
             .copied()
-            .find(|c| !c.is_ascii_whitespace())
+            .find(|c| !c.is_whitespace())
             .or_else(|| alphabet.first().copied());
         if let Some(good) = probe {
             let multibyte_max =
@@ -1634,7 +1634,9 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
 impl BoundaryProbe for String {
     fn assert_domain_boundaries<D: DomainType<Raw = Self>>() {
         let schema = D::schema();
-        assert_str_boundaries_impl(&schema, &mut |s| D::try_new(s).is_ok());
+        assert_str_boundaries_impl(&schema, &mut |s| {
+            <D::Predicate as Predicate<Self>>::check(&s).is_ok()
+        });
     }
 }
 
