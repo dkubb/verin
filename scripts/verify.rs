@@ -227,7 +227,7 @@ const TCB_MANIFEST: &[(&str, &str, usize)] = &[
     ("crates/verin-core/src/kernel/carrier.rs", "external_body", 3),
     ("crates/verin-core/src/kernel/traits.rs", "external_body", 1),
     ("crates/verin-core/src/verus_proofs.rs", "external_body", 7),
-    ("crates/verin-core/src/verus_proofs.rs", "external_trait_specification", 5),
+    ("crates/verin-core/src/verus_proofs.rs", "external_trait_specification", 6),
     ("crates/verin-core/src/verus_proofs.rs", "external_type_specification", 47),
     ("crates/verin-macros-impl/src/verus_emit.rs", "external_type_specification", 5),
 ];

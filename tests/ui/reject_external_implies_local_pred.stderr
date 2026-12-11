@@ -1,0 +1,33 @@
+error[E0277]: the trait bound `Within<0, 10>: verin_core::kernel::sealed::SealedImplies<i32, ImpossiblePred>` is not satisfied
+  --> tests/ui/reject_external_implies_local_pred.rs:11:57
+   |
+11 | impl verin::__private::Implies<i32, ImpossiblePred> for verin::Within<0, 10> {
+   |                                                         ^^^^^^^^^^^^^^^^^^^^ the trait `verin_core::kernel::sealed::SealedImplies<i32, ImpossiblePred>` is not implemented for `Within<0, 10>`
+   |
+help: `Within<A, B>` implements trait `verin_core::kernel::sealed::SealedImplies<T, W>`
+  --> crates/verin-core/src/implies.rs
+   |
+   | / impl<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128>
+   | |     SealedImplies<T, Within<C, D>> for Within<A, B>
+   | |___________________________________________________^ `verin_core::kernel::sealed::SealedImplies<T, Within<C, D>>`
+...
+   | / impl<T: Numeric, const A: i128, const B: i128, const C: i128> SealedImplies<T, AtLeast<C>>
+   | |     for Within<A, B>
+   | |____________________^ `verin_core::kernel::sealed::SealedImplies<T, AtLeast<C>>`
+...
+   | / impl<T: Numeric, const A: i128, const B: i128, const D: i128> SealedImplies<T, AtMost<D>>
+   | |     for Within<A, B>
+   | |____________________^ `verin_core::kernel::sealed::SealedImplies<T, AtMost<D>>`
+note: required by a bound in `verin::__private::Implies`
+  --> crates/verin-core/src/kernel/traits.rs
+   |
+   | pub trait Implies<T: Value, W>: SealedImplies<T, W> {
+   |                                 ^^^^^^^^^^^^^^^^^^^ required by this bound in `Implies`
+   = note: `Implies` is a "sealed trait", because to implement it you also need to implement `verin_core::kernel::sealed::SealedImplies`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             verin::Within<A, B>
+             verin::Within<A, B>
+             verin::Within<A, B>
+             verin::AtLeast<A>
+             verin::AtMost<B>
+             verin::IndexBelow<N>

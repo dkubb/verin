@@ -11,7 +11,7 @@ use vstd::utf8::encode_utf8;
 
 use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
-use crate::kernel::sealed::Sealed;
+use crate::kernel::sealed::{Sealed, SealedImplies};
 use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
 use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
 use crate::primitive::{
@@ -34,6 +34,12 @@ pub trait ExSealed {
 
 #[verifier::external_trait_specification]
 #[allow(missing_docs)]
+pub trait ExSealedImplies<T: Value, W> {
+    type ExternalTraitSpecificationFor: SealedImplies<T, W>;
+}
+
+#[verifier::external_trait_specification]
+#[allow(missing_docs)]
 pub trait ExValue {
     type ExternalTraitSpecificationFor: Value;
 }
@@ -46,7 +52,7 @@ pub trait ExGate: Sealed {
 
 #[verifier::external_trait_specification]
 #[allow(missing_docs)]
-pub trait ExImplies<T: Value, W>: Sealed {
+pub trait ExImplies<T: Value, W>: SealedImplies<T, W> {
     type ExternalTraitSpecificationFor: Implies<T, W>;
     type EdgeGate: Gate;
 }

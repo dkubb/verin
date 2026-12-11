@@ -2,16 +2,11 @@
 
 use core::marker::PhantomData;
 
-use crate::kernel::sealed::Sealed;
+use crate::kernel::sealed::{Sealed, SealedImplies};
 use crate::kernel::{Gate, Implies};
 use crate::primitive::{
     AtLeast, AtLeastGate, AtMost, AtMostGate, IndexBelow, IndexGate, Numeric, Within, WithinGate,
 };
-
-impl<const MIN: i128, const MAX: i128> Sealed for Within<MIN, MAX> {}
-impl<const MIN: i128> Sealed for AtLeast<MIN> {}
-impl<const MAX: i128> Sealed for AtMost<MAX> {}
-impl<const N: usize> Sealed for IndexBelow<N> {}
 
 /// Compile-time gate proving `Within<A, B>` implies `Within<C, D>`.
 pub struct WithinImpliesGate<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128>(
@@ -41,6 +36,11 @@ impl<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128> Gat
 }
 
 impl<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128>
+    SealedImplies<T, Within<C, D>> for Within<A, B>
+{
+}
+
+impl<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128>
     Implies<T, Within<C, D>> for Within<A, B>
 {
     type EdgeGate = WithinImpliesGate<T, A, B, C, D>;
@@ -64,6 +64,11 @@ impl<T: Numeric, const A: i128, const B: i128, const C: i128> Gate
         let () = AtLeastGate::<T, C>::VALID;
         assert!(C <= A, "cannot weaken Within<A, B> to AtLeast<C>: target minimum C must be <= A");
     };
+}
+
+impl<T: Numeric, const A: i128, const B: i128, const C: i128> SealedImplies<T, AtLeast<C>>
+    for Within<A, B>
+{
 }
 
 impl<T: Numeric, const A: i128, const B: i128, const C: i128> Implies<T, AtLeast<C>>
@@ -92,6 +97,11 @@ impl<T: Numeric, const A: i128, const B: i128, const D: i128> Gate
     };
 }
 
+impl<T: Numeric, const A: i128, const B: i128, const D: i128> SealedImplies<T, AtMost<D>>
+    for Within<A, B>
+{
+}
+
 impl<T: Numeric, const A: i128, const B: i128, const D: i128> Implies<T, AtMost<D>>
     for Within<A, B>
 {
@@ -111,6 +121,8 @@ impl<T: Numeric, const A: i128, const C: i128> Gate for AtLeastImpliesGate<T, A,
     };
 }
 
+impl<T: Numeric, const A: i128, const C: i128> SealedImplies<T, AtLeast<C>> for AtLeast<A> {}
+
 impl<T: Numeric, const A: i128, const C: i128> Implies<T, AtLeast<C>> for AtLeast<A> {
     type EdgeGate = AtLeastImpliesGate<T, A, C>;
 }
@@ -128,6 +140,8 @@ impl<T: Numeric, const B: i128, const D: i128> Gate for AtMostImpliesGate<T, B, 
     };
 }
 
+impl<T: Numeric, const B: i128, const D: i128> SealedImplies<T, AtMost<D>> for AtMost<B> {}
+
 impl<T: Numeric, const B: i128, const D: i128> Implies<T, AtMost<D>> for AtMost<B> {
     type EdgeGate = AtMostImpliesGate<T, B, D>;
 }
@@ -144,6 +158,8 @@ impl<const N: usize, const M: usize> Gate for IndexImpliesGate<N, M> {
         assert!(N <= M, "cannot weaken IndexBelow<N> to IndexBelow<M>: N must be <= M");
     };
 }
+
+impl<const N: usize, const M: usize> SealedImplies<usize, IndexBelow<M>> for IndexBelow<N> {}
 
 impl<const N: usize, const M: usize> Implies<usize, IndexBelow<M>> for IndexBelow<N> {
     type EdgeGate = IndexImpliesGate<N, M>;
