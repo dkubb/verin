@@ -8,6 +8,7 @@ use core::fmt::{self, Display, Formatter};
 use url::Url;
 
 use crate::kernel::{Predicate, Refined, Value};
+use crate::primitive::bytes_eq;
 
 impl Value for Url {}
 
@@ -16,6 +17,7 @@ impl Value for Url {}
 pub use crate::HTTP_URL_MAX_LEN;
 
 /// Error returned when parsing or validating an [`HttpUrl`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HttpUrlError {
     /// Raw or canonical URL exceeded [`HTTP_URL_MAX_LEN`] bytes.
@@ -32,6 +34,119 @@ pub enum HttpUrlError {
     /// URL contained a fragment (`#...`).
     HasFragment,
 }
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[inline]
+fn check_http_url_parts(
+    len: usize,
+    scheme_bytes: &[u8],
+    username_empty: bool,
+    has_password: bool,
+    has_fragment: bool,
+) -> Result<(), HttpUrlError> {
+    if len > HTTP_URL_MAX_LEN {
+        return Err(HttpUrlError::TooLong { actual: len });
+    }
+    if !(bytes_eq(scheme_bytes, b"http") || bytes_eq(scheme_bytes, b"https")) {
+        return Err(HttpUrlError::UnsupportedScheme);
+    }
+    if !username_empty || has_password {
+        return Err(HttpUrlError::HasUserinfo);
+    }
+    if has_fragment {
+        return Err(HttpUrlError::HasFragment);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+mod verus_url {
+    use vstd::prelude::*;
+
+    use crate::primitive::bytes_eq;
+
+    const _: () = assert!(VERUS_HTTP_URL_MAX_LEN == super::HTTP_URL_MAX_LEN);
+
+    verus! {
+        pub(super) const VERUS_HTTP_URL_MAX_LEN: usize = 2_048;
+
+        /// Error returned when parsing or validating an [`super::HttpUrl`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum HttpUrlError {
+            /// Raw or canonical URL exceeded [`super::HTTP_URL_MAX_LEN`] bytes.
+            TooLong {
+                /// Observed byte length.
+                actual: usize,
+            },
+            /// Input could not be parsed as a valid URL.
+            InvalidUrl,
+            /// Scheme was neither `http` nor `https`.
+            UnsupportedScheme,
+            /// URL contained embedded credentials (`user:pass@`).
+            HasUserinfo,
+            /// URL contained a fragment (`#...`).
+            HasFragment,
+        }
+
+        /// Mathematical specification of the `http` / `https` scheme allowlist.
+        pub open spec fn spec_is_http_scheme(scheme: Seq<u8>) -> bool {
+            scheme == b"http"@ || scheme == b"https"@
+        }
+
+        /// Pure Verus-verified policy checker for parsed [`super::HttpUrl`] parts.
+        #[inline]
+        pub(super) fn check_http_url_parts(
+            len: usize,
+            scheme_bytes: &[u8],
+            username_empty: bool,
+            has_password: bool,
+            has_fragment: bool,
+        ) -> (out: Result<(), HttpUrlError>)
+            ensures
+                (out == Err(HttpUrlError::TooLong { actual: len }))
+                    <==> (len > VERUS_HTTP_URL_MAX_LEN),
+                out matches Err(HttpUrlError::UnsupportedScheme)
+                    <==> (len <= VERUS_HTTP_URL_MAX_LEN && !spec_is_http_scheme(scheme_bytes@)),
+                out matches Err(HttpUrlError::HasUserinfo)
+                    <==> (len <= VERUS_HTTP_URL_MAX_LEN
+                        && spec_is_http_scheme(scheme_bytes@)
+                        && (!username_empty || has_password)),
+                out matches Err(HttpUrlError::HasFragment)
+                    <==> (len <= VERUS_HTTP_URL_MAX_LEN
+                        && spec_is_http_scheme(scheme_bytes@)
+                        && username_empty
+                        && !has_password
+                        && has_fragment),
+                out matches Ok(())
+                    <==> (len <= VERUS_HTTP_URL_MAX_LEN
+                        && spec_is_http_scheme(scheme_bytes@)
+                        && username_empty
+                        && !has_password
+                        && !has_fragment),
+                !(out matches Err(HttpUrlError::InvalidUrl)),
+        {
+            if len > VERUS_HTTP_URL_MAX_LEN {
+                return Err(HttpUrlError::TooLong { actual: len });
+            }
+            if !(bytes_eq(scheme_bytes, b"http") || bytes_eq(scheme_bytes, b"https")) {
+                return Err(HttpUrlError::UnsupportedScheme);
+            }
+            if !username_empty || has_password {
+                return Err(HttpUrlError::HasUserinfo);
+            }
+            if has_fragment {
+                return Err(HttpUrlError::HasFragment);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use verus_url::check_http_url_parts;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use verus_url::{HttpUrlError, spec_is_http_scheme};
 
 impl Display for HttpUrlError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -58,20 +173,13 @@ impl Predicate<Url> for HttpUrl {
 
     #[inline]
     fn check(value: &Url) -> Result<(), Self::Error> {
-        let len = value.as_str().len();
-        if len > HTTP_URL_MAX_LEN {
-            return Err(HttpUrlError::TooLong { actual: len });
-        }
-        if !matches!(value.scheme(), "http" | "https") {
-            return Err(HttpUrlError::UnsupportedScheme);
-        }
-        if !value.username().is_empty() || value.password().is_some() {
-            return Err(HttpUrlError::HasUserinfo);
-        }
-        if value.fragment().is_some() {
-            return Err(HttpUrlError::HasFragment);
-        }
-        Ok(())
+        check_http_url_parts(
+            value.as_str().len(),
+            value.scheme().as_bytes(),
+            value.username().is_empty(),
+            value.password().is_some(),
+            value.fragment().is_some(),
+        )
     }
 }
 
