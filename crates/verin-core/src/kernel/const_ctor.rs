@@ -529,6 +529,9 @@ vstd::prelude::verus! {
         }
 
         /// Verified push returning an updated carrier while preserving `MIN <= len <= MAX`.
+        ///
+        /// Clones before pushing because `vstd`'s `Vec::push` is not marked `no_unwind`,
+        /// so Verus disallows taking `&mut self.0` on a wrapper carrying `type_invariant`.
         #[inline]
         pub fn verus_try_push_cloned(&self, item: T) -> (out: Result<Self, LenError>)
             where
@@ -540,6 +543,13 @@ vstd::prelude::verus! {
                 out matches Ok(next) ==> (
                     next.spec_inner()@.len() == self.spec_inner()@.len() + 1
                     && next.spec_inner()@[self.spec_inner()@.len() as int] == item
+                    && (forall|j: int| 0 <= j < self.spec_inner()@.len() ==>
+                        vstd::pervasive::cloned(
+                            self.spec_inner()@[j],
+                            #[trigger] next.spec_inner()@[j],
+                        ))
+                    && (vstd::pervasive::obeys_clone_eq::<T>() ==>
+                        next.spec_inner()@ == self.spec_inner()@.push(item))
                     && (MIN as int) <= next.spec_inner()@.len()
                     && next.spec_inner()@.len() <= (MAX as int)
                 ),
@@ -551,6 +561,18 @@ vstd::prelude::verus! {
             }
             let mut next = self.as_inner().clone();
             next.push(item);
+            proof {
+                assert forall|j: int| 0 <= j < self.spec_inner()@.len() implies
+                    vstd::pervasive::cloned(
+                        self.spec_inner()@[j],
+                        #[trigger] next@[j],
+                    ) by {
+                    assert(next@[j] == next@.subrange(0, self.spec_inner()@.len() as int)[j]);
+                }
+                if vstd::pervasive::obeys_clone_eq::<T>() {
+                    assert(next@ =~= self.spec_inner()@.push(item));
+                }
+            }
             Ok(Self::from_proven(next))
         }
     }

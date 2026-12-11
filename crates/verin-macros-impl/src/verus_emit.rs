@@ -1373,6 +1373,13 @@ pub fn emit_vec_verus(
                     out matches Ok(()) #imp (
                         final(self)@.len() == old(self)@.len() + 1
                         && final(self)@[old(self)@.len() as int] == item
+                        && (forall|j: int| 0 <= j && j < old(self)@.len() #imp
+                            ::verin::__private::vstd::pervasive::cloned(
+                                old(self)@[j],
+                                #[trigger] final(self)@[j],
+                            ))
+                        && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>() #imp
+                            final(self)@ == old(self)@.push(item))
                     ),
                     out matches Err(_) #imp (
                         final(self)@ == old(self)@
