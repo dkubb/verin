@@ -369,29 +369,9 @@ fn scan_code_tokens(
                             "{file}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
                         ));
                     }
-                    "admit" => {
-                        if matches!(
-                            tokens.get(i + 1),
-                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-                        ) {
-                            errors.push(format!(
-                                "{file}: forbidden Verus soundness escape `admit(...)`"
-                            ));
-                        }
-                    }
-                    "assume" => {
-                        if matches!(
-                            tokens.get(i + 1),
-                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-                        ) {
-                            errors.push(format!(
-                                "{file}: forbidden Verus soundness escape `assume(...)`"
-                            ));
-                        }
-                    }
-                    "assume_" => {
+                    "admit" | "assume" | "assume_" => {
                         errors.push(format!(
-                            "{file}: forbidden Verus soundness escape `assume_`"
+                            "{file}: forbidden Verus soundness escape `{name}`"
                         ));
                     }
                     "fndecl" => {
@@ -626,6 +606,21 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "raw_ident_public_gate",
             "src/lib.rs",
             "pub struct r#LeakGate;",
+        ),
+        (
+            "aliased_admit_import",
+            "tests/verus_consumer/src/lib.rs",
+            "use vstd::prelude::admit as ok;",
+        ),
+        (
+            "parenthesized_admit_call",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { (admit)(); } }",
+        ),
+        (
+            "turbofish_assume_call",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { assume::<>(false); } }",
         ),
         (
             "public_glob_reexport_in_root",
