@@ -5,6 +5,7 @@ use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 use core::marker::PhantomData;
 
+use crate::kernel::sealed::Sealed;
 use crate::kernel::{Normalize, Predicate};
 
 /// Disjoint error sum returned by heterogeneous [`And<A, B>`] conjunctions.
@@ -43,6 +44,8 @@ impl<L: Error + 'static, R: Error + 'static> Error for Either<L, R> {
 /// is itself a pure [`Predicate`] with no pipeline-ordering hazards and no
 /// `ErrorLift` boilerplate.
 pub struct And<A, B>(PhantomData<fn() -> (A, B)>);
+
+impl<A, B> Sealed for And<A, B> {}
 
 impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
     type Error = Either<A::Error, B::Error>;

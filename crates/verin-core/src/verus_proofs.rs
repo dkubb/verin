@@ -273,15 +273,17 @@ pub open spec fn spec_distinct<T>(s: Seq<T>) -> bool {
         0 <= i && i < j && j < s.len() ==> #[trigger] s[i] != #[trigger] s[j]
 }
 
-/// Verified ASCII byte-level character predicate for Verus string domains.
-pub trait VerusAsciiCharPred {
+/// Verified sealed ASCII byte-level character predicate for Verus string domains.
+pub trait VerusAsciiCharPred: Sealed {
     /// Mathematical byte-level admissibility predicate.
     spec fn spec_byte_ok(b: u8) -> bool;
 
-    /// Verified executable check agreeing with [`Self::spec_byte_ok`].
+    /// Verified executable check agreeing with [`Self::spec_byte_ok`] and
+    /// certifying ASCII-only (`b < 128`) admission.
     fn verus_check_byte(b: u8) -> (ok: bool)
         ensures
-            ok == Self::spec_byte_ok(b);
+            ok == Self::spec_byte_ok(b),
+            ok ==> b < 128;
 }
 
 impl VerusAsciiCharPred for AsciiUppercase {
@@ -395,10 +397,10 @@ impl<A: VerusAsciiCharPred, B: VerusAsciiCharPred> VerusAsciiCharPred for CharOr
     }
 }
 
-/// Verified string predicate enabling zero-TCB `#[verin::domain]`
+/// Verified sealed string predicate enabling zero-TCB `#[verin::domain]`
 /// `String` and borrowed `&str` invariants under Verus (both UTF-8 byte-level
 /// and Unicode scalar-level constraints).
-pub trait VerusStrPred {
+pub trait VerusStrPred: Sealed {
     /// Structured error returned on rejection.
     type VerusErr;
 

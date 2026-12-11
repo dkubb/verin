@@ -73,8 +73,6 @@ impl<const MIN: usize, const MAX: usize> NonEmptyVec for LenItems<MIN, MAX> {
     type NonEmptyGate = NonEmptyGate<MIN>;
 }
 
-impl<L: NonEmptyVec, R> Sealed for And<L, R> {}
-
 impl<L: NonEmptyVec, R> NonEmptyVec for And<L, R> {
     type NonEmptyGate = L::NonEmptyGate;
 }

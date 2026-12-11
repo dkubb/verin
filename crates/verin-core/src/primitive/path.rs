@@ -7,6 +7,7 @@ use core::fmt::{self, Display, Formatter};
 use vstd::prelude::*;
 
 use crate::kernel::Predicate;
+use crate::kernel::sealed::Sealed;
 
 /// Structured rejection error for [`NormalRelativePath`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,6 +54,8 @@ impl Error for PathError {}
 /// Windows drive prefixes (`C:...`), empty segments (`a//b`, trailing `/`),
 /// `.` segments, and `..` traversal segments.
 pub struct NormalRelativePath;
+
+impl Sealed for NormalRelativePath {}
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> Result<(), PathError> {

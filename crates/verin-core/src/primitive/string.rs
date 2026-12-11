@@ -91,6 +91,8 @@ impl Error for CharLenError {}
 /// Pure string predicate checking `MIN <= s.chars().count() <= MAX`.
 pub struct LenChars<const MIN: usize, const MAX: usize>;
 
+impl<const MIN: usize, const MAX: usize> Sealed for LenChars<MIN, MAX> {}
+
 impl<const MIN: usize, const MAX: usize> Predicate<str> for LenChars<MIN, MAX> {
     type Error = CharLenError;
 
@@ -119,6 +121,8 @@ impl Error for ByteLenError {}
 
 /// Pure string predicate checking `MIN <= s.len() <= MAX` in UTF-8 bytes.
 pub struct LenBytes<const MIN: usize, const MAX: usize>;
+
+impl<const MIN: usize, const MAX: usize> Sealed for LenBytes<MIN, MAX> {}
 
 impl<const MIN: usize, const MAX: usize> Predicate<str> for LenBytes<MIN, MAX> {
     type Error = ByteLenError;
@@ -149,6 +153,8 @@ impl<const A: usize, const B: usize> Gate for LenEitherGate<A, B> {
 /// (e.g. Git SHA-1 40-byte or SHA-256 64-byte hex object IDs).
 pub struct LenBytesEither<const A: usize, const B: usize>;
 
+impl<const A: usize, const B: usize> Sealed for LenBytesEither<A, B> {}
+
 impl<const A: usize, const B: usize> Predicate<str> for LenBytesEither<A, B> {
     type Error = ByteLenError;
 
@@ -175,6 +181,8 @@ impl Error for EmptyError {}
 /// Pure string predicate rejecting `""`.
 pub struct NonEmpty;
 
+impl Sealed for NonEmpty {}
+
 impl Predicate<str> for NonEmpty {
     type Error = EmptyError;
 
@@ -192,6 +200,8 @@ pub trait CharPredicate {
 
 /// Disjunction of two character predicates (`A | B`).
 pub struct CharOr<A, B>(PhantomData<fn() -> (A, B)>);
+
+impl<A, B> Sealed for CharOr<A, B> {}
 
 impl<A: CharPredicate, B: CharPredicate> CharPredicate for CharOr<A, B> {
     #[inline]
@@ -224,6 +234,8 @@ impl<const B: u8> Gate for AsciiByteGate<B> {
 /// Exact single ASCII byte literal predicate (`0..128`, Verus-compatible `const B: u8`).
 pub struct AsciiByte<const B: u8>;
 
+impl<const B: u8> Sealed for AsciiByte<B> {}
+
 impl<const B: u8> CharPredicate for AsciiByte<B> {
     #[inline]
     fn test(ch: char) -> bool {
@@ -234,6 +246,7 @@ impl<const B: u8> CharPredicate for AsciiByte<B> {
 
 /// ASCII uppercase letters (`'A'..='Z'`).
 pub struct AsciiUppercase;
+impl Sealed for AsciiUppercase {}
 impl CharPredicate for AsciiUppercase {
     #[inline]
     fn test(ch: char) -> bool {
@@ -243,6 +256,7 @@ impl CharPredicate for AsciiUppercase {
 
 /// ASCII lowercase letters (`'a'..='z'`).
 pub struct AsciiLowercase;
+impl Sealed for AsciiLowercase {}
 impl CharPredicate for AsciiLowercase {
     #[inline]
     fn test(ch: char) -> bool {
@@ -252,6 +266,7 @@ impl CharPredicate for AsciiLowercase {
 
 /// ASCII digits (`'0'..='9'`).
 pub struct AsciiDigit;
+impl Sealed for AsciiDigit {}
 impl CharPredicate for AsciiDigit {
     #[inline]
     fn test(ch: char) -> bool {
@@ -261,6 +276,7 @@ impl CharPredicate for AsciiDigit {
 
 /// ASCII alphabetic letters (`'A'..='Z'` | `'a'..='z'`).
 pub struct AsciiAlphabetic;
+impl Sealed for AsciiAlphabetic {}
 impl CharPredicate for AsciiAlphabetic {
     #[inline]
     fn test(ch: char) -> bool {
@@ -270,6 +286,7 @@ impl CharPredicate for AsciiAlphabetic {
 
 /// ASCII alphanumeric characters (`'A'..='Z'` | `'a'..='z'` | `'0'..='9'`).
 pub struct AsciiAlphanumeric;
+impl Sealed for AsciiAlphanumeric {}
 impl CharPredicate for AsciiAlphanumeric {
     #[inline]
     fn test(ch: char) -> bool {
@@ -279,6 +296,7 @@ impl CharPredicate for AsciiAlphanumeric {
 
 /// ASCII hexadecimal digits (`'0'..='9'` | `'a'..='f'` | `'A'..='F'`).
 pub struct AsciiHexDigit;
+impl Sealed for AsciiHexDigit {}
 impl CharPredicate for AsciiHexDigit {
     #[inline]
     fn test(ch: char) -> bool {
@@ -288,6 +306,7 @@ impl CharPredicate for AsciiHexDigit {
 
 /// Lowercase ASCII hexadecimal digits (`'0'..='9'` | `'a'..='f'`).
 pub struct AsciiHexLower;
+impl Sealed for AsciiHexLower {}
 impl CharPredicate for AsciiHexLower {
     #[inline]
     fn test(ch: char) -> bool {
@@ -297,6 +316,7 @@ impl CharPredicate for AsciiHexLower {
 
 /// Uppercase ASCII hexadecimal digits (`'0'..='9'` | `'A'..='F'`).
 pub struct AsciiHexUpper;
+impl Sealed for AsciiHexUpper {}
 impl CharPredicate for AsciiHexUpper {
     #[inline]
     fn test(ch: char) -> bool {
@@ -306,6 +326,7 @@ impl CharPredicate for AsciiHexUpper {
 
 /// Single-line printable ASCII (`0x20..=0x7E`, excluding control characters and newlines).
 pub struct PrintableLineChar;
+impl Sealed for PrintableLineChar {}
 impl CharPredicate for PrintableLineChar {
     #[inline]
     fn test(ch: char) -> bool {
@@ -332,6 +353,8 @@ impl Error for InvalidCharError {}
 
 /// Pure string predicate checking that every character satisfies `C`.
 pub struct EachChar<C>(PhantomData<fn() -> C>);
+
+impl<C> Sealed for EachChar<C> {}
 
 impl<C: CharPredicate> Predicate<str> for EachChar<C> {
     type Error = InvalidCharError;
