@@ -161,9 +161,16 @@ pub(crate) fn verus_ext_eq() -> TokenStream {
     .collect()
 }
 
+/// Signedness of a primitive integer carrier for Verus `AtMost` specs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntSignedness {
+    Signed,
+    Unsigned,
+}
+
 fn bounds_expr(
     constraint: &NumericConstraint,
-    is_unsigned: bool,
+    signedness: IntSignedness,
     expr: &TokenStream,
 ) -> TokenStream {
     match *constraint {
@@ -176,17 +183,14 @@ fn bounds_expr(
         NumericConstraint::AtLeast(min) => quote! {
             (#min as int) <= (#expr as int)
         },
-        NumericConstraint::AtMost(max) => {
-            if is_unsigned {
-                quote! {
-                    0 <= (#expr as int) && (#expr as int) <= (#max as int)
-                }
-            } else {
-                quote! {
-                    (#expr as int) <= (#max as int)
-                }
-            }
-        }
+        NumericConstraint::AtMost(max) => match signedness {
+            IntSignedness::Unsigned => quote! {
+                0 <= (#expr as int) && (#expr as int) <= (#max as int)
+            },
+            IntSignedness::Signed => quote! {
+                (#expr as int) <= (#max as int)
+            },
+        },
         NumericConstraint::IndexBelow(n) => {
             let n = *n.as_inner();
             quote! {
@@ -253,19 +257,19 @@ pub fn emit_numeric_verus(
     pred_ty: &TokenStream,
     err_name: &Ident,
     constraint: &NumericConstraint,
-    is_unsigned: bool,
+    signedness: IntSignedness,
     try_new_map: &TokenStream,
     widens_to: &[Type],
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_{name}");
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
-    let inv_on_inner = bounds_expr(constraint, is_unsigned, &quote! { self.0.spec_inner() });
-    let inv_on_refined = bounds_expr(constraint, is_unsigned, &quote! { refined.spec_inner() });
-    let bounds_on_raw = bounds_expr(constraint, is_unsigned, &quote! { raw });
-    let bounds_on_n = bounds_expr(constraint, is_unsigned, &quote! { N });
-    let bounds_on_ref_out = bounds_expr(constraint, is_unsigned, &quote! { *out });
-    let bounds_on_val_out = bounds_expr(constraint, is_unsigned, &quote! { out });
+    let inv_on_inner = bounds_expr(constraint, signedness, &quote! { self.0.spec_inner() });
+    let inv_on_refined = bounds_expr(constraint, signedness, &quote! { refined.spec_inner() });
+    let bounds_on_raw = bounds_expr(constraint, signedness, &quote! { raw });
+    let bounds_on_n = bounds_expr(constraint, signedness, &quote! { N });
+    let bounds_on_ref_out = bounds_expr(constraint, signedness, &quote! { *out });
+    let bounds_on_val_out = bounds_expr(constraint, signedness, &quote! { out });
 
     let verus_widen = match widens_to {
         [] => quote! {},
@@ -1953,7 +1957,7 @@ mod tests {
     mod emit_numeric_verus {
         use quote::{format_ident, quote};
 
-        use super::super::emit_numeric_verus;
+        use super::super::{IntSignedness, emit_numeric_verus};
         use crate::domain::NumericConstraint;
 
         #[test]
@@ -1984,7 +1988,7 @@ mod tests {
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
                 &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
-                true,
+                IntSignedness::Unsigned,
                 &try_new,
                 std::slice::from_ref(&target_a),
             )
@@ -2006,7 +2010,7 @@ mod tests {
                 &quote!(::verin::AtLeast<-5>),
                 &err_name,
                 &NumericConstraint::AtLeast(-5),
-                false,
+                IntSignedness::Signed,
                 &try_new,
                 &[target_a.clone(), target_b, non_path],
             )
@@ -2024,7 +2028,7 @@ mod tests {
                 &quote!(::verin::AtMost<100>),
                 &err_name,
                 &NumericConstraint::AtMost(100),
-                true,
+                IntSignedness::Unsigned,
                 &try_new,
                 &[],
             )
@@ -2041,7 +2045,7 @@ mod tests {
                 &quote!(::verin::AtMost<0>),
                 &err_name,
                 &NumericConstraint::AtMost(0),
-                false,
+                IntSignedness::Signed,
                 &try_new,
                 &[],
             )
@@ -2073,7 +2077,7 @@ mod tests {
                     &NumericConstraint::Within(
                         crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
                     ),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     &[],
                 )
@@ -2102,7 +2106,7 @@ mod tests {
                     &NumericConstraint::Within(
                         crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
                     ),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     &[],
                 )
@@ -2133,7 +2137,7 @@ mod tests {
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
                 &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
-                true,
+                IntSignedness::Unsigned,
                 &try_new,
                 std::slice::from_ref(&target_a),
             )
@@ -2157,7 +2161,7 @@ mod tests {
                 &NumericConstraint::IndexBelow(
                     verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
                 ),
-                true,
+                IntSignedness::Unsigned,
                 &try_new,
                 &[],
             )
@@ -2187,7 +2191,7 @@ mod tests {
                 &NumericConstraint::IndexBelow(
                     verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
                 ),
-                true,
+                IntSignedness::Unsigned,
                 &try_new,
                 &[],
             )
@@ -2214,7 +2218,7 @@ mod tests {
                     &NumericConstraint::Within(
                         crate::bounds::OrderedRange::try_new(0, 10).unwrap(),
                     ),
-                    true,
+                    IntSignedness::Unsigned,
                     &try_new,
                     &[],
                 )
@@ -2967,7 +2971,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::emit_numeric_verus;
+        use super::super::{IntSignedness, emit_numeric_verus};
         use crate::domain::NumericConstraint;
 
         proptest! {
@@ -3013,7 +3017,7 @@ mod proptests {
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
                     &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     std::slice::from_ref(&target_a),
                 )
@@ -3039,7 +3043,7 @@ mod proptests {
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
                         &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
-                        false,
+                        IntSignedness::Signed,
                         &try_new,
                         &[],
                     )
@@ -3067,7 +3071,7 @@ mod proptests {
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
                         &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
-                        false,
+                        IntSignedness::Signed,
                         &try_new,
                         &[],
                     )
@@ -3085,7 +3089,7 @@ mod proptests {
                     &quote!(::verin::AtLeast<#lo>),
                     &err_name,
                     &NumericConstraint::AtLeast(lo),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     &[target_a.clone(), target_b, non_path],
                 )
@@ -3103,7 +3107,7 @@ mod proptests {
                     &quote!(::verin::AtMost<#hi>),
                     &err_name,
                     &NumericConstraint::AtMost(hi),
-                    true,
+                    IntSignedness::Unsigned,
                     &try_new,
                     &[],
                 )
@@ -3120,7 +3124,7 @@ mod proptests {
                     &quote!(::verin::AtMost<#hi>),
                     &err_name,
                     &NumericConstraint::AtMost(hi),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     &[],
                 )
@@ -3143,7 +3147,7 @@ mod proptests {
                         )
                         .unwrap(),
                     ),
-                    true,
+                    IntSignedness::Unsigned,
                     &try_new,
                     &[],
                 )
@@ -3163,7 +3167,7 @@ mod proptests {
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
                     &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
-                    false,
+                    IntSignedness::Signed,
                     &try_new,
                     std::slice::from_ref(&target_a),
                 )

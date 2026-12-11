@@ -7,8 +7,8 @@ use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visi
 
 use crate::bounds::OrderedRange;
 use crate::schema_emit::{
-    emit_domain_json_schema, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
-    emit_vec_json_schema,
+    VecDistinctMode, emit_domain_json_schema, emit_map_arbitrary, emit_map_json_schema,
+    emit_vec_arbitrary, emit_vec_json_schema,
 };
 use crate::serde_emit::emit_refined_serde;
 use crate::verus_emit::{
@@ -456,13 +456,27 @@ fn expand_vec_domain(
     let arb_impl = if no_proptest {
         TokenStream::new()
     } else {
-        let (arb_min, arb_max, distinct_ord) = match spec {
-            VecSpec::Len(min, max, distinct) => {
-                (min, max, matches!(distinct, Some(VecDistinct::Ord)))
-            }
-            VecSpec::DistinctOnly(d) => (0, 16, matches!(d, VecDistinct::Ord)),
+        let (arb_min, arb_max, distinct_mode) = match spec {
+            VecSpec::Len(min, max, distinct) => (
+                min,
+                max,
+                if matches!(distinct, Some(VecDistinct::Ord)) {
+                    VecDistinctMode::DistinctOrd
+                } else {
+                    VecDistinctMode::Unrestricted
+                },
+            ),
+            VecSpec::DistinctOnly(d) => (
+                0,
+                16,
+                if matches!(d, VecDistinct::Ord) {
+                    VecDistinctMode::DistinctOrd
+                } else {
+                    VecDistinctMode::Unrestricted
+                },
+            ),
         };
-        emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_ord)
+        emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_mode)
     };
 
     let verus_kind = match spec {

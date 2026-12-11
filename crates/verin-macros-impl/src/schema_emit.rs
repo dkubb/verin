@@ -395,6 +395,13 @@ pub fn emit_uuid_arbitrary(
     TokenStream::new()
 }
 
+/// Distinctness mode for `Vec<T>` `Arbitrary` strategy generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecDistinctMode {
+    Unrestricted,
+    DistinctOrd,
+}
+
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for `Vec<T>` domains.
 #[cfg(feature = "proptest")]
 pub fn emit_vec_arbitrary(
@@ -402,12 +409,15 @@ pub fn emit_vec_arbitrary(
     elem_ty: &Type,
     min_len: usize,
     max_len: usize,
-    distinct_ord: bool,
+    distinct: VecDistinctMode,
 ) -> TokenStream {
-    let strat_call = if distinct_ord {
-        quote! { ::verin::__private::vec_distinct_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
-    } else {
-        quote! { ::verin::__private::vec_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
+    let strat_call = match distinct {
+        VecDistinctMode::DistinctOrd => {
+            quote! { ::verin::__private::vec_distinct_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
+        }
+        VecDistinctMode::Unrestricted => {
+            quote! { ::verin::__private::vec_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
+        }
     };
     emit_arbitrary_impl(name, &strat_call)
 }
@@ -418,7 +428,7 @@ pub fn emit_vec_arbitrary(
     _elem_ty: &Type,
     _min_len: usize,
     _max_len: usize,
-    _distinct_ord: bool,
+    _distinct: VecDistinctMode,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -876,14 +886,16 @@ mod tests {
     mod emit_vec_arbitrary {
         use quote::format_ident;
 
-        use super::super::emit_vec_arbitrary;
+        use super::super::{VecDistinctMode, emit_vec_arbitrary};
 
         #[test]
         fn emits_plain_and_distinct_vec_arbitrary_according_to_feature() {
             let name = format_ident!("Items");
             let elem: syn::Type = syn::parse_quote!(u16);
-            let plain = emit_vec_arbitrary(&name, &elem, 1, 4, false).to_string();
-            let distinct = emit_vec_arbitrary(&name, &elem, 1, 4, true).to_string();
+            let plain =
+                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::Unrestricted).to_string();
+            let distinct =
+                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::DistinctOrd).to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(plain.contains("vec_domain_strategy"));
@@ -1447,7 +1459,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::format_ident;
 
-        use super::super::emit_vec_arbitrary;
+        use super::super::{VecDistinctMode, emit_vec_arbitrary};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1460,8 +1472,12 @@ mod proptests {
             fn emits_plain_and_distinct_vec_strategies(suffix in 1u32..500u32, min in 0usize..4usize) {
                 let name = format_ident!("VecDom{suffix}");
                 let elem: syn::Type = syn::parse_quote!(u8);
-                let plain = emit_vec_arbitrary(&name, &elem, min, min + 4, false).to_string();
-                let distinct = emit_vec_arbitrary(&name, &elem, min, min + 4, true).to_string();
+                let plain =
+                    emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::Unrestricted)
+                        .to_string();
+                let distinct =
+                    emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::DistinctOrd)
+                        .to_string();
                 #[cfg(feature = "proptest")]
                 {
                     prop_assert!(plain.contains("vec_domain_strategy"));

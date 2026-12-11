@@ -203,9 +203,16 @@ impl Parse for FieldConstraint {
     }
 }
 
+/// Whether `#[derive(Default)]` is permitted on the macro target item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultDerivePolicy {
+    Allow,
+    Forbid,
+}
+
 fn reject_forbidden_derive_tokens(
     tokens: TokenStream,
-    forbid_default: bool,
+    default_policy: DefaultDerivePolicy,
     target_macro: &str,
 ) -> syn::Result<()> {
     let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
@@ -213,7 +220,7 @@ fn reject_forbidden_derive_tokens(
         for path in paths {
             let ident = path.segments.last().map(|seg| seg.ident.to_string());
             match ident.as_deref() {
-                Some("Default") if forbid_default => {
+                Some("Default") if default_policy == DefaultDerivePolicy::Forbid => {
                     return Err(syn::Error::new(
                         path.span(),
                         format!(
@@ -238,7 +245,7 @@ fn reject_forbidden_derive_tokens(
 
 fn reject_forbidden_meta(
     meta: &syn::Meta,
-    forbid_default: bool,
+    default_policy: DefaultDerivePolicy,
     target_macro: &str,
 ) -> syn::Result<()> {
     let syn::Meta::List(list) = meta else {
@@ -247,13 +254,13 @@ fn reject_forbidden_meta(
     let last_ident = list.path.segments.last().map(|seg| seg.ident.to_string());
     match last_ident.as_deref() {
         Some("derive") => {
-            reject_forbidden_derive_tokens(list.tokens.clone(), forbid_default, target_macro)
+            reject_forbidden_derive_tokens(list.tokens.clone(), default_policy, target_macro)
         }
         Some("cfg_attr") => {
             let parser = syn::punctuated::Punctuated::<syn::Meta, Token![,]>::parse_terminated;
             if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
                 for nested in items.iter().skip(1) {
-                    reject_forbidden_meta(nested, forbid_default, target_macro)?;
+                    reject_forbidden_meta(nested, default_policy, target_macro)?;
                 }
             }
             Ok(())
@@ -264,14 +271,14 @@ fn reject_forbidden_meta(
 
 pub(crate) fn reject_forbidden_derive(
     attr: &Attribute,
-    forbid_default: bool,
+    default_policy: DefaultDerivePolicy,
     target_macro: &str,
 ) -> syn::Result<()> {
-    reject_forbidden_meta(&attr.meta, forbid_default, target_macro)
+    reject_forbidden_meta(&attr.meta, default_policy, target_macro)
 }
 
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
-    reject_forbidden_derive(attr, true, "#[verin::model]")
+    reject_forbidden_derive(attr, DefaultDerivePolicy::Forbid, "#[verin::model]")
 }
 
 fn is_verin_check_attr(attr: &Attribute) -> bool {
@@ -1879,25 +1886,74 @@ mod tests {
     mod reject_forbidden_derive {
         use syn::Attribute;
 
-        use super::super::reject_forbidden_derive;
+        use super::super::{DefaultDerivePolicy, reject_forbidden_derive};
 
         #[test]
         fn rejects_forbidden_derives_and_allows_safe_or_unparseable_attributes() {
             let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
-            assert!(reject_forbidden_derive(&derive_default, true, "#[verin::model]").is_err());
-            assert!(reject_forbidden_derive(&derive_default, false, "#[verin::domain]").is_ok());
+            assert!(
+                reject_forbidden_derive(
+                    &derive_default,
+                    DefaultDerivePolicy::Forbid,
+                    "#[verin::model]"
+                )
+                .is_err()
+            );
+            assert!(
+                reject_forbidden_derive(
+                    &derive_default,
+                    DefaultDerivePolicy::Allow,
+                    "#[verin::domain]"
+                )
+                .is_ok()
+            );
 
             let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::Deserialize)]);
-            assert!(reject_forbidden_derive(&derive_deser, true, "#[verin::model]").is_err());
-            assert!(reject_forbidden_derive(&derive_deser, false, "#[verin::domain]").is_err());
+            assert!(
+                reject_forbidden_derive(
+                    &derive_deser,
+                    DefaultDerivePolicy::Forbid,
+                    "#[verin::model]"
+                )
+                .is_err()
+            );
+            assert!(
+                reject_forbidden_derive(
+                    &derive_deser,
+                    DefaultDerivePolicy::Allow,
+                    "#[verin::domain]"
+                )
+                .is_err()
+            );
 
             let cfg_default: Attribute = syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
-            assert!(reject_forbidden_derive(&cfg_default, true, "#[verin::model]").is_err());
-            assert!(reject_forbidden_derive(&cfg_default, false, "#[verin::domain]").is_ok());
+            assert!(
+                reject_forbidden_derive(
+                    &cfg_default,
+                    DefaultDerivePolicy::Forbid,
+                    "#[verin::model]"
+                )
+                .is_err()
+            );
+            assert!(
+                reject_forbidden_derive(
+                    &cfg_default,
+                    DefaultDerivePolicy::Allow,
+                    "#[verin::domain]"
+                )
+                .is_ok()
+            );
 
             let nested_cfg_deser: Attribute =
                 syn::parse_quote!(#[cfg_attr(a, cfg_attr(b, derive(Deserialize)))]);
-            assert!(reject_forbidden_derive(&nested_cfg_deser, true, "#[verin::model]").is_err());
+            assert!(
+                reject_forbidden_derive(
+                    &nested_cfg_deser,
+                    DefaultDerivePolicy::Forbid,
+                    "#[verin::model]"
+                )
+                .is_err()
+            );
 
             for ok_attr in [
                 syn::parse_quote!(#[derive(Debug, Clone)]),
@@ -1907,7 +1963,14 @@ mod tests {
                 syn::parse_quote!(#[allow(dead_code)]),
                 syn::parse_quote!(#[doc = "note"]),
             ] {
-                assert!(reject_forbidden_derive(&ok_attr, true, "#[verin::model]").is_ok());
+                assert!(
+                    reject_forbidden_derive(
+                        &ok_attr,
+                        DefaultDerivePolicy::Forbid,
+                        "#[verin::model]"
+                    )
+                    .is_ok()
+                );
             }
         }
     }
@@ -2607,7 +2670,7 @@ mod proptests {
         use proptest::prelude::*;
         use syn::Attribute;
 
-        use super::super::reject_forbidden_derive;
+        use super::super::{DefaultDerivePolicy, reject_forbidden_derive};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2618,17 +2681,21 @@ mod proptests {
 
             #[test]
             fn enforces_forbidden_derive_policy_for_any_macro_label(
-                forbid_default in any::<bool>(),
+                policy in prop_oneof![
+                    Just(DefaultDerivePolicy::Allow),
+                    Just(DefaultDerivePolicy::Forbid),
+                ],
                 label in "#\\[verin::[a-z_]{1,12}\\]",
             ) {
+                let forbids_default = policy == DefaultDerivePolicy::Forbid;
                 let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
                 prop_assert_eq!(
-                    reject_forbidden_derive(&derive_default, forbid_default, &label).is_err(),
-                    forbid_default
+                    reject_forbidden_derive(&derive_default, policy, &label).is_err(),
+                    forbids_default
                 );
 
                 let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::Deserialize)]);
-                let err = reject_forbidden_derive(&derive_deser, forbid_default, &label)
+                let err = reject_forbidden_derive(&derive_deser, policy, &label)
                     .unwrap_err()
                     .to_string();
                 prop_assert!(err.contains(&label));
@@ -2636,14 +2703,14 @@ mod proptests {
                 let cfg_default: Attribute =
                     syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
                 prop_assert_eq!(
-                    reject_forbidden_derive(&cfg_default, forbid_default, &label).is_err(),
-                    forbid_default
+                    reject_forbidden_derive(&cfg_default, policy, &label).is_err(),
+                    forbids_default
                 );
 
                 let nested_cfg_deser: Attribute =
                     syn::parse_quote!(#[cfg_attr(a, cfg_attr(b, derive(Deserialize)))]);
                 prop_assert!(
-                    reject_forbidden_derive(&nested_cfg_deser, forbid_default, &label).is_err()
+                    reject_forbidden_derive(&nested_cfg_deser, policy, &label).is_err()
                 );
 
                 for ok_attr in [
@@ -2655,7 +2722,7 @@ mod proptests {
                     syn::parse_quote!(#[doc = "note"]),
                 ] {
                     prop_assert!(
-                        reject_forbidden_derive(&ok_attr, forbid_default, &label).is_ok()
+                        reject_forbidden_derive(&ok_attr, policy, &label).is_ok()
                     );
                 }
             }

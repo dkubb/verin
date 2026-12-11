@@ -29,7 +29,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
     for attr in &item_enum.attrs {
-        crate::model::reject_forbidden_derive(attr, false, "#[verin::closed_set]")?;
+        crate::model::reject_forbidden_derive(
+            attr,
+            crate::model::DefaultDerivePolicy::Allow,
+            "#[verin::closed_set]",
+        )?;
     }
     if !item_enum.generics.params.is_empty() {
         return Err(syn::Error::new(

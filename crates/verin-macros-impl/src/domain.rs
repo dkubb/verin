@@ -27,7 +27,7 @@ use crate::domain_str::{
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
-use crate::verus_emit::{emit_numeric_verus, widen_target_fn_name};
+use crate::verus_emit::{IntSignedness, emit_numeric_verus, widen_target_fn_name};
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
@@ -105,7 +105,9 @@ impl Parse for DomainArgs {
                         widens_to.extend(targets);
                     }
                     "normalize" => {
-                        str_norms.extend(parse_normalizers(input)?);
+                        let (first, rest) = parse_normalizers(input)?;
+                        str_norms.push(first);
+                        str_norms.extend(rest);
                     }
                     "chars" => {
                         str_preds.push(parse_chars_spec(input)?);
@@ -788,6 +790,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
+    let signedness = if is_unsigned_int_type(inner_ty) {
+        IntSignedness::Unsigned
+    } else {
+        IntSignedness::Signed
+    };
     let verus_impls = emit_numeric_verus(
         vis,
         name,
@@ -796,7 +803,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &pred_ty,
         &err_name,
         &constraint,
-        is_unsigned_int_type(inner_ty),
+        signedness,
         &try_new_map,
         &widens_to,
     );

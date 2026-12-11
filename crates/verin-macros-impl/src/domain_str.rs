@@ -125,7 +125,7 @@ impl StrDomainArgs {
     }
 }
 
-pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
+pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<(StrNorm, Vec<StrNorm>)> {
     let content;
     parenthesized!(content in input);
     let mut norms = Vec::new();
@@ -148,10 +148,11 @@ pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
             let _: Token![,] = content.parse()?;
         }
     }
-    if norms.is_empty() {
+    let mut iter = norms.into_iter();
+    let Some(first) = iter.next() else {
         return Err(content.error("`normalize(...)` requires at least one normalizer"));
-    }
-    Ok(norms)
+    };
+    Ok((first, iter.collect()))
 }
 
 pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
@@ -1180,12 +1181,10 @@ mod tests {
 
         #[test]
         fn parses_valid_normalizers_and_rejects_malformed_inputs() {
-            let expected = [
+            let expected = (
                 StrNorm::Trim,
-                StrNorm::TrimAscii,
-                StrNorm::AsciiUppercase,
-                StrNorm::AsciiLowercase,
-            ];
+                vec![StrNorm::TrimAscii, StrNorm::AsciiUppercase, StrNorm::AsciiLowercase],
+            );
             let trailing = parse_normalizers
                 .parse2(quote!((trim, trim_ascii, ascii_uppercase, ascii_lowercase,)))
                 .unwrap();
@@ -1990,10 +1989,11 @@ mod proptests {
             #[test]
             fn accepts_valid_normalizers_and_rejects_unknown_ones(suffix in 1u32..500u32) {
                 let bad_id = format_ident!("norm_{suffix}");
-                let parsed = parse_normalizers
+                let (first, rest) = parse_normalizers
                     .parse2(quote!((trim, trim_ascii, ascii_uppercase, ascii_lowercase)))
                     .unwrap();
-                prop_assert_eq!(parsed.len(), 4);
+                prop_assert_eq!(first, super::super::StrNorm::Trim);
+                prop_assert_eq!(rest.len(), 3);
                 for bad in [
                     quote!(trim),
                     quote!(()),
