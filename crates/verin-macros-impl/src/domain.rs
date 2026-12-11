@@ -277,6 +277,20 @@ impl Parse for DomainArgs {
                 ));
             }
         };
+        let (num_constraint, boundary_kind) = match (num_constraint, boundary_kind) {
+            (
+                Some(NumericConstraint::Within(min, max)),
+                Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
+            ) => (
+                None,
+                Some(BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { mantissa: min, scale: 0 },
+                    max: DecimalLit { mantissa: max, scale: 0 },
+                    max_scale: Some(ms),
+                }),
+            ),
+            other => other,
+        };
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
         {
             (Some(constraint), None, false, None, None, None) => {
@@ -1113,6 +1127,10 @@ mod tests {
                     parse(quote!(0.01..=999_999.99, max_scale = 2)),
                     "Bnd:DecRange(1,2:99999999,2:ms=Some(2)):np=false"
                 );
+                assert_eq!(
+                    parse(quote!(0..=100, max_scale = 2)),
+                    "Bnd:DecRange(0,0:100,0:ms=Some(2)):np=false"
+                );
                 assert_eq!(parse(quote!(0.0..=1.0)), "Bnd:DecRange(0,1:10,1:ms=None):np=false");
                 assert_eq!(parse(quote!(max_scale = 0)), "Bnd:DecScale(0):np=false");
                 assert_eq!(parse(quote!(max_scale = 28)), "Bnd:DecScale(28):np=false");
@@ -1667,6 +1685,10 @@ mod proptests {
                     prop_assert_eq!(
                         parse(quote!(0.01..=99.99, max_scale = #scale)),
                         format!("Bnd:DecRange(1,2:9999,2:ms=Some({scale})):np=false")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(0..=100, max_scale = #scale)),
+                        format!("Bnd:DecRange(0,0:100,0:ms=Some({scale})):np=false")
                     );
                     prop_assert_eq!(
                         parse(quote!(0.0..=1.0)),
