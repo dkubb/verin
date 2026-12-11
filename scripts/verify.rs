@@ -342,11 +342,20 @@ fn scan_code_tokens(
     let mut i = 0;
     while i < tokens.len() {
         // Outer attribute `#[...]` or inner attribute `#![...]`.
+        // Audit both attribute directives AND embedded proof/code expressions
+        // (e.g. `#[verus_spec(with Tracked({ assume(false); }))]`).
         if let TokenTree::Punct(p) = &tokens[i] {
             if p.as_char() == '#' {
                 if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
                     if group.delimiter() == Delimiter::Bracket {
                         scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                        scan_code_tokens(
+                            file,
+                            allow_from_proven,
+                            group.stream(),
+                            tcb_counts,
+                            errors,
+                        );
                         i += 2;
                         continue;
                     }
@@ -356,6 +365,13 @@ fn scan_code_tokens(
                 {
                     if bang.as_char() == '!' && group.delimiter() == Delimiter::Bracket {
                         scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                        scan_code_tokens(
+                            file,
+                            allow_from_proven,
+                            group.stream(),
+                            tcb_counts,
+                            errors,
+                        );
                         i += 3;
                         continue;
                     }
@@ -609,6 +625,26 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "verifier_bracket_delim",
             "tests/verus_consumer/src/lib.rs",
             "verus! { #[verifier[external_body]] fn f() {} }",
+        ),
+        (
+            "attr_body_verus_spec_assume",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_spec(with Tracked({ assume(false); }))] fn f() {}",
+        ),
+        (
+            "attr_body_verus_spec_admit",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_spec(with Ghost({ admit(); }))] fn f() {}",
+        ),
+        (
+            "attr_body_verus_spec_unsafe",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_spec(with Tracked({ unsafe {} }))] fn f() {}",
+        ),
+        (
+            "attr_body_verus_spec_from_proven",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_spec(with Tracked({ Refined::from_proven(1) }))] fn f() {}",
         ),
         (
             "fndecl_macro",
