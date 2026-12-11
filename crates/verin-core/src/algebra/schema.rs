@@ -689,9 +689,13 @@ impl Schema {
                 Self::FloatInterval { min: a1, max: b1 },
                 Self::FloatInterval { min: a2, max: b2 },
             ) => {
-                let min = a1.max(*a2);
-                let max = b1.min(*b2);
-                if min > max { Self::Empty } else { Self::FloatInterval { min, max } }
+                if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
+                    Self::Empty
+                } else {
+                    let min = a1.max(*a2);
+                    let max = b1.min(*b2);
+                    if min > max { Self::Empty } else { Self::FloatInterval { min, max } }
+                }
             }
             (
                 Self::Str {
@@ -1404,6 +1408,22 @@ mod tests {
                     Schema::FloatInterval { min: 1.0, max: 1.0 }
                 );
                 assert_eq!(flt_a.intersect(&flt_disjoint), Schema::Empty);
+                assert_eq!(
+                    Schema::FloatInterval { min: f64::NAN, max: 1.0 }.intersect(&flt_a),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::FloatInterval { min: 0.0, max: f64::NAN }.intersect(&flt_a),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    flt_a.intersect(&Schema::FloatInterval { min: f64::NAN, max: 1.0 }),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    flt_a.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
+                    Schema::Empty
+                );
 
                 let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"] };
                 let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"] };
@@ -2944,6 +2964,22 @@ mod proptests {
                     proptest::prop_assert_eq!(
                         Schema::FloatInterval { min: 0.0, max: 1.0 }
                             .intersect(&Schema::FloatInterval { min: 2.0, max: 3.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: f64::NAN, max: 1.0 }.intersect(&f2),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: 0.0, max: f64::NAN }.intersect(&f2),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f1.intersect(&Schema::FloatInterval { min: f64::NAN, max: 1.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f1.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
                         Schema::Empty
                     );
                     proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
