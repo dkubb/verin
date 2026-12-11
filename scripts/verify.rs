@@ -38,14 +38,23 @@ struct HygieneVisitor {
     errors: Vec<String>,
 }
 
+fn ident_name(ident: &proc_macro2::Ident) -> String {
+    let raw = ident.to_string();
+    raw.strip_prefix("r#").unwrap_or(&raw).to_owned()
+}
+
+fn path_is_ident_raw(path: &syn::Path, target: &str) -> bool {
+    path.get_ident().is_some_and(|id| ident_name(id) == target)
+}
+
 fn has_doc_hidden(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("doc") {
+        if !path_is_ident_raw(attr.path(), "doc") {
             return false;
         }
         let mut found = false;
         let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("hidden") {
+            if path_is_ident_raw(&meta.path, "hidden") {
                 found = true;
             }
             Ok(())
@@ -58,7 +67,7 @@ fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<S
     match tree {
         syn::UseTree::Path(p) => check_public_use_tree(path_str, &p.tree, errors),
         syn::UseTree::Name(n) => {
-            let name = n.ident.to_string();
+            let name = ident_name(&n.ident);
             if name.ends_with("Gate") {
                 errors.push(format!(
                     "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
@@ -66,7 +75,7 @@ fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<S
             }
         }
         syn::UseTree::Rename(r) => {
-            let name = r.rename.to_string();
+            let name = ident_name(&r.rename);
             if name.ends_with("Gate") {
                 errors.push(format!(
                     "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
@@ -88,7 +97,7 @@ fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<S
 
 fn check_public_gate_name(path_str: &str, vis: &syn::Visibility, ident: &syn::Ident, errors: &mut Vec<String>) {
     if matches!(vis, syn::Visibility::Public(_)) {
-        let name = ident.to_string();
+        let name = ident_name(ident);
         if name.ends_with("Gate") {
             errors.push(format!(
                 "{path_str}: forbidden public `*Gate` item `{name}` (keep inside `__private`)"
@@ -150,7 +159,7 @@ fn check_public_gate_items(path_str: &str, items: &[syn::Item], errors: &mut Vec
 impl HygieneVisitor {
     fn check_attrs(&mut self, attrs: &[syn::Attribute]) {
         for attr in attrs {
-            if attr.path().is_ident("coverage") {
+            if path_is_ident_raw(attr.path(), "coverage") {
                 self.errors.push(format!(
                     "{}: forbidden #[coverage(...)] attribute (verin enforces 0 coverage(off) sites)",
                     self.file
@@ -199,7 +208,7 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 
     fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-        if !self.allow_from_proven && ident == "from_proven" {
+        if !self.allow_from_proven && ident_name(ident) == "from_proven" {
             self.errors.push(format!(
                 "{}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/",
                 self.file
@@ -266,40 +275,42 @@ fn scan_attr_tokens(
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
-            TokenTree::Ident(id) if id == "coverage" => {
-                errors.push(format!(
-                    "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
-                ));
-            }
-            TokenTree::Ident(id) if id == "verifier" || id == "verus_verify" => {
-                // Path form: `verifier::directive` or `verus_verify::directive`
-                if let (
-                    Some(TokenTree::Punct(p1)),
-                    Some(TokenTree::Punct(p2)),
-                    Some(TokenTree::Ident(dir)),
-                ) = (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
-                {
-                    if p1.as_char() == ':' && p2.as_char() == ':' {
-                        record_verifier_directive(file, &dir.to_string(), tcb_counts, errors);
-                        i += 4;
-                        continue;
-                    }
-                }
-                // Parenthesized form: `verifier(directive, ...)` or `verus_verify(directive, ...)`
-                if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
-                    if group.delimiter() == Delimiter::Parenthesis {
-                        for inner in group.stream() {
-                            if let TokenTree::Ident(dir) = inner {
-                                record_verifier_directive(
-                                    file,
-                                    &dir.to_string(),
-                                    tcb_counts,
-                                    errors,
-                                );
-                            }
+            TokenTree::Ident(id) => {
+                let name = ident_name(id);
+                if name == "coverage" {
+                    errors.push(format!(
+                        "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
+                    ));
+                } else if name == "verifier" || name == "verus_verify" {
+                    // Path form: `verifier::directive` or `verus_verify::directive`
+                    if let (
+                        Some(TokenTree::Punct(p1)),
+                        Some(TokenTree::Punct(p2)),
+                        Some(TokenTree::Ident(dir)),
+                    ) = (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
+                    {
+                        if p1.as_char() == ':' && p2.as_char() == ':' {
+                            record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
+                            i += 4;
+                            continue;
                         }
-                        i += 2;
-                        continue;
+                    }
+                    // Parenthesized form: `verifier(directive, ...)` or `verus_verify(directive, ...)`
+                    if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
+                        if group.delimiter() == Delimiter::Parenthesis {
+                            for inner in group.stream() {
+                                if let TokenTree::Ident(dir) = inner {
+                                    record_verifier_directive(
+                                        file,
+                                        &ident_name(&dir),
+                                        tcb_counts,
+                                        errors,
+                                    );
+                                }
+                            }
+                            i += 2;
+                            continue;
+                        }
                     }
                 }
             }
@@ -346,7 +357,7 @@ fn scan_code_tokens(
 
         match &tokens[i] {
             TokenTree::Ident(id) => {
-                let name = id.to_string();
+                let name = ident_name(id);
                 match name.as_str() {
                     "unsafe" => {
                         errors.push(format!(
@@ -402,7 +413,7 @@ fn scan_code_tokens(
                         if matches!(
                             tokens.get(i + 1),
                             Some(TokenTree::Ident(next))
-                                if next == "fn" || next == "proof" || next == "spec"
+                                if matches!(ident_name(next).as_str(), "fn" | "proof" | "spec")
                         ) {
                             errors.push(format!(
                                 "{file}: forbidden Verus soundness escape `axiom fn`"
@@ -590,6 +601,31 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "fndecl_macro",
             "crates/verin-core/src/example.rs",
             "fndecl!(spec fn magic(x: int) -> int);",
+        ),
+        (
+            "raw_ident_coverage",
+            "crates/verin-core/src/example.rs",
+            "#[cfg_attr(coverage_nightly, r#coverage(off))] fn f() {}",
+        ),
+        (
+            "raw_ident_verifier_directive",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[r#verifier::r#external_body] fn f() {} }",
+        ),
+        (
+            "raw_ident_from_proven",
+            "tests/verus_consumer/src/lib.rs",
+            "fn f() { let _ = Refined::r#from_proven(1); }",
+        ),
+        (
+            "raw_ident_assume_underscore",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { r#assume_(false); } }",
+        ),
+        (
+            "raw_ident_public_gate",
+            "src/lib.rs",
+            "pub struct r#LeakGate;",
         ),
         (
             "public_glob_reexport_in_root",
