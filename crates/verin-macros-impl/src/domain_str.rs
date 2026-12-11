@@ -1678,6 +1678,38 @@ mod tests {
         }
 
         #[test]
+        fn accepts_normal_relative_path_across_all_valid_ascii_bands() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            for atom in [
+                CharAtom::Literal('-'),
+                CharAtom::AsciiDigit,
+                CharAtom::AsciiUppercase,
+                CharAtom::AsciiLowercase,
+            ] {
+                let valid_band_path = expand_string_domain(
+                    &vis,
+                    &format_ident!("BandRelPath"),
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::NormalRelativePath,
+                            StrPredSpec::EachChar(atom, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                assert!(!valid_band_path.contains("compile_error"));
+            }
+        }
+
+        #[test]
         fn emits_verus_block_only_for_verus_eligible_string_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Token");
@@ -2440,6 +2472,32 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!plain_path.contains("compile_error"));
+
+                for atom in [
+                    CharAtom::Literal('-'),
+                    CharAtom::AsciiDigit,
+                    CharAtom::AsciiUppercase,
+                    CharAtom::AsciiLowercase,
+                ] {
+                    let valid_band_path = expand_string_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &str_ty,
+                        &StrDomainArgs {
+                            normalizers: vec![],
+                            predicates: vec![
+                                StrPredSpec::NormalRelativePath,
+                                StrPredSpec::EachChar(atom, vec![]),
+                            ],
+                            borrowed: None,
+                            no_proptest: false,
+                            error_copy: false,
+                        },
+                    )
+                    .to_string();
+                    prop_assert!(!valid_band_path.contains("compile_error"));
+                }
             }
         }
     }
