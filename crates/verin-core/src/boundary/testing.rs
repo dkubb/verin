@@ -22,6 +22,7 @@ use crate::kernel::{DomainType, Value};
 use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
 
 const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
+const MAX_STR_SAMPLE_SPAN: usize = 64;
 
 fn sample_collection_bounds(min_len: usize, max_len: usize) -> (usize, usize) {
     let hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN)).max(min_len);
@@ -108,9 +109,10 @@ pub fn bounded_str_strategy(
     max_bytes: Option<usize>,
 ) -> BoxedStrategy<String> {
     let lo = min_chars.max(min_bytes);
-    let hi = crate::algebra::schema::min_opt(max_chars, max_bytes)
+    let raw_hi = crate::algebra::schema::min_opt(max_chars, max_bytes)
         .unwrap_or_else(|| lo.saturating_add(16))
         .max(lo);
+    let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
     let mid = lo.midpoint(hi);
     let pool: Vec<char> = ('a'..='z').collect();
     let len_strat = proptest::prop_oneof![
@@ -131,7 +133,8 @@ pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    let (lo, hi, pool) = str_spec_from_schema(&D::schema());
+    let (lo, raw_hi, pool) = str_spec_from_schema(&D::schema());
+    let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
     let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
@@ -184,7 +187,7 @@ fn path_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>, bool) {
             let raw_hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
                 .unwrap_or_else(|| lo.saturating_add(31))
                 .max(lo);
-            let hi = raw_hi.min(lo.saturating_add(64));
+            let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
             let ascii = charset.ascii_chars();
             let safe: Vec<char> = ascii
                 .into_iter()
@@ -1019,6 +1022,7 @@ mod test_support {
     pub type AsciiBoundedStr =
         TestDom<String, StrRule<And<LenChars<2, 4>, EachChar<AsciiUppercase>>>, PredSchema>;
     pub type ByteBoundedStr = TestDom<String, StrRule<LenBytes<1, 6>>, PredSchema>;
+    pub type WideByteStr = TestDom<String, StrRule<LenBytes<1, 4096>>, PredSchema>;
     pub type BothBoundedOptStr = TestDom<
         String,
         StrRule<And<LenBytes<0, 4>, And<LenChars<0, 5>, EachChar<AsciiLowercase>>>>,
@@ -1226,6 +1230,12 @@ mod tests {
             TestRunner::new(cfg())
                 .run(&str_domain_strategy::<OpaqueSchemaStr>(), |s| {
                     assert_ne!(s.as_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<super::super::test_support::WideByteStr>(), |s| {
+                    assert!((1..=65).contains(&s.as_inner().len()));
                     Ok(())
                 })
                 .unwrap();
@@ -1631,6 +1641,12 @@ mod tests {
             TestRunner::new(cfg())
                 .run(&bounded_str_strategy(1, None, 1, None), |s| {
                     assert_ne!(s, "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_str_strategy(1, Some(4096), 1, Some(4096)), |s| {
+                    assert!((1..=65).contains(&s.len()));
                     Ok(())
                 })
                 .unwrap();
@@ -2195,6 +2211,12 @@ mod proptests {
                     prop_assert!(!s.as_inner().is_empty());
                     Ok(())
                 }).unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy::<super::super::test_support::WideByteStr>(), |s| {
+                        prop_assert!((1..=65).contains(&s.as_inner().len()));
+                        Ok(())
+                    })
+                    .unwrap();
             }
         }
     }
@@ -2663,6 +2685,12 @@ mod proptests {
                 TestRunner::new(cfg())
                     .run(&bounded_str_strategy(lo, None, lo, None), |s| {
                         prop_assert!(s.len() >= lo);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&bounded_str_strategy(lo, Some(4096), lo, Some(4096)), |s| {
+                        prop_assert!((lo..=lo + 64).contains(&s.len()));
                         Ok(())
                     })
                     .unwrap();
