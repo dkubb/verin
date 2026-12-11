@@ -1435,7 +1435,7 @@ mod proptests {
                 write_file(
                     r_tok.path(),
                     "tests/verus_consumer/src/bad.rs",
-                    &format!("verus! {{ fn {ident}() {{ {}(); }} }}\n", tok.as_str()),
+                    &format!("verus! {{ fn f_{ident}() {{ {}(); }} }}\n", tok.as_str()),
                 );
                 prop_assert!(run(r_tok.path()).unwrap_err().contains(tok.as_str()));
 
@@ -1443,7 +1443,7 @@ mod proptests {
                 write_file(
                     r_dir.path(),
                     "tests/verus_consumer/src/bad.rs",
-                    &format!("verus! {{ #[verifier::{}] fn {ident}() {{}} }}\n", dir.as_str()),
+                    &format!("verus! {{ #[verifier::{}] fn f_{ident}() {{}} }}\n", dir.as_str()),
                 );
                 prop_assert!(run(r_dir.path()).unwrap_err().contains(dir.as_str()));
 

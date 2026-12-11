@@ -287,9 +287,14 @@ pub(crate) fn verify_justfile_parity(root: &Path) -> Result<(), String> {
     }
     let mut diffs = Vec::new();
     let len = parsed.len().max(expected.len());
-    for idx in 0..len {
-        let got = parsed.get(idx);
-        let want = expected.get(idx);
+    for (idx, (got, want)) in parsed
+        .iter()
+        .map(Some)
+        .chain(std::iter::repeat(None))
+        .zip(expected.iter().map(Some).chain(std::iter::repeat(None)))
+        .take(len)
+        .enumerate()
+    {
         if got != want {
             diffs.push(format!("  index {idx}: justfile={got:?} != xtask={want:?}"));
         }

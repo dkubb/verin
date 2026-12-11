@@ -103,6 +103,23 @@ impl PlainConsumer {
             Self::NoStd => SubManifest::NoStdConsumer,
         }
     }
+
+    const fn doc_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Plain => const {
+                &[
+                    "doc",
+                    "--document-private-items",
+                    "--manifest-path",
+                    SubManifest::PlainConsumer.as_str(),
+                    "--no-deps",
+                ]
+            },
+            Self::NoStd => const {
+                &["doc", "--manifest-path", SubManifest::NoStdConsumer.as_str(), "--no-deps"]
+            },
+        }
+    }
 }
 
 #[verin::closed_set]
@@ -114,6 +131,25 @@ enum VerusTarget {
     CoreAllFeatures,
     #[verin(wire = "verus_consumer")]
     Consumer,
+}
+
+impl VerusTarget {
+    const fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::CoreVerusOnly => &[
+                "verify",
+                "--features",
+                "verus",
+                "--no-default-features",
+                "--package",
+                "verin-core",
+            ],
+            Self::CoreAllFeatures => &["verify", "--all-features", "--package", "verin-core"],
+            Self::Consumer => {
+                const { &["verify", "--manifest-path", SubManifest::VerusConsumer.as_str()] }
+            }
+        }
+    }
 }
 
 fn resolve_custom_program(
@@ -319,12 +355,12 @@ pub fn doc_build(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<()
 fn run_verus_checked(
     repo_root: &Path,
     target: VerusTarget,
-    args: &[&str],
     envs: &[(EnvVar, EnvArg)],
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
     let label = target.as_str();
-    let out = runner.run_output(&Program::Tool(Tool::CargoVerus), args, envs, Some(repo_root))?;
+    let out =
+        runner.run_output(&Program::Tool(Tool::CargoVerus), target.args(), envs, Some(repo_root))?;
     print!("{}", out.stdout);
     eprint!("{}", out.stderr);
     if !out.success {
@@ -341,32 +377,14 @@ fn run_verus_checked(
 /// Runs Verus formal verification on `verin-core` (`verus`-only and `--all-features`).
 pub fn verus_core(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let envs = verus_env(repo_root, runner)?;
-    run_verus_checked(
-        repo_root,
-        VerusTarget::CoreVerusOnly,
-        &["verify", "--features", "verus", "--no-default-features", "--package", "verin-core"],
-        &envs,
-        runner,
-    )?;
-    run_verus_checked(
-        repo_root,
-        VerusTarget::CoreAllFeatures,
-        &["verify", "--all-features", "--package", "verin-core"],
-        &envs,
-        runner,
-    )
+    run_verus_checked(repo_root, VerusTarget::CoreVerusOnly, &envs, runner)?;
+    run_verus_checked(repo_root, VerusTarget::CoreAllFeatures, &envs, runner)
 }
 
 /// Runs Verus formal verification on `tests/verus_consumer`.
 pub fn verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let envs = verus_env(repo_root, runner)?;
-    run_verus_checked(
-        repo_root,
-        VerusTarget::Consumer,
-        &["verify", "--manifest-path", SubManifest::VerusConsumer.as_str()],
-        &envs,
-        runner,
-    )
+    run_verus_checked(repo_root, VerusTarget::Consumer, &envs, runner)
 }
 
 /// Runs Verus formal verification on both `verin-core` and `tests/verus_consumer`.
@@ -402,59 +420,35 @@ fn verify_zero_vstd(
 pub fn plain_consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     let deny_docs = [(EnvVar::RustdocFlags, EnvArg::Static(StaticEnvValue::RustdocDenyWarnings))];
-    let plain_manifest = SubManifest::PlainConsumer.as_str();
-    runner.run_status(
-        &cargo,
-        &["clippy", "--lib", "--manifest-path", plain_manifest, "--", "--deny", "warnings"],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    runner.run_status(
-        &cargo,
-        &["doc", "--document-private-items", "--manifest-path", plain_manifest, "--no-deps"],
-        &deny_docs,
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    runner.run_status(
-        &cargo,
-        &["test", "--manifest-path", plain_manifest],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    verify_zero_vstd(repo_root, PlainConsumer::Plain, runner)?;
-
-    let no_std_manifest = SubManifest::NoStdConsumer.as_str();
-    runner.run_status(
-        &cargo,
-        &["clippy", "--lib", "--manifest-path", no_std_manifest, "--", "--deny", "warnings"],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    runner.run_status(
-        &cargo,
-        &["doc", "--manifest-path", no_std_manifest, "--no-deps"],
-        &deny_docs,
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    runner.run_status(
-        &cargo,
-        &["test", "--manifest-path", no_std_manifest],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
-    verify_zero_vstd(repo_root, PlainConsumer::NoStd, runner)
+    for &consumer in PlainConsumer::members() {
+        let manifest = consumer.manifest().as_str();
+        runner.run_status(
+            &cargo,
+            &["clippy", "--lib", "--manifest-path", manifest, "--", "--deny", "warnings"],
+            &[],
+            &[],
+            StdinMode::Inherit,
+            Some(repo_root),
+        )?;
+        runner.run_status(
+            &cargo,
+            consumer.doc_args(),
+            &deny_docs,
+            &[],
+            StdinMode::Inherit,
+            Some(repo_root),
+        )?;
+        runner.run_status(
+            &cargo,
+            &["test", "--manifest-path", manifest],
+            &[],
+            &[],
+            StdinMode::Inherit,
+            Some(repo_root),
+        )?;
+        verify_zero_vstd(repo_root, consumer, runner)?;
+    }
+    Ok(())
 }
 
 /// Verifies all three downstream consumers (`plain_consumer`, `no_std_consumer`, `verus_consumer`).

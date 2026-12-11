@@ -9,11 +9,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::{
-    CommandRunner, EnvArg, EnvValue, EnvVar, Program, StdinMode, TempFileGuard, TempFilePrefix,
-    Tool, ToolchainName,
+    CommandRunner, EnvArg, EnvValue, EnvVar, Program, StaticEnvValue, StdinMode, TempFileGuard,
+    TempFilePrefix, Tool, ToolchainName,
 };
-
-const DEFAULT_COVERAGE_TOOLCHAIN: &str = "nightly-2026-12-09";
 
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,7 +240,7 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
 pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let raw_toolchain = match runner.read_env(EnvVar::VerinCoverageToolchain)? {
         Some(value) => value.into_inner(),
-        None => DEFAULT_COVERAGE_TOOLCHAIN.to_owned(),
+        None => StaticEnvValue::NightlyToolchain.as_str().to_owned(),
     };
     let toolchain_env = ToolchainName::try_new(raw_toolchain)
         .ok()
