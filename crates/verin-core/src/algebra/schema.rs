@@ -555,7 +555,7 @@ pub enum Schema {
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+pub(crate) fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),
@@ -1187,6 +1187,20 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod min_opt {
+        use super::super::min_opt;
+
+        #[test]
+        fn returns_tighter_present_bound() {
+            assert_eq!(min_opt(None, None), None);
+            assert_eq!(min_opt(Some(5), None), Some(5));
+            assert_eq!(min_opt(None, Some(7)), Some(7));
+            assert_eq!(min_opt(Some(3), Some(9)), Some(3));
+            assert_eq!(min_opt(Some(9), Some(3)), Some(3));
+            assert_eq!(min_opt(Some(4), Some(4)), Some(4));
+        }
+    }
+
     mod mask_range {
         use super::super::mask_range;
 
@@ -2629,6 +2643,32 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod min_opt {
+        use super::super::min_opt;
+
+        proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+            #[test]
+            fn is_commutative_idempotent_and_exact_for_all_pairs(
+                a in proptest::option::of(proptest::prelude::any::<usize>()),
+                b in proptest::option::of(proptest::prelude::any::<usize>()),
+            ) {
+                let got = min_opt(a, b);
+                proptest::prop_assert_eq!(got, min_opt(b, a));
+                proptest::prop_assert_eq!(min_opt(a, a), a);
+                match (a, b) {
+                    (Some(x), Some(y)) => proptest::prop_assert_eq!(got, Some(x.min(y))),
+                    (Some(x), None) | (None, Some(x)) => proptest::prop_assert_eq!(got, Some(x)),
+                    (None, None) => proptest::prop_assert_eq!(got, None),
+                }
+            }
+        }
+    }
+
     mod mask_range {
         use super::super::mask_range;
 

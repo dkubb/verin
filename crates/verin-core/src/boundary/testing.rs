@@ -36,14 +36,6 @@ fn nanos_to_duration(nanos: u128) -> Duration {
     Duration::new(secs, subsec_nanos)
 }
 
-fn effective_str_max(max_chars: Option<usize>, max_bytes: Option<usize>) -> Option<usize> {
-    match (max_chars, max_bytes) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    }
-}
-
 fn int_bounds_from_schema(schema: &Schema, carrier_min: i128, carrier_max: i128) -> (i128, i128) {
     match *schema {
         Schema::IntInterval { min, max } => (min, max),
@@ -61,8 +53,8 @@ fn str_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>) {
                 }
             }
             let lo = (*min_chars).max(*min_bytes);
-            let hi =
-                effective_str_max(*max_chars, *max_bytes).unwrap_or_else(|| lo.saturating_add(16));
+            let hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
+                .unwrap_or_else(|| lo.saturating_add(16));
             let chars = charset.ascii_chars();
             let pool = if chars.is_empty() { Vec::from(['a']) } else { chars };
             (lo, hi.max(lo), pool)
@@ -116,8 +108,9 @@ pub fn bounded_str_strategy(
     max_bytes: Option<usize>,
 ) -> BoxedStrategy<String> {
     let lo = min_chars.max(min_bytes);
-    let hi =
-        effective_str_max(max_chars, max_bytes).unwrap_or_else(|| lo.saturating_add(16)).max(lo);
+    let hi = crate::algebra::schema::min_opt(max_chars, max_bytes)
+        .unwrap_or_else(|| lo.saturating_add(16))
+        .max(lo);
     let mid = lo.midpoint(hi);
     let pool: Vec<char> = ('a'..='z').collect();
     let len_strat = proptest::prop_oneof![
@@ -188,7 +181,7 @@ fn path_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>, bool) {
     match schema {
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
             let lo = (*min_chars).max(*min_bytes).max(1);
-            let raw_hi = effective_str_max(*max_chars, *max_bytes)
+            let raw_hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
                 .unwrap_or_else(|| lo.saturating_add(31))
                 .max(lo);
             let hi = raw_hi.min(lo.saturating_add(64));
@@ -309,8 +302,7 @@ impl FloatSample for f32 {
     }
 
     fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self> {
-        let (lo, raw_hi) = f32_inward_bounds(min, max);
-        let hi = raw_hi.max(lo);
+        let (lo, hi) = f32_inward_bounds(min, max);
         if hi <= lo {
             return proptest::strategy::Just(lo).boxed();
         }
@@ -347,14 +339,13 @@ impl FloatSample for f64 {
     }
 
     fn range_strategy(min: f64, max: f64) -> BoxedStrategy<Self> {
-        let hi = max.max(min);
-        if hi <= min {
+        if max <= min {
             return proptest::strategy::Just(min).boxed();
         }
-        let mid = min.midpoint(hi);
+        let mid = min.midpoint(max);
         proptest::prop_oneof![
-            2 => proptest::sample::select(alloc::vec![min, hi, mid]),
-            6 => min..=hi,
+            2 => proptest::sample::select(alloc::vec![min, max, mid]),
+            6 => min..=max,
         ]
         .boxed()
     }
@@ -810,7 +801,7 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
                     assert!(!schema.denotes_str(&too_short));
                 }
 
-                if let Some(hi) = effective_str_max(max_chars, max_bytes) {
+                if let Some(hi) = crate::algebra::schema::min_opt(max_chars, max_bytes) {
                     let max_str: String = core::iter::repeat_n(good, hi).collect();
                     assert!(try_ok(max_str.clone()), "schema max string must be accepted");
                     assert!(schema.denotes_str(&max_str));

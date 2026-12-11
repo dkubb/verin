@@ -10,9 +10,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
-use core::hash::{Hash, Hasher};
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -109,6 +107,7 @@ impl_value_tuples!(
 /// bypass `try_new` regardless of attribute ordering or `cfg_attr` nesting.
 #[doc(hidden)]
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModelSeal(());
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -130,53 +129,6 @@ impl Debug for ModelSeal {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str("ModelSeal")
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-#[allow(clippy::expl_impl_clone_on_copy)]
-impl Clone for ModelSeal {
-    #[inline]
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl Copy for ModelSeal {}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl PartialEq for ModelSeal {
-    #[inline]
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl Eq for ModelSeal {}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl PartialOrd for ModelSeal {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl Ord for ModelSeal {
-    #[inline]
-    fn cmp(&self, _other: &Self) -> Ordering {
-        Ordering::Equal
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl Hash for ModelSeal {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        0_u8.hash(state);
     }
 }
 
@@ -203,31 +155,19 @@ mod tests {
     mod model_seal {
         use alloc::format;
         use core::cmp::Ordering;
-        use core::hash::{Hash, Hasher};
 
         use super::super::ModelSeal;
-
-        struct NoopHasher(u64);
-
-        impl Hasher for NoopHasher {
-            fn finish(&self) -> u64 {
-                self.0
-            }
-
-            fn write(&mut self, bytes: &[u8]) {
-                for &b in bytes {
-                    self.0 = self.0.wrapping_add(u64::from(b));
-                }
-            }
-        }
 
         mod new {
             use super::*;
 
             #[test]
-            fn constructs_zero_sized_seal() {
-                let s = ModelSeal::new();
-                assert_eq!(core::mem::size_of_val(&s), 0);
+            fn constructs_zero_sized_comparable_seal() {
+                let a = ModelSeal::new();
+                let b = ModelSeal::new();
+                assert_eq!(core::mem::size_of_val(&a), 0);
+                assert_eq!(a, b);
+                assert_eq!(a.cmp(&b), Ordering::Equal);
             }
         }
 
@@ -243,71 +183,6 @@ mod tests {
                 }
             }
         }
-
-        mod clone {
-            use super::*;
-
-            #[test]
-            #[allow(clippy::clone_on_copy)]
-            fn clones_identically() {
-                let a = ModelSeal::new();
-                let b = a.clone();
-                assert_eq!(a, b);
-            }
-        }
-
-        mod partial_eq {
-            use super::*;
-
-            mod eq {
-                use super::*;
-
-                #[test]
-                fn all_seals_compare_equal() {
-                    assert!(ModelSeal::new().eq(&ModelSeal::new()));
-                }
-            }
-        }
-
-        mod partial_ord {
-            use super::*;
-
-            mod partial_cmp {
-                use super::*;
-
-                #[test]
-                fn partial_cmp_returns_some_equal() {
-                    assert_eq!(
-                        ModelSeal::new().partial_cmp(&ModelSeal::new()),
-                        Some(Ordering::Equal)
-                    );
-                }
-            }
-        }
-
-        mod ord {
-            use super::*;
-
-            mod cmp {
-                use super::*;
-
-                #[test]
-                fn cmp_returns_equal() {
-                    assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
-                }
-            }
-        }
-
-        mod hash {
-            use super::*;
-
-            #[test]
-            fn hash_is_deterministic_noop() {
-                let mut h = NoopHasher(42);
-                ModelSeal::new().hash(&mut h);
-                assert_eq!(h.finish(), 42);
-            }
-        }
     }
 }
 
@@ -316,35 +191,22 @@ mod proptests {
     mod model_seal {
         use alloc::format;
         use core::cmp::Ordering;
-        use core::hash::{Hash, Hasher};
 
         use proptest::prelude::*;
 
         use super::super::ModelSeal;
-
-        struct SeedHasher(u64);
-
-        impl Hasher for SeedHasher {
-            fn finish(&self) -> u64 {
-                self.0
-            }
-
-            fn write(&mut self, bytes: &[u8]) {
-                for &b in bytes {
-                    self.0 = self.0.wrapping_add(u64::from(b));
-                }
-            }
-        }
 
         mod new {
             use super::*;
 
             proptest! {
                 #[test]
-                fn always_zero_sized(seed in any::<u64>()) {
-                    let s = ModelSeal::new();
-                    prop_assert_eq!(core::mem::size_of_val(&s), 0);
-                    let _ = seed;
+                fn always_zero_sized_and_equal(_seed in any::<u64>()) {
+                    let a = ModelSeal::new();
+                    let b = ModelSeal::new();
+                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
+                    prop_assert_eq!(a, b);
+                    prop_assert_eq!(a.cmp(&b), Ordering::Equal);
                 }
             }
         }
@@ -360,80 +222,6 @@ mod proptests {
                     fn always_formats_consistently(_n in 0u8..8u8) {
                         prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
                     }
-                }
-            }
-        }
-
-        mod clone {
-            use super::*;
-
-            proptest! {
-                #[test]
-                #[allow(clippy::clone_on_copy)]
-                fn clone_equals_original(_n in 0u8..8u8) {
-                    let a = ModelSeal::new();
-                    prop_assert_eq!(a.clone(), a);
-                }
-            }
-        }
-
-        mod partial_eq {
-            use super::*;
-
-            mod eq {
-                use super::*;
-
-                proptest! {
-                    #[test]
-                    fn eq_is_always_true(_n in 0u8..8u8) {
-                        prop_assert!(ModelSeal::new().eq(&ModelSeal::new()));
-                    }
-                }
-            }
-        }
-
-        mod partial_ord {
-            use super::*;
-
-            mod partial_cmp {
-                use super::*;
-
-                proptest! {
-                    #[test]
-                    fn partial_cmp_is_always_equal(_n in 0u8..8u8) {
-                        prop_assert_eq!(
-                            ModelSeal::new().partial_cmp(&ModelSeal::new()),
-                            Some(Ordering::Equal)
-                        );
-                    }
-                }
-            }
-        }
-
-        mod ord {
-            use super::*;
-
-            mod cmp {
-                use super::*;
-
-                proptest! {
-                    #[test]
-                    fn cmp_is_always_equal(_n in 0u8..8u8) {
-                        prop_assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
-                    }
-                }
-            }
-        }
-
-        mod hash {
-            use super::*;
-
-            proptest! {
-                #[test]
-                fn hash_preserves_state(seed in any::<u64>()) {
-                    let mut h = SeedHasher(seed);
-                    ModelSeal::new().hash(&mut h);
-                    prop_assert_eq!(h.finish(), seed);
                 }
             }
         }

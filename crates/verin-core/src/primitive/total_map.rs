@@ -240,6 +240,34 @@ vstd::prelude::verus! {
         }
     }
 
+    proof fn lemma_count_some_le_len<V>(slots: Seq<Option<V>>)
+        ensures
+            spec_count_some(slots) <= slots.len(),
+        decreases slots.len(),
+    {
+        if slots.len() > 0 {
+            lemma_count_some_le_len(slots.drop_last());
+        }
+    }
+
+    proof fn lemma_count_some_full<V>(slots: Seq<Option<V>>)
+        requires
+            spec_count_some(slots) == slots.len(),
+        ensures
+            forall|i: int| 0 <= i && i < slots.len() ==> (#[trigger] slots[i]).is_some(),
+        decreases slots.len(),
+    {
+        if slots.len() > 0 {
+            lemma_count_some_le_len(slots.drop_last());
+            lemma_count_some_full(slots.drop_last());
+            assert forall|i: int| 0 <= i && i < slots.len() implies (#[trigger] slots[i]).is_some() by {
+                if i < slots.len() - 1 {
+                    assert(slots[i] == slots.drop_last()[i]);
+                }
+            };
+        }
+    }
+
     proof fn lemma_count_some_set<V>(slots: Seq<Option<V>>, idx: int, val: V)
         requires
             0 <= idx && idx < slots.len(),
@@ -381,8 +409,12 @@ vstd::prelude::verus! {
                 if slots[idx].is_some() {
                     return Err(TotalMapError::DuplicateKey(key));
                 }
-                if filled == count {
-                    return Err(TotalMapError::DuplicateKey(key));
+                proof {
+                    if filled == count {
+                        lemma_count_some_full(slots@);
+                        assert(slots@[idx as int].is_some());
+                        assert(false);
+                    }
                 }
                 slots.set(idx, Some(val));
                 filled += 1;

@@ -504,6 +504,33 @@ impl VerusStrPred for NormalRelativePath {
     }
 }
 
+proof fn lemma_encode_utf8_ascii_prefix(chars: Seq<char>, i: int)
+    requires
+        0 <= i && i < encode_utf8(chars).len(),
+        forall|j: int| 0 <= j && j < i ==> (#[trigger] encode_utf8(chars)[j]) < 128u8,
+    ensures
+        i < chars.len(),
+    decreases i,
+{
+    assert(chars.len() > 0);
+    let head = vstd::utf8::encode_scalar(chars[0] as u32);
+    assert(encode_utf8(chars) == head + encode_utf8(chars.drop_first()));
+    if i > 0 {
+        assert(encode_utf8(chars)[0] < 128u8);
+        assert(head[0] == encode_utf8(chars)[0]);
+        let sc: u32 = chars[0] as u32;
+        assert((0xC0u8 | ((sc >> 6u32) & 0x1Fu32) as u8) >= 128u8) by (bit_vector);
+        assert((0xE0u8 | ((sc >> 12u32) & 0x0Fu32) as u8) >= 128u8) by (bit_vector);
+        assert((0xF0u8 | ((sc >> 18u32) & 0x07u32) as u8) >= 128u8) by (bit_vector);
+        assert(head.len() == 1);
+        let tail = chars.drop_first();
+        assert forall|j: int| 0 <= j && j < i - 1 implies (#[trigger] encode_utf8(tail)[j]) < 128u8 by {
+            assert(encode_utf8(tail)[j] == encode_utf8(chars)[j + 1]);
+        };
+        lemma_encode_utf8_ascii_prefix(tail, i - 1);
+    }
+}
+
 impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
     type VerusErr = InvalidCharError;
 
@@ -522,19 +549,16 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
                 len == bytes@.len(),
                 bytes@ == encode_utf8(s@),
                 forall|j: int| 0 <= j && j < i ==> C::spec_byte_ok(#[trigger] bytes@[j]),
+                forall|j: int| 0 <= j && j < i ==> (#[trigger] bytes@[j]) < 128u8,
             decreases len - i,
         {
             let b = bytes[i];
             if !C::verus_check_byte(b) {
                 proof {
                     assert(!C::spec_byte_ok(bytes@[i as int]));
+                    lemma_encode_utf8_ascii_prefix(s@, i as int);
                 }
-                let ch = if b < 128 {
-                    b as char
-                } else {
-                    let n = s.unicode_len();
-                    if i < n { s.get_char(i) } else { b as char }
-                };
+                let ch = if b < 128 { b as char } else { s.get_char(i) };
                 return Err(InvalidCharError { byte_offset: i, ch });
             }
             i += 1;

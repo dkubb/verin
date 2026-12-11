@@ -69,19 +69,6 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
     pub fn set_in<T>(&self, array: &mut [T; N], value: T) {
         array[*self.as_inner()] = value;
     }
-
-    /// Checked addition preserving the `0..N` bound.
-    #[inline]
-    #[must_use]
-    pub const fn checked_add(self, rhs: usize) -> Option<Self> {
-        match self.as_inner().checked_add(rhs) {
-            Some(sum) => match Self::const_try_new(sum) {
-                Ok(idx) => Some(idx),
-                Err(_) => None,
-            },
-            None => None,
-        }
-    }
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
@@ -110,28 +97,6 @@ vstd::prelude::verus! {
         {
             let idx = *self.as_inner();
             array[idx] = value;
-        }
-
-        /// Verified checked addition preserving the `0..N` bound.
-        #[inline]
-        #[must_use]
-        pub const fn checked_add(self, rhs: usize) -> (out: Option<Self>)
-            ensures
-                out matches Some(v) ==> (
-                    (v.spec_inner() as int) == (self.spec_inner() as int) + (rhs as int)
-                    && (v.spec_inner() as int) < (N as int)
-                ),
-                out matches None ==> (self.spec_inner() as int) + (rhs as int) >= (N as int),
-        {
-            let cur = *self.as_inner();
-            if rhs < N && cur < N - rhs {
-                match Self::const_try_new(cur + rhs) {
-                    Ok(idx) => Some(idx),
-                    Err(_) => None,
-                }
-            } else {
-                None
-            }
         }
     }
 }
@@ -187,18 +152,6 @@ mod tests {
     mod refined {
         mod usize {
             mod index_below {
-                mod checked_add {
-                    use super::super::super::super::{IndexBelow, Refined};
-
-                    #[test]
-                    fn handles_in_bounds_out_of_bounds_and_overflow() {
-                        let idx = Refined::<usize, IndexBelow<4>>::try_new(1).unwrap();
-                        assert_eq!(*idx.checked_add(2).unwrap().as_inner(), 3);
-                        assert_eq!(idx.checked_add(3), None);
-                        assert_eq!(idx.checked_add(usize::MAX), None);
-                    }
-                }
-
                 mod get_from {
                     use super::super::super::super::{IndexBelow, Refined};
 
@@ -311,45 +264,6 @@ mod proptests {
     mod refined {
         mod usize {
             mod index_below {
-                mod checked_add {
-                    use proptest::prelude::*;
-
-                    use super::super::super::super::{IndexBelow, Refined};
-
-                    proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
-
-                        #[test]
-                        fn matches_checked_bounded_addition(
-                            base in 1_usize..8,
-                            delta in 0_usize..16,
-                        ) {
-                            let idx = Refined::<usize, IndexBelow<8>>::try_new(base).unwrap();
-                            let sum = base + delta;
-                            if sum < 8 {
-                                prop_assert_eq!(
-                                    idx.checked_add(delta).map(Refined::into_inner),
-                                    Some(sum)
-                                );
-                            } else {
-                                prop_assert_eq!(idx.checked_add(delta), None);
-                            }
-
-                            // Deterministically cover in-range, out-of-range, and usize overflow:
-                            prop_assert_eq!(
-                                idx.checked_add(0).map(Refined::into_inner),
-                                Some(base)
-                            );
-                            prop_assert_eq!(idx.checked_add(8), None);
-                            prop_assert_eq!(idx.checked_add(usize::MAX), None);
-                        }
-                    }
-                }
-
                 mod get_from {
                     use proptest::prelude::*;
 

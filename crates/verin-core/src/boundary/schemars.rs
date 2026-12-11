@@ -56,11 +56,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             } else if charset.allow_non_ascii {
                 *max_chars
             } else {
-                match (max_chars, max_bytes) {
-                    (Some(a), Some(b)) => Some((*a).min(*b)),
-                    (Some(a), None) | (None, Some(a)) => Some(*a),
-                    (None, None) => None,
-                }
+                crate::algebra::schema::min_opt(*max_chars, *max_bytes)
             };
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("string"));

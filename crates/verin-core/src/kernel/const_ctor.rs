@@ -121,6 +121,14 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
         if raw < N { Ok(Self::from_proven(raw)) } else { Err(IndexOutOfRange { value: raw }) }
     }
 
+    /// Checked addition preserving the `0..N` bound without redundant upper check.
+    #[inline]
+    #[must_use]
+    pub const fn checked_add(self, rhs: usize) -> Option<Self> {
+        let cur = *self.as_inner();
+        if rhs < N && cur < N - rhs { Some(Self::from_proven(cur + rhs)) } else { None }
+    }
+
     /// Checked subtraction preserving the `0..N` bound without redundant upper check.
     #[inline]
     #[must_use]
@@ -147,6 +155,25 @@ vstd::prelude::verus! {
                 Ok(Self::from_proven(raw))
             } else {
                 Err(IndexOutOfRange { value: raw })
+            }
+        }
+
+        /// Verified checked addition preserving `0..N`.
+        #[inline]
+        #[must_use]
+        pub const fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+            ensures
+                out matches Some(v) ==> (
+                    (v.spec_inner() as int) == (self.spec_inner() as int) + (rhs as int)
+                    && (v.spec_inner() as int) < (N as int)
+                ),
+                out matches None ==> (self.spec_inner() as int) + (rhs as int) >= (N as int),
+        {
+            let cur = *self.as_inner();
+            if rhs < N && cur < N - rhs {
+                Some(Self::from_proven(cur + rhs))
+            } else {
+                None
             }
         }
 
@@ -959,6 +986,28 @@ mod tests {
                     }
                 }
 
+                pub(super) mod checked_add {
+                    use crate::kernel::Refined;
+                    use crate::primitive::IndexBelow;
+
+                    type Idx4 = Refined<core::primitive::usize, IndexBelow<4>>;
+
+                    #[test]
+                    fn adds_within_bounds_and_returns_none_on_overflow_or_out_of_range() {
+                        const ADD_OK: Option<Idx4> = match Idx4::const_try_new(1) {
+                            Ok(v) => v.checked_add(2),
+                            Err(_) => None,
+                        };
+                        assert_eq!(*ADD_OK.unwrap().as_inner(), 3);
+
+                        let idx = Idx4::const_try_new(1).unwrap();
+                        assert_eq!(*idx.checked_add(0).unwrap().as_inner(), 1);
+                        assert_eq!(idx.checked_add(3), None);
+                        assert_eq!(idx.checked_add(4), None);
+                        assert_eq!(idx.checked_add(core::primitive::usize::MAX), None);
+                    }
+                }
+
                 pub(super) mod checked_sub {
                     use crate::kernel::Refined;
                     use crate::primitive::IndexBelow;
@@ -1185,6 +1234,44 @@ mod proptests {
                                 Idx16::const_try_new(bad),
                                 Err(IndexOutOfRange { value: bad })
                             );
+                        }
+                    }
+                }
+
+                pub(super) mod checked_add {
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::IndexBelow;
+
+                    type Idx8 = Refined<core::primitive::usize, IndexBelow<8>>;
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_checked_bounded_addition(
+                            base in 1_usize..8_usize,
+                            delta in 0_usize..16_usize,
+                        ) {
+                            let idx = Idx8::const_try_new(base).unwrap();
+                            let sum = base + delta;
+                            if sum < 8 {
+                                prop_assert_eq!(
+                                    idx.checked_add(delta).map(Refined::into_inner),
+                                    Some(sum)
+                                );
+                            } else {
+                                prop_assert_eq!(idx.checked_add(delta), None);
+                            }
+
+                            prop_assert_eq!(idx.checked_add(0).map(Refined::into_inner), Some(base));
+                            prop_assert_eq!(idx.checked_add(8), None);
+                            prop_assert_eq!(idx.checked_add(core::primitive::usize::MAX), None);
                         }
                     }
                 }
