@@ -32,34 +32,22 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt
-      - name: Install just and cargo-deny
+      - name: Cache Cargo registry and xtask target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: xtask -> target
+      - name: Install cargo-deny
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: just@1.59.0, cargo-deny@0.22.3
-      - name: Cache rust-script, mado, shellcheck, shfmt, and script build artifacts
+          tool: cargo-deny@0.22.3
+      - name: Cache mado, shellcheck, and shfmt
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/bin/rust-script
             ~/.cargo/bin/mado
             ~/.cargo/bin/shellcheck
             ~/.cargo/bin/shfmt
-            ~/.cache/rust-script
-          key: hygiene-tools-rs0.36.0-mado0.4.0-sc0.12.0-shfmt3.15.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/verify.rs', 'scripts/check_shell.rs') }}
-          restore-keys: |
-            hygiene-tools-rs0.36.0-mado0.4.0-sc0.12.0-shfmt3.15.0-${{ runner.os }}-${{ runner.arch }}-
-      - name: Install rust-script 0.36.0
-        run: |
-          if [[ ! -x "${HOME}/.cargo/bin/rust-script" ]]; then
-              tmp="$(mktemp --directory)"
-              trap 'rm --force --recursive "${tmp}"' EXIT
-              curl --fail --location --output "${tmp}/rust-script.tar.gz" --show-error --silent \
-                  "https://github.com/fornwall/rust-script/releases/download/0.36.0/rust-script-x86_64-unknown-linux-musl.tar.gz"
-              printf '%s  %s\n' "d6d0e0617f4a9e0dffdc1d9af84f62c77c39bb0504d00457889655c50f80096c" "${tmp}/rust-script.tar.gz" | sha256sum --check -
-              tar --directory "${tmp}" --extract --file "${tmp}/rust-script.tar.gz" --gzip rust-script
-              install --mode 0755 "${tmp}/rust-script" "${HOME}/.cargo/bin/rust-script"
-          fi
-          rust-script --version
+          key: hygiene-tools-mado0.4.0-sc0.12.0-shfmt3.15.0-${{ runner.os }}-${{ runner.arch }}
       - name: Install mado 0.4.0
         run: |
           if [[ ! -x "${HOME}/.cargo/bin/mado" ]]; then
@@ -74,37 +62,37 @@ jobs:
           mado --version
       - name: Install shellcheck 0.12.0 and shfmt 3.15.0
         run: |
-          if [[ ! -x "${HOME}/.cargo/bin/shellcheck" ]]; then
+          if [[ ! -x "${HOME}/.cargo/bin/shellcheck" || ! -x "${HOME}/.cargo/bin/shfmt" ]]; then
               tmp="$(mktemp --directory)"
               trap 'rm --force --recursive "${tmp}"' EXIT
-              curl --fail --location --output "${tmp}/shellcheck.tar.gz" --show-error --silent \
-                  "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.gz"
-              printf '%s  %s\n' "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e" "${tmp}/shellcheck.tar.gz" | sha256sum --check -
-              tar --directory "${tmp}" --extract --file "${tmp}/shellcheck.tar.gz" --gzip shellcheck-v0.12.0/shellcheck
-              install --mode 0755 "${tmp}/shellcheck-v0.12.0/shellcheck" "${HOME}/.cargo/bin/shellcheck"
-          fi
-          if [[ ! -x "${HOME}/.cargo/bin/shfmt" ]]; then
-              tmp="$(mktemp --directory)"
-              trap 'rm --force --recursive "${tmp}"' EXIT
-              curl --fail --location --output "${tmp}/shfmt" --show-error --silent \
-                  "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64"
-              printf '%s  %s\n' "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41" "${tmp}/shfmt" | sha256sum --check -
-              install --mode 0755 "${tmp}/shfmt" "${HOME}/.cargo/bin/shfmt"
+              if [[ ! -x "${HOME}/.cargo/bin/shellcheck" ]]; then
+                  curl --fail --location --output "${tmp}/shellcheck.tar.gz" --show-error --silent \
+                      "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.gz"
+                  printf '%s  %s\n' "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e" "${tmp}/shellcheck.tar.gz" | sha256sum --check -
+                  tar --directory "${tmp}" --extract --file "${tmp}/shellcheck.tar.gz" --gzip shellcheck-v0.12.0/shellcheck
+                  install --mode 0755 "${tmp}/shellcheck-v0.12.0/shellcheck" "${HOME}/.cargo/bin/shellcheck"
+              fi
+              if [[ ! -x "${HOME}/.cargo/bin/shfmt" ]]; then
+                  curl --fail --location --output "${tmp}/shfmt" --show-error --silent \
+                      "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64"
+                  printf '%s  %s\n' "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41" "${tmp}/shfmt" | sha256sum --check -
+                  install --mode 0755 "${tmp}/shfmt" "${HOME}/.cargo/bin/shfmt"
+              fi
           fi
           shellcheck --version
           shfmt --version
       - name: Check rustfmt
-        run: just fmt-check
+        run: cargo xtask fmt-check
       - name: Check markdown lint (mado)
-        run: just docs
+        run: cargo xtask docs
       - name: Check llms-full.txt freshness
-        run: just llms-full-check
+        run: cargo xtask llms-full-check
       - name: Run AST hygiene & TCB verifier
-        run: just verify
-      - name: Check justfile and scripts (shebang parity, shellcheck, shfmt)
-        run: just shell-lint
+        run: cargo xtask verify
+      - name: Check justfile and workflows (shebang parity, shellcheck, shfmt)
+        run: cargo xtask shell-lint
       - name: Run cargo-deny supply-chain check
-        run: just deny
+        run: cargo xtask deny
 
   lint-doc:
     name: Clippy & Rustdoc
@@ -119,14 +107,14 @@ jobs:
           components: clippy
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: just@1.59.0
-      - name: Run clippy (all-features and no-default-features)
-        run: just lint
+          workspaces: |
+            . -> target
+            xtask -> target
+      - name: Run clippy (all-features, no-default-features, and xtask)
+        run: cargo xtask lint
       - name: Build rustdoc
-        run: just doc-build
+        run: cargo xtask doc-build
 
   feature-matrix:
     name: Feature Matrix (Powerset Depth 2)
@@ -159,16 +147,14 @@ jobs:
           toolchain: 1.100.1
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: just@1.59.0
-      - name: Run workspace unit, integration, and doc tests (all-features)
-        run: cargo test --all-features --workspace -- --skip compile_fail_guards
-      - name: Run workspace unit, integration, and doc tests (no-default-features)
-        run: cargo test --no-default-features --workspace -- --skip compile_fail_guards
+          workspaces: |
+            . -> target
+            xtask -> target
+      - name: Run workspace and xtask tests (all-features and no-default-features)
+        run: cargo xtask test --skip-ui
       - name: Run examples (minimal required-features and all-features)
-        run: just examples
+        run: cargo xtask examples
 
   ui-tests:
     name: Compile-Fail UI Tests
@@ -190,7 +176,7 @@ jobs:
         run: cargo test --all-features --test compile_fail
 
   plain-consumer:
-    name: Plain Consumer (Strict Lints & Zero vstd)
+    name: Plain & no_std Consumers (Strict Lints & Zero vstd)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -200,33 +186,15 @@ jobs:
         with:
           toolchain: 1.100.1
           components: clippy
-      - name: Cache plain_consumer Cargo registry and target
+      - name: Cache plain_consumer, no_std_consumer, and xtask targets
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: tests/plain_consumer -> target
-      - name: Clippy plain_consumer (strict clippy::restriction)
-        run: cargo clippy --lib --manifest-path tests/plain_consumer/Cargo.toml -- --deny warnings
-      - name: Rustdoc plain_consumer (--document-private-items)
-        run: RUSTDOCFLAGS="--deny warnings" cargo doc --document-private-items --manifest-path tests/plain_consumer/Cargo.toml --no-deps
-      - name: Test plain_consumer
-        run: cargo test --manifest-path tests/plain_consumer/Cargo.toml
-      - name: Verify zero vstd in plain_consumer dependency tree
-        run: |
-          plain_tree="$(cargo tree --manifest-path tests/plain_consumer/Cargo.toml)"
-          if grep --quiet "vstd" <<< "${plain_tree}"; then
-              printf '%s\n' "ERROR: plain_consumer pulled vstd" >&2
-              exit 1
-          fi
-      - name: Clippy & Rustdoc no_std_consumer (#![no_std] + alloc, zero vstd)
-        run: |
-          cargo clippy --lib --manifest-path tests/no_std_consumer/Cargo.toml -- --deny warnings
-          RUSTDOCFLAGS="--deny warnings" cargo doc --manifest-path tests/no_std_consumer/Cargo.toml --no-deps
-          cargo test --manifest-path tests/no_std_consumer/Cargo.toml
-          no_std_tree="$(cargo tree --manifest-path tests/no_std_consumer/Cargo.toml)"
-          if grep --quiet "vstd" <<< "${no_std_tree}"; then
-              printf '%s\n' "ERROR: no_std_consumer pulled vstd" >&2
-              exit 1
-          fi
+          workspaces: |
+            tests/plain_consumer -> target
+            tests/no_std_consumer -> target
+            xtask -> target
+      - name: Verify plain_consumer and no_std_consumer
+        run: cargo xtask plain-consumers
 
   skill-diff:
     name: Skill Differential Property Tests
@@ -239,14 +207,14 @@ jobs:
         with:
           toolchain: 1.100.1
           components: clippy
-      - name: Cache skill-diff Cargo registry and target
+      - name: Cache skill-diff and xtask targets
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: skills/verin-to-rust/tests -> target
-      - name: Clippy verin-to-rust differential harness
-        run: cargo clippy --all-targets --manifest-path skills/verin-to-rust/tests/Cargo.toml -- --deny warnings
-      - name: Run verin-to-rust differential proptests
-        run: cargo test --manifest-path skills/verin-to-rust/tests/Cargo.toml
+          workspaces: |
+            skills/verin-to-rust/tests -> target
+            xtask -> target
+      - name: Run verin-to-rust differential clippy and proptests
+        run: cargo xtask skill-diff
 
   msrv:
     name: MSRV 1.85.0
@@ -276,19 +244,21 @@ jobs:
         with:
           toolchain: nightly-2026-12-09
           components: llvm-tools-preview
-      - name: Cache Cargo registry and llvm-cov target
+      - name: Cache Cargo registry, llvm-cov target, and xtask target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: . -> target/llvm-cov-target
-      - name: Install just and cargo-llvm-cov
+          workspaces: |
+            . -> target/llvm-cov-target
+            xtask -> target
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: just@1.59.0, cargo-llvm-cov@0.9.4
+          tool: cargo-llvm-cov@0.9.4
       - name: Run 4-axis 100% coverage gate
-        run: just coverage
+        run: cargo xtask coverage
 
   kani:
-    name: Kani CBMC (IEEE-754 Float & Duration Proofs)
+    name: Kani CBMC (Float, Duration, UUID Proofs)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -297,10 +267,10 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
           toolchain: 1.100.1
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - name: Cache Cargo registry and xtask target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          tool: just@1.59.0
+          workspaces: xtask -> target
       - name: Cache Kani 0.68.0 binaries, bundle, and pinned toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -325,7 +295,7 @@ jobs:
           fi
           cargo kani --version
       - name: Run Kani CBMC proofs on verin-core
-        run: just kani
+        run: cargo xtask kani
 
   verus-core:
     name: Verus (verin-core)
@@ -339,14 +309,13 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
           toolchain: 1.100.1
-      - name: Cache Cargo registry and verin-core Verus target
+      - name: Cache Cargo registry, verin-core Verus target, and xtask target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            . -> target
+            xtask -> target
           env-vars: VERUS_Z3_PATH
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: just@1.59.0
       - name: Cache Verus 0.2026.12.06.d8ac11a
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -365,7 +334,7 @@ jobs:
           fi
           printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
       - name: Run Verus proofs on verin-core
-        run: just verus-core
+        run: cargo xtask verus-core
 
   verus-consumer:
     name: Verus (verus_consumer)
@@ -379,15 +348,13 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
           toolchain: 1.100.1
-      - name: Cache Cargo registry and verus_consumer Verus target
+      - name: Cache Cargo registry, verus_consumer Verus target, and xtask target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: tests/verus_consumer -> target
+          workspaces: |
+            tests/verus_consumer -> target
+            xtask -> target
           env-vars: VERUS_Z3_PATH
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: just@1.59.0
       - name: Cache Verus 0.2026.12.06.d8ac11a
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -406,6 +373,6 @@ jobs:
           fi
           printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
       - name: Run Verus proofs on verus_consumer
-        run: just verus-consumer
+        run: cargo xtask verus-consumer
       - name: Check verus_consumer dual-mode compilation under plain cargo
         run: cargo check --lib --manifest-path tests/verus_consumer/Cargo.toml

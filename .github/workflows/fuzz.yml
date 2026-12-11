@@ -36,16 +36,13 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
           toolchain: nightly-2026-12-09
-      - name: Cache Cargo registry and fuzz targets
+      - name: Cache Cargo registry, fuzz targets, and xtask target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             fuzz -> target
             skills/verin-to-rust/tests/fuzz -> target
-      - name: Install just
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: just@1.59.0
+            xtask -> target
       - name: Cache cargo-fuzz 0.13.2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -60,20 +57,20 @@ jobs:
       - name: Fuzz serde streaming caps
         env:
           FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
-        run: just fuzz fuzz_serde_streaming "${FUZZ_SECONDS:?}"
+        run: cargo xtask fuzz fuzz_serde_streaming "${FUZZ_SECONDS:?}"
       - name: Fuzz schema and jsonschema oracle
         env:
           FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
-        run: just fuzz fuzz_schema_oracle "${FUZZ_SECONDS:?}"
+        run: cargo xtask fuzz fuzz_schema_oracle "${FUZZ_SECONDS:?}"
       - name: Fuzz relative path and HTTP URL parsers
         env:
           FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
-        run: just fuzz fuzz_path_and_url "${FUZZ_SECONDS:?}"
+        run: cargo xtask fuzz fuzz_path_and_url "${FUZZ_SECONDS:?}"
       - name: Fuzz proc-macro parsers for panic freedom
         env:
           FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
-        run: just fuzz fuzz_macros_no_panic "${FUZZ_SECONDS:?}"
+        run: cargo xtask fuzz fuzz_macros_no_panic "${FUZZ_SECONDS:?}"
       - name: Fuzz verin-to-rust differential equivalence
         env:
           FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
-        run: just skill-fuzz "${FUZZ_SECONDS:?}"
+        run: cargo xtask skill-fuzz "${FUZZ_SECONDS:?}"
