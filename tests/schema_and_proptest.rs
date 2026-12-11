@@ -1087,6 +1087,21 @@ fn non_ascii_char_literal_emits_opaque_schema_and_suppresses_broken_arbitrary() 
     assert!(AccentOnly::try_new("ü".to_owned()).is_err());
     assert!(matches!(AccentOnly::schema(), verin::Schema::Str { opaque: true, .. }));
     assert!(matches!(DashOnly::schema(), verin::Schema::Str { opaque: false, .. }));
+
+    // Disjoint ASCII charsets with min == 0 admit only "" across runtime, Schema, and jsonschema.
+    #[verin::domain(chars(0..=5), each_char(ascii_digit), each_char(ascii_uppercase), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EmptyOnly(String);
+
+    let schema = EmptyOnly::schema();
+    let json_schema = serde_json::to_value(schemars::schema_for!(EmptyOnly)).unwrap();
+    let validator = jsonschema::validator_for(&json_schema).unwrap();
+    for s in ["", "A", "1", "a", "A1"] {
+        let rt = EmptyOnly::try_new(s.to_owned()).is_ok();
+        assert_eq!(rt, s.is_empty());
+        assert_eq!(schema.denotes_str(s), rt);
+        assert_eq!(validator.is_valid(&serde_json::json!(s)), rt);
+    }
 }
 
 #[test]

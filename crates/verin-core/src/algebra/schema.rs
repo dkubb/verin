@@ -729,6 +729,11 @@ impl Schema {
                 if empty_chars || empty_bytes || empty_alphabet || incompatible_utf8 {
                     Self::Empty
                 } else {
+                    let (max_chars, max_bytes) = if charset.is_empty() {
+                        (Some(0), Some(0))
+                    } else {
+                        (max_chars, max_bytes)
+                    };
                     Self::Str {
                         min_chars,
                         max_chars,
@@ -1516,7 +1521,7 @@ mod tests {
                     )),
                     Schema::Empty
                 );
-                // empty_alphabet: min_chars == 0 && min_bytes == 0 still admits ""
+                // empty_alphabet: min_chars == 0 && min_bytes == 0 admits only "" and canonicalizes max bounds to 0
                 assert_eq!(
                     mk_str(0, Some(2), 0, Some(2), CharSet::ASCII_DIGIT, false).intersect(&mk_str(
                         0,
@@ -1526,7 +1531,7 @@ mod tests {
                         CharSet::ASCII_UPPERCASE,
                         false
                     )),
-                    mk_str(0, Some(2), 0, Some(2), CharSet::EMPTY, false)
+                    mk_str(0, Some(0), 0, Some(0), CharSet::EMPTY, false)
                 );
                 // empty_alphabet with min_chars > 0:
                 assert_eq!(

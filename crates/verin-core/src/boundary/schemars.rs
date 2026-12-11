@@ -51,7 +51,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: _ } => {
             let eff_min =
                 if charset.allow_non_ascii { *min_chars } else { (*min_chars).max(*min_bytes) };
-            let eff_max = if charset.allow_non_ascii {
+            let eff_max = if charset.is_empty() {
+                Some(0)
+            } else if charset.allow_non_ascii {
                 *max_chars
             } else {
                 match (max_chars, max_bytes) {
@@ -369,6 +371,20 @@ mod tests {
                 assert_eq!(obj.get("maxLength"), expected_max.as_ref());
                 assert_eq!(obj.get("pattern"), Some(&Value::from("^[0-9]*$")));
             }
+
+            // Empty charset clamps maxLength to 0 (admitting only "").
+            let empty_cs = into_object(schema_to_schemars(&Schema::Str {
+                min_chars: 0,
+                max_chars: Some(5),
+                min_bytes: 0,
+                max_bytes: None,
+                charset: CharSet::EMPTY,
+                opaque: false,
+            }))
+            .unwrap();
+            assert_eq!(empty_cs.get("minLength"), Some(&Value::from(0)));
+            assert_eq!(empty_cs.get("maxLength"), Some(&Value::from(0)));
+            assert_eq!(empty_cs.get("pattern"), None);
         }
     }
 
@@ -584,6 +600,20 @@ mod proptests {
                 } else {
                     prop_assert!(false);
                 }
+
+                // Empty charset always clamps maxLength to 0.
+                let empty_cs_val = Value::from(schema_to_schemars(&Schema::Str {
+                    min_chars: 0,
+                    max_chars: Some(a + 1),
+                    min_bytes: 0,
+                    max_bytes: None,
+                    charset: CharSet::EMPTY,
+                    opaque: false,
+                }));
+                prop_assert_eq!(
+                    empty_cs_val.as_object().unwrap().get("maxLength"),
+                    Some(&Value::from(0_u32))
+                );
 
                 // Non-ASCII string: min_chars and max_chars pass through unchanged.
                 let unicode_some = Value::from(schema_to_schemars(&Schema::Str {
