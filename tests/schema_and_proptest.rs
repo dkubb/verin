@@ -1263,6 +1263,33 @@ fn f32_non_dyadic_range_inward_bounds_match_runtime_jsonschema_and_proptest() {
     prop_total(proptest::prelude::any::<UpToTenth>(), |v| {
         assert!(f64::from(*v.as_inner()) >= 0.0 && f64::from(*v.as_inner()) <= 0.1);
     });
+
+    // Finding 9: valid serialized f32 values (0.1_f32 -> "0.1", f32::MAX -> "3.4028235e38")
+    // must validate against their own JSON Schema.
+    #[verin::domain(0.1..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RatioF32(f32);
+
+    let ratio_js = serde_json::to_value(schemars::schema_for!(RatioF32)).unwrap();
+    let ratio_validator = jsonschema::validator_for(&ratio_js).unwrap();
+    let ratio_min = RatioF32::try_new(0.1_f32).unwrap();
+    let ratio_wire: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&ratio_min).unwrap()).unwrap();
+    assert!(ratio_validator.is_valid(&ratio_wire), "serialized 0.1_f32 must pass {ratio_js}");
+    assert!(!ratio_validator.is_valid(&serde_json::json!(0.099_999_994_f64)));
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF32(f32);
+
+    let finite_js = serde_json::to_value(schemars::schema_for!(FiniteF32)).unwrap();
+    let finite_validator = jsonschema::validator_for(&finite_js).unwrap();
+    for edge in [f32::MIN, f32::MAX] {
+        let dom = FiniteF32::try_new(edge).unwrap();
+        let wire: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&dom).unwrap()).unwrap();
+        assert!(finite_validator.is_valid(&wire), "serialized {edge} must pass {finite_js}");
+    }
 }
 
 #[test]

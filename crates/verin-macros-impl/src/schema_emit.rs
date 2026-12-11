@@ -44,6 +44,27 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for a binary float (`f32`/`f64`) domain,
+/// using carrier-aware `float_domain_schemars` so `f32` bounds admit their own
+/// `serde_json` (`ryu`) shortest-decimal wire representations.
+#[cfg(feature = "schemars")]
+pub fn emit_float_json_schema(name: &Ident, inner_ty: &Type) -> TokenStream {
+    emit_json_schema_impl(
+        name,
+        &quote!(_gen),
+        &quote!(
+            ::verin::__private::float_domain_schemars::<#inner_ty>(
+                &<Self as ::verin::DomainType>::schema()
+            )
+        ),
+    )
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_float_json_schema(_name: &Ident, _inner_ty: &Type) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for an HTTP/HTTPS URL domain
 /// (`"format": "uri"`, `minLength: 1`, `maxLength: 2048`).
 #[cfg(feature = "schemars")]
@@ -518,6 +539,26 @@ mod tests {
         }
     }
 
+    mod emit_float_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_float_json_schema;
+
+        #[test]
+        fn emits_float_json_schema_according_to_feature() {
+            let name = format_ident!("Ratio");
+            let ty: syn::Type = syn::parse_quote!(f32);
+            let rendered = emit_float_json_schema(&name, &ty).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for Ratio"));
+                assert!(rendered.contains("float_domain_schemars :: < f32 >"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
     mod emit_closed_set_json_schema {
         use quote::format_ident;
 
@@ -951,6 +992,42 @@ mod proptests {
                     prop_assert!(rendered.contains(&expected_name));
                     prop_assert!(rendered.contains("fn schema_id"));
                     prop_assert!(rendered.contains("type_name :: < Self > ()"));
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_float_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_float_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_carrier_aware_float_schema_for_any_ident(
+                suffix in 1u32..1000u32,
+                is_f32 in any::<bool>(),
+            ) {
+                let name = format_ident!("FloatDom{suffix}");
+                let ty: syn::Type =
+                    if is_f32 { syn::parse_quote!(f32) } else { syn::parse_quote!(f64) };
+                let rendered = emit_float_json_schema(&name, &ty).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    let expected_impl = format!("JsonSchema for {name}");
+                    let expected_ty = if is_f32 { "f32" } else { "f64" };
+                    let expected_call = format!("float_domain_schemars :: < {expected_ty} >");
+                    prop_assert!(rendered.contains(&expected_impl));
+                    prop_assert!(rendered.contains(&expected_call));
                 }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());

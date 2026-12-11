@@ -11,8 +11,8 @@ use syn::{
 
 use crate::schema_emit::{
     emit_decimal_arbitrary, emit_domain_json_schema, emit_float_finite_arbitrary,
-    emit_float_range_arbitrary, emit_http_url_arbitrary, emit_http_url_json_schema,
-    emit_uuid_arbitrary, emit_uuid_json_schema,
+    emit_float_json_schema, emit_float_range_arbitrary, emit_http_url_arbitrary,
+    emit_http_url_json_schema, emit_uuid_arbitrary, emit_uuid_json_schema,
 };
 use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde, emit_uuid_serde};
 
@@ -404,7 +404,7 @@ fn expand_float_range(
         quote! { ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den> };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_domain_json_schema(name);
+    let schema_impls = emit_float_json_schema(name, inner_ty);
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
@@ -518,7 +518,7 @@ fn expand_float_finite(
     let pred_ty = quote! { ::verin::Finite };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_domain_json_schema(name);
+    let schema_impls = emit_float_json_schema(name, inner_ty);
     quote! {
         #(#attrs)*
         #[repr(transparent)]

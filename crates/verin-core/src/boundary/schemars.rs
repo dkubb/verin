@@ -30,6 +30,38 @@ fn saturating_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+fn f32_wire_f64(value: f32) -> f64 {
+    let fallback = f64::from(value);
+    serde_json::to_string(&value).ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(fallback)
+}
+
+fn float_schemars_impl(schema: &Schema, is_f32: bool) -> JsonSchemaVal {
+    if is_f32 {
+        if let Schema::FloatInterval { min, max } = schema {
+            let (lo_f32, hi_f32) = crate::boundary::float::f32_inward_bounds(*min, *max);
+            let lo = f64::from(lo_f32).min(f32_wire_f64(lo_f32));
+            let hi = f64::from(hi_f32).max(f32_wire_f64(hi_f32));
+            let mut obj = Map::new();
+            obj.insert(String::from("type"), Value::from("number"));
+            obj.insert(String::from("minimum"), Value::from(lo));
+            obj.insert(String::from("maximum"), Value::from(hi));
+            return JsonSchemaVal::from(obj);
+        }
+    }
+    schema_to_schemars(schema)
+}
+
+/// Translate a float domain's canonical [`Schema`] into a `schemars` JSON
+/// Schema, widening `f32` endpoints only to include each endpoint's canonical
+/// `serde_json` (`ryu`) shortest-decimal wire representation so every valid
+/// serialized `f32` value validates against its own JSON Schema.
+#[must_use]
+pub fn float_domain_schemars<T: crate::boundary::float::FloatCarrier>(
+    schema: &Schema,
+) -> JsonSchemaVal {
+    float_schemars_impl(schema, T::IS_F32)
+}
+
 /// Translate a canonical `verin` [`Schema`] into a `schemars` JSON Schema
 /// object (draft 2020-12 / `OpenAPI` 3.1 compatible).
 #[must_use]
@@ -493,6 +525,43 @@ mod tests {
         }
     }
 
+    mod float_domain_schemars {
+        use serde_json::Value;
+
+        use super::super::float_domain_schemars;
+        use crate::algebra::Schema;
+
+        #[test]
+        fn widens_f32_endpoints_to_include_ryu_wire_values_and_delegates_f64_and_non_float() {
+            // Ratio 0.1..=1.0 on f32: minimum must admit JSON 0.1 (serialized 0.1_f32).
+            let ratio_schema = Schema::FloatInterval { min: f64::from(0.1_f32), max: 1.0 };
+            let ratio_val = Value::from(float_domain_schemars::<f32>(&ratio_schema));
+            let ratio_obj = ratio_val.as_object().unwrap();
+            assert_eq!(ratio_obj.get("type"), Some(&Value::from("number")));
+            assert_eq!(ratio_obj.get("minimum").and_then(Value::as_f64), Some(0.1_f64));
+            assert_eq!(ratio_obj.get("maximum").and_then(Value::as_f64), Some(1.0_f64));
+
+            // Finite f32: bounds must admit serialized f32::MIN (-3.4028235e38) and f32::MAX (3.4028235e38).
+            let finite_schema =
+                Schema::FloatInterval { min: f64::from(f32::MIN), max: f64::from(f32::MAX) };
+            let finite_val = Value::from(float_domain_schemars::<f32>(&finite_schema));
+            let finite_obj = finite_val.as_object().unwrap();
+            assert!(finite_obj.get("minimum").and_then(Value::as_f64).unwrap() <= -3.402_823_5e38);
+            assert!(finite_obj.get("maximum").and_then(Value::as_f64).unwrap() >= 3.402_823_5e38);
+
+            // Non-FloatInterval fallback on f32 and FloatInterval passthrough on f64.
+            assert_eq!(
+                Value::from(float_domain_schemars::<f32>(&Schema::Opaque)),
+                Value::from(true)
+            );
+            let f64_val = Value::from(float_domain_schemars::<f64>(&ratio_schema));
+            assert_eq!(
+                f64_val.as_object().unwrap().get("minimum").and_then(Value::as_f64),
+                Some(f64::from(0.1_f32))
+            );
+        }
+    }
+
     mod model_map_schemars {
         use schemars::Schema as JsonSchemaVal;
         use serde_json::Value;
@@ -916,6 +985,50 @@ mod proptests {
                 prop_assert_eq!(obj.get("format"), Some(&Value::from("uri")));
                 prop_assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
                 prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
+            }
+        }
+    }
+
+    mod float_domain_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::float_domain_schemars;
+        use crate::algebra::Schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn f32_schema_always_admits_both_exact_and_serialized_endpoints(
+                a in <f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
+                b in <f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
+            ) {
+                let (lo_f32, hi_f32) = if a <= b { (a, b) } else { (b, a) };
+                let schema =
+                    Schema::FloatInterval { min: f64::from(lo_f32), max: f64::from(hi_f32) };
+                let js = Value::from(float_domain_schemars::<f32>(&schema));
+                let obj = js.as_object().unwrap();
+                let min_bound = obj.get("minimum").and_then(Value::as_f64).unwrap();
+                let max_bound = obj.get("maximum").and_then(Value::as_f64).unwrap();
+                let lo_wire: f64 = serde_json::to_string(&lo_f32).unwrap().parse().unwrap();
+                let hi_wire: f64 = serde_json::to_string(&hi_f32).unwrap().parse().unwrap();
+                prop_assert!(min_bound <= f64::from(lo_f32) && min_bound <= lo_wire);
+                prop_assert!(max_bound >= f64::from(hi_f32) && max_bound >= hi_wire);
+
+                prop_assert_eq!(
+                    Value::from(float_domain_schemars::<f32>(&Schema::Opaque)),
+                    Value::from(true)
+                );
+                let f64_js = Value::from(float_domain_schemars::<f64>(&schema));
+                prop_assert_eq!(
+                    f64_js.as_object().unwrap().get("minimum").and_then(Value::as_f64),
+                    Some(f64::from(lo_f32))
+                );
             }
         }
     }
