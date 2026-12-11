@@ -282,8 +282,12 @@ fn scan_attr_tokens(
                     errors.push(format!(
                         "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
                     ));
-                } else if name == "verifier" || name == "verus_verify" {
-                    // Path form: `verifier::directive` or `verus_verify::directive`
+                } else if name == "verus_verify" {
+                    errors.push(format!(
+                        "{file}: forbidden Verus attribute `verus_verify` (use audited `verifier::...` directives only)"
+                    ));
+                } else if name == "verifier" {
+                    // Path form: `verifier::directive`
                     if let (
                         Some(TokenTree::Punct(p1)),
                         Some(TokenTree::Punct(p2)),
@@ -296,9 +300,12 @@ fn scan_attr_tokens(
                             continue;
                         }
                     }
-                    // Parenthesized form: `verifier(directive, ...)` or `verus_verify(directive, ...)`
+                    // Delimited form: `verifier(...)`, `verifier[...]`, or `verifier{...}`
                     if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
-                        if group.delimiter() == Delimiter::Parenthesis {
+                        if matches!(
+                            group.delimiter(),
+                            Delimiter::Parenthesis | Delimiter::Bracket | Delimiter::Brace
+                        ) {
                             for inner in group.stream() {
                                 if let TokenTree::Ident(dir) = inner {
                                     record_verifier_directive(
@@ -378,6 +385,11 @@ fn scan_code_tokens(
                     "fndecl" => {
                         errors.push(format!(
                             "{file}: forbidden Verus soundness escape `fndecl!`"
+                        ));
+                    }
+                    "verus_verify" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus attribute/import `verus_verify`"
                         ));
                     }
                     "assume_specification" => {
@@ -577,6 +589,26 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "verus_verify_external",
             "tests/verus_consumer/src/lib.rs",
             "#[verus_verify(external)] fn f() {}",
+        ),
+        (
+            "verus_verify_bracket_delim",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_verify[external_body]] fn f() {}",
+        ),
+        (
+            "verus_verify_brace_delim",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_verify{external}] fn f() {}",
+        ),
+        (
+            "verus_verify_aliased_import",
+            "tests/verus_consumer/src/lib.rs",
+            "use vstd::prelude::verus_verify as vv;",
+        ),
+        (
+            "verifier_bracket_delim",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { #[verifier[external_body]] fn f() {} }",
         ),
         (
             "fndecl_macro",
