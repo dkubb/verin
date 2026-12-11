@@ -1,4 +1,4 @@
-//! Opt-in Kani (CBMC) bit-precise bounded model checking harnesses.
+//! Kani (CBMC) bit-precise bounded model checking harnesses.
 //!
 //! Complements Verus by proving IEEE-754 floating-point (`Finite`, `FloatInRange`),
 //! `core::time::Duration` (`DurationInRange`, `DurationAtLeast`,
