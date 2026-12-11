@@ -937,7 +937,7 @@ mod proptests {
 
         use crate::boundary::float::{DecimalRationalError, reduce_decimal_to_rational};
         use crate::kernel::Refined;
-        use crate::primitive::AtMost;
+        use crate::primitive::{AtMost, Within};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -949,9 +949,10 @@ mod proptests {
             #[test]
             fn preserves_exact_rational_value_and_minimality_and_detects_overflow(
                 mantissa in -1_000_000_i128..=1_000_000_i128,
-                scale_u32 in crate::boundary::testing::bounded_int_strategy::<u32>(0, 18),
+                scale_tight in any::<Refined<u32, Within<0, 18>>>(),
             ) {
-                let scale = Refined::<u32, AtMost<28>>::const_try_new(scale_u32).unwrap();
+                let scale_u32 = *scale_tight.as_inner();
+                let scale: Refined<u32, AtMost<28>> = scale_tight.weaken();
                 let (num, den) = reduce_decimal_to_rational(mantissa, scale).unwrap();
                 prop_assert!(den >= 1);
                 prop_assert!(den == 1 || num % 10 != 0);

@@ -4005,9 +4005,10 @@ mod proptests {
                 })]
 
                 #[test]
-                fn serializes_identically_to_inner_carrier(v in 1_u8..=10_u8) {
-                    let refined = Refined::<u8, Within<1, 10>>::try_new(v).unwrap();
-                    prop_assert_eq!(serialize_to_string(&refined), format!("{v}"));
+                fn serializes_identically_to_inner_carrier(
+                    refined in any::<Refined<u8, Within<1, 10>>>(),
+                ) {
+                    prop_assert_eq!(serialize_to_string(&refined), format!("{}", refined.as_inner()));
                 }
             }
         }

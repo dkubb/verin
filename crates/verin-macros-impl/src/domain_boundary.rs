@@ -1921,6 +1921,15 @@ mod proptests {
 
             use super::super::super::Rfc9562Version;
 
+            impl Arbitrary for Rfc9562Version {
+                type Parameters = ();
+                type Strategy = BoxedStrategy<Self>;
+
+                fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+                    proptest::sample::select(Self::ALL.to_vec()).boxed()
+                }
+            }
+
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
                     cases: 32,
@@ -1930,13 +1939,13 @@ mod proptests {
 
                 #[test]
                 fn yields_distinct_valid_rfc9562_nibbles(
-                    i in 0usize..Rfc9562Version::ALL.len(),
-                    j in 0usize..Rfc9562Version::ALL.len(),
+                    va in any::<Rfc9562Version>(),
+                    vb in any::<Rfc9562Version>(),
                 ) {
-                    let a = Rfc9562Version::ALL[i].as_u8();
-                    let b = Rfc9562Version::ALL[j].as_u8();
+                    let a = va.as_u8();
+                    let b = vb.as_u8();
                     prop_assert!(matches!(a, 1 | 3 | 4 | 5 | 6 | 7 | 8));
-                    prop_assert_eq!(a == b, i == j);
+                    prop_assert_eq!(a == b, va == vb);
                 }
             }
         }
@@ -2080,12 +2089,13 @@ mod proptests {
             #[allow(clippy::too_many_lines)]
             fn expands_all_boundary_variants_and_rejects_invalid_combinations(
                 suffix in 1u32..500u32,
-                scale in 0u32..=28u32,
+                scale_ref in any::<DecimalScale>(),
+                version in any::<Rfc9562Version>(),
                 lo in -100i128..=100i128,
                 span in 0i128..=100i128,
             ) {
                 let hi = lo + span;
-                let scale_ref = dscale(scale);
+                let scale = *scale_ref.as_inner();
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Bound{suffix}");
                 let f32_ty: syn::Type = syn::parse_quote!(f32);
@@ -2490,13 +2500,16 @@ mod proptests {
                     &name,
                     &[],
                     &uuid_ty,
-                    &BoundaryDomainArgs::UuidVersion(Rfc9562Version::V4),
+                    &BoundaryDomainArgs::UuidVersion(version),
                     false,
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(uuid_out.contains("UuidVersion < 4u8 >"));
-                prop_assert!(uuid_out.contains("parse_uuid_version :: < 4u8 >"));
+                let v = version.as_u8();
+                let expected_ver = format!("UuidVersion < {v}u8 >");
+                let expected_parse = format!("parse_uuid_version :: < {v}u8 >");
+                prop_assert!(uuid_out.contains(&expected_ver));
+                prop_assert!(uuid_out.contains(&expected_parse));
             }
         }
     }

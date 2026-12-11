@@ -279,10 +279,9 @@ mod proptests {
                         #[test]
                         fn agrees_with_direct_array_indexing(
                             array in any::<[i32; 8]>(),
-                            raw in 0_usize..8,
+                            idx in any::<Refined<usize, IndexBelow<8>>>(),
                         ) {
-                            let idx = Refined::<usize, IndexBelow<8>>::try_new(raw).unwrap();
-                            prop_assert_eq!(*idx.get_from(&array), array[raw]);
+                            prop_assert_eq!(*idx.get_from(&array), array[*idx.as_inner()]);
                         }
                     }
                 }
@@ -302,11 +301,11 @@ mod proptests {
                         #[test]
                         fn updates_only_target_slot(
                             mut array in any::<[i32; 8]>(),
-                            raw in 0_usize..8,
+                            idx in any::<Refined<usize, IndexBelow<8>>>(),
                             replacement in any::<i32>(),
                         ) {
                             let original = array;
-                            let idx = Refined::<usize, IndexBelow<8>>::try_new(raw).unwrap();
+                            let raw = *idx.as_inner();
                             *idx.get_mut_from(&mut array) = replacement;
                             prop_assert_eq!(array[raw], replacement);
                             for i in 0..8 {
@@ -333,11 +332,11 @@ mod proptests {
                         #[test]
                         fn updates_only_target_slot(
                             mut array in any::<[i32; 8]>(),
-                            raw in 0_usize..8,
+                            idx in any::<Refined<usize, IndexBelow<8>>>(),
                             replacement in any::<i32>(),
                         ) {
                             let original = array;
-                            let idx = Refined::<usize, IndexBelow<8>>::try_new(raw).unwrap();
+                            let raw = *idx.as_inner();
                             idx.set_in(&mut array, replacement);
                             prop_assert_eq!(array[raw], replacement);
                             for i in 0..8 {

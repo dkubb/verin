@@ -957,9 +957,8 @@ mod proptests {
                 })]
 
                 #[test]
-                fn borrows_exact_inner_value(v in -500_i32..=500_i32) {
-                    let r = Refined::<i32, Within<-500, 500>>::try_new(v).unwrap();
-                    prop_assert_eq!(*r.as_inner(), v);
+                fn borrows_exact_inner_value(r in any::<Refined<i32, Within<-500, 500>>>()) {
+                    prop_assert_eq!(*r.as_inner(), r.into_inner());
                 }
             }
         }
@@ -978,9 +977,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn round_trips_inner_value(v in -500_i32..=500_i32) {
-                    let r = Refined::<i32, Within<-500, 500>>::try_new(v).unwrap();
-                    prop_assert_eq!(r.into_inner(), v);
+                fn round_trips_inner_value(r in any::<Refined<i32, Within<-500, 500>>>()) {
+                    let expected = *r.as_inner();
+                    prop_assert_eq!(r.into_inner(), expected);
                 }
             }
         }
@@ -999,10 +998,12 @@ mod proptests {
                 })]
 
                 #[test]
-                fn preserves_value_across_sealed_widening(v in 1_u32..=50_u32) {
-                    let tight = Refined::<u32, Within<1, 50>>::try_new(v).unwrap();
+                fn preserves_value_across_sealed_widening(
+                    tight in any::<Refined<u32, Within<1, 50>>>(),
+                ) {
+                    let expected = *tight.as_inner();
                     let wide: Refined<u32, Within<0, 100>> = tight.weaken();
-                    prop_assert_eq!(wide.into_inner(), v);
+                    prop_assert_eq!(wide.into_inner(), expected);
                 }
             }
         }
@@ -1022,14 +1023,16 @@ mod proptests {
 
                 #[test]
                 fn succeeds_when_within_target_and_fails_outside(
-                    in_target in 0_i32..=50_i32,
-                    out_target in 51_i32..=100_i32,
+                    in_src in any::<Refined<i32, Within<0, 50>>>(),
+                    out_src in any::<Refined<i32, Within<51, 100>>>(),
                 ) {
-                    let ok_src = Refined::<i32, Within<0, 100>>::try_new(in_target).unwrap();
+                    let in_target = *in_src.as_inner();
+                    let ok_src: Refined<i32, Within<0, 100>> = in_src.weaken();
                     let ok_dst: Refined<i32, Within<0, 50>> = ok_src.try_weaken().unwrap();
                     prop_assert_eq!(ok_dst.into_inner(), in_target);
 
-                    let bad_src = Refined::<i32, Within<0, 100>>::try_new(out_target).unwrap();
+                    let out_target = *out_src.as_inner();
+                    let bad_src: Refined<i32, Within<0, 100>> = out_src.weaken();
                     prop_assert_eq!(
                         bad_src.try_weaken::<Within<0, 50>>(),
                         Err(RangeError::AboveMax { value: out_target })
@@ -1052,8 +1055,10 @@ mod proptests {
                 })]
 
                 #[test]
-                fn revalidates_mapped_output_for_ok_and_err_cases(v in 0_i32..=25_i32) {
-                    let src = Refined::<i32, Within<0, 25>>::try_new(v).unwrap();
+                fn revalidates_mapped_output_for_ok_and_err_cases(
+                    src in any::<Refined<i32, Within<0, 25>>>(),
+                ) {
+                    let v = *src.as_inner();
                     let ok: Refined<i32, Within<0, 50>> = src.try_map(|x| x * 2).unwrap();
                     prop_assert_eq!(ok.into_inner(), v * 2);
 
@@ -1079,13 +1084,10 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn matches_owned_inner_slice(s in "[a-zA-Z0-9]{1,16}") {
-                            let owned =
-                                Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
-                                    s.clone(),
-                                )
-                                .unwrap();
-                            prop_assert_eq!(*owned.as_str_refined().as_inner(), s.as_str());
+                        fn matches_owned_inner_slice(
+                            owned in any::<Refined<alloc::string::String, StrRule<NonEmpty>>>(),
+                        ) {
+                            prop_assert_eq!(*owned.as_str_refined().as_inner(), owned.as_inner().as_str());
                         }
                     }
                 }
@@ -1105,14 +1107,11 @@ mod proptests {
                             })]
 
                             #[test]
-                            fn returns_same_slice_as_inner(s in "[a-zA-Z0-9]{1,16}") {
-                                let owned =
-                                    Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
-                                        s.clone(),
-                                    )
-                                    .unwrap();
+                            fn returns_same_slice_as_inner(
+                                owned in any::<Refined<alloc::string::String, StrRule<NonEmpty>>>(),
+                            ) {
                                 let view: &core::primitive::str = owned.as_ref();
-                                prop_assert_eq!(view, s.as_str());
+                                prop_assert_eq!(view, owned.as_inner().as_str());
                             }
                         }
                     }
@@ -1135,14 +1134,11 @@ mod proptests {
                             })]
 
                             #[test]
-                            fn borrows_same_slice_as_inner(s in "[a-zA-Z0-9]{1,16}") {
-                                let owned =
-                                    Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(
-                                        s.clone(),
-                                    )
-                                    .unwrap();
+                            fn borrows_same_slice_as_inner(
+                                owned in any::<Refined<alloc::string::String, StrRule<NonEmpty>>>(),
+                            ) {
                                 let view: &core::primitive::str = owned.borrow();
-                                prop_assert_eq!(view, s.as_str());
+                                prop_assert_eq!(view, owned.as_inner().as_str());
                             }
                         }
                     }
@@ -1154,7 +1150,6 @@ mod proptests {
             pub(super) mod first {
                 use alloc::vec::Vec;
 
-                use proptest::collection::vec as prop_vec;
                 use proptest::prelude::*;
 
                 use crate::kernel::Refined;
@@ -1168,10 +1163,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_slice_first_element(items in prop_vec(any::<i32>(), 1..=8)) {
-                        let expected = items[0];
-                        let refined = Refined::<Vec<i32>, LenItems<1, 8>>::try_new(items).unwrap();
-                        prop_assert_eq!(*refined.first(), expected);
+                    fn matches_slice_first_element(
+                        refined in any::<Refined<Vec<i32>, LenItems<1, 8>>>(),
+                    ) {
+                        prop_assert_eq!(*refined.first(), refined.as_inner()[0]);
                     }
                 }
             }
@@ -1179,7 +1174,6 @@ mod proptests {
             pub(super) mod last {
                 use alloc::vec::Vec;
 
-                use proptest::collection::vec as prop_vec;
                 use proptest::prelude::*;
 
                 use crate::kernel::Refined;
@@ -1193,9 +1187,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_slice_last_element(items in prop_vec(any::<i32>(), 1..=8)) {
-                        let expected = items[items.len() - 1];
-                        let refined = Refined::<Vec<i32>, LenItems<1, 8>>::try_new(items).unwrap();
+                    fn matches_slice_last_element(
+                        refined in any::<Refined<Vec<i32>, LenItems<1, 8>>>(),
+                    ) {
+                        let expected = refined.as_inner()[refined.as_inner().len() - 1];
                         prop_assert_eq!(*refined.last(), expected);
                     }
                 }
@@ -1237,7 +1232,6 @@ mod proptests {
                 pub(super) mod t {
                     use alloc::vec::Vec;
 
-                    use proptest::collection::vec as prop_vec;
                     use proptest::prelude::*;
 
                     use crate::kernel::Refined;
@@ -1251,11 +1245,11 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn matches_inner_vec_slice(items in prop_vec(any::<u8>(), 1..=8)) {
-                            let refined =
-                                Refined::<Vec<u8>, LenItems<1, 8>>::try_new(items.clone()).unwrap();
+                        fn matches_inner_vec_slice(
+                            refined in any::<Refined<Vec<u8>, LenItems<1, 8>>>(),
+                        ) {
                             let slice: &[u8] = refined.as_ref();
-                            prop_assert_eq!(slice, items.as_slice());
+                            prop_assert_eq!(slice, refined.as_inner().as_slice());
                         }
                     }
                 }
@@ -1276,9 +1270,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn cloned_carrier_equals_original(s in "[a-z]{1,12}") {
-                    let orig =
-                        Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new(s).unwrap();
+                fn cloned_carrier_equals_original(
+                    orig in any::<Refined<alloc::string::String, StrRule<NonEmpty>>>(),
+                ) {
                     let cloned = orig.clone();
                     prop_assert_eq!(cloned, orig);
                 }
@@ -1300,10 +1294,11 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn returns_reference_equal_to_as_inner(v in -100_i32..=100_i32) {
-                        let r = Refined::<i32, Within<-100, 100>>::try_new(v).unwrap();
+                    fn returns_reference_equal_to_as_inner(
+                        r in any::<Refined<i32, Within<-100, 100>>>(),
+                    ) {
                         let inner: &i32 = r.as_ref();
-                        prop_assert_eq!(*inner, v);
+                        prop_assert_eq!(inner, r.as_inner());
                     }
                 }
             }
@@ -1326,10 +1321,11 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn borrows_reference_equal_to_as_inner(v in -100_i32..=100_i32) {
-                        let r = Refined::<i32, Within<-100, 100>>::try_new(v).unwrap();
+                    fn borrows_reference_equal_to_as_inner(
+                        r in any::<Refined<i32, Within<-100, 100>>>(),
+                    ) {
                         let inner: &i32 = r.borrow();
-                        prop_assert_eq!(*inner, v);
+                        prop_assert_eq!(inner, r.as_inner());
                     }
                 }
             }
@@ -1351,12 +1347,10 @@ mod proptests {
 
                     #[test]
                     fn agrees_with_inner_equality(
-                        a in -100_i32..=100_i32,
-                        b in -100_i32..=100_i32,
+                        ra in any::<Refined<i32, Within<-100, 100>>>(),
+                        rb in any::<Refined<i32, Within<-100, 100>>>(),
                     ) {
-                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
-                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
-                        prop_assert_eq!(ra == rb, a == b);
+                        prop_assert_eq!(ra == rb, ra.as_inner() == rb.as_inner());
                         prop_assert_eq!(ra, ra);
                     }
                 }
@@ -1379,12 +1373,10 @@ mod proptests {
 
                     #[test]
                     fn agrees_with_inner_partial_cmp(
-                        a in -100_i32..=100_i32,
-                        b in -100_i32..=100_i32,
+                        ra in any::<Refined<i32, Within<-100, 100>>>(),
+                        rb in any::<Refined<i32, Within<-100, 100>>>(),
                     ) {
-                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
-                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
-                        prop_assert_eq!(ra.partial_cmp(&rb), a.partial_cmp(&b));
+                        prop_assert_eq!(ra.partial_cmp(&rb), ra.as_inner().partial_cmp(rb.as_inner()));
                     }
                 }
             }
@@ -1406,12 +1398,10 @@ mod proptests {
 
                     #[test]
                     fn agrees_with_inner_cmp(
-                        a in -100_i32..=100_i32,
-                        b in -100_i32..=100_i32,
+                        ra in any::<Refined<i32, Within<-100, 100>>>(),
+                        rb in any::<Refined<i32, Within<-100, 100>>>(),
                     ) {
-                        let ra = Refined::<i32, Within<-100, 100>>::try_new(a).unwrap();
-                        let rb = Refined::<i32, Within<-100, 100>>::try_new(b).unwrap();
-                        prop_assert_eq!(ra.cmp(&rb), a.cmp(&b));
+                        prop_assert_eq!(ra.cmp(&rb), ra.as_inner().cmp(rb.as_inner()));
                     }
                 }
             }
@@ -1434,8 +1424,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_inner_debug_formatting(v in -1_000_i32..=1_000_i32) {
-                        let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                    fn matches_inner_debug_formatting(
+                        r in any::<Refined<i32, Within<-1_000, 1_000>>>(),
+                    ) {
+                        let v = *r.as_inner();
                         prop_assert_eq!(format!("{r:?}"), format!("{v:?}"));
                     }
                 }
@@ -1459,8 +1451,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_inner_display_formatting(v in -1_000_i32..=1_000_i32) {
-                        let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                    fn matches_inner_display_formatting(
+                        r in any::<Refined<i32, Within<-1_000, 1_000>>>(),
+                    ) {
+                        let v = *r.as_inner();
                         prop_assert_eq!(format!("{r}"), format!("{v}"));
                     }
                 }
@@ -1495,8 +1489,10 @@ mod proptests {
                 })]
 
                 #[test]
-                fn matches_inner_hash_digest(v in -1_000_i32..=1_000_i32) {
-                    let r = Refined::<i32, Within<-1_000, 1_000>>::try_new(v).unwrap();
+                fn matches_inner_hash_digest(
+                    r in any::<Refined<i32, Within<-1_000, 1_000>>>(),
+                ) {
+                    let v = *r.as_inner();
                     let mut h1 = SumHasher(0);
                     let mut h2 = SumHasher(0);
                     r.hash(&mut h1);

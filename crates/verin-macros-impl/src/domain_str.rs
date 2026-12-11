@@ -1846,6 +1846,15 @@ mod proptests {
                 BuiltinVariantKey::ParentSegment,
             ];
 
+            impl Arbitrary for BuiltinVariantKey {
+                type Parameters = ();
+                type Strategy = BoxedStrategy<Self>;
+
+                fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+                    proptest::sample::select(ALL_KEYS.to_vec()).boxed()
+                }
+            }
+
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
                     cases: 32,
@@ -1855,14 +1864,14 @@ mod proptests {
 
                 #[test]
                 fn all_keys_produce_unique_non_empty_pascal_names(
-                    i in 0usize..ALL_KEYS.len(),
-                    j in 0usize..ALL_KEYS.len(),
+                    ka in any::<BuiltinVariantKey>(),
+                    kb in any::<BuiltinVariantKey>(),
                 ) {
-                    let a = ALL_KEYS[i].as_str();
-                    let b = ALL_KEYS[j].as_str();
+                    let a = ka.as_str();
+                    let b = kb.as_str();
                     prop_assert!(!a.is_empty());
                     prop_assert!(a.chars().next().is_some_and(|c| c.is_ascii_uppercase()));
-                    prop_assert_eq!(a == b, i == j);
+                    prop_assert_eq!(a == b, ka == kb);
                 }
             }
         }

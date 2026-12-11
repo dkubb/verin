@@ -717,6 +717,7 @@ mod proptests {
             use proptest::prelude::*;
 
             use super::super::{AtLeast, ItemErr, Refined, ValidationCollector};
+            use crate::primitive::Within;
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -727,10 +728,11 @@ mod proptests {
 
                 #[test]
                 fn respects_pre_refined_capacity(
-                    limit in crate::boundary::testing::bounded_int_strategy::<usize>(1, 5),
+                    tight_cap in any::<Refined<usize, Within<1, 5>>>(),
                     values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 7),
                 ) {
-                    let cap = Refined::<usize, AtLeast<1>>::const_try_new(limit).unwrap();
+                    let limit = *tight_cap.as_inner();
+                    let cap: Refined<usize, AtLeast<1>> = tight_cap.weaken();
                     let mut collector = ValidationCollector::<ItemErr>::with_refined_limit(cap);
                     for &v in &values {
                         collector.push(ItemErr(v));

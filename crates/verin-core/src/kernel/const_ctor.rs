@@ -1372,10 +1372,10 @@ mod proptests {
 
                         #[test]
                         fn matches_checked_bounded_addition(
-                            base in 1_usize..8_usize,
+                            idx in any::<Idx8>(),
                             delta in 0_usize..16_usize,
                         ) {
-                            let idx = Idx8::const_try_new(base).unwrap();
+                            let base = *idx.as_inner();
                             let sum = base + delta;
                             if sum < 8 {
                                 prop_assert_eq!(
@@ -1410,10 +1410,10 @@ mod proptests {
 
                         #[test]
                         fn agrees_with_usize_checked_sub_for_valid_and_underflow(
-                            val in 0_usize..32_usize,
+                            idx in any::<Idx32>(),
                             extra in 1_usize..=64_usize,
                         ) {
-                            let idx = Idx32::const_try_new(val).unwrap();
+                            let val = *idx.as_inner();
                             let ok_rhs = val / 2;
                             let ok_res = idx.checked_sub(ok_rhs);
                             prop_assert_eq!(ok_res.map(Refined::into_inner), val.checked_sub(ok_rhs));
