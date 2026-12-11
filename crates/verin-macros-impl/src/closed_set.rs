@@ -28,6 +28,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     }
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
+    for attr in &item_enum.attrs {
+        crate::model::reject_forbidden_derive(attr, false, "#[verin::closed_set]")?;
+    }
     if !item_enum.generics.params.is_empty() {
         return Err(syn::Error::new(
             item_enum.generics.span(),
@@ -512,7 +515,7 @@ mod tests {
             let pub_out = expand(
                 &quote!(),
                 quote!(
-                    #[derive(Clone, Copy)]
+                    #[derive(Clone, Copy, Default)]
                     pub enum Color {
                         /// Documented variant exercising retained attributes.
                         #[verin(wire = "red")]
@@ -642,6 +645,18 @@ mod tests {
                         A,
                     }
                 ),
+                quote!(
+                    #[derive(Debug, Deserialize)]
+                    pub enum BadDeriveDe {
+                        A,
+                    }
+                ),
+                quote!(
+                    #[cfg_attr(all(), derive(serde::Deserialize))]
+                    pub enum BadCfgDe {
+                        A,
+                    }
+                ),
             ] {
                 assert!(expand(&quote!(), item).is_err());
             }
@@ -678,6 +693,7 @@ mod proptests {
                 let distinct_out = expand(
                     &quote!(),
                     quote!(
+                        #[derive(Default)]
                         #vis enum #name {
                             /// Retained doc attr.
                             #[verin(wire = #wire_a)]
@@ -699,6 +715,7 @@ mod proptests {
                 let pair_res = expand(
                     &quote!(),
                     quote!(
+                        #[derive(Default)]
                         #vis enum #name {
                             #[verin(wire = #wire_a)]
                             First,
@@ -727,6 +744,11 @@ mod proptests {
                     (quote!(), quote!(pub enum #name { #[verin()] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire)] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = )] A })),
+                    (quote!(), quote!(#[derive(Debug, Deserialize)] pub enum #name { A })),
+                    (
+                        quote!(),
+                        quote!(#[cfg_attr(all(), derive(serde::Deserialize))] pub enum #name { A }),
+                    ),
                 ] {
                     prop_assert!(expand(&attr, item).is_err());
                 }

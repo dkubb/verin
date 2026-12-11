@@ -202,22 +202,30 @@ impl Parse for FieldConstraint {
     }
 }
 
-fn reject_forbidden_derive_tokens(tokens: TokenStream) -> syn::Result<()> {
+fn reject_forbidden_derive_tokens(
+    tokens: TokenStream,
+    forbid_default: bool,
+    target_macro: &str,
+) -> syn::Result<()> {
     let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
     if let Ok(paths) = syn::parse::Parser::parse2(parser, tokens) {
         for path in paths {
             let ident = path.segments.last().map(|seg| seg.ident.to_string());
             match ident.as_deref() {
-                Some("Default") => {
+                Some("Default") if forbid_default => {
                     return Err(syn::Error::new(
                         path.span(),
-                        "`#[derive(Default)]` is forbidden on `#[verin::model]` because default field values can bypass model invariants",
+                        format!(
+                            "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants"
+                        ),
                     ));
                 }
                 Some("Deserialize") => {
                     return Err(syn::Error::new(
                         path.span(),
-                        "`#[derive(Deserialize)]` is forbidden on `#[verin::model]` because derived deserialization bypasses model invariants and DoS caps; enable `verin`'s `serde` feature instead",
+                        format!(
+                            "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead"
+                        ),
                     ));
                 }
                 _ => {}
@@ -227,18 +235,24 @@ fn reject_forbidden_derive_tokens(tokens: TokenStream) -> syn::Result<()> {
     Ok(())
 }
 
-fn reject_forbidden_meta(meta: &syn::Meta) -> syn::Result<()> {
+fn reject_forbidden_meta(
+    meta: &syn::Meta,
+    forbid_default: bool,
+    target_macro: &str,
+) -> syn::Result<()> {
     let syn::Meta::List(list) = meta else {
         return Ok(());
     };
     let last_ident = list.path.segments.last().map(|seg| seg.ident.to_string());
     match last_ident.as_deref() {
-        Some("derive") => reject_forbidden_derive_tokens(list.tokens.clone()),
+        Some("derive") => {
+            reject_forbidden_derive_tokens(list.tokens.clone(), forbid_default, target_macro)
+        }
         Some("cfg_attr") => {
             let parser = syn::punctuated::Punctuated::<syn::Meta, Token![,]>::parse_terminated;
             if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
                 for nested in items.iter().skip(1) {
-                    reject_forbidden_meta(nested)?;
+                    reject_forbidden_meta(nested, forbid_default, target_macro)?;
                 }
             }
             Ok(())
@@ -247,8 +261,16 @@ fn reject_forbidden_meta(meta: &syn::Meta) -> syn::Result<()> {
     }
 }
 
+pub(crate) fn reject_forbidden_derive(
+    attr: &Attribute,
+    forbid_default: bool,
+    target_macro: &str,
+) -> syn::Result<()> {
+    reject_forbidden_meta(&attr.meta, forbid_default, target_macro)
+}
+
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
-    reject_forbidden_meta(&attr.meta)
+    reject_forbidden_derive(attr, true, "#[verin::model]")
 }
 
 fn is_verin_check_attr(attr: &Attribute) -> bool {
