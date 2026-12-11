@@ -100,12 +100,19 @@ fn kani_duration_in_range_all_secs_and_nanos() {
         Ok(r) => {
             assert!(*r.as_inner() == d);
             assert!(nanos >= MIN && nanos <= MAX);
+            assert!(DurationInRange::<MIN, MAX>::check(&d).is_ok());
         }
         Err(RangeError::BelowMin { value }) => {
             assert!(value == d && nanos < MIN);
+            assert!(
+                DurationInRange::<MIN, MAX>::check(&d) == Err(RangeError::BelowMin { value: d })
+            );
         }
         Err(RangeError::AboveMax { value }) => {
             assert!(value == d && nanos > MAX);
+            assert!(
+                DurationInRange::<MIN, MAX>::check(&d) == Err(RangeError::AboveMax { value: d })
+            );
         }
     }
 }
@@ -119,13 +126,25 @@ fn kani_duration_one_sided_bounds_all_secs_and_nanos() {
     let nanos = d.as_nanos();
 
     match Refined::<Duration, DurationAtLeast<BOUND>>::const_try_new(d) {
-        Ok(r) => assert!(*r.as_inner() == d && nanos >= BOUND),
-        Err(BelowMin { value }) => assert!(value == d && nanos < BOUND),
+        Ok(r) => {
+            assert!(*r.as_inner() == d && nanos >= BOUND);
+            assert!(DurationAtLeast::<BOUND>::check(&d).is_ok());
+        }
+        Err(BelowMin { value }) => {
+            assert!(value == d && nanos < BOUND);
+            assert!(DurationAtLeast::<BOUND>::check(&d) == Err(BelowMin { value: d }));
+        }
     }
 
     match Refined::<Duration, DurationAtMost<BOUND>>::const_try_new(d) {
-        Ok(r) => assert!(*r.as_inner() == d && nanos <= BOUND),
-        Err(AboveMax { value }) => assert!(value == d && nanos > BOUND),
+        Ok(r) => {
+            assert!(*r.as_inner() == d && nanos <= BOUND);
+            assert!(DurationAtMost::<BOUND>::check(&d).is_ok());
+        }
+        Err(AboveMax { value }) => {
+            assert!(value == d && nanos > BOUND);
+            assert!(DurationAtMost::<BOUND>::check(&d) == Err(AboveMax { value: d }));
+        }
     }
 }
 
@@ -220,15 +239,18 @@ fn kani_parse_uuid_version_canonical_and_rejection() {
 
 #[kani::proof]
 fn kani_f32_inward_bounds_exact_equivalence() {
-    let x: f32 = kani::any();
-    for (min, max) in [(0.0_f64, 0.1_f64), (0.3_f64, 1.0_f64), (-0.1_f64, 0.1_f64)] {
+    let min: f64 = kani::any();
+    let max: f64 = kani::any();
+    if min.is_finite()
+        && max.is_finite()
+        && min <= max
+        && min >= f64::from(f32::MIN)
+        && max <= f64::from(f32::MAX)
+    {
         let (lo, hi) = f32_inward_bounds(min, max);
-        assert!(lo <= hi);
+        let x: f32 = kani::any();
         let in_inward = x.is_finite() && x >= lo && x <= hi;
         let in_f64 = x.is_finite() && f64::from(x) >= min && f64::from(x) <= max;
         assert!(in_inward == in_f64);
     }
-    let (empty_lo, empty_hi) = f32_inward_bounds(0.1_f64, 0.1_f64);
-    assert!(empty_lo > empty_hi);
-    assert!(!(x.is_finite() && f64::from(x) >= 0.1_f64 && f64::from(x) <= 0.1_f64));
 }
