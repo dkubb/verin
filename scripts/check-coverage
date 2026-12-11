@@ -8,13 +8,16 @@
 
 COVERAGE_TOOLCHAIN="${VERIN_COVERAGE_TOOLCHAIN:-nightly-2026-12-09}"
 
-output="$(
+if ! output="$(
     RUSTUP_TOOLCHAIN="${COVERAGE_TOOLCHAIN}" \
         cargo llvm-cov --all-features --branch \
         --fail-under-functions 100 --fail-under-lines 100 --fail-under-regions 100 \
         --summary-only --workspace \
         -- --skip compile_fail_guards 2>&1
-)"
+)"; then
+    printf '%s\n' "${output}"
+    exit 1
+fi
 
 printf '%s\n' "${output}"
 
