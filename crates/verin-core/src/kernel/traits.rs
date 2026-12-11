@@ -2,7 +2,7 @@
 //! and `DomainType`.
 
 use super::carrier::Refined;
-use super::sealed::{Sealed, SealedImplies};
+use super::sealed::{Sealed, SealedClonePreserving, SealedImplies};
 use super::value::Value;
 
 /// Compile-time well-formedness gate sealed to `verin-core`.
@@ -91,6 +91,19 @@ pub trait Implies<T: Value, W>: SealedImplies<T, W> {
     type EdgeGate: Gate;
 }
 
+/// Sealed marker certifying that cloning carrier `Self` preserves predicate `P`.
+///
+/// Prevents infallible [`Clone`] on [`Refined<Self, P>`] when `Self::clone` may
+/// drop representation details (such as `Vec::capacity`) observed by opaque
+/// custom predicates or `distinct_by` projections over non-`Copy` elements.
+/// Call [`Refined::try_clone`] when checked cloning is needed instead.
+#[diagnostic::on_unimplemented(
+    message = "cloning `{Self}` is not statically guaranteed to preserve `{P}`",
+    label = "infallible `Clone` requires a clone-preserving carrier/predicate pair",
+    note = "use `try_clone()` to clone and re-verify opaque predicates or `distinct_by` projections over non-`Copy` items"
+)]
+pub trait ClonePreservingFor<P: ?Sized>: SealedClonePreserving<P> {}
+
 /// Uniform interface implemented by nominal domain newtypes (`#[verin::domain]`).
 pub trait DomainType: Sized + Value {
     /// Underlying raw carrier type.
@@ -108,6 +121,23 @@ pub trait DomainType: Sized + Value {
     ///
     /// Returns [`Self::Error`] when `raw` violates the domain invariant.
     fn try_new(raw: Self::Raw) -> Result<Self, Self::Error>;
+
+    /// Clone the underlying carrier and re-verify the domain invariant.
+    ///
+    /// Use this when infallible `Clone` is not guaranteed (such as
+    /// `distinct_by` domains over non-`Copy` items whose key projection may
+    /// inspect representation details like `Vec::capacity`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if the cloned carrier violates the domain invariant.
+    #[inline]
+    fn try_clone(&self) -> Result<Self, Self::Error>
+    where
+        Self::Raw: Clone,
+    {
+        Self::try_new(self.as_inner().clone())
+    }
 
     /// Borrow the underlying raw carrier.
     fn as_inner(&self) -> &Self::Raw;
@@ -148,6 +178,63 @@ mod tests {
             force_gate::<WithinGate<i32, -5, 5>>();
         }
     }
+
+    mod domain_type {
+        mod try_clone {
+            use crate::algebra::{PredicateSchema, Schema};
+            use crate::kernel::{DomainType, Refined, Value};
+            use crate::primitive::{RangeError, Within};
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Small(Refined<u8, Within<1, 10>>);
+
+            impl Value for Small {}
+
+            impl DomainType for Small {
+                type Raw = u8;
+                type Predicate = Within<1, 10>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<1, 10>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<1, 10>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<1, 10>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<1, 10> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            #[test]
+            fn clones_and_revalidates_domain_value() {
+                let s = Small::try_new(5).unwrap();
+                assert_eq!(s.try_clone(), Ok(Small::try_new(5).unwrap()));
+                drop(Small::schema());
+                let r = Small::from_refined(s.into_refined());
+                assert_eq!(*r.as_refined().as_inner(), 5);
+                assert_eq!(r.into_inner(), 5);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +261,73 @@ mod proptests {
                     force_gate::<WithinGate<u16, 1, 100>>();
                 }
                 force_gate::<AlwaysValidGate>();
+            }
+        }
+    }
+
+    mod domain_type {
+        mod try_clone {
+            use proptest::prelude::*;
+
+            use crate::algebra::{PredicateSchema, Schema};
+            use crate::kernel::{DomainType, Refined, Value};
+            use crate::primitive::{RangeError, Within};
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Small(Refined<u8, Within<1, 10>>);
+
+            impl Value for Small {}
+
+            impl DomainType for Small {
+                type Raw = u8;
+                type Predicate = Within<1, 10>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<1, 10>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<1, 10>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<1, 10>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<1, 10> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn cloned_domain_matches_original(v in 1_u8..=10_u8) {
+                    let s = Small::try_new(v).unwrap();
+                    prop_assert_eq!(s.try_clone(), Ok(Small::try_new(v).unwrap()));
+                    drop(Small::schema());
+                    let r = Small::from_refined(s.into_refined());
+                    prop_assert_eq!(*r.as_refined().as_inner(), v);
+                    prop_assert_eq!(r.into_inner(), v);
+                }
             }
         }
     }

@@ -1533,6 +1533,16 @@ pub trait PredicateSchema<T: ?Sized> {
     fn __str_sample_hint() -> StrSampleHint {
         StrSampleHint::default()
     }
+
+    /// Incremental uniqueness check for [`crate::boundary::testing::RefinedSample`]
+    /// on `Vec<T>` predicates: returns `true` when appending the last item to an
+    /// already-distinct prefix preserves the predicate's uniqueness invariant.
+    #[cfg(any(test, feature = "proptest"))]
+    #[doc(hidden)]
+    #[must_use]
+    fn __vec_last_is_fresh(_items: &T) -> bool {
+        true
+    }
 }
 
 impl<T: Numeric, const MIN: i128, const MAX: i128> PredicateSchema<T> for Within<MIN, MAX> {
@@ -1628,15 +1638,25 @@ impl<T, const MIN: usize, const MAX: usize> PredicateSchema<Vec<T>> for LenItems
     }
 }
 
-impl<T> PredicateSchema<Vec<T>> for Distinct {
+impl<T: Ord> PredicateSchema<Vec<T>> for Distinct {
     fn schema() -> Schema {
         Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
+        items.split_last().is_none_or(|(last, rest)| !rest.contains(last))
     }
 }
 
 impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
     fn schema() -> Schema {
         Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
+        C::check_distinct(items.as_slice()).is_ok()
     }
 }
 
@@ -1758,6 +1778,11 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __vec_last_is_fresh(items: &T) -> bool {
+        L::__vec_last_is_fresh(items) && R::__vec_last_is_fresh(items)
     }
 }
 

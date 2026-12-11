@@ -128,7 +128,8 @@ pub use boundary::uuid::{
 };
 pub use composition::{And, Chain, Either, Or};
 pub use kernel::{
-    AlwaysValidGate, DomainType, Gate, Implies, Normalize, Predicate, Refined, Value, force_gate,
+    AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate, Refined,
+    Value, force_gate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use primitive::normalize::{

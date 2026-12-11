@@ -104,20 +104,20 @@ impl RawFileSummary {
 }
 
 #[verin::domain(len(1..=1024), distinct_by(RawFileSummary::filename), no_proptest)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct InstrumentedFiles(Vec<RawFileSummary>);
 
-#[derive(Debug, Clone, Deserialize, Serialize, verin::Value)]
+#[derive(Debug, Deserialize, Serialize, verin::Value)]
 struct RawExportData {
     files: InstrumentedFiles,
     totals: RawSummary,
 }
 
 #[verin::domain(len(1..=1), no_proptest)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct SingleExportData(Vec<RawExportData>);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawCoverageReport {
     #[serde(rename = "type")]
     export_type: LlvmExportType,

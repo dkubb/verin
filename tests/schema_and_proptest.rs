@@ -572,7 +572,7 @@ impl Predicate<String> for NonEmptyCustom {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct OpaqueStr(Refined<String, NonEmptyCustom>);
 impl Value for OpaqueStr {}
 impl DomainType for OpaqueStr {
@@ -2258,20 +2258,14 @@ fn public_empty_interval_and_float_decimal_samplers_reject_without_substituting(
     struct Wait(Duration);
 
     // Ledger #20: FloatSample::range_strategy rejects empty/gap/infinite-only ranges & draws in-range.
-    assert!(
-        f32::range_strategy(1.000_000_01, 1.000_000_02).new_tree(&mut seeded_runner()).is_err()
-    );
-    assert!(
-        f32::range_strategy(f64::INFINITY, f64::INFINITY).new_tree(&mut seeded_runner()).is_err()
-    );
-    assert!(
-        f64::range_strategy(f64::NEG_INFINITY, f64::NEG_INFINITY)
-            .new_tree(&mut seeded_runner())
-            .is_err()
-    );
-    assert!(f64::range_strategy(f64::NAN, 1.0).new_tree(&mut seeded_runner()).is_err());
-    assert!(f64::range_strategy(1.0, f64::NAN).new_tree(&mut seeded_runner()).is_err());
-    assert!(f64::range_strategy(2.0, 1.0).new_tree(&mut seeded_runner()).is_err());
+    for (lo, hi) in [(1.000_000_01, 1.000_000_02), (f64::INFINITY, f64::INFINITY)] {
+        assert!(f32::range_strategy(lo, hi).new_tree(&mut seeded_runner()).is_err());
+    }
+    for (lo, hi) in
+        [(f64::NEG_INFINITY, f64::NEG_INFINITY), (f64::NAN, 1.0), (1.0, f64::NAN), (2.0, 1.0)]
+    {
+        assert!(f64::range_strategy(lo, hi).new_tree(&mut seeded_runner()).is_err());
+    }
     for (lo, hi) in [(f64::NEG_INFINITY, 0.0_f64), (0.0, f64::INFINITY), (f64::MIN, f64::MAX)] {
         let mut r = seeded_runner();
         let s = f64::range_strategy(lo, hi);

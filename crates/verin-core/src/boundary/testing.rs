@@ -1504,6 +1504,71 @@ fn seq_bounds_from_schema(schema: &Schema) -> (usize, usize) {
     }
 }
 
+struct DistinctPredVecStrategy<T> {
+    len_strat: BoxedStrategy<usize>,
+    elem_strat: BoxedStrategy<T>,
+    min_len: usize,
+    is_fresh: fn(&Vec<T>) -> bool,
+}
+
+impl<T> core::fmt::Debug for DistinctPredVecStrategy<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DistinctPredVecStrategy")
+    }
+}
+
+impl<T> Strategy for DistinctPredVecStrategy<T>
+where
+    T: core::fmt::Debug + 'static,
+{
+    type Tree = DistinctVecTree<T>;
+    type Value = Vec<T>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.len_strat.new_tree(runner).and_then(|len_tree| {
+            let target_len = len_tree.current();
+            let mut vals: Vec<T> = Vec::with_capacity(target_len);
+            let mut trees: Vec<Box<dyn ValueTree<Value = T>>> = Vec::with_capacity(target_len);
+            for tree in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
+                .take(distinct_attempt_budget(target_len))
+                .filter_map(Result::ok)
+            {
+                if vals.len() == target_len {
+                    break;
+                }
+                vals.push(tree.current());
+                let fresh = (self.is_fresh)(&vals);
+                vals.truncate(vals.len() - usize::from(!fresh));
+                trees.extend(fresh.then_some(tree));
+            }
+            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+        })
+    }
+}
+
+fn raw_vec_schema_strategy<T>(
+    schema: &Schema,
+    is_fresh: fn(&Vec<T>) -> bool,
+) -> BoxedStrategy<Vec<T>>
+where
+    T: Arbitrary + core::fmt::Debug + 'static,
+{
+    let (min_len, max_len) = seq_bounds_from_schema(schema);
+    match *schema {
+        Schema::Seq { unique_items: true, .. } => {
+            let (lo, hi) = sample_collection_bounds(min_len, max_len);
+            DistinctPredVecStrategy::<T> {
+                len_strat: boundary_len_strategy(lo, hi),
+                elem_strat: proptest::arbitrary::any::<T>().boxed(),
+                min_len: lo,
+                is_fresh,
+            }
+            .boxed()
+        }
+        _ => bounded_vec_strategy::<T>(min_len, max_len),
+    }
+}
+
 impl<T> RefinedSample for Vec<T>
 where
     T: Arbitrary + Value + core::fmt::Debug + 'static,
@@ -1512,8 +1577,7 @@ where
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        let (min_len, max_len) = seq_bounds_from_schema(&P::schema());
-        bounded_vec_strategy::<T>(min_len, max_len)
+        raw_vec_schema_strategy::<T>(&P::schema(), P::__vec_last_is_fresh)
             .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
             .boxed()
     }
@@ -4082,7 +4146,17 @@ mod tests {
                 use super::super::super::super::RefinedSample;
                 use crate::algebra::{PredicateSchema, Schema};
                 use crate::kernel::Predicate;
-                use crate::primitive::{Distinct, LenItems};
+                use crate::primitive::{
+                    Distinct, DistinctBy, DistinctChecker, DuplicateError, LenItems,
+                    check_distinct_by,
+                };
+
+                struct U8Key;
+                impl DistinctChecker<u8> for U8Key {
+                    fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+                        check_distinct_by(items, |x| x)
+                    }
+                }
 
                 struct OpaqueVecPred;
                 impl Predicate<Vec<u8>> for OpaqueVecPred {
@@ -4107,11 +4181,51 @@ mod tests {
                             Ok(())
                         })
                         .unwrap();
+                    let distinct_strat = Vec::<u8>::refined_strategy::<Distinct>();
+                    assert!(
+                        alloc::format!("{distinct_strat:?}").contains("DistinctPredVecStrategy")
+                    );
                     TestRunner::new(cfg())
-                        .run(&Vec::<u8>::refined_strategy::<Distinct>(), |v| {
+                        .run(&distinct_strat, |v| {
                             assert!(Distinct::check(v.as_inner()).is_ok());
                             Ok(())
                         })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &Vec::<u8>::refined_strategy::<
+                                crate::composition::And<Distinct, LenItems<32, 32>>,
+                            >(),
+                            |v| {
+                                assert_eq!(v.as_inner().len(), 32);
+                                assert!(Distinct::check(v.as_inner()).is_ok());
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &Vec::<u8>::refined_strategy::<
+                                crate::composition::And<LenItems<32, 32>, Distinct>,
+                            >(),
+                            |v| {
+                                assert_eq!(v.as_inner().len(), 32);
+                                assert!(Distinct::check(v.as_inner()).is_ok());
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &Vec::<u8>::refined_strategy::<
+                                crate::composition::And<LenItems<16, 16>, DistinctBy<U8Key>>,
+                            >(),
+                            |v| {
+                                assert_eq!(v.as_inner().len(), 16);
+                                assert!(DistinctBy::<U8Key>::check(v.as_inner()).is_ok());
+                                Ok(())
+                            },
+                        )
                         .unwrap();
                     TestRunner::new(cfg())
                         .run(&Vec::<u8>::refined_strategy::<OpaqueVecPred>(), |v| {
@@ -5936,7 +6050,17 @@ mod proptests {
                 use super::super::super::super::RefinedSample;
                 use crate::algebra::{PredicateSchema, Schema};
                 use crate::kernel::Predicate;
-                use crate::primitive::{Distinct, LenItems};
+                use crate::primitive::{
+                    Distinct, DistinctBy, DistinctChecker, DuplicateError, LenItems,
+                    check_distinct_by,
+                };
+
+                struct U8Key;
+                impl DistinctChecker<u8> for U8Key {
+                    fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
+                        check_distinct_by(items, |x| x)
+                    }
+                }
 
                 struct OpaqueVecPropPred;
                 impl Predicate<Vec<u8>> for OpaqueVecPropPred {
@@ -5962,10 +6086,15 @@ mod proptests {
                     fn samples_valid_refined_vecs(
                         bounded in Vec::<u8>::refined_strategy::<LenItems<1, 4>>(),
                         distinct in Vec::<u8>::refined_strategy::<Distinct>(),
+                        distinct_by in Vec::<u8>::refined_strategy::<
+                            crate::composition::And<LenItems<3, 3>, DistinctBy<U8Key>>,
+                        >(),
                         opaque in Vec::<u8>::refined_strategy::<OpaqueVecPropPred>(),
                     ) {
                         prop_assert!((1..=4).contains(&bounded.as_inner().len()));
                         prop_assert!(Distinct::check(distinct.as_inner()).is_ok());
+                        prop_assert_eq!(distinct_by.as_inner().len(), 3);
+                        prop_assert!(DistinctBy::<U8Key>::check(distinct_by.as_inner()).is_ok());
                         prop_assert!(opaque.as_inner().len() <= 16);
                     }
                 }

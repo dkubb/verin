@@ -510,3 +510,111 @@ fn model_fields_named_like_generated_locals_compile_and_round_trip() {
         assert!(serde_json::from_str::<HygienicModel>("[1,2,3,4,5,6,7]").is_err());
     }
 }
+
+#[test]
+fn refined_distinct_vec_sampling_and_capacity_safe_push_and_clone() {
+    use verin::{DomainType, LenItems, Predicate, Refined};
+
+    struct Buffer<const MAX_CAP: usize>;
+    impl<const MAX_CAP: usize> Predicate<Vec<u8>> for Buffer<MAX_CAP> {
+        type Error = (usize, usize);
+
+        fn check(bytes: &Vec<u8>) -> Result<(), Self::Error> {
+            if bytes.len() <= 1 && bytes.capacity() <= MAX_CAP {
+                Ok(())
+            } else {
+                Err((bytes.len(), bytes.capacity()))
+            }
+        }
+    }
+
+    struct Spare;
+    impl Predicate<Vec<u8>> for Spare {
+        type Error = (usize, usize);
+
+        fn check(bytes: &Vec<u8>) -> Result<(), Self::Error> {
+            if bytes.len() < bytes.capacity() {
+                Ok(())
+            } else {
+                Err((bytes.len(), bytes.capacity()))
+            }
+        }
+    }
+
+    fn is_full(bytes: &Vec<u8>) -> &bool {
+        if bytes.len() == bytes.capacity() { &true } else { &false }
+    }
+    fn content(bytes: &Vec<u8>) -> &[u8] {
+        bytes.as_slice()
+    }
+
+    #[verin::domain(len(2..=2), distinct_by(is_full), no_proptest)]
+    #[derive(Debug)]
+    struct Pool(Vec<Vec<u8>>);
+
+    #[verin::domain(len(2..=2), distinct_by(content), no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Packets(Vec<Vec<u8>>);
+
+    // Ledger #26: rejected try_push restores both elements and allocated capacity.
+    let mut full = Refined::<_, Buffer<1>>::try_new(vec![7]).unwrap();
+    let (len, cap) = full.try_push(8).unwrap_err();
+    assert_eq!(len, 2);
+    assert!(cap >= 2);
+    assert_eq!(full.as_inner(), &[7]);
+    assert_eq!(Buffer::<1>::check(full.as_inner()), Ok(()));
+
+    let mut spare_vec = Vec::with_capacity(2);
+    spare_vec.push(7);
+    let mut spare = Refined::<_, Buffer<2>>::try_new(spare_vec).unwrap();
+    assert_eq!(spare.try_push(8), Err((2, 2)));
+    assert_eq!(spare.as_inner(), &[7]);
+    assert_eq!(Buffer::<2>::check(spare.as_inner()), Ok(()));
+
+    // Ledger #27: opaque capacity-sensitive predicates and non-Copy distinct_by
+    // domains use checked `try_clone()` instead of unsound infallible `Clone`.
+    let mut with_spare = Vec::with_capacity(2);
+    with_spare.push(7);
+    let refined_spare = Refined::<_, Spare>::try_new(with_spare).unwrap();
+    assert_eq!(refined_spare.try_clone(), Err((1, 1)));
+    assert_eq!(Spare::check(refined_spare.as_inner()), Ok(()));
+
+    let make_buffers = || {
+        let mut buf = Vec::with_capacity(2);
+        buf.push(8);
+        vec![vec![7], buf]
+    };
+    let pool = Pool::try_new(make_buffers()).unwrap();
+    assert_eq!(pool.try_clone().unwrap_err(), PoolError::Duplicate { index: 1 });
+
+    let packets = Packets::try_new(make_buffers()).unwrap();
+    let cloned_packets = packets.try_clone().unwrap();
+    assert_eq!(cloned_packets, packets);
+    assert!(Packets::try_new(cloned_packets.into_inner()).is_ok());
+
+    // Built-in sequence predicates still support infallible Clone.
+    let one = Refined::<Vec<u8>, LenItems<1, 1>>::try_new(vec![7]).unwrap();
+    assert_eq!(one.clone(), one);
+
+    // Ledger #21: Refined<Vec<u8>, And<LenItems<256, 256>, Distinct>> generates full
+    // 256-byte permutations with zero rejections just like the nominal wrapper.
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
+        use verin::{And, Distinct};
+
+        let mut runner = TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(42),
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let strat = any::<Refined<Vec<u8>, And<LenItems<256, 256>, Distinct>>>();
+        let perm = strat.new_tree(&mut runner).unwrap().current();
+        assert_eq!(perm.as_inner().len(), 256);
+        assert!(Distinct::check(perm.as_inner()).is_ok());
+    }
+}

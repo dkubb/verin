@@ -4,6 +4,7 @@
 //! neither Layer 1–2 primitives, Layer 4 boundary adapters, nor `verin-macros`
 //! expansions can ever forge an unvalidated `Refined` value.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -11,13 +12,22 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
+use core::num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+    NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+};
+use core::time::Duration;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
-use super::traits::{Implies, Normalize, Predicate, force_gate};
+use super::sealed::SealedClonePreserving;
+use super::traits::{ClonePreservingFor, Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
 use crate::composition::And;
-use crate::primitive::{NonEmptyVec, NormalizedPostcondition, StrRule};
+use crate::primitive::{
+    Distinct, DistinctBy, DistinctChecker, LenEntries, LenItems, NonEmptyVec,
+    NormalizedPostcondition, StrRule,
+};
 
 /// Zero-sized, invariant predicate marker preserving `Send`/`Sync`/
 /// `Unpin` and `#[repr(transparent)]` layout while remaining Verus-friendly.
@@ -261,6 +271,25 @@ impl<T: Value, P> Refined<T, P> {
     ) -> Result<Refined<U, Q>, Q::Error> {
         Refined::<U, Q>::try_new(f(self.inner))
     }
+
+    /// Clone the inner carrier and re-verify predicate `P`.
+    ///
+    /// Use this when `(T, P)` does not implement [`ClonePreservingFor`] (for
+    /// example, custom `Predicate<Vec<T>>` checks or `distinct_by` projections
+    /// over non-`Copy` elements that may observe allocation capacity).
+    ///
+    /// # Errors
+    ///
+    /// Returns `P::Error` if cloning drops a representation property required
+    /// by `P`.
+    #[inline]
+    pub fn try_clone(&self) -> Result<Self, P::Error>
+    where
+        T: Clone,
+        P: Predicate<T>,
+    {
+        Self::try_new(self.inner.clone())
+    }
 }
 
 impl<P: Predicate<str>> Refined<String, StrRule<P>> {
@@ -309,24 +338,30 @@ impl<T: Value, P: NonEmptyVec> Refined<Vec<T>, P> {
 }
 
 impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
-    /// Push `item` onto the underlying `Vec`, rolling back atomically if `P`
-    /// fails.
+    /// Push `item` onto the underlying `Vec`, rolling back both the pushed
+    /// element and any growth allocation atomically if `P` fails or panics.
     ///
     /// # Errors
     ///
-    /// Returns `P::Error` and leaves `self` unchanged if pushing `item` would
-    /// violate `P`.
+    /// Returns `P::Error` and restores `self` (both elements and capacity) if
+    /// pushing `item` would violate `P`.
     #[inline]
     pub fn try_push(&mut self, item: T) -> Result<(), P::Error> {
-        struct PopOnDrop<'a, U>(&'a mut Vec<U>);
-        impl<U> Drop for PopOnDrop<'_, U> {
+        struct RestoreOnDrop<'a, U>(&'a mut Vec<U>, usize);
+        impl<U> Drop for RestoreOnDrop<'_, U> {
             fn drop(&mut self) {
                 drop(self.0.pop());
+                if self.0.capacity() != self.1 {
+                    let mut restored = Vec::with_capacity(self.1);
+                    restored.append(self.0);
+                    *self.0 = restored;
+                }
             }
         }
 
+        let old_cap = self.inner.capacity();
         self.inner.push(item);
-        let guard = PopOnDrop(&mut self.inner);
+        let guard = RestoreOnDrop(&mut self.inner, old_cap);
         match P::check(guard.0) {
             Ok(()) => {
                 core::mem::forget(guard);
@@ -347,7 +382,111 @@ impl<T: Value, P> AsRef<[T]> for Refined<Vec<T>, P> {
     }
 }
 
-impl<T: Value + Clone, P> Clone for Refined<T, P> {
+macro_rules! impl_copy_clone_preserving {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl<P: ?Sized> SealedClonePreserving<P> for $ty {}
+            impl<P: ?Sized> ClonePreservingFor<P> for $ty {}
+        )*
+    };
+}
+
+impl_copy_clone_preserving!(
+    (),
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    f32,
+    f64,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroU128,
+    NonZeroUsize,
+    Duration,
+);
+
+impl<T: ?Sized, P: ?Sized> SealedClonePreserving<P> for &T {}
+impl<T: ?Sized, P: ?Sized> ClonePreservingFor<P> for &T {}
+
+#[cfg(feature = "chrono")]
+impl<P: ?Sized> SealedClonePreserving<P> for chrono::NaiveDate {}
+#[cfg(feature = "chrono")]
+impl<P: ?Sized> ClonePreservingFor<P> for chrono::NaiveDate {}
+
+#[cfg(feature = "decimal")]
+impl<P: ?Sized> SealedClonePreserving<P> for rust_decimal::Decimal {}
+#[cfg(feature = "decimal")]
+impl<P: ?Sized> ClonePreservingFor<P> for rust_decimal::Decimal {}
+
+#[cfg(feature = "uuid")]
+impl<P: ?Sized> SealedClonePreserving<P> for uuid::Uuid {}
+#[cfg(feature = "uuid")]
+impl<P: ?Sized> ClonePreservingFor<P> for uuid::Uuid {}
+
+impl<P: Predicate<str>> SealedClonePreserving<StrRule<P>> for String {}
+impl<P: Predicate<str>> ClonePreservingFor<StrRule<P>> for String {}
+
+#[cfg(feature = "url")]
+impl SealedClonePreserving<crate::boundary::url::HttpUrl> for url::Url {}
+#[cfg(feature = "url")]
+impl ClonePreservingFor<crate::boundary::url::HttpUrl> for url::Url {}
+
+impl<T, const MIN: usize, const MAX: usize> SealedClonePreserving<LenItems<MIN, MAX>> for Vec<T> {}
+impl<T, const MIN: usize, const MAX: usize> ClonePreservingFor<LenItems<MIN, MAX>> for Vec<T> {}
+
+impl<T: Ord> SealedClonePreserving<Distinct> for Vec<T> {}
+impl<T: Ord> ClonePreservingFor<Distinct> for Vec<T> {}
+
+impl<T: Copy, C: DistinctChecker<T>> SealedClonePreserving<DistinctBy<C>> for Vec<T> {}
+impl<T: Copy, C: DistinctChecker<T>> ClonePreservingFor<DistinctBy<C>> for Vec<T> {}
+
+impl<T, L, R> SealedClonePreserving<And<L, R>> for Vec<T> where
+    Self: ClonePreservingFor<L> + ClonePreservingFor<R>
+{
+}
+impl<T, L, R> ClonePreservingFor<And<L, R>> for Vec<T> where
+    Self: ClonePreservingFor<L> + ClonePreservingFor<R>
+{
+}
+
+impl<K, V, const MIN: usize, const MAX: usize> SealedClonePreserving<LenEntries<MIN, MAX>>
+    for BTreeMap<K, V>
+{
+}
+impl<K, V, const MIN: usize, const MAX: usize> ClonePreservingFor<LenEntries<MIN, MAX>>
+    for BTreeMap<K, V>
+{
+}
+
+impl<K, V, L, R> SealedClonePreserving<And<L, R>> for BTreeMap<K, V> where
+    Self: ClonePreservingFor<L> + ClonePreservingFor<R>
+{
+}
+impl<K, V, L, R> ClonePreservingFor<And<L, R>> for BTreeMap<K, V> where
+    Self: ClonePreservingFor<L> + ClonePreservingFor<R>
+{
+}
+
+impl<T: Value + Clone + ClonePreservingFor<P>, P> Clone for Refined<T, P> {
     #[inline]
     #[allow(clippy::clone_on_copy)]
     fn clone(&self) -> Self {
@@ -355,7 +494,7 @@ impl<T: Value + Clone, P> Clone for Refined<T, P> {
     }
 }
 
-impl<T: Value + Copy, P> Copy for Refined<T, P> {}
+impl<T: Value + Copy + ClonePreservingFor<P>, P> Copy for Refined<T, P> {}
 
 impl<T: Value, P> AsRef<T> for Refined<T, P> {
     #[inline]
@@ -678,8 +817,21 @@ mod tests {
                 use alloc::vec;
                 use alloc::vec::Vec;
 
-                use crate::kernel::Refined;
+                use crate::kernel::{Predicate, Refined};
                 use crate::primitive::{LenError, LenItems};
+
+                struct ExactCap1;
+                impl Predicate<Vec<u8>> for ExactCap1 {
+                    type Error = (usize, usize);
+
+                    fn check(v: &Vec<u8>) -> Result<(), Self::Error> {
+                        if v.len() <= 1 && v.capacity() <= 1 {
+                            Ok(())
+                        } else {
+                            Err((v.len(), v.capacity()))
+                        }
+                    }
+                }
 
                 #[test]
                 fn pushes_when_valid_and_rolls_back_atomically_on_error() {
@@ -689,6 +841,48 @@ mod tests {
 
                     assert_eq!(v.try_push(3), Err(LenError { actual: 3 }));
                     assert_eq!(v.as_inner(), &vec![1, 2]);
+
+                    let mut tight = Refined::<Vec<u8>, ExactCap1>::try_new(vec![7]).unwrap();
+                    assert!(tight.try_push(8).is_err());
+                    assert_eq!(tight.as_inner(), &vec![7]);
+                    assert_eq!(ExactCap1::check(tight.as_inner()), Ok(()));
+                    assert!(ExactCap1::check(&Vec::with_capacity(2)).is_err());
+
+                    let mut spare = Vec::with_capacity(4);
+                    spare.push(1_i32);
+                    spare.push(2_i32);
+                    let mut with_spare =
+                        Refined::<Vec<i32>, LenItems<1, 2>>::try_new(spare).unwrap();
+                    assert_eq!(with_spare.try_push(3), Err(LenError { actual: 3 }));
+                    assert_eq!(with_spare.as_inner().capacity(), 4);
+                }
+            }
+
+            pub(super) mod try_clone {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use crate::kernel::{Predicate, Refined};
+                use crate::primitive::LenItems;
+
+                struct SpareCap;
+                impl Predicate<Vec<u8>> for SpareCap {
+                    type Error = (usize, usize);
+
+                    fn check(v: &Vec<u8>) -> Result<(), Self::Error> {
+                        if v.len() < v.capacity() { Ok(()) } else { Err((v.len(), v.capacity())) }
+                    }
+                }
+
+                #[test]
+                fn clones_and_rechecks_predicate() {
+                    let ok = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![7]).unwrap();
+                    assert_eq!(ok.try_clone(), Ok(ok.clone()));
+
+                    let mut raw = Vec::with_capacity(2);
+                    raw.push(7);
+                    let spare = Refined::<Vec<u8>, SpareCap>::try_new(raw).unwrap();
+                    assert_eq!(spare.try_clone(), Err((1, 1)));
                 }
             }
 
@@ -1328,8 +1522,42 @@ mod proptests {
                         prop_assert!(v.try_push(b).is_ok());
                         prop_assert_eq!(v.as_inner(), &vec![a, b]);
 
+                        let cap_before = v.as_inner().capacity();
                         prop_assert_eq!(v.try_push(c), Err(LenError { actual: 3 }));
                         prop_assert_eq!(v.as_inner(), &vec![a, b]);
+                        prop_assert_eq!(v.as_inner().capacity(), cap_before);
+
+                        let mut spare = Vec::with_capacity(4);
+                        spare.push(a);
+                        spare.push(b);
+                        let mut with_spare =
+                            Refined::<Vec<i32>, LenItems<1, 2>>::try_new(spare).unwrap();
+                        prop_assert_eq!(with_spare.try_push(c), Err(LenError { actual: 3 }));
+                        prop_assert_eq!(with_spare.as_inner().capacity(), 4);
+                    }
+                }
+            }
+
+            pub(super) mod try_clone {
+                use alloc::vec;
+                use alloc::vec::Vec;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::LenItems;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn cloned_refined_value_preserves_inner_and_predicate(a in any::<u8>()) {
+                        let v = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![a]).unwrap();
+                        prop_assert_eq!(v.try_clone(), Ok(v.clone()));
                     }
                 }
             }

@@ -5,6 +5,7 @@
 //! panic-free `.first()`, bounded `serde` streaming, and checked `try_push`.
 
 use core::num::NonZeroU16;
+use verin::DomainType;
 
 /// SKU identifier in 2..=16 uppercase ASCII characters.
 #[verin::domain(chars(2..=16), each_char(ascii_uppercase | ascii_digit | '-'))]
@@ -52,7 +53,7 @@ impl LineItem {
 
 /// Non-empty order with 1..=64 line items and no duplicate SKUs.
 #[verin::domain(len(1..=64), distinct_by(LineItem::sku), no_proptest)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct OrderLines(Vec<LineItem>);
 
 /// Return the primary line item without `Option` or `.unwrap()` — `len(1..=64)`
@@ -78,6 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Checked mutation preserves both length and uniqueness invariants:
     lines.try_push(coat)?;
     assert_eq!(lines.as_inner().len(), 2);
+    assert_eq!(lines.try_clone()?, lines);
     assert_eq!(lines.last().sku.as_ref(), "COAT-09");
 
     // Pushing a duplicate SKU fails and leaves `lines` unchanged:

@@ -34,7 +34,7 @@ impl ExampleEntry {
 }
 
 #[verin::domain(len(1..=64), distinct_by(ExampleEntry::name), no_proptest)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ExampleList(Vec<ExampleEntry>);
 
 #[derive(Debug, Deserialize)]
