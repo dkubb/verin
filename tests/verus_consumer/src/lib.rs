@@ -641,7 +641,7 @@ verin::verus! {
         slug.as_str().as_bytes()[0]
     }
 
-    /// Downstream proof exercising verified normalization (`trim`, `ascii_uppercase`) on `NormalizedCode`.
+    /// Downstream proof exercising verified normalization (`trim_ascii`, `ascii_uppercase`) on `NormalizedCode`.
     pub fn first_normalized_code_byte(code: &NormalizedCode) -> (out: u8)
         ensures
             out == code@[0],
