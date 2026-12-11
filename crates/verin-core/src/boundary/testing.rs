@@ -15,6 +15,7 @@ use proptest::arbitrary::Arbitrary;
 use proptest::prelude::{BoxedStrategy, Strategy};
 use proptest::test_runner::{Config, TestRunner};
 
+use crate::algebra::schema::StrSampleHint;
 use crate::algebra::{CharSet, PredicateSchema, Schema};
 use crate::boundary::float::{FloatCarrier, f32_inward_bounds};
 use crate::kernel::sealed::Sealed;
@@ -44,24 +45,376 @@ fn int_bounds_from_schema(schema: &Schema, carrier_min: i128, carrier_max: i128)
     }
 }
 
-fn str_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>) {
-    match schema {
-        Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
-            if let Some(mc) = *max_chars {
-                if charset.allow_non_ascii && *min_bytes > mc {
-                    let lo = (*min_chars).max(min_bytes.div_ceil(4));
-                    return (lo, mc.max(lo), alloc::vec!['é', '中', '🦀']);
-                }
-            }
-            let lo = (*min_chars).max(*min_bytes);
-            let hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
-                .unwrap_or_else(|| lo.saturating_add(16));
-            let chars = charset.ascii_chars();
-            let pool = if chars.is_empty() { Vec::from(['a']) } else { chars };
-            (lo, hi.max(lo), pool)
-        }
-        _ => (1, 8, ('a'..='z').collect()),
+const fn can_realize_utf8(mask: u8, nc: usize, nb: usize) -> bool {
+    if nc == 0 {
+        return nb == 0;
     }
+    match mask & 0b1111 {
+        0b0000 => false,
+        0b0001 => nb == nc,
+        0b0010 => nb == nc.saturating_mul(2),
+        0b0100 => nb == nc.saturating_mul(3),
+        0b1000 => nb == nc.saturating_mul(4),
+        0b0011 => nb >= nc && nb <= nc.saturating_mul(2),
+        0b0110 => nb >= nc.saturating_mul(2) && nb <= nc.saturating_mul(3),
+        0b1100 => nb >= nc.saturating_mul(3) && nb <= nc.saturating_mul(4),
+        0b0101 => nb >= nc && nb <= nc.saturating_mul(3) && (nb - nc) % 2 == 0,
+        0b1010 => {
+            nb >= nc.saturating_mul(2)
+                && nb <= nc.saturating_mul(4)
+                && (nb - nc.saturating_mul(2)) % 2 == 0
+        }
+        0b1001 => nb >= nc && nb <= nc.saturating_mul(4) && (nb - nc) % 3 == 0,
+        0b0111 => nb >= nc && nb <= nc.saturating_mul(3),
+        0b1110 => nb >= nc.saturating_mul(2) && nb <= nc.saturating_mul(4),
+        0b1011 => nb >= nc && nb <= nc.saturating_mul(4) && nb != nc.saturating_mul(4) - 1,
+        0b1101 => nb >= nc && nb <= nc.saturating_mul(4) && nb != nc.saturating_add(1),
+        _ => nb >= nc && nb <= nc.saturating_mul(4),
+    }
+}
+
+fn utf8_width_bounds(mask: u8) -> (usize, usize) {
+    let min_bpc = (mask.trailing_zeros() as usize) + 1;
+    let max_bpc = 8 - (mask.leading_zeros() as usize);
+    (min_bpc, max_bpc)
+}
+
+fn default_path_chars() -> Vec<char> {
+    let mut out: Vec<char> = ('a'..='z').collect();
+    out.extend('0'..='9');
+    out.push('_');
+    out.push('-');
+    out
+}
+
+fn utf8_width_pools(
+    charset: CharSet,
+    non_ascii_literals: Option<&[char]>,
+    is_path: bool,
+) -> ([Vec<char>; 4], u8) {
+    const W2: [char; 4] = ['é', 'ü', 'ñ', 'Ω'];
+    const W3: [char; 4] = ['中', '文', '日', '€'];
+    const W4: [char; 4] = ['🦀', '🚀', '🎉', '𝄞'];
+    let w1 = if is_path {
+        charset.intersect(CharSet::PATH_SEGMENT_SAFE).ascii_chars()
+    } else {
+        charset.ascii_chars()
+    };
+    let mut pools = [w1, Vec::new(), Vec::new(), Vec::new()];
+    if charset.allow_non_ascii {
+        if let Some(lits) = non_ascii_literals {
+            for &ch in lits {
+                pools[ch.len_utf8() - 1].push(ch);
+            }
+        } else {
+            pools[1].extend_from_slice(&W2);
+            pools[2].extend_from_slice(&W3);
+            pools[3].extend_from_slice(&W4);
+        }
+    }
+    let mut mask = 0_u8;
+    for (idx, pool) in pools.iter().enumerate() {
+        if !pool.is_empty() {
+            mask |= 1_u8 << idx;
+        }
+    }
+    (pools, mask)
+}
+
+fn trimmed_edge_pools(pools: &[Vec<char>; 4], trimmed: bool) -> [Vec<char>; 4] {
+    if !trimmed {
+        return pools.clone();
+    }
+    core::array::from_fn(|idx| {
+        let non_ws: Vec<char> = pools[idx].iter().copied().filter(|c| !c.is_whitespace()).collect();
+        if non_ws.is_empty() { pools[idx].clone() } else { non_ws }
+    })
+}
+
+fn synthesize_exact_utf8_pools(
+    nc: usize,
+    nb: usize,
+    pools: &[Vec<char>; 4],
+    edge_pools: &[Vec<char>; 4],
+    mask: u8,
+    choices: &[u8],
+) -> String {
+    let mut out = String::with_capacity(nb);
+    let mut rem_c = nc;
+    let mut rem_b = nb;
+    for (idx, &byte) in choices.iter().take(nc).enumerate() {
+        rem_c -= 1;
+        let mut valid = [0_usize; 4];
+        let mut valid_len = 0_usize;
+        for w in 1_usize..=4 {
+            if (mask & (1_u8 << (w - 1))) != 0
+                && rem_b >= w
+                && can_realize_utf8(mask, rem_c, rem_b - w)
+            {
+                valid[valid_len] = w;
+                valid_len += 1;
+            }
+        }
+        let w = valid[usize::from(byte) % valid_len];
+        let pool = if idx == 0 || idx + 1 == nc { &edge_pools[w - 1] } else { &pools[w - 1] };
+        let ch = pool[usize::from(byte >> 2) % pool.len()];
+        out.push(ch);
+        rem_b -= w;
+    }
+    out
+}
+
+fn first_realizable_nb(mask: u8, nc: usize, nb_lo: usize, nb_hi: usize) -> Option<usize> {
+    (nb_lo..=nb_hi.min(nb_lo.saturating_add(2))).find(|&nb| can_realize_utf8(mask, nc, nb))
+}
+
+fn snap_realizable_nb(mask: u8, nc: usize, nb_lo: usize, nb_hi: usize, cand: usize) -> usize {
+    (cand..=nb_hi.min(cand.saturating_add(2)))
+        .chain((nb_lo..cand).rev().take(2))
+        .find(|&nb| can_realize_utf8(mask, nc, nb))
+        .unwrap_or(nb_lo)
+}
+
+fn multibyte_utf8_pools_strategy(
+    min_chars: usize,
+    max_chars: Option<usize>,
+    min_bytes: usize,
+    max_bytes: Option<usize>,
+    pools: [Vec<char>; 4],
+    mask: u8,
+    trimmed: bool,
+) -> BoxedStrategy<String> {
+    let (min_bpc, max_bpc) = utf8_width_bounds(mask);
+    let lo_c = min_chars.max(min_bytes.div_ceil(max_bpc));
+    let hi_c_raw = max_chars.unwrap_or_else(|| lo_c.saturating_add(16));
+    let hi_c_bytes = max_bytes.map_or(hi_c_raw, |mb| hi_c_raw.min(mb / min_bpc));
+    let hi_c = hi_c_bytes.min(lo_c.saturating_add(MAX_STR_SAMPLE_SPAN)).max(lo_c);
+    let valid_ncs: Vec<usize> = (lo_c..=hi_c)
+        .filter(|&nc| {
+            let nb_lo = min_bytes.max(nc.saturating_mul(min_bpc));
+            let nb_hi = max_bytes
+                .map_or(nc.saturating_mul(max_bpc), |mb| mb.min(nc.saturating_mul(max_bpc)));
+            nb_lo <= nb_hi && first_realizable_nb(mask, nc, nb_lo, nb_hi).is_some()
+        })
+        .collect();
+    let nc_strat = if valid_ncs.is_empty() {
+        boundary_len_strategy(lo_c, hi_c)
+    } else {
+        let first = valid_ncs[0];
+        let last = valid_ncs[valid_ncs.len() - 1];
+        let mid = valid_ncs[valid_ncs.len() / 2];
+        proptest::prop_oneof![
+            2 => proptest::sample::select(alloc::vec![first, last, mid]),
+            6 => proptest::sample::select(valid_ncs),
+        ]
+        .boxed()
+    };
+    let edge_pools = trimmed_edge_pools(&pools, trimmed);
+    nc_strat
+        .prop_flat_map(move |nc| {
+            let nb_lo = min_bytes.max(nc.saturating_mul(min_bpc));
+            let nb_hi = max_bytes
+                .map_or(nc.saturating_mul(max_bpc), |mb| mb.min(nc.saturating_mul(max_bpc)))
+                .max(nb_lo);
+            let p = pools.clone();
+            let ep = edge_pools.clone();
+            (nb_lo..=nb_hi, proptest::collection::vec(proptest::arbitrary::any::<u8>(), nc..=nc))
+                .prop_map(move |(cand_nb, choices)| {
+                    let nb = snap_realizable_nb(mask, nc, nb_lo, nb_hi, cand_nb);
+                    synthesize_exact_utf8_pools(nc, nb, &p, &ep, mask, &choices)
+                })
+        })
+        .boxed()
+}
+
+fn boundary_len_strategy(lo: usize, hi: usize) -> BoxedStrategy<usize> {
+    let mid = lo.midpoint(hi);
+    proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ]
+    .boxed()
+}
+
+fn chars_strategy_from_len_strat(
+    len_strat: BoxedStrategy<usize>,
+    pool: Vec<char>,
+    trimmed: bool,
+) -> BoxedStrategy<String> {
+    let edge_pool: Vec<char> = if trimmed {
+        let non_ws: Vec<char> = pool.iter().copied().filter(|c| !c.is_whitespace()).collect();
+        if non_ws.is_empty() { pool.clone() } else { non_ws }
+    } else {
+        pool.clone()
+    };
+    len_strat
+        .prop_flat_map(move |len| {
+            let edge = edge_pool.clone();
+            let mid = pool.clone();
+            match len {
+                0 => proptest::strategy::Just(String::new()).boxed(),
+                1 => proptest::sample::select(edge).prop_map(String::from).boxed(),
+                _ => (
+                    proptest::sample::select(edge.clone()),
+                    proptest::collection::vec(proptest::sample::select(mid), (len - 2)..=(len - 2)),
+                    proptest::sample::select(edge),
+                )
+                    .prop_map(move |(first, middle, last)| {
+                        let mut s = String::with_capacity(len);
+                        s.push(first);
+                        s.extend(middle);
+                        s.push(last);
+                        s
+                    })
+                    .boxed(),
+            }
+        })
+        .boxed()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn discrete_byte_lens_strategy(
+    min_chars: usize,
+    max_chars: Option<usize>,
+    min_bytes: usize,
+    max_bytes: Option<usize>,
+    lens: &[usize],
+    pools: [Vec<char>; 4],
+    mask: u8,
+    trimmed: bool,
+    is_path: bool,
+    allow_slash: bool,
+) -> BoxedStrategy<String> {
+    let (min_bpc, max_bpc) = utf8_width_bounds(mask);
+    let mut valid_pairs: Vec<(usize, Vec<usize>)> = Vec::new();
+    for &nb in lens {
+        if nb >= min_bytes && max_bytes.is_none_or(|mb| nb <= mb) {
+            let nc_lo = min_chars.max(nb.div_ceil(max_bpc));
+            let nc_hi_raw = max_chars.unwrap_or(nb / min_bpc).min(nb / min_bpc);
+            let nc_hi = nc_hi_raw.min(nc_lo.saturating_add(MAX_STR_SAMPLE_SPAN));
+            let valid_ncs: Vec<usize> =
+                (nc_lo..=nc_hi).filter(|&nc| can_realize_utf8(mask, nc, nb)).collect();
+            if !valid_ncs.is_empty() {
+                valid_pairs.push((nb, valid_ncs));
+            }
+        }
+    }
+    if valid_pairs.is_empty() {
+        let fallback_pool =
+            if pools[0].is_empty() { default_path_chars() } else { pools[0].clone() };
+        return chars_strategy_from_len_strat(
+            proptest::sample::select(lens.to_vec()).boxed(),
+            fallback_pool,
+            trimmed,
+        );
+    }
+    if is_path && (mask & 0b0001) != 0 && valid_pairs.iter().all(|(nb, ncs)| ncs.contains(nb)) {
+        let nbs: Vec<usize> = valid_pairs.into_iter().map(|(nb, _)| nb).collect();
+        return normal_relative_path_from_len_strat(
+            proptest::sample::select(nbs).boxed(),
+            pools[0].clone(),
+            allow_slash,
+        );
+    }
+    let edge_pools = trimmed_edge_pools(&pools, trimmed);
+    proptest::sample::select(valid_pairs)
+        .prop_flat_map(move |(nb, ncs)| {
+            let p = pools.clone();
+            let ep = edge_pools.clone();
+            proptest::sample::select(ncs).prop_flat_map(move |nc| {
+                let p2 = p.clone();
+                let ep2 = ep.clone();
+                proptest::collection::vec(proptest::arbitrary::any::<u8>(), nc..=nc).prop_map(
+                    move |choices| synthesize_exact_utf8_pools(nc, nb, &p2, &ep2, mask, &choices),
+                )
+            })
+        })
+        .boxed()
+}
+
+fn raw_str_strategy_with_hint(
+    schema: &Schema,
+    hint: &StrSampleHint,
+    trimmed: bool,
+) -> BoxedStrategy<String> {
+    let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } = schema else {
+        if hint.is_normal_relative_path {
+            let len_strat = match &hint.discrete_byte_lens {
+                Some(lens) => proptest::sample::select(lens.clone()).boxed(),
+                None => boundary_len_strategy(1, 32),
+            };
+            return normal_relative_path_from_len_strat(len_strat, default_path_chars(), true);
+        }
+        let len_strat = match &hint.discrete_byte_lens {
+            Some(lens) => proptest::sample::select(lens.clone()).boxed(),
+            None => boundary_len_strategy(1, 8),
+        };
+        return chars_strategy_from_len_strat(len_strat, ('a'..='z').collect(), trimmed);
+    };
+
+    if charset.is_empty() && !hint.is_normal_relative_path {
+        return proptest::strategy::Just(String::new()).boxed();
+    }
+
+    let (mut pools, mut mask) = utf8_width_pools(
+        *charset,
+        hint.non_ascii_literals.as_deref(),
+        hint.is_normal_relative_path,
+    );
+    if mask == 0 {
+        pools[0] = default_path_chars();
+        mask = 0b0001;
+    }
+
+    let min_c = if hint.is_normal_relative_path { (*min_chars).max(1) } else { *min_chars };
+    let min_b = if hint.is_normal_relative_path { (*min_bytes).max(1) } else { *min_bytes };
+
+    if let Some(lens) = &hint.discrete_byte_lens {
+        return discrete_byte_lens_strategy(
+            min_c,
+            *max_chars,
+            min_b,
+            *max_bytes,
+            lens,
+            pools,
+            mask,
+            trimmed,
+            hint.is_normal_relative_path,
+            charset.contains('/'),
+        );
+    }
+
+    let ascii_only_realizable = (mask & 0b0001) != 0
+        && max_chars.is_none_or(|mc| min_b <= mc)
+        && hint.non_ascii_literals.is_none();
+
+    if hint.is_normal_relative_path && ascii_only_realizable {
+        let lo = min_c.max(min_b);
+        let raw_hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
+            .unwrap_or_else(|| lo.saturating_add(31))
+            .max(lo);
+        let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
+        return normal_relative_path_from_len_strat(
+            boundary_len_strategy(lo, hi),
+            pools[0].clone(),
+            charset.contains('/'),
+        );
+    }
+
+    if ascii_only_realizable {
+        let lo = min_c.max(min_b);
+        let raw_hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
+            .unwrap_or_else(|| lo.saturating_add(16))
+            .max(lo);
+        let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
+        return chars_strategy_from_len_strat(
+            boundary_len_strategy(lo, hi),
+            pools[0].clone(),
+            trimmed,
+        );
+    }
+
+    multibyte_utf8_pools_strategy(min_c, *max_chars, min_b, *max_bytes, pools, mask, trimmed)
 }
 
 /// Boundary-biased constructive `proptest` strategy for any [`Numeric`] carrier
@@ -127,29 +480,41 @@ pub fn bounded_str_strategy(
         .boxed()
 }
 
-fn raw_str_schema_strategy(schema: &Schema) -> BoxedStrategy<String> {
-    let (lo, raw_hi, pool) = str_spec_from_schema(schema);
-    let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
-    len_strat
-        .prop_flat_map(move |len| {
-            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
-        })
-        .prop_map(|chars| chars.into_iter().collect::<String>())
-        .boxed()
-}
-
 /// Boundary-biased constructive `proptest` strategy for any string
 /// [`DomainType`] whose [`Schema`] is a non-opaque `Schema::Str`.
 pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    raw_str_schema_strategy(&D::schema())
+    raw_str_strategy_with_hint(&D::schema(), &StrSampleHint::default(), false)
+        .prop_filter_map("admissible string", |s| D::try_new(s).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for trimmed string
+/// [`DomainType`]s (`normalize(trim | trim_ascii)`): keeps interior whitespace
+/// in the sampled state space while drawing non-whitespace characters at both
+/// endpoints for zero rejection overhead.
+pub fn str_domain_strategy_trimmed<D>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    raw_str_strategy_with_hint(&D::schema(), &StrSampleHint::default(), true)
+        .prop_filter_map("admissible trimmed string", |s| D::try_new(s).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any string
+/// [`DomainType`] whose predicate implements [`PredicateSchema<String>`],
+/// combining [`DomainType::schema`] with [`StrSampleHint`] (path, discrete byte
+/// lengths, and non-ASCII literals) for zero-rejection sampling.
+pub fn str_domain_strategy_from_pred<D>(trimmed: bool) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+    D::Predicate: PredicateSchema<String>,
+{
+    let hint = <D::Predicate as PredicateSchema<String>>::__str_sample_hint();
+    raw_str_strategy_with_hint(&D::schema(), &hint, trimmed)
         .prop_filter_map("admissible string", |s| D::try_new(s).ok())
         .boxed()
 }
@@ -161,55 +526,21 @@ pub fn str_domain_strategy_with_lens<D>(lens: &'static [usize]) -> BoxedStrategy
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    let (lo, hi, pool) = str_spec_from_schema(&D::schema());
-    let valid_lens: Vec<usize> =
-        lens.iter().copied().filter(|&len| len >= lo && len <= hi).collect();
-    let chosen = if valid_lens.is_empty() { lens.to_vec() } else { valid_lens };
-    proptest::sample::select(chosen)
-        .prop_flat_map(move |len| {
-            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
-        })
-        .prop_filter_map("admissible discrete-length string", |chars| {
-            let s: String = chars.into_iter().collect();
-            D::try_new(s).ok()
-        })
+    let hint = StrSampleHint {
+        is_normal_relative_path: false,
+        discrete_byte_lens: Some(lens.to_vec()),
+        non_ascii_literals: None,
+    };
+    raw_str_strategy_with_hint(&D::schema(), &hint, false)
+        .prop_filter_map("admissible discrete-length string", |s| D::try_new(s).ok())
         .boxed()
 }
 
-fn path_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>, bool) {
-    let default_chars = || {
-        let mut out: Vec<char> = ('a'..='z').collect();
-        out.extend('0'..='9');
-        out.push('_');
-        out.push('-');
-        out
-    };
-    match schema {
-        Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
-            let lo = (*min_chars).max(*min_bytes).max(1);
-            let raw_hi = crate::algebra::schema::min_opt(*max_chars, *max_bytes)
-                .unwrap_or_else(|| lo.saturating_add(31))
-                .max(lo);
-            let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-            let safe = charset.intersect(CharSet::PATH_SEGMENT_SAFE).ascii_chars();
-            let pool = if safe.is_empty() { default_chars() } else { safe };
-            (lo, hi, pool, charset.contains('/'))
-        }
-        _ => (1, 32, default_chars(), true),
-    }
-}
-
-fn normal_relative_path_raw_strategy(
-    lo: usize,
-    hi: usize,
+fn normal_relative_path_from_len_strat(
+    len_strat: BoxedStrategy<usize>,
     seg_chars: Vec<char>,
     allow_slash: bool,
 ) -> BoxedStrategy<String> {
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
     let slash_mode = proptest::prop_oneof![
         2 => proptest::strategy::Just(0_u8),
         3 => proptest::strategy::Just(1_u8),
@@ -238,9 +569,32 @@ pub fn normal_relative_path_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    let (lo, hi, seg_chars, allow_slash) = path_spec_from_schema(&D::schema());
-    normal_relative_path_raw_strategy(lo, hi, seg_chars, allow_slash)
+    let hint = StrSampleHint {
+        is_normal_relative_path: true,
+        discrete_byte_lens: None,
+        non_ascii_literals: None,
+    };
+    raw_str_strategy_with_hint(&D::schema(), &hint, false)
         .prop_filter_map("admissible normal relative path", |path| D::try_new(path).ok())
+        .boxed()
+}
+
+/// Constructive `proptest` strategy for
+/// [`crate::primitive::NormalRelativePath`] domains with discrete allowed byte
+/// lengths (e.g. `normal_relative_path, bytes(8 | 16)`), with zero rejections.
+pub fn normal_relative_path_strategy_with_lens<D>(lens: &'static [usize]) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    let hint = StrSampleHint {
+        is_normal_relative_path: true,
+        discrete_byte_lens: Some(lens.to_vec()),
+        non_ascii_literals: None,
+    };
+    raw_str_strategy_with_hint(&D::schema(), &hint, false)
+        .prop_filter_map("admissible discrete-length normal relative path", |path| {
+            D::try_new(path).ok()
+        })
         .boxed()
 }
 
@@ -877,7 +1231,7 @@ impl RefinedSample for String {
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_str_schema_strategy(&P::schema())
+        raw_str_strategy_with_hint(&P::schema(), &P::__str_sample_hint(), false)
             .prop_filter_map("admissible refined string", |s| Refined::<Self, P>::try_new(s).ok())
             .boxed()
     }
@@ -1575,28 +1929,363 @@ mod tests {
         }
     }
 
-    mod str_domain_strategy_with_lens {
+    mod str_domain_strategy_trimmed {
         use proptest::test_runner::{Config, TestRunner};
 
-        use super::super::str_domain_strategy_with_lens;
-        use super::super::test_support::UnboundedNonEmptyStr;
+        use super::super::str_domain_strategy_trimmed;
+        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr};
         use crate::kernel::DomainType;
 
         #[test]
-        fn filters_valid_lengths_and_falls_back_when_none_match_schema() {
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
-            // UnboundedNonEmptyStr has schema range lo=1, hi=17:
-            // 0 fails `len >= lo`, 20 fails `len <= hi`, 2 matches.
+        fn generates_trimmed_strings_and_handles_whitespace_only_fallback() {
+            let cfg = || Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
             TestRunner::new(cfg())
-                .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
+                .run(&str_domain_strategy_trimmed::<AsciiBoundedStr>(), |s| {
+                    let raw = s.as_inner();
+                    assert_eq!(raw.trim(), raw);
+                    assert!((1..=4).contains(&raw.len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_trimmed::<SpaceOnlyStr>(), |s| {
+                    assert!(s.as_inner().chars().all(|c| c == ' '));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod str_domain_strategy_from_pred {
+        use alloc::string::String;
+
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::{PredSchema, TestDom};
+        use super::super::{
+            StrSampleHint, can_realize_utf8, raw_str_strategy_with_hint, snap_realizable_nb,
+            str_domain_strategy_from_pred,
+        };
+        use crate::algebra::{CharSet, Schema};
+        use crate::composition::And;
+        use crate::kernel::DomainType;
+        use crate::primitive::{
+            CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NormalRelativePath,
+            StrRule,
+        };
+
+        type SingleWidePred = StrRule<And<LenChars<1, 1>, LenBytesEither<2, 3>>>;
+        type SingleWideDom = TestDom<String, SingleWidePred, PredSchema>;
+        type MixedLitPred = StrRule<
+            And<
+                LenChars<1, 1>,
+                And<LenBytes<2, 2>, EachChar<CharOr<CharLiteral<'a'>, CharLiteral<'ß'>>>>,
+            >,
+        >;
+        type MixedLitDom = TestDom<String, MixedLitPred, PredSchema>;
+        type TrimmedMixedPred = StrRule<
+            And<
+                LenChars<1, 3>,
+                EachChar<CharOr<CharLiteral<' '>, CharOr<CharLiteral<'a'>, CharLiteral<'ß'>>>>,
+            >,
+        >;
+        type TrimmedMixedDom = TestDom<String, TrimmedMixedPred, PredSchema>;
+        type ShortPathPred = StrRule<And<LenChars<1, 1>, And<LenBytes<2, 2>, NormalRelativePath>>>;
+        type ShortPathDom = TestDom<String, ShortPathPred, PredSchema>;
+
+        #[test]
+        fn utf8_width_mask_reachability_matches_exhaustive_dp() {
+            for mask in 0_u8..=15_u8 {
+                assert!(can_realize_utf8(mask, 0, 0));
+                assert!(!can_realize_utf8(mask, 0, 1));
+                for nc in 1_usize..=4 {
+                    for nb in 0_usize..=16 {
+                        let mut dp = [false; 17];
+                        dp[0] = true;
+                        for _ in 0..nc {
+                            let mut next = [false; 17];
+                            for (cur, &ok) in dp.iter().enumerate() {
+                                if ok {
+                                    for w in 1..=4 {
+                                        if (mask & (1 << (w - 1))) != 0 {
+                                            next[cur + w] = true;
+                                        }
+                                    }
+                                }
+                            }
+                            dp = next;
+                        }
+                        assert_eq!(
+                            can_realize_utf8(mask, nc, nb),
+                            dp[nb],
+                            "mask={mask:#b} nc={nc} nb={nb}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(snap_realizable_nb(0b1001, 1, 1, 4, 2), 4);
+            assert_eq!(snap_realizable_nb(0b1001, 1, 1, 4, 3), 4);
+            assert_eq!(snap_realizable_nb(0b1011, 2, 2, 8, 7), 8);
+            assert_eq!(snap_realizable_nb(0b1101, 2, 2, 8, 3), 4);
+        }
+
+        fn zero_reject_cfg() -> Config {
+            Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            }
+        }
+
+        #[test]
+        fn covers_discrete_multibyte_mixed_literals_and_multibyte_paths_with_zero_rejections() {
+            TestRunner::new(zero_reject_cfg())
+                .run(&str_domain_strategy_from_pred::<SingleWideDom>(false), |s| {
+                    assert_eq!(s.as_inner().chars().count(), 1);
+                    assert!(matches!(s.as_inner().len(), 2 | 3));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(zero_reject_cfg())
+                .run(&str_domain_strategy_from_pred::<MixedLitDom>(false), |s| {
+                    assert_eq!(s.as_inner(), "ß");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(zero_reject_cfg())
+                .run(&str_domain_strategy_from_pred::<TrimmedMixedDom>(true), |s| {
+                    assert_eq!(s.as_inner().trim(), s.as_inner());
+                    assert!((1..=3).contains(&s.as_inner().chars().count()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(zero_reject_cfg())
+                .run(&str_domain_strategy_from_pred::<ShortPathDom>(false), |s| {
+                    assert_eq!(s.as_inner().chars().count(), 1);
                     assert_eq!(s.as_inner().len(), 2);
                     Ok(())
                 })
                 .unwrap();
-            // Length 20 exceeds default hi=17, exercising the empty-filtered-lens fallback.
+        }
+
+        #[test]
+        fn covers_fallback_and_non_ascii_path_hint_branches() {
+            let non_ascii_schema = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(2),
+                min_bytes: 2,
+                max_bytes: Some(8),
+                charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+                opaque: false,
+            };
+            TestRunner::new(zero_reject_cfg())
+                .run(
+                    &raw_str_strategy_with_hint(
+                        &non_ascii_schema,
+                        &StrSampleHint::default(),
+                        false,
+                    ),
+                    |s| {
+                        assert!((1..=2).contains(&s.chars().count()));
+                        assert!((2..=8).contains(&s.len()));
+                        assert!(s.chars().all(|c| !c.is_ascii()));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            let opaque_path_hint = StrSampleHint {
+                is_normal_relative_path: true,
+                discrete_byte_lens: Some(alloc::vec![4, 8]),
+                non_ascii_literals: None,
+            };
+            TestRunner::new(zero_reject_cfg())
+                .run(&raw_str_strategy_with_hint(&Schema::Opaque, &opaque_path_hint, false), |s| {
+                    assert!(matches!(s.len(), 4 | 8));
+                    Ok(())
+                })
+                .unwrap();
+            let disjoint_hint = StrSampleHint {
+                is_normal_relative_path: false,
+                discrete_byte_lens: Some(alloc::vec![99]),
+                non_ascii_literals: None,
+            };
+            drop(raw_str_strategy_with_hint(&non_ascii_schema, &disjoint_hint, false));
+            let ascii_schema = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(4),
+                min_bytes: 1,
+                max_bytes: Some(4),
+                charset: CharSet::ASCII_LOWERCASE,
+                opaque: false,
+            };
+            drop(raw_str_strategy_with_hint(&ascii_schema, &disjoint_hint, false));
+            let mb_path_schema = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(1),
+                min_bytes: 2,
+                max_bytes: Some(3),
+                charset: CharSet::ANY,
+                opaque: true,
+            };
+            let mb_path_hint = StrSampleHint {
+                is_normal_relative_path: true,
+                discrete_byte_lens: Some(alloc::vec![2, 3]),
+                non_ascii_literals: None,
+            };
+            TestRunner::new(zero_reject_cfg())
+                .run(&raw_str_strategy_with_hint(&mb_path_schema, &mb_path_hint, false), |s| {
+                    assert_eq!(s.chars().count(), 1);
+                    assert!(matches!(s.len(), 2 | 3));
+                    Ok(())
+                })
+                .unwrap();
+            let non_ascii_path_hint = StrSampleHint {
+                is_normal_relative_path: true,
+                discrete_byte_lens: Some(alloc::vec![2, 4]),
+                non_ascii_literals: None,
+            };
+            TestRunner::new(zero_reject_cfg())
+                .run(
+                    &raw_str_strategy_with_hint(&non_ascii_schema, &non_ascii_path_hint, false),
+                    |s| {
+                        assert!(matches!(s.len(), 2 | 4));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn covers_unreachable_discrete_and_step3_fallbacks() {
+            let non_ascii_unbounded = Schema::Str {
+                min_chars: 1,
+                max_chars: None,
+                min_bytes: 2,
+                max_bytes: None,
+                charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+                opaque: false,
+            };
+            TestRunner::new(zero_reject_cfg())
+                .run(
+                    &raw_str_strategy_with_hint(
+                        &non_ascii_unbounded,
+                        &StrSampleHint::default(),
+                        false,
+                    ),
+                    |s| {
+                        assert_ne!(s, "");
+                        assert!(s.chars().all(|c| !c.is_ascii()));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            let step3_discrete_hint = StrSampleHint {
+                is_normal_relative_path: false,
+                discrete_byte_lens: Some(alloc::vec![2]),
+                non_ascii_literals: Some(alloc::vec!['🦀']),
+            };
+            let step3_hint = StrSampleHint {
+                is_normal_relative_path: false,
+                discrete_byte_lens: None,
+                non_ascii_literals: Some(alloc::vec!['🦀']),
+            };
+            let unreachable_schema = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(1),
+                min_bytes: 2,
+                max_bytes: Some(3),
+                charset: CharSet { ascii_mask: 1u128 << b'a', allow_non_ascii: true },
+                opaque: true,
+            };
+            drop(raw_str_strategy_with_hint(&unreachable_schema, &step3_discrete_hint, false));
+            drop(raw_str_strategy_with_hint(&unreachable_schema, &step3_hint, false));
+        }
+    }
+
+    mod str_domain_strategy_with_lens {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy_with_lens;
+        use super::super::test_support::{
+            AsciiBoundedStr, EmptyCharsetStr, OpaqueSchemaStr, UnboundedNonEmptyStr,
+        };
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn filters_valid_lengths_and_falls_back_when_none_match_schema() {
+            let cfg = || Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            // UnboundedNonEmptyStr has no upper cap: 0 fails `len >= 1`, 2 and 20 both pass.
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
+                    assert!(matches!(s.as_inner().len(), 2 | 20));
+                    Ok(())
+                })
+                .unwrap();
+            // AsciiBoundedStr has explicit bounds 1..=4: 0 and 20 are filtered out.
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<AsciiBoundedStr>(&[0, 2, 20]), |s| {
+                    assert_eq!(s.as_inner().len(), 2);
+                    Ok(())
+                })
+                .unwrap();
+            // Empty-filtered fallback when no candidate matches schema bounds:
             TestRunner::new(cfg())
                 .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[20]), |s| {
                     assert_eq!(s.as_inner().len(), 20);
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<OpaqueSchemaStr>(&[3, 5]), |s| {
+                    assert!(matches!(s.as_inner().len(), 3 | 5));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy_with_lens::<EmptyCharsetStr>(&[0]), |s| {
+                    assert_eq!(s.as_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    mod normal_relative_path_strategy_with_lens {
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::normal_relative_path_strategy_with_lens;
+        use super::super::test_support::RelPathStr;
+        use crate::kernel::DomainType;
+
+        #[test]
+        fn generates_discrete_length_normal_relative_paths_with_zero_rejections() {
+            let cfg = Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            TestRunner::new(cfg)
+                .run(&normal_relative_path_strategy_with_lens::<RelPathStr>(&[4, 8]), |path| {
+                    let s = path.as_inner();
+                    assert!(matches!(s.len(), 4 | 8));
+                    assert!(!s.starts_with('/'));
+                    assert!(!s.contains(".."));
                     Ok(())
                 })
                 .unwrap();
@@ -1820,12 +2509,21 @@ mod tests {
                 use proptest::test_runner::{Config, TestRunner};
 
                 use super::super::super::super::RefinedSample;
-                use crate::primitive::{LenBytes, NonEmpty, StrRule};
+                use crate::composition::And;
+                use crate::primitive::{
+                    CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NonEmpty,
+                    NormalRelativePath, StrRule,
+                };
 
                 #[test]
                 fn generates_admissible_refined_strings() {
-                    let cfg =
-                        || Config { cases: 16, failure_persistence: None, ..Config::default() };
+                    let cfg = || Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
                     TestRunner::new(cfg())
                         .run(&String::refined_strategy::<StrRule<NonEmpty>>(), |s| {
                             assert_ne!(s.as_inner(), "");
@@ -1837,6 +2535,60 @@ mod tests {
                             assert!((2..=5).contains(&s.as_inner().len()));
                             Ok(())
                         })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&String::refined_strategy::<StrRule<NormalRelativePath>>(), |s| {
+                            assert_ne!(s.as_inner(), "");
+                            assert!(!s.as_inner().starts_with('/'));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&String::refined_strategy::<StrRule<LenBytesEither<4, 8>>>(), |s| {
+                            assert!(matches!(s.as_inner().len(), 4 | 8));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &String::refined_strategy::<
+                                StrRule<And<NormalRelativePath, LenBytesEither<4, 8>>>,
+                            >(),
+                            |s| {
+                                assert!(matches!(s.as_inner().len(), 4 | 8));
+                                assert!(!s.as_inner().starts_with('/'));
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &String::refined_strategy::<
+                                StrRule<
+                                    And<
+                                        EachChar<CharOr<CharLiteral<'é'>, CharLiteral<'中'>>>,
+                                        LenChars<1, 4>,
+                                    >,
+                                >,
+                            >(),
+                            |s| {
+                                assert!((1..=4).contains(&s.as_inner().chars().count()));
+                                assert!(s.as_inner().chars().all(|c| matches!(c, 'é' | '中')));
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(
+                            &String::refined_strategy::<
+                                StrRule<And<LenChars<1, 4>, LenBytes<8, 8>>>,
+                            >(),
+                            |s| {
+                                assert!((1..=4).contains(&s.as_inner().chars().count()));
+                                assert_eq!(s.as_inner().len(), 8);
+                                Ok(())
+                            },
+                        )
                         .unwrap();
                 }
             }
@@ -2973,12 +3725,180 @@ mod proptests {
         }
     }
 
+    mod str_domain_strategy_trimmed {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::str_domain_strategy_trimmed;
+        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr};
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_trimmed_strings_have_zero_rejections(cases in 2_u32..=4_u32) {
+                let cfg = || Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_trimmed::<AsciiBoundedStr>(), |s| {
+                        prop_assert_eq!(s.as_inner().trim(), s.as_inner());
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_trimmed::<SpaceOnlyStr>(), |s| {
+                        prop_assert!(s.as_inner().chars().all(|c| c == ' '));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod str_domain_strategy_from_pred {
+        use alloc::string::String;
+
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::{PredSchema, TestDom};
+        use super::super::{
+            StrSampleHint, can_realize_utf8, raw_str_strategy_with_hint, snap_realizable_nb,
+            str_domain_strategy_from_pred,
+        };
+        use crate::algebra::{CharSet, Schema};
+        use crate::composition::And;
+        use crate::kernel::DomainType;
+        use crate::primitive::{
+            CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NormalRelativePath,
+            StrRule,
+        };
+
+        type SingleWidePred = StrRule<And<LenChars<1, 1>, LenBytesEither<2, 3>>>;
+        type SingleWideDom = TestDom<String, SingleWidePred, PredSchema>;
+        type MixedLitPred = StrRule<
+            And<
+                LenChars<1, 1>,
+                And<LenBytes<2, 2>, EachChar<CharOr<CharLiteral<'a'>, CharLiteral<'ß'>>>>,
+            >,
+        >;
+        type MixedLitDom = TestDom<String, MixedLitPred, PredSchema>;
+        type ShortPathPred = StrRule<And<LenChars<1, 1>, And<LenBytes<2, 2>, NormalRelativePath>>>;
+        type ShortPathDom = TestDom<String, ShortPathPred, PredSchema>;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_pred_hint_strings_have_zero_rejections(
+                mask in 0_u8..=15_u8,
+                nc in 0_usize..=4_usize,
+                nb in 0_usize..=16_usize,
+                cases in 2_u32..=4_u32,
+            ) {
+                let mut dp = [false; 17];
+                dp[0] = true;
+                for _ in 0..nc {
+                    let mut next = [false; 17];
+                    for (cur, &ok) in dp.iter().enumerate() {
+                        if ok {
+                            for w in 1..=4 {
+                                if (mask & (1 << (w - 1))) != 0 && cur + w <= 16 {
+                                    next[cur + w] = true;
+                                }
+                            }
+                        }
+                    }
+                    dp = next;
+                }
+                prop_assert_eq!(can_realize_utf8(mask, nc, nb), dp[nb]);
+                if mask != 0 && nc >= 1 {
+                    let min_bpc = (mask.trailing_zeros() as usize) + 1;
+                    let max_bpc = 8 - (mask.leading_zeros() as usize);
+                    let lo = nc * min_bpc;
+                    let hi = nc * max_bpc;
+                    let snapped = snap_realizable_nb(mask, nc, lo, hi, nb.clamp(lo, hi));
+                    prop_assert!(can_realize_utf8(mask, nc, snapped));
+                }
+
+                let cfg = || Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_from_pred::<SingleWideDom>(false), |s| {
+                        prop_assert_eq!(s.as_inner().chars().count(), 1);
+                        prop_assert!(matches!(s.as_inner().len(), 2 | 3));
+                        Ok(())
+                    })
+                    .unwrap();
+
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_from_pred::<MixedLitDom>(false), |s| {
+                        prop_assert_eq!(s.as_inner(), "ß");
+                        Ok(())
+                    })
+                    .unwrap();
+
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_from_pred::<ShortPathDom>(false), |s| {
+                        prop_assert_eq!(s.as_inner().chars().count(), 1);
+                        prop_assert_eq!(s.as_inner().len(), 2);
+                        Ok(())
+                    })
+                    .unwrap();
+
+                let non_ascii_schema = Schema::Str {
+                    min_chars: 1,
+                    max_chars: Some(2),
+                    min_bytes: 2,
+                    max_bytes: Some(8),
+                    charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+                    opaque: false,
+                };
+                TestRunner::new(cfg())
+                    .run(
+                        &raw_str_strategy_with_hint(
+                            &non_ascii_schema,
+                            &StrSampleHint::default(),
+                            false,
+                        ),
+                        |s| {
+                            prop_assert!((1..=2).contains(&s.chars().count()));
+                            prop_assert!((2..=8).contains(&s.len()));
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
     mod str_domain_strategy_with_lens {
         use proptest::prelude::*;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::str_domain_strategy_with_lens;
-        use super::super::test_support::UnboundedNonEmptyStr;
+        use super::super::test_support::{
+            AsciiBoundedStr, EmptyCharsetStr, OpaqueSchemaStr, UnboundedNonEmptyStr,
+        };
         use crate::kernel::DomainType;
 
         proptest! {
@@ -2992,11 +3912,19 @@ mod proptests {
             fn sampled_strings_match_allowed_or_fallback_lengths(cases in 1_u32..=2_u32) {
                 let cfg = || Config {
                     cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
                 };
                 TestRunner::new(cfg())
                     .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
+                        prop_assert!(matches!(s.as_inner().len(), 2 | 20));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_with_lens::<AsciiBoundedStr>(&[0, 2, 20]), |s| {
                         prop_assert_eq!(s.as_inner().len(), 2);
                         Ok(())
                     })
@@ -3004,6 +3932,53 @@ mod proptests {
                 TestRunner::new(cfg())
                     .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[20]), |s| {
                         prop_assert_eq!(s.as_inner().len(), 20);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_with_lens::<OpaqueSchemaStr>(&[3, 5]), |s| {
+                        prop_assert!(matches!(s.as_inner().len(), 3 | 5));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_with_lens::<EmptyCharsetStr>(&[0]), |s| {
+                        prop_assert_eq!(s.as_inner(), "");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod normal_relative_path_strategy_with_lens {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::normal_relative_path_strategy_with_lens;
+        use super::super::test_support::RelPathStr;
+        use crate::kernel::DomainType;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn sampled_discrete_paths_honor_lengths_with_zero_rejections(cases in 2_u32..=4_u32) {
+                let cfg = Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg)
+                    .run(&normal_relative_path_strategy_with_lens::<RelPathStr>(&[4, 8]), |path| {
+                        prop_assert!(matches!(path.as_inner().len(), 4 | 8));
+                        prop_assert!(!path.as_inner().starts_with('/'));
                         Ok(())
                     })
                     .unwrap();
@@ -3240,11 +4215,17 @@ mod proptests {
                 use proptest::prelude::*;
 
                 use super::super::super::super::RefinedSample;
-                use crate::primitive::{LenBytes, NonEmpty, StrRule};
+                use crate::composition::And;
+                use crate::primitive::{
+                    CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NonEmpty,
+                    NormalRelativePath, StrRule,
+                };
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
                         cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
                         failure_persistence: None,
                         ..proptest::test_runner::Config::default()
                     })]
@@ -3253,9 +4234,33 @@ mod proptests {
                     fn samples_valid_refined_strings(
                         non_empty in String::refined_strategy::<StrRule<NonEmpty>>(),
                         bounded in String::refined_strategy::<StrRule<LenBytes<2, 5>>>(),
+                        path in String::refined_strategy::<StrRule<NormalRelativePath>>(),
+                        either in String::refined_strategy::<StrRule<LenBytesEither<4, 8>>>(),
+                        path_either in String::refined_strategy::<
+                            StrRule<And<NormalRelativePath, LenBytesEither<4, 8>>>,
+                        >(),
+                        non_ascii in String::refined_strategy::<
+                            StrRule<
+                                And<
+                                    EachChar<CharOr<CharLiteral<'é'>, CharLiteral<'中'>>>,
+                                    LenChars<1, 4>,
+                                >,
+                            >,
+                        >(),
+                        wide in String::refined_strategy::<
+                            StrRule<And<LenChars<1, 4>, LenBytes<8, 8>>>,
+                        >(),
                     ) {
                         prop_assert!(!non_empty.as_inner().is_empty());
                         prop_assert!((2..=5).contains(&bounded.as_inner().len()));
+                        prop_assert!(!path.as_inner().is_empty());
+                        prop_assert!(!path.as_inner().starts_with('/'));
+                        prop_assert!(matches!(either.as_inner().len(), 4 | 8));
+                        prop_assert!(matches!(path_either.as_inner().len(), 4 | 8));
+                        prop_assert!((1..=4).contains(&non_ascii.as_inner().chars().count()));
+                        prop_assert!(non_ascii.as_inner().chars().all(|c| matches!(c, 'é' | '中')));
+                        prop_assert!((1..=4).contains(&wide.as_inner().chars().count()));
+                        prop_assert_eq!(wide.as_inner().len(), 8);
                     }
                 }
             }

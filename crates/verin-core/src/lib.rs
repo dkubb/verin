@@ -110,7 +110,8 @@ pub use boundary::testing::{
     BoundaryProbe, FloatSample, RefinedSample, assert_boundaries, bounded_int_strategy,
     bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy, closed_set_strategy,
     duration_domain_strategy, float_finite_strategy, float_range_strategy, int_domain_strategy,
-    map_domain_strategy, normal_relative_path_strategy, prop_total, str_domain_strategy,
+    map_domain_strategy, normal_relative_path_strategy, normal_relative_path_strategy_with_lens,
+    prop_total, str_domain_strategy, str_domain_strategy_from_pred, str_domain_strategy_trimmed,
     str_domain_strategy_with_lens, vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
     vec_domain_strategy,
 };

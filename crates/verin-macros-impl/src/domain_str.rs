@@ -9,10 +9,7 @@ use syn::{
 };
 
 use crate::bounds::{DistinctPair, OrderedRange};
-use crate::schema_emit::{
-    emit_domain_json_schema, emit_normal_relative_path_arbitrary, emit_str_arbitrary,
-    emit_str_arbitrary_with_lens,
-};
+use crate::schema_emit::{emit_domain_json_schema, emit_str_arbitrary_from_pred};
 use crate::serde_emit::emit_string_serde;
 use crate::verus_emit::emit_str_verus;
 
@@ -718,10 +715,23 @@ pub fn expand_string_domain(
     let cap_expr = TokenStream::new();
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
     let schema_impls = emit_domain_json_schema(name);
-    let bytes_either_lens = args.predicates().find_map(|p| match *p {
-        StrPredSpec::BytesEither(pair) => Some((pair.first(), pair.second())),
-        _ => None,
+    let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
+        StrPredSpec::BytesEither(pair) => {
+            let pair_lens = [pair.first(), pair.second()];
+            Some(match acc {
+                None => pair_lens.to_vec(),
+                Some(prev) => prev.into_iter().filter(|l| pair_lens.contains(l)).collect(),
+            })
+        }
+        _ => acc,
     });
+    if bytes_either_lens.as_ref().is_some_and(Vec::is_empty) {
+        return syn::Error::new(
+            name.span(),
+            "combined `bytes(a | b)` clauses have no byte length in common",
+        )
+        .into_compile_error();
+    }
     let is_path_domain = args.predicates().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
     let combined_charset =
         args.predicates().fold(verin_core::CharSet::ANY, |acc, pred| match pred {
@@ -747,9 +757,12 @@ pub fn expand_string_domain(
         )
         .into_compile_error();
     }
+    let path_segment_possible = verin_core::CharSet::PATH_SEGMENT_SAFE
+        .union(verin_core::CharSet::literal('.'))
+        .union(verin_core::CharSet::literal(':'));
     if is_path_domain
         && !combined_charset.allow_non_ascii
-        && combined_charset.intersect(verin_core::CharSet::PATH_SEGMENT_SAFE).is_empty()
+        && combined_charset.intersect(path_segment_possible).is_empty()
     {
         return syn::Error::new(
             name.span(),
@@ -759,14 +772,20 @@ pub fn expand_string_domain(
     }
     let has_non_ascii_only_each_char =
         combined_charset.ascii_mask == 0 && combined_charset.allow_non_ascii;
-    let arb_impls = if args.no_proptest || has_non_ascii_only_each_char {
+    let has_unsafe_only_path_charset = is_path_domain
+        && !combined_charset.allow_non_ascii
+        && combined_charset.intersect(verin_core::CharSet::PATH_SEGMENT_SAFE).is_empty();
+    let has_custom = args.predicates().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
+    let is_trimmed =
+        args.normalizers.iter().any(|n| matches!(n, StrNorm::Trim | StrNorm::TrimAscii));
+    let arb_impls = if args.no_proptest
+        || has_non_ascii_only_each_char
+        || has_unsafe_only_path_charset
+        || has_custom
+    {
         TokenStream::new()
-    } else if let Some((a, b)) = bytes_either_lens {
-        emit_str_arbitrary_with_lens(name, a, b)
-    } else if is_path_domain {
-        emit_normal_relative_path_arbitrary(name)
     } else {
-        emit_str_arbitrary(name)
+        emit_str_arbitrary_from_pred(name, is_trimmed)
     };
 
     let schema_expr =
@@ -775,7 +794,6 @@ pub fn expand_string_domain(
             quote!((#acc).intersect(&(#next)))
         });
 
-    let has_custom = args.predicates().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
     let err_derives = if has_custom && !args.error_copy {
         quote!(#[derive(Debug, Clone, PartialEq, Eq)])
     } else {
@@ -1486,7 +1504,135 @@ mod tests {
                 assert!(full.contains("with_normalization_slack ()"));
             }
             #[cfg(feature = "proptest")]
-            assert!(full.contains("normal_relative_path_strategy :: < Self > ()"));
+            assert!(
+                !full.contains("impl :: verin :: __private :: proptest :: arbitrary :: Arbitrary")
+            );
+
+            let path_only = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(path_only.contains("NormalRelativePath"));
+            #[cfg(feature = "proptest")]
+            assert!(path_only.contains("str_domain_strategy_from_pred :: < Self > (false)"));
+
+            let path_either = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(8, 16).unwrap(),
+                        ),
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(16, 32).unwrap(),
+                        ),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(path_either.contains("LenBytesEither"));
+            #[cfg(feature = "proptest")]
+            assert!(path_either.contains("str_domain_strategy_from_pred :: < Self > (false)"));
+
+            let dot_path = expand_string_domain(
+                &vis,
+                &format_ident!("DotPath"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![
+                        StrPredSpec::Chars(3, 3),
+                        StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!dot_path.contains("compile_error"));
+            assert!(!dot_path.contains("Arbitrary for DotPath"));
+
+            let colon_path = expand_string_domain(
+                &vis,
+                &format_ident!("ColonPath"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![
+                        StrPredSpec::Chars(1, 1),
+                        StrPredSpec::EachChar(CharAtom::Literal(':'), vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: true,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!colon_path.contains("compile_error"));
+
+            let disjoint_either = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(4, 8).unwrap(),
+                    ),
+                    rest_preds: vec![StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(12, 16).unwrap(),
+                    )],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(disjoint_either.contains("no byte length in common"));
+
+            let trimmed = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::Trim],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(trimmed.contains("Trim"));
+            #[cfg(feature = "proptest")]
+            assert!(trimmed.contains("str_domain_strategy_from_pred :: < Self > (true)"));
 
             let either = expand_string_domain(
                 &vis,
@@ -1518,10 +1664,7 @@ mod tests {
                 assert!(!either.contains("with_normalization_slack"));
             }
             #[cfg(feature = "proptest")]
-            assert!(
-                either
-                    .contains("str_domain_strategy_with_lens :: < Self > (& [40usize , 64usize])")
-            );
+            assert!(either.contains("str_domain_strategy_from_pred :: < Self > (false)"));
 
             let no_prop = expand_string_domain(
                 &vis,
@@ -1576,7 +1719,7 @@ mod tests {
                 assert!(!plain_arb.contains("tightest"));
             }
             #[cfg(feature = "proptest")]
-            assert!(plain_arb.contains("str_domain_strategy :: < Self > ()"));
+            assert!(plain_arb.contains("str_domain_strategy_from_pred :: < Self > (false)"));
             #[cfg(feature = "schemars")]
             assert!(plain_arb.contains("JsonSchema for Code"));
         }
@@ -2302,9 +2445,7 @@ mod proptests {
                 let expected_cap_bytes =
                     format!(":: verin :: __private :: StrCap :: Bytes ({max_bytes}usize)");
                 #[cfg(feature = "proptest")]
-                let expected_lens_strat = format!(
-                    "str_domain_strategy_with_lens :: < Self > (& [{min}usize , {max_bytes}usize])"
-                );
+                let expected_lens_strat = "str_domain_strategy_from_pred :: < Self > (false)";
                 #[cfg(feature = "schemars")]
                 let expected_json_schema = format!("JsonSchema for {name}");
 
@@ -2372,7 +2513,117 @@ mod proptests {
                     prop_assert!(full.contains("with_normalization_slack ()"));
                 }
                 #[cfg(feature = "proptest")]
-                prop_assert!(full.contains("normal_relative_path_strategy :: < Self > ()"));
+                prop_assert!(
+                    !full.contains("impl :: verin :: __private :: proptest :: arbitrary :: Arbitrary")
+                );
+
+                let path_only = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(path_only.contains("NormalRelativePath"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(path_only.contains("str_domain_strategy_from_pred :: < Self > (false)"));
+
+                let path_either = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![
+                            StrPredSpec::BytesEither(
+                                crate::bounds::DistinctPair::try_new(min, max_bytes).unwrap(),
+                            ),
+                            StrPredSpec::BytesEither(
+                                crate::bounds::DistinctPair::try_new(max_bytes, max_bytes + 4)
+                                    .unwrap(),
+                            ),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(path_either.contains("LenBytesEither"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(path_either.contains("str_domain_strategy_from_pred :: < Self > (false)"));
+
+                let dot_path = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![
+                            StrPredSpec::Chars(3, 3),
+                            StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!dot_path.contains("compile_error"));
+                prop_assert!(!dot_path.contains("Arbitrary for"));
+
+                let disjoint_either = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(min, max_bytes).unwrap(),
+                        ),
+                        rest_preds: vec![StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(max_bytes + 2, max_bytes + 6)
+                                .unwrap(),
+                        )],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(disjoint_either.contains("no byte length in common"));
+
+                let trimmed = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::TrimAscii],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(trimmed.contains("TrimAscii"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(trimmed.contains("str_domain_strategy_from_pred :: < Self > (true)"));
 
                 let either = expand_string_domain(
                     &vis,
@@ -2402,7 +2653,7 @@ mod proptests {
                     prop_assert!(!either.contains("with_normalization_slack"));
                 }
                 #[cfg(feature = "proptest")]
-                prop_assert!(either.contains(&expected_lens_strat));
+                prop_assert!(either.contains(expected_lens_strat));
 
                 let no_prop = expand_string_domain(
                     &vis,
@@ -2519,7 +2770,7 @@ mod proptests {
                     prop_assert!(!plain.contains("tightest"));
                 }
                 #[cfg(feature = "proptest")]
-                prop_assert!(plain.contains("str_domain_strategy :: < Self > ()"));
+                prop_assert!(plain.contains("str_domain_strategy_from_pred :: < Self > (false)"));
                 #[cfg(feature = "schemars")]
                 prop_assert!(plain.contains(&expected_json_schema));
 

@@ -1185,6 +1185,70 @@ impl Schema {
     }
 }
 
+/// Constructive sampling hints complementing [`Schema::Str`] for
+/// [`crate::boundary::testing::RefinedSample`] so `NormalRelativePath`,
+/// `LenBytesEither`, and non-ASCII `CharLiteral` predicates sample with zero
+/// rejections.
+#[cfg(feature = "proptest")]
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StrSampleHint {
+    /// Whether the predicate requires [`NormalRelativePath`].
+    pub is_normal_relative_path: bool,
+    /// Allowed discrete UTF-8 byte lengths when constrained by [`LenBytesEither`].
+    pub discrete_byte_lens: Option<Vec<usize>>,
+    /// Exact non-ASCII literal characters allowed when constrained by [`CharLiteral`].
+    pub non_ascii_literals: Option<Vec<char>>,
+}
+
+#[cfg(feature = "proptest")]
+fn non_ascii_literal_opt(c: char) -> Option<Vec<char>> {
+    (!c.is_ascii()).then(|| alloc::vec![c])
+}
+
+#[cfg(feature = "proptest")]
+fn union_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char>> {
+    match (a, b) {
+        (Some(mut xs), Some(ys)) => {
+            for c in ys {
+                if !xs.contains(&c) {
+                    xs.push(c);
+                }
+            }
+            Some(xs)
+        }
+        (Some(xs), None) | (None, Some(xs)) => Some(xs),
+        (None, None) => None,
+    }
+}
+
+#[cfg(feature = "proptest")]
+fn intersect_usize_opt(a: Option<Vec<usize>>, b: Option<Vec<usize>>) -> Option<Vec<usize>> {
+    match (a, b) {
+        (Some(xs), Some(ys)) => Some(xs.into_iter().filter(|x| ys.contains(x)).collect()),
+        (Some(xs), None) | (None, Some(xs)) => Some(xs),
+        (None, None) => None,
+    }
+}
+
+#[cfg(feature = "proptest")]
+fn intersect_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char>> {
+    match (a, b) {
+        (Some(xs), Some(ys)) => Some(xs.into_iter().filter(|x| ys.contains(x)).collect()),
+        (Some(xs), None) | (None, Some(xs)) => Some(xs),
+        (None, None) => None,
+    }
+}
+
+#[cfg(feature = "proptest")]
+fn intersect_str_sample_hints(a: StrSampleHint, b: StrSampleHint) -> StrSampleHint {
+    StrSampleHint {
+        is_normal_relative_path: a.is_normal_relative_path || b.is_normal_relative_path,
+        discrete_byte_lens: intersect_usize_opt(a.discrete_byte_lens, b.discrete_byte_lens),
+        non_ascii_literals: intersect_char_opt(a.non_ascii_literals, b.non_ascii_literals),
+    }
+}
+
 /// Maps a built-in [`CharPredicate`] to its canonical [`CharSet`].
 pub trait CharSetOf: CharPredicate {
     /// Admissible character set (exact when [`Self::IS_EXACT`] is `true`, sound
@@ -1195,6 +1259,15 @@ pub trait CharSetOf: CharPredicate {
     /// [`CharPredicate::test`]. Non-ASCII [`CharLiteral`] over-approximates to
     /// `allow_non_ascii = true`, so its `IS_EXACT` is `false`.
     const IS_EXACT: bool = true;
+
+    /// Non-ASCII literal characters admitted by this predicate, if bounded to a
+    /// finite literal set.
+    #[cfg(feature = "proptest")]
+    #[doc(hidden)]
+    #[must_use]
+    fn __non_ascii_literals() -> Option<Vec<char>> {
+        None
+    }
 }
 
 impl CharSetOf for AsciiUppercase {
@@ -1227,6 +1300,11 @@ impl CharSetOf for PrintableLineChar {
 impl<const C: char> CharSetOf for CharLiteral<C> {
     const CHAR_SET: CharSet = CharSet::literal(C);
     const IS_EXACT: bool = C.is_ascii();
+
+    #[cfg(feature = "proptest")]
+    fn __non_ascii_literals() -> Option<Vec<char>> {
+        non_ascii_literal_opt(C)
+    }
 }
 impl<const B: u8> CharSetOf for AsciiByte<B> {
     const CHAR_SET: CharSet = {
@@ -1237,12 +1315,25 @@ impl<const B: u8> CharSetOf for AsciiByte<B> {
 impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
     const CHAR_SET: CharSet = A::CHAR_SET.union(B::CHAR_SET);
     const IS_EXACT: bool = A::IS_EXACT && B::IS_EXACT;
+
+    #[cfg(feature = "proptest")]
+    fn __non_ascii_literals() -> Option<Vec<char>> {
+        union_char_opt(A::__non_ascii_literals(), B::__non_ascii_literals())
+    }
 }
 
 /// Maps a pure `Predicate<str>` to its canonical [`Schema`].
 pub trait StrSchemaOf {
     /// Compute the canonical [`Schema`] for this string predicate.
     fn str_schema() -> Schema;
+
+    /// Constructive sampling hint for [`crate::boundary::testing::RefinedSample`].
+    #[cfg(feature = "proptest")]
+    #[doc(hidden)]
+    #[must_use]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint::default()
+    }
 }
 
 impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenChars<MIN, MAX> {
@@ -1285,6 +1376,16 @@ impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
             opaque: true,
         }
     }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        force_gate::<LenEitherGate<A, B>>();
+        StrSampleHint {
+            is_normal_relative_path: false,
+            discrete_byte_lens: Some(alloc::vec![A, B]),
+            non_ascii_literals: None,
+        }
+    }
 }
 
 impl StrSchemaOf for NonEmpty {
@@ -1311,6 +1412,15 @@ impl<C: CharSetOf> StrSchemaOf for EachChar<C> {
             opaque: !C::IS_EXACT,
         }
     }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint {
+            is_normal_relative_path: false,
+            discrete_byte_lens: None,
+            non_ascii_literals: C::__non_ascii_literals(),
+        }
+    }
 }
 
 impl StrSchemaOf for NormalRelativePath {
@@ -1324,11 +1434,25 @@ impl StrSchemaOf for NormalRelativePath {
             opaque: true,
         }
     }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint {
+            is_normal_relative_path: true,
+            discrete_byte_lens: None,
+            non_ascii_literals: None,
+        }
+    }
 }
 
 impl<L: StrSchemaOf, R: StrSchemaOf> StrSchemaOf for And<L, R> {
     fn str_schema() -> Schema {
         L::str_schema().intersect(&R::str_schema())
+    }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
     }
 }
 
@@ -1336,6 +1460,14 @@ impl<L: StrSchemaOf, R: StrSchemaOf> StrSchemaOf for And<L, R> {
 pub trait PredicateSchema<T: ?Sized> {
     /// Compute the canonical [`Schema`] for `Self` on `T`.
     fn schema() -> Schema;
+
+    /// Constructive sampling hint for [`crate::boundary::testing::RefinedSample`].
+    #[cfg(feature = "proptest")]
+    #[doc(hidden)]
+    #[must_use]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint::default()
+    }
 }
 
 impl<T: Numeric, const MIN: i128, const MAX: i128> PredicateSchema<T> for Within<MIN, MAX> {
@@ -1417,6 +1549,11 @@ impl<const MAX_NANOS: u128> PredicateSchema<Duration> for DurationAtMost<MAX_NAN
 impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
     fn schema() -> Schema {
         P::str_schema()
+    }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        P::__str_sample_hint()
     }
 }
 
@@ -1552,6 +1689,11 @@ impl<K, V, const MIN: usize, const MAX: usize> PredicateSchema<BTreeMap<K, V>>
 impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T> for And<L, R> {
     fn schema() -> Schema {
         L::schema().intersect(&R::schema())
+    }
+
+    #[cfg(feature = "proptest")]
+    fn __str_sample_hint() -> StrSampleHint {
+        intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
     }
 }
 
@@ -3031,6 +3173,84 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod str_sample_hint {
+        use alloc::format;
+        use alloc::vec;
+
+        use super::super::{
+            CharSetOf, PredicateSchema, StrSampleHint, StrSchemaOf, intersect_char_opt,
+            intersect_str_sample_hints, intersect_usize_opt, non_ascii_literal_opt, union_char_opt,
+        };
+        use crate::composition::And;
+        use crate::primitive::{
+            AsciiLowercase, CharLiteral, CharOr, EachChar, LenBytesEither, NonEmpty,
+            NormalRelativePath, StrRule, Within,
+        };
+
+        #[test]
+        fn derives_helpers_and_trait_hints_combine_cleanly() {
+            let empty = StrSampleHint::default();
+            let cloned = empty.clone();
+            assert_eq!(empty, cloned);
+            assert!(format!("{empty:?}").contains("StrSampleHint"));
+
+            assert_eq!(non_ascii_literal_opt('a'), None);
+            assert_eq!(non_ascii_literal_opt('é'), Some(vec!['é']));
+
+            assert_eq!(union_char_opt(None, None), None);
+            assert_eq!(union_char_opt(Some(vec!['é']), None), Some(vec!['é']));
+            assert_eq!(union_char_opt(None, Some(vec!['ß'])), Some(vec!['ß']));
+            assert_eq!(union_char_opt(Some(vec!['é']), Some(vec!['é', 'ß'])), Some(vec!['é', 'ß']));
+
+            assert_eq!(intersect_usize_opt(None, None), None);
+            assert_eq!(intersect_usize_opt(Some(vec![4, 8]), None), Some(vec![4, 8]));
+            assert_eq!(intersect_usize_opt(None, Some(vec![8, 16])), Some(vec![8, 16]));
+            assert_eq!(intersect_usize_opt(Some(vec![4, 8]), Some(vec![8, 16])), Some(vec![8]));
+
+            assert_eq!(intersect_char_opt(None, None), None);
+            assert_eq!(intersect_char_opt(Some(vec!['é']), None), Some(vec!['é']));
+            assert_eq!(intersect_char_opt(None, Some(vec!['ß'])), Some(vec!['ß']));
+            assert_eq!(
+                intersect_char_opt(Some(vec!['é', 'ß']), Some(vec!['ß', 'Ω'])),
+                Some(vec!['ß'])
+            );
+
+            let path_hint = <NormalRelativePath as StrSchemaOf>::__str_sample_hint();
+            let len_hint = <LenBytesEither<8, 16> as StrSchemaOf>::__str_sample_hint();
+            let merged = intersect_str_sample_hints(path_hint, len_hint);
+            assert!(merged.is_normal_relative_path);
+            assert_eq!(merged.discrete_byte_lens, Some(vec![8, 16]));
+            assert_eq!(merged.non_ascii_literals, None);
+
+            assert_eq!(<AsciiLowercase as CharSetOf>::__non_ascii_literals(), None);
+            assert_eq!(<CharLiteral<'é'> as CharSetOf>::__non_ascii_literals(), Some(vec!['é']));
+            assert_eq!(
+                <CharOr<CharLiteral<'a'>, CharLiteral<'ß'>> as CharSetOf>::__non_ascii_literals(),
+                Some(vec!['ß'])
+            );
+            assert_eq!(<NonEmpty as StrSchemaOf>::__str_sample_hint(), StrSampleHint::default());
+            assert_eq!(
+                <EachChar<CharLiteral<'ß'>> as StrSchemaOf>::__str_sample_hint().non_ascii_literals,
+                Some(vec!['ß'])
+            );
+            assert_eq!(
+                <Within<0, 10> as PredicateSchema<u8>>::__str_sample_hint(),
+                StrSampleHint::default()
+            );
+            assert_eq!(
+                <And<StrRule<NormalRelativePath>, StrRule<LenBytesEither<4, 8>>> as PredicateSchema<
+                    alloc::string::String,
+                >>::__str_sample_hint(),
+                StrSampleHint {
+                    is_normal_relative_path: true,
+                    discrete_byte_lens: Some(vec![4, 8]),
+                    non_ascii_literals: None,
+                }
+            );
         }
     }
 }
@@ -4891,6 +5111,99 @@ mod proptests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod str_sample_hint {
+        use alloc::vec;
+        use alloc::vec::Vec;
+
+        use super::super::{
+            CharSetOf, PredicateSchema, StrSampleHint, StrSchemaOf, intersect_char_opt,
+            intersect_str_sample_hints, intersect_usize_opt, non_ascii_literal_opt, union_char_opt,
+        };
+        use crate::composition::And;
+        use crate::primitive::{
+            AsciiLowercase, CharLiteral, CharOr, EachChar, LenBytesEither, NonEmpty,
+            NormalRelativePath, StrRule, Within,
+        };
+
+        proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+            #[test]
+            fn sample_hint_operations_are_consistent_for_arbitrary_inputs(
+                ch in proptest::prelude::any::<char>(),
+                a_lens in proptest::option::of(proptest::collection::vec(1usize..32, 0..4)),
+                b_lens in proptest::option::of(proptest::collection::vec(1usize..32, 0..4)),
+                a_chars in proptest::option::of(proptest::collection::vec(proptest::sample::select(vec!['é', 'ß', '中', '🦀']), 0..4)),
+                b_chars in proptest::option::of(proptest::collection::vec(proptest::sample::select(vec!['é', 'ß', '中', '🦀']), 0..4)),
+                p1 in proptest::prelude::any::<bool>(),
+                p2 in proptest::prelude::any::<bool>(),
+            ) {
+                let lit = non_ascii_literal_opt(ch);
+                proptest::prop_assert_eq!(lit.is_some(), !ch.is_ascii());
+
+                let u = union_char_opt(a_chars.clone(), b_chars.clone());
+                if let Some(ref xs) = u {
+                    for c in a_chars.iter().flatten() {
+                        proptest::prop_assert!(xs.contains(c));
+                    }
+                    for c in b_chars.iter().flatten() {
+                        proptest::prop_assert!(xs.contains(c));
+                    }
+                }
+
+                let il = intersect_usize_opt(a_lens.clone(), b_lens.clone());
+                if let (Some(xs), Some(ys)) = (&a_lens, &b_lens) {
+                    let expected: Vec<usize> = xs.iter().copied().filter(|x| ys.contains(x)).collect();
+                    proptest::prop_assert_eq!(il, Some(expected));
+                }
+
+                let ic = intersect_char_opt(a_chars.clone(), b_chars.clone());
+                if let (Some(xs), Some(ys)) = (&a_chars, &b_chars) {
+                    let expected: Vec<char> = xs.iter().copied().filter(|c| ys.contains(c)).collect();
+                    proptest::prop_assert_eq!(ic, Some(expected));
+                }
+
+                let h1 = StrSampleHint {
+                    is_normal_relative_path: p1,
+                    discrete_byte_lens: a_lens,
+                    non_ascii_literals: a_chars,
+                };
+                let h2 = StrSampleHint {
+                    is_normal_relative_path: p2,
+                    discrete_byte_lens: b_lens,
+                    non_ascii_literals: b_chars,
+                };
+                let merged = intersect_str_sample_hints(h1.clone(), h2);
+                proptest::prop_assert_eq!(merged.is_normal_relative_path, p1 || p2);
+                proptest::prop_assert_eq!(h1.clone(), h1);
+                proptest::prop_assert_eq!(<AsciiLowercase as CharSetOf>::__non_ascii_literals(), None);
+                proptest::prop_assert_eq!(
+                    <CharOr<CharLiteral<'a'>, CharLiteral<'ß'>> as CharSetOf>::__non_ascii_literals(),
+                    Some(vec!['ß'])
+                );
+                proptest::prop_assert_eq!(
+                    <NonEmpty as StrSchemaOf>::__str_sample_hint(),
+                    StrSampleHint::default()
+                );
+                proptest::prop_assert_eq!(
+                    <Within<0, 10> as PredicateSchema<u8>>::__str_sample_hint(),
+                    StrSampleHint::default()
+                );
+                let combined = <And<
+                    StrRule<NormalRelativePath>,
+                    StrRule<And<LenBytesEither<4, 8>, EachChar<CharLiteral<'é'>>>>,
+                > as PredicateSchema<alloc::string::String>>::__str_sample_hint();
+                proptest::prop_assert!(combined.is_normal_relative_path);
+                proptest::prop_assert_eq!(combined.discrete_byte_lens, Some(vec![4, 8]));
+                proptest::prop_assert_eq!(combined.non_ascii_literals, Some(vec!['é']));
             }
         }
     }

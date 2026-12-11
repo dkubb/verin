@@ -226,41 +226,19 @@ pub fn emit_int_arbitrary(_name: &Ident) -> TokenStream {
 }
 
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for string domains
-/// (zero rejection loops, compatible with ingress `normalize(...)`).
+/// using `<Self::Pred as PredicateSchema<String>>::__str_sample_hint()`,
+/// covering paths, discrete byte lengths, non-ASCII literals, and trimming
+/// with zero rejection overhead.
 #[cfg(feature = "proptest")]
-pub fn emit_str_arbitrary(name: &Ident) -> TokenStream {
-    emit_arbitrary_impl(name, &quote!(::verin::__private::str_domain_strategy::<Self>()))
-}
-
-#[cfg(not(feature = "proptest"))]
-pub fn emit_str_arbitrary(_name: &Ident) -> TokenStream {
-    TokenStream::new()
-}
-
-/// Emit constructive `impl proptest::arbitrary::Arbitrary` for string domains
-/// with discrete allowed byte lengths (e.g. `bytes(40 | 64)`).
-#[cfg(feature = "proptest")]
-pub fn emit_str_arbitrary_with_lens(name: &Ident, a: usize, b: usize) -> TokenStream {
+pub fn emit_str_arbitrary_from_pred(name: &Ident, trimmed: bool) -> TokenStream {
     emit_arbitrary_impl(
         name,
-        &quote!(::verin::__private::str_domain_strategy_with_lens::<Self>(&[#a, #b])),
+        &quote!(::verin::__private::str_domain_strategy_from_pred::<Self>(#trimmed)),
     )
 }
 
 #[cfg(not(feature = "proptest"))]
-pub fn emit_str_arbitrary_with_lens(_name: &Ident, _a: usize, _b: usize) -> TokenStream {
-    TokenStream::new()
-}
-
-/// Emit constructive `impl proptest::arbitrary::Arbitrary` for
-/// `normal_relative_path` domains with zero rejections.
-#[cfg(feature = "proptest")]
-pub fn emit_normal_relative_path_arbitrary(name: &Ident) -> TokenStream {
-    emit_arbitrary_impl(name, &quote!(::verin::__private::normal_relative_path_strategy::<Self>()))
-}
-
-#[cfg(not(feature = "proptest"))]
-pub fn emit_normal_relative_path_arbitrary(_name: &Ident) -> TokenStream {
+pub fn emit_str_arbitrary_from_pred(_name: &Ident, _trimmed: bool) -> TokenStream {
     TokenStream::new()
 }
 
@@ -628,62 +606,31 @@ mod tests {
         }
     }
 
-    mod emit_str_arbitrary {
+    mod emit_str_arbitrary_from_pred {
         use quote::format_ident;
 
-        use super::super::emit_str_arbitrary;
+        use super::super::emit_str_arbitrary_from_pred;
 
         #[test]
-        fn emits_str_arbitrary_according_to_feature() {
-            let name = format_ident!("FlightCode");
-            let rendered = emit_str_arbitrary(&name).to_string();
+        fn emits_pred_hint_str_arbitrary_according_to_feature() {
+            let name = format_ident!("TrimmedTitle");
+            let rendered_trimmed = emit_str_arbitrary_from_pred(&name, true).to_string();
+            let rendered_plain = emit_str_arbitrary_from_pred(&name, false).to_string();
             #[cfg(feature = "proptest")]
             {
-                assert!(rendered.contains("Arbitrary for FlightCode"));
-                assert!(rendered.contains("str_domain_strategy"));
+                assert!(rendered_trimmed.contains("Arbitrary for TrimmedTitle"));
+                assert!(
+                    rendered_trimmed.contains("str_domain_strategy_from_pred :: < Self > (true)")
+                );
+                assert!(
+                    rendered_plain.contains("str_domain_strategy_from_pred :: < Self > (false)")
+                );
             }
             #[cfg(not(feature = "proptest"))]
-            assert_eq!(rendered, "");
-        }
-    }
-
-    mod emit_str_arbitrary_with_lens {
-        use quote::format_ident;
-
-        use super::super::emit_str_arbitrary_with_lens;
-
-        #[test]
-        fn emits_str_arbitrary_with_lens_according_to_feature() {
-            let name = format_ident!("CommitHash");
-            let rendered = emit_str_arbitrary_with_lens(&name, 40, 64).to_string();
-            #[cfg(feature = "proptest")]
             {
-                assert!(rendered.contains("Arbitrary for CommitHash"));
-                assert!(rendered.contains("str_domain_strategy_with_lens"));
-                assert!(rendered.contains("40usize"));
-                assert!(rendered.contains("64usize"));
+                assert_eq!(rendered_trimmed, "");
+                assert_eq!(rendered_plain, "");
             }
-            #[cfg(not(feature = "proptest"))]
-            assert_eq!(rendered, "");
-        }
-    }
-
-    mod emit_normal_relative_path_arbitrary {
-        use quote::format_ident;
-
-        use super::super::emit_normal_relative_path_arbitrary;
-
-        #[test]
-        fn emits_path_arbitrary_according_to_feature() {
-            let name = format_ident!("UploadPath");
-            let rendered = emit_normal_relative_path_arbitrary(&name).to_string();
-            #[cfg(feature = "proptest")]
-            {
-                assert!(rendered.contains("Arbitrary for UploadPath"));
-                assert!(rendered.contains("normal_relative_path_strategy"));
-            }
-            #[cfg(not(feature = "proptest"))]
-            assert_eq!(rendered, "");
         }
     }
 
@@ -1061,11 +1008,11 @@ mod proptests {
         }
     }
 
-    mod emit_str_arbitrary {
+    mod emit_str_arbitrary_from_pred {
         use proptest::prelude::*;
         use quote::format_ident;
 
-        use super::super::emit_str_arbitrary;
+        use super::super::emit_str_arbitrary_from_pred;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1075,50 +1022,19 @@ mod proptests {
             })]
 
             #[test]
-            fn emits_str_strategy_for_any_ident(suffix in 1u32..1000u32) {
-                let name = format_ident!("StrDom{suffix}");
-                let rendered = emit_str_arbitrary(&name).to_string();
-                #[cfg(feature = "proptest")]
-                {
-                    let expected_impl = format!("Arbitrary for {name}");
-                    prop_assert!(rendered.contains(&expected_impl));
-                    prop_assert!(rendered.contains("str_domain_strategy"));
-                }
-                #[cfg(not(feature = "proptest"))]
-                prop_assert!(rendered.is_empty());
-            }
-        }
-    }
-
-    mod emit_str_arbitrary_with_lens {
-        use proptest::prelude::*;
-        use quote::format_ident;
-
-        use super::super::emit_str_arbitrary_with_lens;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn emits_len_pair_strategy_for_any_lengths(
+            fn emits_pred_hint_str_strategy_for_any_ident(
                 suffix in 1u32..1000u32,
-                a in 1usize..128usize,
-                b in 1usize..128usize,
+                trimmed in any::<bool>(),
             ) {
-                let name = format_ident!("HexDom{suffix}");
-                let rendered = emit_str_arbitrary_with_lens(&name, a, b).to_string();
+                let name = format_ident!("TrimDom{suffix}");
+                let rendered = emit_str_arbitrary_from_pred(&name, trimmed).to_string();
                 #[cfg(feature = "proptest")]
                 {
                     let expected_impl = format!("Arbitrary for {name}");
+                    let expected_call =
+                        format!("str_domain_strategy_from_pred :: < Self > ({trimmed})");
                     prop_assert!(rendered.contains(&expected_impl));
-                    let expected_a = format!("{a}usize");
-                    let expected_b = format!("{b}usize");
-                    prop_assert!(rendered.contains(&expected_a));
-                    prop_assert!(rendered.contains(&expected_b));
+                    prop_assert!(rendered.contains(&expected_call));
                 }
                 #[cfg(not(feature = "proptest"))]
                 prop_assert!(rendered.is_empty());
@@ -1150,35 +1066,6 @@ mod proptests {
                     prop_assert!(rendered.contains("http_url_schemars"));
                 }
                 #[cfg(not(feature = "schemars"))]
-                prop_assert!(rendered.is_empty());
-            }
-        }
-    }
-
-    mod emit_normal_relative_path_arbitrary {
-        use proptest::prelude::*;
-        use quote::format_ident;
-
-        use super::super::emit_normal_relative_path_arbitrary;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn emits_path_strategy_for_any_ident(suffix in 1u32..1000u32) {
-                let name = format_ident!("PathDom{suffix}");
-                let rendered = emit_normal_relative_path_arbitrary(&name).to_string();
-                #[cfg(feature = "proptest")]
-                {
-                    let expected_impl = format!("Arbitrary for {name}");
-                    prop_assert!(rendered.contains(&expected_impl));
-                    prop_assert!(rendered.contains("normal_relative_path_strategy"));
-                }
-                #[cfg(not(feature = "proptest"))]
                 prop_assert!(rendered.is_empty());
             }
         }
