@@ -78,7 +78,7 @@ pub fn expand_collection_domain(
     inner_ty: &Type,
     args: &CollectionDomainArgs,
 ) -> TokenStream {
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
     match &args.kind {
         CollectionKind::Map { len_entries } => {
@@ -307,7 +307,7 @@ fn build_distinct_tokens(
     match distinct {
         VecDistinct::Ord => quote! { ::verin::Distinct },
         VecDistinct::By(key_fn) => {
-            let checker_ident = format_ident!("__VerinDistinct{name}");
+            let checker_ident = format_ident!("__VerinDistinct{}", crate::unraw_ident(name));
             helper_items.push(quote! {
                 #[doc(hidden)]
                 #[derive(Debug, Clone, Copy)]

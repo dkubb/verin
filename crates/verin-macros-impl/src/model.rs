@@ -286,9 +286,10 @@ fn is_verin_check_attr(attr: &Attribute) -> bool {
     matches!(segs.as_slice(), [a, b] if a == "verin" && b == "check")
 }
 
-fn snake_to_pascal(ident: &Ident) -> Ident {
+fn snake_to_pascal(ident: &Ident) -> syn::Result<Ident> {
+    let raw = crate::unraw_ident(ident);
     let mut out = String::new();
-    for part in crate::unraw_ident(ident).split('_').filter(|s| !s.is_empty()) {
+    for part in raw.split('_').filter(|s| !s.is_empty()) {
         for (idx, ch) in part.chars().enumerate() {
             if idx == 0 {
                 out.extend(ch.to_uppercase());
@@ -297,7 +298,30 @@ fn snake_to_pascal(ident: &Ident) -> Ident {
             }
         }
     }
-    format_ident!("{out}", span = ident.span())
+    if out.is_empty() || out == "Self" {
+        return Err(syn::Error::new(
+            ident.span(),
+            format!(
+                "field `{raw}` cannot synthesize a valid error variant identifier in `#[verin::model]`"
+            ),
+        ));
+    }
+    syn::parse_str::<Ident>(&out).map(|_| Ident::new(&out, ident.span())).map_err(|_| {
+        syn::Error::new(
+            ident.span(),
+            format!(
+                "field `{raw}` synthesizes invalid error variant identifier `{out}` in `#[verin::model]`"
+            ),
+        )
+    })
+}
+
+fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<String>) -> Ident {
+    let mut name = String::from(base);
+    while reserved.contains(&name) {
+        name.push('_');
+    }
+    format_ident!("{name}")
 }
 
 fn constraint_tokens(
@@ -761,7 +785,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let vis = &item_struct.vis;
     let name = &item_struct.ident;
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
     let mut fields: Vec<ModelField> = Vec::with_capacity(named.named.len());
     let mut schema_fields: Vec<ModelSchemaField> = Vec::new();
@@ -771,10 +795,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut has_date_fields = false;
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
+    let mut seen_err_variants = std::collections::BTreeSet::<String>::new();
     let mut display_arms = Vec::new();
     let mut fast_checks = Vec::new();
     let mut all_checks = Vec::new();
     let mut getters = Vec::new();
+
+    let field_names_set: std::collections::BTreeSet<String> =
+        named.named.iter().filter_map(|f| f.ident.as_ref().map(crate::unraw_ident)).collect();
+    let collector_ident = fresh_local("__verin_collector", &field_names_set);
+    let candidate_ident = fresh_local("__verin_candidate", &field_names_set);
+    let max_errors_ident = fresh_local("__verin_max_errors", &field_names_set);
+    let err_local = fresh_local("__verin_err", &field_names_set);
+    let report_local = fresh_local("__verin_report", &field_names_set);
 
     for (ident, field) in named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))) {
         if !matches!(field.vis, Visibility::Inherited) {
@@ -797,6 +830,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ));
                 }
                 field_constraint = Some(attr.parse_args::<FieldConstraint>()?);
+            } else if attr.path().is_ident("cfg") {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "`#[cfg(...)]` on `#[verin::model]` fields is unsupported; apply `#[cfg(...)]` to the whole model instead",
+                ));
             } else {
                 kept_attrs.push(attr.clone());
             }
@@ -831,7 +869,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
             }
-            let variant = snake_to_pascal(ident);
+            let variant = snake_to_pascal(ident)?;
+            if !seen_err_variants.insert(crate::unraw_ident(&variant)) {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!("duplicate error variant `{variant}` synthesized in `#[verin::model]`"),
+                ));
+            }
             if let Some(vf) = verus_field_spec(ident, ty, &variant, &err_name, constraint) {
                 verus_field_checks.push(vf);
             } else {
@@ -847,13 +891,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 Self::#variant(inner) => ::core::write!(f, "field `{}`: {inner}", #field_label),
             });
             fast_checks.push(quote! {
-                if let ::core::result::Result::Err(err) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
-                    return ::core::result::Result::Err(#err_name::#variant(err));
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
+                    return ::core::result::Result::Err(#err_name::#variant(#err_local));
                 }
             });
             all_checks.push(quote! {
-                if let ::core::result::Result::Err(err) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
-                    __collector.push(#err_name::#variant(err));
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
+                    #collector_ident.push(#err_name::#variant(#err_local));
                 }
             });
             Some(pred_ty)
@@ -898,6 +942,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut verus_checks = Vec::new();
     for check in &checks {
         let variant = &check.variant;
+        if !seen_err_variants.insert(crate::unraw_ident(variant)) {
+            return Err(syn::Error::new(
+                variant.span(),
+                format!("duplicate error variant `{variant}` in `#[verin::model]`"),
+            ));
+        }
         let msg = &check.message;
         let variant_doc = format!("Cross-field invariant violated: {}", msg.value());
         err_variants.push(quote! {
@@ -910,13 +960,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         match &check.mode {
             CheckMode::SelfRef(expr) => {
                 inv_fast_checks.push(quote! {
-                    if !(#expr)(&__candidate) {
+                    if !(#expr)(&#candidate_ident) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !(#expr)(&__candidate) {
-                        __collector.push(#err_name::#variant);
+                    if !(#expr)(&#candidate_ident) {
+                        #collector_ident.push(#err_name::#variant);
                     }
                 });
             }
@@ -928,7 +978,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
                 inv_all_checks.push(quote! {
                     if !(#exec_expr)(#(&#field_idents),*) {
-                        __collector.push(#err_name::#variant);
+                        #collector_ident.push(#err_name::#variant);
                     }
                 });
                 verus_checks.push(ModelVerusCheck {
@@ -984,7 +1034,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! { #(#inv_all_checks)* }
     } else {
         quote! {
-            if __collector.is_empty() {
+            if #collector_ident.is_empty() {
                 #(#inv_all_checks)*
             }
         }
@@ -1022,6 +1072,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ///
                     /// Returns the first field or invariant error encountered.
                     #[inline]
+                    #[allow(clippy::too_many_arguments)]
                     #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                         #(#fast_checks)*
                         #(#inv_fast_checks)*
@@ -1047,8 +1098,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let all_body = quote! {
             #(#all_checks)*
             #inv_all_block
-            match __collector.into_report() {
-                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
+            match #collector_ident.into_report() {
+                ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                 ::core::option::Option::None => {
                     ::core::result::Result::Ok(Self {
                         #(#field_idents,)*
@@ -1076,14 +1127,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 ///
                 /// Returns the first field or invariant error encountered.
                 #[inline]
+                #[allow(clippy::too_many_arguments)]
                 #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                     #(#fast_checks)*
-                    let __candidate = Self {
+                    let #candidate_ident = Self {
                         #(#field_idents,)*
                         __verin_model_seal: ::verin::__private::ModelSeal::new(),
                     };
                     #(#inv_fast_checks)*
-                    ::core::result::Result::Ok(__candidate)
+                    ::core::result::Result::Ok(#candidate_ident)
                 }
 
                 #(#getters)*
@@ -1098,14 +1150,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         };
         let all_body = quote! {
             #(#all_checks)*
-            let __candidate = Self {
+            let #candidate_ident = Self {
                 #(#field_idents,)*
                 __verin_model_seal: ::verin::__private::ModelSeal::new(),
             };
             #inv_all_block
-            match __collector.into_report() {
-                ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
-                ::core::option::Option::None => ::core::result::Result::Ok(__candidate),
+            match #collector_ident.into_report() {
+                ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
+                ::core::option::Option::None => ::core::result::Result::Ok(#candidate_ident),
             }
         };
         (core, all_body)
@@ -1122,6 +1174,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// Returns a [`verin::ValidationReport`] listing failing fields or
             /// violated cross-field invariants.
             #[inline]
+            #[allow(clippy::too_many_arguments)]
             #vis fn try_new_all(
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
@@ -1134,11 +1187,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ///
             /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
             #[inline]
+            #[allow(clippy::too_many_arguments)]
             #vis fn try_new_all_capped(
-                __verin_max_errors: usize,
+                #max_errors_ident: usize,
                 #(#field_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                let mut __collector = ::verin::ValidationCollector::with_limit(__verin_max_errors);
+                let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
                 #try_new_all_body
             }
         }
@@ -1509,8 +1563,8 @@ mod tests {
                 "pub fn try_new_all_capped",
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
                 "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . plain) }",
-                "if ! (Self :: valid) (& __candidate)",
-                "if __collector . is_empty ()",
+                "if ! (Self :: valid) (& __verin_candidate)",
+                "if __verin_collector . is_empty ()",
                 "impl :: verin :: Value for Multi",
             ] {
                 assert!(multi.contains(expected), "missing `{expected}` in:\n{multi}");
@@ -1702,6 +1756,73 @@ mod tests {
             assert!(
                 explicit_spec_custom_field.contains("__verin_verus_model_ExplicitSpecCustomField")
             );
+            let hygiene_model = expand(
+                &quote!(),
+                quote!(
+                    pub struct HygieneModel {
+                        #[verin(1..=10)]
+                        __verin_collector: u8,
+                        #[verin(1..=10)]
+                        __map: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(hygiene_model.contains("__verin_collector_"));
+
+            for bad in [
+                quote!(
+                    pub struct BadCfg {
+                        #[cfg(feature = "extra")]
+                        #[verin(1..=2)]
+                        x: u8,
+                    }
+                ),
+                quote!(
+                    pub struct BadDigit {
+                        #[verin(1..=2)]
+                        _1st: u8,
+                    }
+                ),
+                quote!(
+                    pub struct BadUnderscores {
+                        #[verin(1..=2)]
+                        __: u8,
+                    }
+                ),
+                quote!(
+                    pub struct BadSelf {
+                        #[verin(1..=2)]
+                        _self: u8,
+                    }
+                ),
+                quote!(
+                    pub struct BadDupField {
+                        #[verin(1..=2)]
+                        _id: u8,
+                        #[verin(1..=2)]
+                        id: u8,
+                    }
+                ),
+                quote!(
+                    #[verin::check(Id, "dup", Self::ok)]
+                    pub struct BadFieldCheckDup {
+                        #[verin(1..=2)]
+                        id: u8,
+                    }
+                ),
+                quote!(
+                    #[verin::check(Bad, "a", Self::ok)]
+                    #[verin::check(Bad, "b", Self::ok)]
+                    pub struct BadDupCheck {
+                        x: u8,
+                    }
+                ),
+            ] {
+                assert!(expand(&quote!(), bad).is_err());
+            }
+
             assert!(
                 expand(
                     &quote!(),
@@ -2415,8 +2536,8 @@ mod proptests {
                     "pub fn try_new",
                     "pub fn try_new_all",
                     "pub fn try_new_all_capped",
-                    "if ! (Self :: valid) (& __candidate)",
-                    "if __collector . is_empty ()",
+                    "if ! (Self :: valid) (& __verin_candidate)",
+                    "if __verin_collector . is_empty ()",
                 ] {
                     prop_assert!(multi.contains(expected));
                 }
@@ -2601,6 +2722,21 @@ mod proptests {
                 prop_assert!(ok_explicit_custom.contains(&expected_verus_mod));
                 prop_assert!(ok_explicit_custom.contains("__verin_model_seal"));
 
+                let ok_hygiene = expand(
+                    &quote!(),
+                    quote!(
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            __verin_collector: u8,
+                            #[verin(1..=10)]
+                            __map: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(ok_hygiene.contains("__verin_collector_"));
+
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
                     (quote!(123), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
@@ -2611,6 +2747,23 @@ mod proptests {
                     (quote!(), quote!(pub struct #name { #[verin(1..=2)] pub x: u8 })),
                     (quote!(), quote!(pub struct #name { x: u8 })),
                     (quote!(), quote!(pub struct #name { #[verin(1..=2)] #[verin(1..=3)] x: u8 })),
+                    (quote!(), quote!(pub struct #name { #[cfg(feature = "extra")] #[verin(1..=2)] x: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] _1st: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] __: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] _self: u8 })),
+                    (quote!(), quote!(pub struct #name { #[verin(1..=2)] _id: u8, #[verin(1..=2)] id: u8 })),
+                    (
+                        quote!(),
+                        quote!(#[verin::check(Id, "dup", Self::ok)] pub struct #name { #[verin(1..=2)] id: u8 }),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[verin::check(Dup, "a", Self::ok)]
+                            #[verin::check(Dup, "b", Self::ok)]
+                            pub struct #name { x: u8 }
+                        ),
+                    ),
                     (quote!(), quote!(pub struct #name { #[verin(bogus)] x: u8 })),
                     (
                         quote!(),

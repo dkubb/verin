@@ -139,7 +139,7 @@ pub fn expand_duration_domain(
     constraint: &DurationConstraint,
     no_proptest: bool,
 ) -> TokenStream {
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
 
     let (pred_ty, gate_ty, err_def, try_new_map) = match *constraint {

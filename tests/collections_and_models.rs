@@ -397,3 +397,82 @@ fn map_length_constraints_preserve_closed_set_key_schemas() {
         assert!(serde_json::from_str::<CabinAllocation>(r#"{"other":4}"#).is_err());
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn model_compact_sequence_and_named_serde_round_trips() {
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Batch {
+        #[verin(1..=4)]
+        channel: u8,
+        #[verin(len(1..=2))]
+        samples: Vec<u8>,
+        note: String,
+    }
+
+    let model = Batch::try_new(3, vec![5, 7], String::from("ok")).unwrap();
+
+    // Named JSON map bidirectional round-trip: data -> string -> data -> string.
+    let named_wire = serde_json::to_string(&model).unwrap();
+    let named_back: Batch = serde_json::from_str(&named_wire).unwrap();
+    assert_eq!(named_back, model);
+    assert_eq!(serde_json::to_string(&named_back).unwrap(), named_wire);
+
+    // Compact sequence decoding (matches MessagePack/bincode/JSON-array wire form).
+    let seq_wire = r#"[3,[5,7],"ok"]"#;
+    let seq_back: Batch = serde_json::from_str(seq_wire).unwrap();
+    assert_eq!(seq_back, model);
+    let seq_reencoded =
+        serde_json::to_string(&(seq_back.channel(), seq_back.samples(), seq_back.note())).unwrap();
+    assert_eq!(seq_reencoded, seq_wire);
+
+    // Compact sequence rejects missing fields, trailing fields, and invalid constraints.
+    for bad_seq in
+        ["[3]", "[3,[5,7]]", r#"[3,[5,7],"ok",99]"#, r#"[0,[5,7],"ok"]"#, r#"[3,[5,7,9],"ok"]"#]
+    {
+        assert!(
+            serde_json::from_str::<Batch>(bad_seq).is_err(),
+            "expected compact seq rejection for {bad_seq}"
+        );
+    }
+}
+
+#[test]
+fn model_fields_named_like_generated_locals_compile_and_round_trip() {
+    #[verin::model]
+    #[verin::check(ValidSum, "sum must stay <= 20", |m: &Self| *m.__map() + *m.__collector() <= 20)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct HygienicModel {
+        #[verin(1..=10)]
+        __map: u8,
+        #[verin(1..=10)]
+        __key: u8,
+        #[verin(1..=10)]
+        __other: u8,
+        #[verin(1..=10)]
+        __state: u8,
+        #[verin(1..=10)]
+        __collector: u8,
+        #[verin(1..=10)]
+        __candidate: u8,
+        #[verin(1..=10)]
+        __verin_collector: u8,
+    }
+
+    let ok = HygienicModel::try_new(1, 2, 3, 4, 5, 6, 7).unwrap();
+    assert_eq!(*ok.__map(), 1);
+    assert_eq!(*ok.__collector(), 5);
+    assert_eq!(*ok.__verin_collector(), 7);
+    assert!(HygienicModel::try_new_all(0, 2, 3, 4, 5, 6, 7).is_err());
+
+    #[cfg(feature = "serde")]
+    {
+        let wire = serde_json::to_string(&ok).unwrap();
+        let back: HygienicModel = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, ok);
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+        let seq_back: HygienicModel = serde_json::from_str("[1,2,3,4,5,6,7]").unwrap();
+        assert_eq!(seq_back, ok);
+    }
+}

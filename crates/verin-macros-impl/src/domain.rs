@@ -27,7 +27,7 @@ use crate::domain_str::{
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::emit_refined_serde;
-use crate::verus_emit::{IntSignedness, emit_numeric_verus, widen_target_fn_name};
+use crate::verus_emit::{IntSignedness, emit_numeric_verus, plan_widen_helper_names};
 
 enum DomainKind {
     Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
@@ -381,7 +381,7 @@ fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn:
     let mut seen_custom = std::collections::BTreeSet::<String>::new();
     for spec in core::iter::once(first).chain(rest) {
         if let StrPredSpec::Custom(ident, _) = spec {
-            let name = ident.to_string();
+            let name = crate::unraw_ident(ident);
             if builtin_names.contains(name.as_str()) || !seen_custom.insert(name) {
                 return Err(syn::Error::new(
                     ident.span(),
@@ -509,7 +509,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     };
 
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
     // Auto-canonicalize `0..=MAX` on unsigned integers to `AtMost(MAX)` so no
     // dead `BelowMin` error variant or branch is ever generated.
@@ -761,8 +761,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         },
         many => {
             let mut target_methods = Vec::new();
-            for target in many {
-                if let Some(fn_name) = widen_target_fn_name(target) {
+            for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
+                if let Some(fn_name) = fn_name {
                     target_methods.push(quote! {
                         /// Zero-cost proof-preserving widening into a declared target domain type.
                         #[inline]

@@ -200,7 +200,7 @@ pub fn expand_boundary_domain(
     args: &BoundaryDomainArgs,
     no_proptest: bool,
 ) -> syn::Result<TokenStream> {
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
     let (body, arb_impl) = match args {
         BoundaryDomainArgs::Finite => (

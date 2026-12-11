@@ -246,3 +246,70 @@ fn complete_numeric_implies_widening_lattice() {
         Refined::<u8, AtLeast<10>>::try_new(200).unwrap().weaken();
     assert_eq!(*ten_within.as_inner(), 200);
 }
+
+#[test]
+fn closed_set_error_and_err_variants_and_multi_widens_to_collisions() {
+    use core::str::FromStr;
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Severity {
+        #[verin(wire = "warn")]
+        Warn,
+        #[verin(wire = "error")]
+        Error,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Outcome {
+        #[verin(wire = "ok")]
+        Ok,
+        #[verin(wire = "err")]
+        Err,
+    }
+
+    mod left {
+        #[verin::domain(1..=100)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Limit(u16);
+    }
+    mod right {
+        #[verin::domain(0..=200)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Limit(u16);
+    }
+
+    #[verin::domain(0..=300)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[allow(non_camel_case_types)]
+    struct r#type(u16);
+
+    #[verin::domain(10..=20, widens_to(left::Limit, right::Limit, r#type))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Narrow(u16);
+
+    for (val, wire) in [(Severity::Warn, "warn"), (Severity::Error, "error")] {
+        // data -> string -> data and string -> data -> string
+        let printed = val.to_string();
+        assert_eq!(printed, wire);
+        assert_eq!(Severity::try_from(printed.as_str()).unwrap(), val);
+        assert_eq!(Severity::from_str(&printed).unwrap().to_string(), wire);
+    }
+    for (val, wire) in [(Outcome::Ok, "ok"), (Outcome::Err, "err")] {
+        let printed = val.to_string();
+        assert_eq!(printed, wire);
+        assert_eq!(Outcome::try_from(printed.as_str()).unwrap(), val);
+        assert_eq!(Outcome::from_str(&printed).unwrap().to_string(), wire);
+    }
+
+    for raw in 10_u16..=20 {
+        let n = Narrow::try_new(raw).unwrap();
+        let l: left::Limit = n.widen();
+        let r: right::Limit = right::Limit::from(n);
+        let t: r#type = n.widen_to_type();
+        assert_eq!(*l.as_inner(), raw);
+        assert_eq!(*r.as_inner(), raw);
+        assert_eq!(*t.as_inner(), raw);
+    }
+}

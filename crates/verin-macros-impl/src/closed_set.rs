@@ -64,6 +64,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ));
                 }
                 wire = Some(parsed);
+            } else if attr.path().is_ident("cfg") {
+                return Err(syn::Error::new(
+                    attr.span(),
+                    "`#[cfg(...)]` on `#[verin::closed_set]` variants is unsupported; apply `#[cfg(...)]` to the whole enum instead",
+                ));
             } else {
                 retained_attrs.push(attr);
             }
@@ -116,7 +121,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
     let schema_impls = emit_closed_set_json_schema(name);
     let arb_impls = emit_closed_set_arbitrary(name);
-    let verus_mod = quote::format_ident!("__verin_verus_closed_{name}");
+    let verus_mod = quote::format_ident!("__verin_verus_closed_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
@@ -460,7 +465,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             type Error = ::verin::ClosedSetError<Self>;
 
             #[inline]
-            fn try_from(raw: &str) -> ::core::result::Result<Self, Self::Error> {
+            fn try_from(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
                 Self::parse(raw)
             }
         }
@@ -469,7 +474,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             type Err = ::verin::ClosedSetError<Self>;
 
             #[inline]
-            fn from_str(raw: &str) -> ::core::result::Result<Self, Self::Err> {
+            fn from_str(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
                 Self::parse(raw)
             }
         }
@@ -622,6 +627,12 @@ mod tests {
                     }
                 ),
                 quote!(
+                    pub enum CfgVariant {
+                        #[cfg(feature = "extra")]
+                        A,
+                    }
+                ),
+                quote!(
                     pub enum BadVal {
                         #[verin(wire = 123)]
                         A,
@@ -750,6 +761,10 @@ mod proptests {
                     (quote!(), quote!(pub enum #name { #[verin(wire)] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = )] A })),
                     (quote!(), quote!(#[derive(Debug, Deserialize)] pub enum #name { A })),
+                    (
+                        quote!(),
+                        quote!(pub enum #name { #[cfg(feature = "extra")] A }),
+                    ),
                     (
                         quote!(),
                         quote!(#[cfg_attr(all(), derive(serde::Deserialize))] pub enum #name { A }),

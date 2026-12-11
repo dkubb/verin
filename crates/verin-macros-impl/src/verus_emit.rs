@@ -224,13 +224,26 @@ fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Opt
 
 pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
     if let Type::Path(tp) = target {
-        tp.path
-            .segments
-            .last()
-            .map(|seg| format_ident!("widen_to_{}", pascal_to_snake(&seg.ident.to_string())))
+        tp.path.segments.last().map(|seg| {
+            format_ident!("widen_to_{}", pascal_to_snake(&crate::unraw_ident(&seg.ident)))
+        })
     } else {
         None
     }
+}
+
+/// Plan unambiguous `widen_to_<snake>` helper names across a multi-target
+/// `widens_to(...)` list, returning `None` for any slot whose derived name
+/// collides with another target so `From` and generic `widen()` still compile.
+pub(crate) fn plan_widen_helper_names(targets: &[Type]) -> Vec<Option<Ident>> {
+    let raw: Vec<Option<Ident>> = targets.iter().map(widen_target_fn_name).collect();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for name in raw.iter().flatten() {
+        *counts.entry(name.to_string()).or_insert(0) += 1;
+    }
+    raw.into_iter()
+        .map(|opt| opt.filter(|name| counts.get(&name.to_string()).copied() == Some(1)))
+        .collect()
 }
 
 fn pascal_to_snake(name: &str) -> String {
@@ -261,7 +274,7 @@ pub fn emit_numeric_verus(
     try_new_map: &TokenStream,
     widens_to: &[Type],
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_{name}");
+    let mod_name = format_ident!("__verin_verus_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let inv_on_inner = bounds_expr(constraint, signedness, &quote! { self.0.spec_inner() });
@@ -289,8 +302,8 @@ pub fn emit_numeric_verus(
         },
         many => {
             let mut methods = Vec::new();
-            for target in many {
-                if let Some(fn_name) = widen_target_fn_name(target) {
+            for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
+                if let Some(fn_name) = fn_name {
                     methods.push(quote! {
                         /// Verified zero-cost widening into a declared target domain type.
                         #[inline]
@@ -668,7 +681,7 @@ pub fn emit_model_verus(
     into_parts_ret: &TokenStream,
     into_parts_body: &TokenStream,
 ) -> TokenStream {
-    let verus_mod = format_ident!("__verin_verus_model_{name}");
+    let verus_mod = format_ident!("__verin_verus_model_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let spec_getters: Vec<Ident> =
@@ -980,7 +993,7 @@ pub fn emit_str_verus(
     verus_norm_fns: &[(TokenStream, TokenStream)],
     borrowed: Option<&Ident>,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_str_{name}");
+    let mod_name = format_ident!("__verin_verus_str_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
@@ -1249,7 +1262,7 @@ pub fn emit_vec_verus(
     kind: VecVerusKind,
     map_err_expr: &TokenStream,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_vec_{name}");
+    let mod_name = format_ident!("__verin_verus_vec_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
@@ -1535,7 +1548,7 @@ pub fn emit_map_verus(
     max: usize,
     err_name: &Ident,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_map_{name}");
+    let mod_name = format_ident!("__verin_verus_map_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
@@ -1949,8 +1962,30 @@ mod tests {
                 "widen_to_rate_limit"
             );
 
+            let raw: syn::Type = syn::parse_quote!(r#type);
+            assert_eq!(widen_target_fn_name(&raw).unwrap().to_string(), "widen_to_type");
+
             let non_path: syn::Type = syn::parse_quote!((u8, u8));
             assert!(widen_target_fn_name(&non_path).is_none());
+        }
+    }
+
+    mod plan_widen_helper_names {
+        use super::super::plan_widen_helper_names;
+
+        #[test]
+        fn suppresses_colliding_helper_names_while_keeping_unique_ones() {
+            let targets: Vec<syn::Type> = vec![
+                syn::parse_quote!(left::Limit),
+                syn::parse_quote!(right::Limit),
+                syn::parse_quote!(r#type),
+                syn::parse_quote!((u8, u8)),
+            ];
+            let planned = plan_widen_helper_names(&targets);
+            assert!(planned[0].is_none());
+            assert!(planned[1].is_none());
+            assert_eq!(planned[2].as_ref().unwrap().to_string(), "widen_to_type");
+            assert!(planned[3].is_none());
         }
     }
 
@@ -2963,6 +2998,46 @@ mod proptests {
 
                 let tuple: syn::Type = syn::parse_quote!((#ident,));
                 prop_assert!(widen_target_fn_name(&tuple).is_none());
+            }
+        }
+    }
+
+    mod plan_widen_helper_names {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::plan_widen_helper_names;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn drops_duplicate_suffixes_and_retains_unique_names(
+                a in "[a-z]{1,4}",
+                b in "[a-z]{1,4}",
+            ) {
+                let mut dup_name = a.clone();
+                dup_name[..1].make_ascii_uppercase();
+                let dup_ident = format_ident!("{dup_name}");
+                let mut tail = b.clone();
+                tail[..1].make_ascii_uppercase();
+                let uniq_ident = format_ident!("Unique{tail}");
+                let targets: Vec<syn::Type> = vec![
+                    syn::parse_quote!(left::#dup_ident),
+                    syn::parse_quote!(right::#dup_ident),
+                    syn::parse_quote!(#uniq_ident),
+                ];
+                let planned = plan_widen_helper_names(&targets);
+                prop_assert!(planned[0].is_none());
+                prop_assert!(planned[1].is_none());
+                prop_assert_eq!(
+                    planned[2].as_ref().unwrap().to_string(),
+                    format!("widen_to_unique_{b}")
+                );
             }
         }
     }

@@ -674,7 +674,7 @@ pub fn expand_string_domain(
     inner_ty: &Type,
     args: &StrDomainArgs,
 ) -> TokenStream {
-    let err_name = format_ident!("{name}Error");
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let compiled = compile_pred_list(&args.first_pred, &args.rest_preds, &err_name, &|inner| inner);
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
