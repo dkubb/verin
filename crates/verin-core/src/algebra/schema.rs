@@ -726,10 +726,11 @@ impl Schema {
                 let max_bytes_per_char: usize = if charset.allow_non_ascii { 4 } else { 1 };
                 let min_bytes_per_char: usize =
                     if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
+                let eff_min_chars = min_chars.max(min_bytes.div_ceil(max_bytes_per_char));
                 let incompatible_utf8 = max_chars
                     .is_some_and(|mx| min_bytes > mx.saturating_mul(max_bytes_per_char))
                     || max_bytes
-                        .is_some_and(|mx| min_chars.saturating_mul(min_bytes_per_char) > mx);
+                        .is_some_and(|mx| eff_min_chars.saturating_mul(min_bytes_per_char) > mx);
                 if empty_chars || empty_bytes || empty_alphabet || incompatible_utf8 {
                     Self::Empty
                 } else {
@@ -1634,6 +1635,29 @@ mod tests {
                         Some(5),
                         0,
                         Some(5),
+                        non_ascii,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // Non-ASCII-only with min_bytes == 1 && max_bytes == Some(1) requires >= 1 char (>= 2 bytes).
+                assert_eq!(
+                    mk_str(0, None, 1, Some(1), non_ascii, false).intersect(&mk_str(
+                        0,
+                        None,
+                        1,
+                        Some(1),
+                        non_ascii,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                assert_ne!(
+                    mk_str(0, None, 1, Some(2), non_ascii, false).intersect(&mk_str(
+                        0,
+                        None,
+                        1,
+                        Some(2),
                         non_ascii,
                         false
                     )),
@@ -3040,6 +3064,17 @@ mod proptests {
                     proptest::prop_assert_eq!(
                         mk(0, None, 4, None, CharSet::ANY, false)
                             .intersect(&mk(0, None, 0, Some(2), CharSet::ANY, false)),
+                        Schema::Empty
+                    );
+                    let non_ascii_only = CharSet { ascii_mask: 0, allow_non_ascii: true };
+                    proptest::prop_assert_eq!(
+                        mk(0, None, 1, Some(1), non_ascii_only, false)
+                            .intersect(&mk(0, None, 1, Some(1), non_ascii_only, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_ne!(
+                        mk(0, None, 1, Some(2), non_ascii_only, false)
+                            .intersect(&mk(0, None, 1, Some(2), non_ascii_only, false)),
                         Schema::Empty
                     );
                     proptest::prop_assert_ne!(
