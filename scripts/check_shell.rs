@@ -99,13 +99,21 @@ fn extract_justfile_recipes(justfile: &str, expected_shebang: &str) -> Vec<Recip
 
         i += 1;
         let mut raw_lines: Vec<String> = Vec::new();
+        let mut recipe_indent: Option<&str> = None;
         while i < lines.len() {
             let l = lines[i];
-            if let Some(stripped) = l.strip_prefix("    ") {
-                raw_lines.push(stripped.to_owned());
-                i += 1;
-            } else if l.is_empty() {
+            if l.is_empty() {
                 raw_lines.push(String::new());
+                i += 1;
+                continue;
+            }
+            let ws_len = l.len() - l.trim_start_matches([' ', '\t']).len();
+            if ws_len == 0 {
+                break;
+            }
+            let prefix = *recipe_indent.get_or_insert(&l[..ws_len]);
+            if let Some(stripped) = l.strip_prefix(prefix) {
+                raw_lines.push(stripped.to_owned());
                 i += 1;
             } else {
                 break;
@@ -405,6 +413,24 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
                 adv_blocks[2].body
             ));
         }
+    }
+
+    // 4. Justfile recipes indented with 2 spaces or tabs must be extracted (not only 4 spaces).
+    let indent_justfile = format!(
+        "two-space:\n  echo two\n\ntabbed:\n\t{expected_shebang}\n\techo tab\n"
+    );
+    let extracted_recipes = extract_justfile_recipes(&indent_justfile, expected_shebang);
+    if extracted_recipes.len() != 2
+        || extracted_recipes[0].name != "two-space"
+        || !extracted_recipes[0].body.ends_with("echo two\n")
+        || extracted_recipes[1].name != "tabbed"
+        || !extracted_recipes[1].is_shebang
+        || !extracted_recipes[1].body.ends_with("echo tab\n")
+    {
+        failures.push(format!(
+            "self-test `justfile_indents` failed: got {} recipes",
+            extracted_recipes.len()
+        ));
     }
 
     if failures.is_empty() { Ok(()) } else { Err(failures) }
