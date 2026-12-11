@@ -245,7 +245,7 @@ vstd::prelude::verus! {
         /// Create a collector with a pre-refined positive error limit (`>= 1`).
         #[inline]
         #[must_use]
-        pub fn with_refined_limit(limit: Refined<usize, AtLeast<1>>) -> (out: Self)
+        pub const fn with_refined_limit(limit: Refined<usize, AtLeast<1>>) -> (out: Self)
             requires
                 limit.spec_inner() >= 1,
             ensures

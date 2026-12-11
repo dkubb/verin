@@ -147,7 +147,7 @@ vstd::prelude::verus! {
     /// Verus-verified Gregorian `(year, month, day)` to CE day conversion,
     /// proved overflow-free and exact for all `i32` / `u32` inputs.
     #[must_use]
-    pub fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> (out: Option<i32>)
+    pub const fn ymd_to_ce_days(year: i32, month: u32, day: u32) -> (out: Option<i32>)
         ensures
             out.is_some() <==> (
                 spec_valid_ymd(year as int, month as int, day as int)

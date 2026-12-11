@@ -90,7 +90,7 @@ vstd::prelude::verus! {
         /// Verified panic-free shared indexing into a fixed-size `[T; N]` array.
         #[inline]
         #[must_use]
-        pub fn get_from<'a, T>(&self, array: &'a [T; N]) -> (out: &'a T)
+        pub const fn get_from<'a, T>(&self, array: &'a [T; N]) -> (out: &'a T)
             requires
                 (self.spec_inner() as int) < (N as int),
             ensures
@@ -115,7 +115,7 @@ vstd::prelude::verus! {
         /// Verified checked addition preserving the `0..N` bound.
         #[inline]
         #[must_use]
-        pub fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+        pub const fn checked_add(self, rhs: usize) -> (out: Option<Self>)
             ensures
                 out matches Some(v) ==> (
                     (v.spec_inner() as int) == (self.spec_inner() as int) + (rhs as int)

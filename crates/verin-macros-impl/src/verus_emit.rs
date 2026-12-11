@@ -287,7 +287,7 @@ pub fn emit_numeric_verus(
                 /// Verified panic-free shared indexing into `[T; N]`.
                 #[inline]
                 #[must_use]
-                #mvis fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
+                #mvis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
                     ensures
                         0 <= self@ && self@ < (#n as int),
                         *out == array[self@],
@@ -314,7 +314,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked addition preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #mvis fn checked_add(self, rhs: usize) -> (out: Option<Self>)
+                #mvis const fn checked_add(self, rhs: usize) -> (out: Option<Self>)
                     ensures
                         out matches Some(res) #imp (
                             res@ == self@ + (rhs as int)
@@ -337,7 +337,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked subtraction preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #mvis fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
+                #mvis const fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
                     ensures
                         out matches Some(res) #imp (
                             res@ == self@ - (rhs as int)
@@ -2064,11 +2064,11 @@ mod tests {
                 &[],
             )
             .to_string();
-            assert!(crate_out.contains("pub (crate) fn get_from"));
+            assert!(crate_out.contains("pub (crate) const fn get_from"));
             assert!(crate_out.contains("pub (crate) fn set_in"));
-            assert!(crate_out.contains("pub (crate) fn checked_add"));
-            assert!(crate_out.contains("pub (crate) fn checked_sub"));
-            assert!(!crate_out.contains("pub fn get_from"));
+            assert!(crate_out.contains("pub (crate) const fn checked_add"));
+            assert!(crate_out.contains("pub (crate) const fn checked_sub"));
+            assert!(!crate_out.contains("pub const fn get_from"));
         }
 
         #[test]
@@ -2094,9 +2094,9 @@ mod tests {
                 &[],
             )
             .to_string();
-            assert!(idx_out.contains("pub fn get_from"));
-            assert!(idx_out.contains("pub fn checked_add"));
-            assert!(idx_out.contains("pub fn checked_sub"));
+            assert!(idx_out.contains("pub const fn get_from"));
+            assert!(idx_out.contains("pub const fn checked_add"));
+            assert!(idx_out.contains("pub const fn checked_sub"));
             assert!(idx_out.contains("out matches Some (res) ==> ("));
             assert!(idx_out.contains("out matches None ==> ("));
             assert!(idx_out.contains("const_value_gate :: usize < N , 0i128 , 3i128 >"));
@@ -2957,9 +2957,9 @@ mod proptests {
                     &[],
                 )
                 .to_string();
-                prop_assert!(idx.contains("pub fn get_from"));
-                prop_assert!(idx.contains("pub fn checked_add"));
-                prop_assert!(idx.contains("pub fn checked_sub"));
+                prop_assert!(idx.contains("pub const fn get_from"));
+                prop_assert!(idx.contains("pub const fn checked_add"));
+                prop_assert!(idx.contains("pub const fn checked_sub"));
                 prop_assert!(idx.contains("out matches Some (res) ==> ("));
                 prop_assert!(idx.contains("out matches None ==> ("));
 

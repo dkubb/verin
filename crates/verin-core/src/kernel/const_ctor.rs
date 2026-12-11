@@ -153,7 +153,7 @@ vstd::prelude::verus! {
         /// Verified checked subtraction preserving `0..N`.
         #[inline]
         #[must_use]
-        pub fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
+        pub const fn checked_sub(self, rhs: usize) -> (out: Option<Self>)
             requires
                 (self.spec_inner() as int) < (N as int),
             ensures

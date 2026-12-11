@@ -199,7 +199,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #mvis fn verus_index(&self) -> (out: usize)
+                        #mvis const fn verus_index(&self) -> (out: usize)
                             ensures
                                 (out as int) == self@,
                                 0 <= (out as int) && (out as int) < (#count as int),
@@ -212,7 +212,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified checked lookup from zero-based index to variant.
                         #[inline]
                         #[must_use]
-                        #mvis fn verus_from_index(idx: usize) -> (out: Option<Self>)
+                        #mvis const fn verus_from_index(idx: usize) -> (out: Option<Self>)
                             ensures
                                 out matches Some(v) #imp (v@ == idx as int && idx < #count),
                                 out.is_none() #imp idx >= #count,
@@ -226,7 +226,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire bytes for this variant.
                         #[inline]
                         #[must_use]
-                        #mvis fn verus_as_bytes(&self) -> (out: &'static [u8])
+                        #mvis const fn verus_as_bytes(&self) -> (out: &'static [u8])
                             ensures
                                 out@ #ext_eq self.spec_wire_bytes(),
                         {
