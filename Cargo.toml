@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members  = ["crates/verin-core", "crates/verin-macros-impl", "crates/verin-macros"]
-exclude  = ["fuzz", "skills/verin-to-rust/tests", "skills/verin-to-rust/tests/fuzz", "tests/no_std_consumer", "tests/plain_consumer", "tests/verus_consumer"]
+exclude  = ["fuzz", "skills/verin-to-rust/tests", "skills/verin-to-rust/tests/fuzz", "tests/no_std_consumer", "tests/plain_consumer", "tests/verus_consumer", "xtask"]
 
 [workspace.package]
 edition      = "2024"
