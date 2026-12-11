@@ -28,6 +28,34 @@ pub struct TempEntryName(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainName(String);
 
+/// Bounded single CLI pass-through argument (`1..=4096` bytes).
+#[verin::domain(bytes(1..=4096))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliArg(String);
+
+/// Bounded list of pass-through CLI arguments (`0..=128` arguments).
+#[verin::domain(len(0..=128))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraArgs(Vec<CliArg>);
+
+impl ExtraArgs {
+    /// Parses a slice of raw CLI strings into bounded pass-through arguments.
+    pub fn parse(raw: &[String]) -> Result<Self, String> {
+        let mut parsed = Vec::with_capacity(raw.len());
+        for arg in raw {
+            let valid = CliArg::try_new(arg.clone())
+                .map_err(|e| format!("invalid CLI argument `{arg}`: {e}"))?;
+            parsed.push(valid);
+        }
+        Self::try_new(parsed).map_err(|e| format!("too many CLI arguments: {e}"))
+    }
+
+    /// Appends each validated argument as an owned `String` onto `out`.
+    pub fn extend_strings(&self, out: &mut Vec<String>) {
+        out.extend(self.as_inner().iter().map(|a| a.as_inner().clone()));
+    }
+}
+
 /// Bounded custom executable path or binary name (`1..=4096` bytes).
 #[verin::domain(bytes(1..=4096))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,8 +354,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        EnvValue, RepoRelPath, TempDirGuard, TempEntryName, TempFileGuard, ToolchainName,
-        parse_repo_rel_path,
+        EnvValue, ExtraArgs, RepoRelPath, TempDirGuard, TempEntryName, TempFileGuard,
+        ToolchainName, parse_repo_rel_path,
     };
 
     #[test]
@@ -350,6 +378,9 @@ mod tests {
             RepoRelPath::try_new("src/lib.rs".to_owned()).unwrap()
         );
         assert!(parse_repo_rel_path(root, Path::new("/other/src/lib.rs")).is_err());
+        assert!(ExtraArgs::parse(&["--coverage".to_owned()]).is_ok());
+        assert!(ExtraArgs::parse(&[String::new()]).is_err());
+        assert!(ExtraArgs::parse(&vec!["x".to_owned(); 129]).is_err());
     }
 
     #[test]

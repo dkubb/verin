@@ -3,19 +3,131 @@
 use std::path::Path;
 
 use crate::cmd::{
-    EnvValue, EnvVar, ExecutablePath, Program, StdinMode, TempDirGuard, TempEntryName, Tool,
-    read_env_value, run_output, run_status, verus_env,
+    EnvValue, EnvVar, ExecutablePath, ExtraArgs, Program, RepoRelPath, StdinMode, TempDirGuard,
+    TempEntryName, Tool, ToolchainName, read_env_value, run_output, run_status, verus_env,
 };
 use crate::{coverage, examples, llms_full, shell_lint, verify};
 
 const FUZZ_TOOLCHAIN: &str = "nightly-2026-12-09";
 const MSRV_TOOLCHAIN: &str = "1.85.0";
 
-const FUZZ_TARGETS: &[&str] =
-    &["fuzz_serde_streaming", "fuzz_schema_oracle", "fuzz_path_and_url", "fuzz_macros_no_panic"];
+/// Bounded fuzz run duration in seconds (`1..=86_400`, i.e., 1 second to 24 hours).
+#[verin::domain(1..=86_400)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FuzzSeconds(u32);
+
+/// Default fuzz run duration (15 seconds).
+pub const DEFAULT_FUZZ_SECONDS: FuzzSeconds = FuzzSeconds::const_new::<15>();
+
+/// Closed set of workspace `cargo-fuzz` targets.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuzzTarget {
+    #[verin(wire = "fuzz_serde_streaming")]
+    SerdeStreaming,
+    #[verin(wire = "fuzz_schema_oracle")]
+    SchemaOracle,
+    #[verin(wire = "fuzz_path_and_url")]
+    PathAndUrl,
+    #[verin(wire = "fuzz_macros_no_panic")]
+    MacrosNoPanic,
+}
+
+/// Target selection for `cargo xtask fuzz`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuzzTargetSelection {
+    All,
+    Single(FuzzTarget),
+}
+
+impl FuzzTargetSelection {
+    /// Parses `"all"` or any registered [`FuzzTarget`] wire name.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw == "all" {
+            Ok(Self::All)
+        } else {
+            FuzzTarget::parse(raw).map(Self::Single).map_err(|e| {
+                let valid: Vec<&str> = FuzzTarget::members().iter().map(|t| t.as_str()).collect();
+                format!(
+                    "invalid fuzz target `{raw}` ({e}); expected `all` or one of {}",
+                    valid.join(", ")
+                )
+            })
+        }
+    }
+}
+
+/// Scope for `cargo xtask test`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestScope {
+    Full,
+    SkipUi,
+}
+
+/// Scope for `cargo xtask rti` / `rti-all`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtiScope {
+    DiffScoped,
+    AllFunctions,
+}
+
+#[verin::domain(len(1..=512), distinct)]
+#[derive(Debug, Clone)]
+struct TrackedMarkdownFiles(Vec<RepoRelPath>);
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubManifest {
+    #[verin(wire = "xtask/Cargo.toml")]
+    Xtask,
+    #[verin(wire = "tests/plain_consumer/Cargo.toml")]
+    PlainConsumer,
+    #[verin(wire = "tests/no_std_consumer/Cargo.toml")]
+    NoStdConsumer,
+    #[verin(wire = "tests/verus_consumer/Cargo.toml")]
+    VerusConsumer,
+    #[verin(wire = "skills/verin-to-rust/tests/Cargo.toml")]
+    SkillDiff,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainConsumer {
+    #[verin(wire = "plain_consumer")]
+    Plain,
+    #[verin(wire = "no_std_consumer")]
+    NoStd,
+}
+
+impl PlainConsumer {
+    const fn manifest(self) -> SubManifest {
+        match self {
+            Self::Plain => SubManifest::PlainConsumer,
+            Self::NoStd => SubManifest::NoStdConsumer,
+        }
+    }
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerusTarget {
+    #[verin(wire = "verin-core")]
+    CoreVerusOnly,
+    #[verin(wire = "verin-core (--all-features)")]
+    CoreAllFeatures,
+    #[verin(wire = "verus_consumer")]
+    Consumer,
+}
 
 fn env_val(raw: &str) -> Result<EnvValue, String> {
     EnvValue::try_new(raw.to_owned()).map_err(|e| format!("invalid environment value `{raw}`: {e}"))
+}
+
+fn toolchain_env(raw: &str) -> Result<EnvValue, String> {
+    let valid = ToolchainName::try_new(raw.to_owned())
+        .map_err(|e| format!("invalid toolchain name `{raw}`: {e}"))?;
+    EnvValue::try_new(valid.into_inner())
+        .map_err(|e| format!("invalid RUSTUP_TOOLCHAIN env value: {e}"))
 }
 
 fn resolve_custom_program(var: EnvVar, default_bin: &str) -> Result<Program, String> {
@@ -41,7 +153,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["check", "--all-targets", "--manifest-path", "xtask/Cargo.toml"],
+        &["check", "--all-targets", "--manifest-path", SubManifest::Xtask.as_str()],
         &[],
         &[],
         StdinMode::Inherit,
@@ -62,7 +174,7 @@ pub fn fmt_check(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["fmt", "--manifest-path", "xtask/Cargo.toml", "--", "--check"],
+        &["fmt", "--manifest-path", SubManifest::Xtask.as_str(), "--", "--check"],
         &[],
         &[],
         StdinMode::Inherit,
@@ -103,7 +215,7 @@ pub fn lint(repo_root: &Path) -> Result<(), String> {
             "clippy",
             "--all-targets",
             "--manifest-path",
-            "xtask/Cargo.toml",
+            SubManifest::Xtask.as_str(),
             "--",
             "--deny",
             "warnings",
@@ -116,26 +228,29 @@ pub fn lint(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Runs unit, integration, and doc tests across all-features, no-default-features, and `xtask`.
-pub fn test(repo_root: &Path, skip_ui: bool) -> Result<(), String> {
+pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    if skip_ui {
-        run_status(
-            &cargo,
-            &["test", "--all-features", "--workspace", "--", "--skip", "compile_fail_guards"],
-            &[],
-            &[],
-            StdinMode::Inherit,
-            Some(repo_root),
-        )?;
-    } else {
-        run_status(
-            &cargo,
-            &["test", "--all-features", "--workspace"],
-            &[],
-            &[],
-            StdinMode::Inherit,
-            Some(repo_root),
-        )?;
+    match scope {
+        TestScope::SkipUi => {
+            run_status(
+                &cargo,
+                &["test", "--all-features", "--workspace", "--", "--skip", "compile_fail_guards"],
+                &[],
+                &[],
+                StdinMode::Inherit,
+                Some(repo_root),
+            )?;
+        }
+        TestScope::Full => {
+            run_status(
+                &cargo,
+                &["test", "--all-features", "--workspace"],
+                &[],
+                &[],
+                StdinMode::Inherit,
+                Some(repo_root),
+            )?;
+        }
     }
     run_status(
         &cargo,
@@ -147,7 +262,7 @@ pub fn test(repo_root: &Path, skip_ui: bool) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["test", "--manifest-path", "xtask/Cargo.toml"],
+        &["test", "--manifest-path", SubManifest::Xtask.as_str()],
         &[],
         &[],
         StdinMode::Inherit,
@@ -167,20 +282,27 @@ pub fn ui_tests(repo_root: &Path) -> Result<(), String> {
     )
 }
 
+fn parse_tracked_markdown_files(stdout: &str) -> Result<TrackedMarkdownFiles, String> {
+    let mut files = Vec::new();
+    for line in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let rel = RepoRelPath::try_new(line.to_owned())
+            .map_err(|e| format!("invalid tracked markdown path `{line}`: {e}"))?;
+        files.push(rel);
+    }
+    TrackedMarkdownFiles::try_new(files)
+        .map_err(|e| format!("expected 1..=512 distinct tracked markdown files: {e}"))
+}
+
 /// Checks markdown documentation formatting via `mado`.
 pub fn docs(repo_root: &Path) -> Result<(), String> {
     let out = run_output(&Program::Tool(Tool::Git), &["ls-files", "*.md"], &[], Some(repo_root))?;
     if !out.success {
         return Err(format!("`git ls-files *.md` failed: {}", out.stderr.trim()));
     }
-    let files: Vec<String> =
-        out.stdout.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-    if files.is_empty() {
-        return Err("no tracked markdown files found".to_owned());
-    }
-    let mut args = Vec::with_capacity(files.len() + 1);
+    let files = parse_tracked_markdown_files(&out.stdout)?;
+    let mut args = Vec::with_capacity(files.as_inner().len() + 1);
     args.push("check".to_owned());
-    args.extend(files);
+    args.extend(files.as_inner().iter().map(|p| p.as_inner().clone()));
     run_status(&Program::Tool(Tool::Mado), &args, &[], &[], StdinMode::Null, Some(repo_root))
 }
 
@@ -198,10 +320,11 @@ pub fn doc_build(repo_root: &Path) -> Result<(), String> {
 
 fn run_verus_checked(
     repo_root: &Path,
-    label: &str,
+    target: VerusTarget,
     args: &[&str],
     envs: &[(EnvVar, EnvValue)],
 ) -> Result<(), String> {
+    let label = target.as_str();
     let out = run_output(&Program::Tool(Tool::CargoVerus), args, envs, Some(repo_root))?;
     if !out.stdout.is_empty() {
         print!("{}", out.stdout);
@@ -225,13 +348,13 @@ pub fn verus_core(repo_root: &Path) -> Result<(), String> {
     let envs = verus_env(repo_root)?;
     run_verus_checked(
         repo_root,
-        "verin-core",
+        VerusTarget::CoreVerusOnly,
         &["verify", "--features", "verus", "--no-default-features", "--package", "verin-core"],
         &envs,
     )?;
     run_verus_checked(
         repo_root,
-        "verin-core (--all-features)",
+        VerusTarget::CoreAllFeatures,
         &["verify", "--all-features", "--package", "verin-core"],
         &envs,
     )
@@ -242,8 +365,8 @@ pub fn verus_consumer(repo_root: &Path) -> Result<(), String> {
     let envs = verus_env(repo_root)?;
     run_verus_checked(
         repo_root,
-        "verus_consumer",
-        &["verify", "--manifest-path", "tests/verus_consumer/Cargo.toml"],
+        VerusTarget::Consumer,
+        &["verify", "--manifest-path", SubManifest::VerusConsumer.as_str()],
         &envs,
     )
 }
@@ -254,7 +377,9 @@ pub fn verus(repo_root: &Path) -> Result<(), String> {
     verus_consumer(repo_root)
 }
 
-fn verify_zero_vstd(repo_root: &Path, label: &str, manifest: &str) -> Result<(), String> {
+fn verify_zero_vstd(repo_root: &Path, consumer: PlainConsumer) -> Result<(), String> {
+    let label = consumer.as_str();
+    let manifest = consumer.manifest().as_str();
     let out = run_output(
         &Program::Tool(Tool::Cargo),
         &["tree", "--manifest-path", manifest],
@@ -275,17 +400,10 @@ fn verify_zero_vstd(repo_root: &Path, label: &str, manifest: &str) -> Result<(),
 pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     let deny_docs = [(EnvVar::RustdocFlags, env_val("--deny warnings")?)];
+    let plain_manifest = SubManifest::PlainConsumer.as_str();
     run_status(
         &cargo,
-        &[
-            "clippy",
-            "--lib",
-            "--manifest-path",
-            "tests/plain_consumer/Cargo.toml",
-            "--",
-            "--deny",
-            "warnings",
-        ],
+        &["clippy", "--lib", "--manifest-path", plain_manifest, "--", "--deny", "warnings"],
         &[],
         &[],
         StdinMode::Inherit,
@@ -293,13 +411,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &[
-            "doc",
-            "--document-private-items",
-            "--manifest-path",
-            "tests/plain_consumer/Cargo.toml",
-            "--no-deps",
-        ],
+        &["doc", "--document-private-items", "--manifest-path", plain_manifest, "--no-deps"],
         &deny_docs,
         &[],
         StdinMode::Inherit,
@@ -307,25 +419,18 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["test", "--manifest-path", "tests/plain_consumer/Cargo.toml"],
+        &["test", "--manifest-path", plain_manifest],
         &[],
         &[],
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    verify_zero_vstd(repo_root, "plain_consumer", "tests/plain_consumer/Cargo.toml")?;
+    verify_zero_vstd(repo_root, PlainConsumer::Plain)?;
 
+    let no_std_manifest = SubManifest::NoStdConsumer.as_str();
     run_status(
         &cargo,
-        &[
-            "clippy",
-            "--lib",
-            "--manifest-path",
-            "tests/no_std_consumer/Cargo.toml",
-            "--",
-            "--deny",
-            "warnings",
-        ],
+        &["clippy", "--lib", "--manifest-path", no_std_manifest, "--", "--deny", "warnings"],
         &[],
         &[],
         StdinMode::Inherit,
@@ -333,7 +438,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["doc", "--manifest-path", "tests/no_std_consumer/Cargo.toml", "--no-deps"],
+        &["doc", "--manifest-path", no_std_manifest, "--no-deps"],
         &deny_docs,
         &[],
         StdinMode::Inherit,
@@ -341,13 +446,13 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["test", "--manifest-path", "tests/no_std_consumer/Cargo.toml"],
+        &["test", "--manifest-path", no_std_manifest],
         &[],
         &[],
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    verify_zero_vstd(repo_root, "no_std_consumer", "tests/no_std_consumer/Cargo.toml")
+    verify_zero_vstd(repo_root, PlainConsumer::NoStd)
 }
 
 /// Verifies all three downstream consumers (`plain_consumer`, `no_std_consumer`, `verus_consumer`).
@@ -356,7 +461,7 @@ pub fn consumers(repo_root: &Path) -> Result<(), String> {
     plain_consumers(repo_root)?;
     run_status(
         &Program::Tool(Tool::Cargo),
-        &["check", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"],
+        &["check", "--lib", "--manifest-path", SubManifest::VerusConsumer.as_str()],
         &[],
         &[],
         StdinMode::Inherit,
@@ -384,8 +489,8 @@ pub fn deny(repo_root: &Path) -> Result<(), String> {
 pub fn msrv(repo_root: &Path) -> Result<(), String> {
     run_status(
         &Program::Tool(Tool::Cargo),
-        &["test", "--manifest-path", "tests/plain_consumer/Cargo.toml"],
-        &[(EnvVar::RustupToolchain, env_val(MSRV_TOOLCHAIN)?)],
+        &["test", "--manifest-path", SubManifest::PlainConsumer.as_str()],
+        &[(EnvVar::RustupToolchain, toolchain_env(MSRV_TOOLCHAIN)?)],
         &[],
         StdinMode::Inherit,
         Some(repo_root),
@@ -407,17 +512,10 @@ pub fn kani(repo_root: &Path) -> Result<(), String> {
 /// Runs `skills/verin-to-rust` differential property tests and clippy check.
 pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
+    let manifest = SubManifest::SkillDiff.as_str();
     run_status(
         &cargo,
-        &[
-            "clippy",
-            "--all-targets",
-            "--manifest-path",
-            "skills/verin-to-rust/tests/Cargo.toml",
-            "--",
-            "--deny",
-            "warnings",
-        ],
+        &["clippy", "--all-targets", "--manifest-path", manifest, "--", "--deny", "warnings"],
         &[],
         &[],
         StdinMode::Inherit,
@@ -425,7 +523,7 @@ pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
     )?;
     run_status(
         &cargo,
-        &["test", "--manifest-path", "skills/verin-to-rust/tests/Cargo.toml"],
+        &["test", "--manifest-path", manifest],
         &[],
         &[],
         StdinMode::Inherit,
@@ -434,13 +532,13 @@ pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Opt-in workspace mutation testing via `cargo-mutants` with RAII temp cleanup.
-pub fn mutants(repo_root: &Path, extra_args: &[String]) -> Result<(), String> {
+pub fn mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), String> {
     let dir_name = TempEntryName::try_new(format!("mutants-tmp-{}", std::process::id()))
         .map_err(|e| format!("invalid mutants temp dir name: {e}"))?;
     let tmp_guard = TempDirGuard::create_under(&repo_root.join("target"), &dir_name)?;
     let mut args =
         vec!["mutants".to_owned(), "--jobs".to_owned(), "2".to_owned(), "--workspace".to_owned()];
-    args.extend_from_slice(extra_args);
+    extra_args.extend_strings(&mut args);
     let tmp_dir = EnvValue::try_new(tmp_guard.path().display().to_string())
         .map_err(|e| format!("invalid TMPDIR value: {e}"))?;
     run_status(
@@ -454,7 +552,7 @@ pub fn mutants(repo_root: &Path, extra_args: &[String]) -> Result<(), String> {
 }
 
 /// Opt-in Verus proof-mutation testing across `verus_consumer` and `verin-core`.
-pub fn verus_mutants(repo_root: &Path, extra_args: &[String]) -> Result<(), String> {
+pub fn verus_mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), String> {
     let envs = verus_env(repo_root)?;
     let vm_bin = resolve_custom_program(EnvVar::VerusMutantsBin, "cargo-verus-mutants")?;
 
@@ -477,32 +575,39 @@ pub fn verus_mutants(repo_root: &Path, extra_args: &[String]) -> Result<(), Stri
         "drop-requires".to_owned(),
         "--redundancy".to_owned(),
     ];
-    args.extend_from_slice(extra_args);
+    extra_args.extend_strings(&mut args);
     run_status(&vm_bin, &args, &envs, &[], StdinMode::Inherit, Some(repo_root))
 }
 
 /// Opt-in diff-scoped per-function isolated coverage/mutation audit via RTI.
-pub fn rti(repo_root: &Path, all_functions: bool, extra_args: &[String]) -> Result<(), String> {
+pub fn rti(repo_root: &Path, scope: RtiScope, extra_args: &ExtraArgs) -> Result<(), String> {
     let rti_bin = resolve_custom_program(EnvVar::RtiBin, "rti")?;
     let mut args = Vec::new();
-    if all_functions {
+    if matches!(scope, RtiScope::AllFunctions) {
         args.push("--all-functions".to_owned());
     }
     args.push("--coverage".to_owned());
-    args.extend_from_slice(extra_args);
+    extra_args.extend_strings(&mut args);
     run_status(&rti_bin, &args, &[], &[], StdinMode::Inherit, Some(repo_root))
 }
 
 /// Opt-in coverage-guided `cargo-fuzz` differential harnesses.
-pub fn fuzz(repo_root: &Path, target: &str, seconds: &str) -> Result<(), String> {
-    let targets: Vec<&str> = if target == "all" { FUZZ_TARGETS.to_vec() } else { vec![target] };
-    let time_arg = format!("-max_total_time={seconds}");
-    let envs = [(EnvVar::RustupToolchain, env_val(FUZZ_TOOLCHAIN)?)];
+pub fn fuzz(
+    repo_root: &Path,
+    target: FuzzTargetSelection,
+    seconds: FuzzSeconds,
+) -> Result<(), String> {
+    let targets: Vec<FuzzTarget> = match target {
+        FuzzTargetSelection::All => FuzzTarget::members().to_vec(),
+        FuzzTargetSelection::Single(t) => vec![t],
+    };
+    let time_arg = format!("-max_total_time={}", seconds.as_inner());
+    let envs = [(EnvVar::RustupToolchain, toolchain_env(FUZZ_TOOLCHAIN)?)];
     let cargo = Program::Tool(Tool::Cargo);
     for t in targets {
         run_status(
             &cargo,
-            &["fuzz", "run", t, "--", &time_arg, "-rss_limit_mb=4096"],
+            &["fuzz", "run", t.as_str(), "--", &time_arg, "-rss_limit_mb=4096"],
             &envs,
             &[],
             StdinMode::Inherit,
@@ -513,12 +618,12 @@ pub fn fuzz(repo_root: &Path, target: &str, seconds: &str) -> Result<(), String>
 }
 
 /// Opt-in coverage-guided `cargo-fuzz` differential harness for `skills/verin-to-rust`.
-pub fn skill_fuzz(repo_root: &Path, seconds: &str) -> Result<(), String> {
-    let time_arg = format!("-max_total_time={seconds}");
+pub fn skill_fuzz(repo_root: &Path, seconds: FuzzSeconds) -> Result<(), String> {
+    let time_arg = format!("-max_total_time={}", seconds.as_inner());
     run_status(
         &Program::Tool(Tool::Cargo),
         &["fuzz", "run", "fuzz-verin-to-rust", "--", &time_arg, "-rss_limit_mb=4096"],
-        &[(EnvVar::RustupToolchain, env_val(FUZZ_TOOLCHAIN)?)],
+        &[(EnvVar::RustupToolchain, toolchain_env(FUZZ_TOOLCHAIN)?)],
         &[],
         StdinMode::Inherit,
         Some(&repo_root.join("skills/verin-to-rust/tests")),
@@ -531,7 +636,7 @@ pub fn ci(repo_root: &Path) -> Result<(), String> {
     lint(repo_root)?;
     verify::run(repo_root)?;
     shell_lint::run(repo_root)?;
-    test(repo_root, false)?;
+    test(repo_root, TestScope::Full)?;
     examples::run(repo_root)?;
     doc_build(repo_root)?;
     docs(repo_root)?;
@@ -541,4 +646,31 @@ pub fn ci(repo_root: &Path) -> Result<(), String> {
 /// Runs the 4-axis 100.00% coverage gate.
 pub fn run_coverage(repo_root: &Path) -> Result<(), String> {
     coverage::run(repo_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, parse_tracked_markdown_files};
+
+    #[test]
+    fn fuzz_target_and_seconds_enforce_closed_sets_and_bounds() {
+        assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
+        assert_eq!(
+            FuzzTargetSelection::parse("fuzz_schema_oracle"),
+            Ok(FuzzTargetSelection::Single(FuzzTarget::SchemaOracle))
+        );
+        assert!(FuzzTargetSelection::parse("--help").is_err());
+        assert!(FuzzSeconds::try_new(0).is_err());
+        assert!(FuzzSeconds::try_new(86_401).is_err());
+        assert!(FuzzSeconds::try_new(15).is_ok());
+    }
+
+    #[test]
+    fn tracked_markdown_files_reject_empty_duplicates_and_traversal() {
+        let ok = parse_tracked_markdown_files("README.md\ndocs/DESIGN.md\n").unwrap();
+        assert_eq!(ok.as_inner().len(), 2);
+        assert!(parse_tracked_markdown_files("").is_err());
+        assert!(parse_tracked_markdown_files("README.md\nREADME.md\n").is_err());
+        assert!(parse_tracked_markdown_files("../escape.md\n").is_err());
+    }
 }
