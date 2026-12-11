@@ -26,7 +26,15 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
             } else if r.path.is_ident("super") {
                 quote!(pub(in super::super))
             } else {
-                quote!(pub(crate))
+                let path = &r.path;
+                match r.path.segments.first().map(|seg| seg.ident.to_string()).as_deref() {
+                    Some("crate") => quote!(pub(in #path)),
+                    Some("self") => {
+                        let rest = r.path.segments.iter().skip(1);
+                        quote!(pub(in super #(::#rest)*))
+                    }
+                    _ => quote!(pub(in super::#path)),
+                }
             }
         }
     }
@@ -1825,7 +1833,10 @@ mod tests {
                 (quote!(pub(crate)), "pub (crate)"),
                 (quote!(pub(self)), "pub (super)"),
                 (quote!(pub(super)), "pub (in super :: super)"),
-                (quote!(pub(in crate::foo)), "pub (crate)"),
+                (quote!(pub(in crate::foo)), "pub (in crate :: foo)"),
+                (quote!(pub(in self::foo)), "pub (in super :: foo)"),
+                (quote!(pub(in super::foo)), "pub (in super :: super :: foo)"),
+                (quote!(pub(in sibling)), "pub (in super :: sibling)"),
             ];
             for (vis_ts, expected) in cases {
                 let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
@@ -2724,12 +2735,15 @@ mod proptests {
             fn always_produces_nonempty_child_visibility(suffix in 1u32..500u32) {
                 let sub = format_ident!("m_{suffix}");
                 let cases = [
-                    (quote!(pub), "pub"),
-                    (quote!(), "pub (super)"),
-                    (quote!(pub(crate)), "pub (crate)"),
-                    (quote!(pub(self)), "pub (super)"),
-                    (quote!(pub(super)), "pub (in super :: super)"),
-                    (quote!(pub(in crate::#sub)), "pub (crate)"),
+                    (quote!(pub), "pub".to_owned()),
+                    (quote!(), "pub (super)".to_owned()),
+                    (quote!(pub(crate)), "pub (crate)".to_owned()),
+                    (quote!(pub(self)), "pub (super)".to_owned()),
+                    (quote!(pub(super)), "pub (in super :: super)".to_owned()),
+                    (quote!(pub(in crate::#sub)), format!("pub (in crate :: {sub})")),
+                    (quote!(pub(in self::#sub)), format!("pub (in super :: {sub})")),
+                    (quote!(pub(in super::#sub)), format!("pub (in super :: super :: {sub})")),
+                    (quote!(pub(in #sub)), format!("pub (in super :: {sub})")),
                 ];
                 for (vis_ts, expected) in cases {
                     let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
