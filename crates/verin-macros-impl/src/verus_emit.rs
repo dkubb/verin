@@ -97,6 +97,30 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
     extract_primitive_ident(ty).is_some_and(|id| matches!(id.to_string().as_str(), "bool" | "char"))
 }
 
+/// Returns `true` when `ty` is `String`, `alloc::string::String`,
+/// `std::string::String`, `::alloc::string::String`, or `::std::string::String`
+/// with no generic arguments or qualified self.
+pub(crate) fn is_std_string_type(ty: &Type) -> bool {
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    if tp.qself.is_some() {
+        return false;
+    }
+    let seg = match tp.path.segments.len() {
+        1 => &tp.path.segments[0],
+        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "alloc" | "std")
+            && tp.path.segments[1].ident == "string"
+            && tp.path.segments[0].arguments.is_empty()
+            && tp.path.segments[1].arguments.is_empty() =>
+        {
+            &tp.path.segments[2]
+        }
+        _ => return false,
+    };
+    seg.ident == "String" && seg.arguments.is_empty()
+}
+
 /// Returns `true` when `ty` is a Verus-known built-in type (`vstd` supplies
 /// `View`, `Clone`, and collection specs without user-provided `external_type_specification`):
 /// primitive scalars, `String`, `Vec<E>` (recursive), and `BTreeMap<K, V>` with integer key `K`.
@@ -111,15 +135,7 @@ pub fn is_verus_builtin_type(ty: &Type) -> bool {
     if let Some((k, v)) = crate::domain_collection::extract_map_kv_types_opt(ty) {
         return is_verus_int_key_type(k) && is_verus_builtin_type(v);
     }
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    tp.qself.is_none()
-        && tp
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident == "String" && seg.arguments.is_empty())
+    is_std_string_type(ty)
 }
 
 /// Build Verus's 3-character `==>` implication token with `Spacing::Joint`
@@ -1759,6 +1775,38 @@ mod tests {
         }
     }
 
+    mod is_std_string_type {
+        use super::super::is_std_string_type;
+
+        #[test]
+        fn accepts_only_unqualified_alloc_or_std_string_paths() {
+            for good in [
+                "String",
+                "alloc::string::String",
+                "std::string::String",
+                "::alloc::string::String",
+                "::std::string::String",
+            ] {
+                let ty: syn::Type = syn::parse_str(good).unwrap();
+                assert!(is_std_string_type(&ty), "expected std String: {good}");
+            }
+            for bad in [
+                "my_mod::String",
+                "my_mod::string::String",
+                "std::other::String",
+                "std<u8>::string::String",
+                "std::string<u8>::String",
+                "String<u8>",
+                "std::string::Str",
+                "<String as ToOwned>::Owned",
+                "(String,)",
+            ] {
+                let ty: syn::Type = syn::parse_str(bad).unwrap();
+                assert!(!is_std_string_type(&ty), "expected non-std String: {bad}");
+            }
+        }
+    }
+
     mod is_verus_builtin_type {
         use super::super::is_verus_builtin_type;
 
@@ -1769,6 +1817,7 @@ mod tests {
                 "bool",
                 "String",
                 "std::string::String",
+                "alloc::string::String",
                 "Vec<u16>",
                 "Vec<String>",
                 "Vec<Vec<u8>>",
@@ -1780,6 +1829,8 @@ mod tests {
             }
             for ty_str in [
                 "CustomItem",
+                "my_mod::String",
+                "my_mod::u32",
                 "Vec<CustomItem>",
                 "BTreeMap<bool, u64>",
                 "BTreeMap<char, u64>",
@@ -2664,6 +2715,50 @@ mod proptests {
                     let ty: syn::Type = syn::parse_str(bad).unwrap();
                     prop_assert!(!is_verus_scalar_type(&ty));
                 }
+            }
+        }
+    }
+
+    mod is_std_string_type {
+        use proptest::prelude::*;
+        use verin_core::{IndexBelow, Refined};
+
+        use super::super::is_std_string_type;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn accepts_only_standard_string_paths(
+                good_idx in any::<Refined<usize, IndexBelow<5>>>(),
+                bad_idx in any::<Refined<usize, IndexBelow<9>>>(),
+            ) {
+                const GOOD: [&str; 5] = [
+                    "String",
+                    "alloc::string::String",
+                    "std::string::String",
+                    "::alloc::string::String",
+                    "::std::string::String",
+                ];
+                const BAD: [&str; 9] = [
+                    "my_mod::String",
+                    "my_mod::string::String",
+                    "std::other::String",
+                    "std<u8>::string::String",
+                    "std::string<u8>::String",
+                    "String<u8>",
+                    "std::string::Str",
+                    "<String as ToOwned>::Owned",
+                    "(String,)",
+                ];
+                let good: syn::Type = syn::parse_str(good_idx.get_from(&GOOD)).unwrap();
+                let bad: syn::Type = syn::parse_str(bad_idx.get_from(&BAD)).unwrap();
+                prop_assert!(is_std_string_type(&good));
+                prop_assert!(!is_std_string_type(&bad));
             }
         }
     }

@@ -545,30 +545,13 @@ fn field_schema_spec(
     }
 }
 
-fn last_path_ident(ty: &Type) -> Option<&Ident> {
-    if let Type::Path(tp) = ty { tp.path.segments.last().map(|s| &s.ident) } else { None }
-}
-
 fn is_verus_int_type(ty: &Type) -> bool {
-    last_path_ident(ty).is_some_and(|id| {
-        matches!(
-            id.to_string().as_str(),
-            "i8" | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "u8"
-                | "u16"
-                | "u32"
-                | "u64"
-                | "usize"
-        )
-    })
+    crate::verus_emit::is_verus_int_key_type(ty)
+        && crate::verus_emit::extract_primitive_ident(ty).is_some_and(|id| id != "u128")
 }
 
 fn is_verus_string_type(ty: &Type) -> bool {
-    last_path_ident(ty).is_some_and(|id| id == "String")
+    crate::verus_emit::is_std_string_type(ty)
 }
 
 #[allow(clippy::too_many_lines)]
