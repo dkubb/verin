@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -25,7 +26,21 @@ use syn::visit::{self, Visit};
 use verin::TotalMap;
 use walkdir::WalkDir;
 
-use crate::cmd::parse_repo_rel_path;
+use crate::cmd::{RepoRelPath, parse_repo_rel_path};
+
+type TcbCounts = BTreeMap<(RepoRelPath, TcbDirective), NonZeroUsize>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FromProvenPolicy {
+    Forbid,
+    AllowInKernel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenScope {
+    TopLevel,
+    TraitBody,
+}
 
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -501,25 +516,29 @@ fn check_forbidden_derives_above_verin_macro(
 }
 
 fn record_verifier_directive(
-    file: &str,
+    file: &RepoRelPath,
     directive: &str,
-    tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
+    tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
     if let Ok(forbidden) = ForbiddenVerifierDirective::parse(directive) {
         errors.push(format!(
-            "{file}: forbidden Verus TCB/soundness directive `verifier::{}`",
+            "{}: forbidden Verus TCB/soundness directive `verifier::{}`",
+            file.as_inner(),
             forbidden.as_str()
         ));
     } else if let Ok(audited) = TcbDirective::try_from(directive) {
-        *tcb_counts.entry((file.to_owned(), audited)).or_insert(0) += 1;
+        tcb_counts
+            .entry((file.clone(), audited))
+            .and_modify(|count| *count = count.saturating_add(1))
+            .or_insert(NonZeroUsize::MIN);
     }
 }
 
 fn scan_attr_tokens(
-    file: &str,
+    file: &RepoRelPath,
     stream: TokenStream,
-    tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
+    tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
@@ -529,7 +548,8 @@ fn scan_attr_tokens(
             TokenTree::Ident(id) => match ident_name(id).as_str() {
                 "coverage" => {
                     errors.push(format!(
-                        "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
+                        "{}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)",
+                        file.as_inner()
                     ));
                     rest = after;
                 }
@@ -675,13 +695,14 @@ fn has_bodiless_spec_fn(after_spec: &[TokenTree]) -> bool {
 
 #[allow(clippy::too_many_lines)]
 fn scan_code_tokens(
-    file: &str,
-    allow_from_proven: bool,
-    in_trait_body: bool,
+    file: &RepoRelPath,
+    proven_policy: FromProvenPolicy,
+    scope: TokenScope,
     stream: TokenStream,
-    tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
+    tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
+    let file_str = file.as_inner();
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut rest = tokens.as_slice();
     while let [first, after @ ..] = rest {
@@ -693,8 +714,8 @@ fn scan_code_tokens(
                 scan_attr_tokens(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
                     file,
-                    allow_from_proven,
-                    false,
+                    proven_policy,
+                    TokenScope::TopLevel,
                     group.stream(),
                     tcb_counts,
                     errors,
@@ -710,8 +731,8 @@ fn scan_code_tokens(
                 scan_attr_tokens(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
                     file,
-                    allow_from_proven,
-                    false,
+                    proven_policy,
+                    TokenScope::TopLevel,
                     group.stream(),
                     tcb_counts,
                     errors,
@@ -732,16 +753,16 @@ fn scan_code_tokens(
                             let header_stream: TokenStream = header.iter().cloned().collect();
                             scan_code_tokens(
                                 file,
-                                allow_from_proven,
-                                false,
+                                proven_policy,
+                                TokenScope::TopLevel,
                                 header_stream,
                                 tcb_counts,
                                 errors,
                             );
                             scan_code_tokens(
                                 file,
-                                allow_from_proven,
-                                true,
+                                proven_policy,
+                                TokenScope::TraitBody,
                                 body.stream(),
                                 tcb_counts,
                                 errors,
@@ -752,18 +773,18 @@ fn scan_code_tokens(
                     }
                     "unsafe" => {
                         errors.push(format!(
-                            "{file}: forbidden `unsafe` keyword in code or macro body"
+                            "{file_str}: forbidden `unsafe` keyword in code or macro body"
                         ));
                     }
-                    "from_proven" if !allow_from_proven => {
+                    "from_proven" if proven_policy == FromProvenPolicy::Forbid => {
                         errors.push(format!(
-                            "{file}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
+                            "{file_str}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
                         ));
                     }
-                    "spec" if !in_trait_body => {
+                    "spec" if scope == TokenScope::TopLevel => {
                         if has_bodiless_spec_fn(after) {
                             errors.push(format!(
-                                "{file}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
+                                "{file_str}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
                             ));
                         }
                     }
@@ -774,14 +795,14 @@ fn scan_code_tokens(
                                 if matches!(ident_name(next).as_str(), "fn" | "proof" | "spec")
                         ) {
                             errors.push(format!(
-                                "{file}: forbidden Verus soundness escape `axiom fn`"
+                                "{file_str}: forbidden Verus soundness escape `axiom fn`"
                             ));
                         }
                     }
                     other => {
                         if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
                             let msgs = soundness_token_messages();
-                            errors.push(format!("{file}: {}", msgs[tok]));
+                            errors.push(format!("{file_str}: {}", msgs[tok]));
                         }
                     }
                 }
@@ -789,8 +810,8 @@ fn scan_code_tokens(
             TokenTree::Group(group) => {
                 scan_code_tokens(
                     file,
-                    allow_from_proven,
-                    false,
+                    proven_policy,
+                    TokenScope::TopLevel,
                     group.stream(),
                     tcb_counts,
                     errors,
@@ -802,11 +823,8 @@ fn scan_code_tokens(
     }
 }
 
-fn check_source(
-    path_str: &str,
-    source: &str,
-    tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
-) -> Vec<String> {
+fn check_source(file: &RepoRelPath, source: &str, tcb_counts: &mut TcbCounts) -> Vec<String> {
+    let path_str = file.as_inner();
     let mut errors = Vec::new();
     let stream = match TokenStream::from_str(source) {
         Ok(stream) => stream,
@@ -822,41 +840,43 @@ fn check_source(
             return errors;
         }
     };
-    let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
+    let proven_policy = if path_str.starts_with("crates/verin-core/src/kernel/") {
+        FromProvenPolicy::AllowInKernel
+    } else {
+        FromProvenPolicy::Forbid
+    };
     let mut visitor = HygieneVisitor { file: path_str.to_owned(), errors: Vec::new() };
     if path_str.starts_with("src/") {
         check_public_gate_items(path_str, &parsed.items, &mut visitor.errors);
     }
     visitor.visit_file(&parsed);
     errors.extend(visitor.errors);
-    scan_code_tokens(path_str, allow_from_proven, false, stream, tcb_counts, &mut errors);
+    scan_code_tokens(file, proven_policy, TokenScope::TopLevel, stream, tcb_counts, &mut errors);
     errors
 }
 
-fn check_tcb_manifest(
-    observed: &BTreeMap<(String, TcbDirective), usize>,
-    errors: &mut Vec<String>,
-) {
-    let mut expected: BTreeMap<(String, TcbDirective), PinnedSiteCount> = BTreeMap::new();
+fn check_tcb_manifest(observed: &TcbCounts, errors: &mut Vec<String>) {
+    let mut expected: BTreeMap<(&'static str, TcbDirective), PinnedSiteCount> = BTreeMap::new();
     for &file in TcbFile::members() {
         for &directive in TcbDirective::members() {
             if let Some(count) = pinned_tcb_count(file, directive) {
-                expected.insert((file.as_str().to_owned(), directive), count);
+                expected.insert((file.as_str(), directive), count);
             }
         }
     }
 
     for ((file, directive), &actual) in observed {
         let dir_name = directive.as_str();
-        match expected.get(&(file.clone(), *directive)) {
+        let file_str = file.as_inner().as_str();
+        match expected.get(&(file_str, *directive)) {
             None => {
                 errors.push(format!(
-                    "{file}: unrecorded Verus TCB directive `verifier::{dir_name}` ({actual} occurrence(s)) outside docs/verification.md manifest"
+                    "{file_str}: unrecorded Verus TCB directive `verifier::{dir_name}` ({actual} occurrence(s)) outside docs/verification.md manifest"
                 ));
             }
-            Some(&pinned) if actual != *pinned.as_inner() => {
+            Some(&pinned) if actual.get() != *pinned.as_inner() => {
                 errors.push(format!(
-                    "{file}: Verus TCB directive `verifier::{dir_name}` count drift (expected {}, found {actual}; audit and update xtask/src/verify.rs + docs/verification.md)",
+                    "{file_str}: Verus TCB directive `verifier::{dir_name}` count drift (expected {}, found {actual}; audit and update xtask/src/verify.rs + docs/verification.md)",
                     pinned.as_inner()
                 ));
             }
@@ -864,8 +884,10 @@ fn check_tcb_manifest(
         }
     }
 
-    for ((file, directive), &pinned) in &expected {
-        if !observed.contains_key(&(file.clone(), *directive)) {
+    for (&(file, directive), &pinned) in &expected {
+        if !observed.keys().any(|(obs_file, obs_dir)| {
+            obs_file.as_inner().as_str() == file && *obs_dir == directive
+        }) {
             errors.push(format!(
                 "{file}: stale TCB manifest entry `verifier::{}` (expected {}, found 0)",
                 directive.as_str(),
@@ -878,7 +900,7 @@ fn check_tcb_manifest(
 /// Runs all AST hygiene and Verus TCB manifest checks across the repository.
 pub fn run(repo_root: &Path) -> Result<(), String> {
     let mut all_errors = Vec::new();
-    let mut tcb_counts: BTreeMap<(String, TcbDirective), usize> = BTreeMap::new();
+    let mut tcb_counts: TcbCounts = BTreeMap::new();
 
     let per_root: TotalMap<AuditRoot, usize> = TotalMap::from_fn(|root: AuditRoot| {
         let root_str = root.as_str();
@@ -915,7 +937,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                     continue;
                 }
             };
-            all_errors.extend(check_source(path_str, &source, &mut tcb_counts));
+            all_errors.extend(check_source(&rel, &source, &mut tcb_counts));
             root_files += 1;
         }
         root_files
@@ -944,7 +966,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         return Err(format!("VERIFY ERRORS:\n{}", all_errors.join("\n")));
     }
 
-    let total_tcb: usize = tcb_counts.values().sum();
+    let total_tcb: usize = tcb_counts.values().map(|n| n.get()).sum();
     println!(
         "verify: {checked_files} Rust files checked across {} roots, {total_tcb} pinned TCB sites verified — 0 hygiene violations",
         AuditRoot::members().len()

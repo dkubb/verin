@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::{
-    CommandRunner, EnvArg, EnvValue, EnvVar, Program, StaticEnvValue, StdinMode, TempFileGuard,
+    CommandRunner, EnvArg, EnvVar, Program, StaticEnvValue, StdinMode, TempFileGuard,
     TempFilePrefix, Tool, ToolchainName,
 };
 
@@ -238,14 +238,12 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
 
 /// Runs `cargo llvm-cov` and enforces 100.00% coverage across all 4 axes.
 pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
-    let raw_toolchain = match runner.read_env(EnvVar::VerinCoverageToolchain)? {
-        Some(value) => value.into_inner(),
-        None => StaticEnvValue::NightlyToolchain.as_str().to_owned(),
+    let toolchain_arg = match runner.read_env(EnvVar::VerinCoverageToolchain)? {
+        Some(value) => ToolchainName::try_new(value.into_inner())
+            .map(EnvArg::Toolchain)
+            .map_err(|_| "invalid VERIN_COVERAGE_TOOLCHAIN".to_owned())?,
+        None => EnvArg::Static(StaticEnvValue::NightlyToolchain),
     };
-    let toolchain_env = ToolchainName::try_new(raw_toolchain)
-        .ok()
-        .and_then(|tc| EnvValue::try_new(tc.into_inner()).ok())
-        .ok_or_else(|| "invalid VERIN_COVERAGE_TOOLCHAIN".to_owned())?;
 
     let guard = TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov);
     let output_path = guard.path().display().to_string();
@@ -265,7 +263,7 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
             "--skip",
             "compile_fail_guards",
         ],
-        &[(EnvVar::RustupToolchain, EnvArg::Owned(toolchain_env))],
+        &[(EnvVar::RustupToolchain, toolchain_arg)],
         &[],
         StdinMode::Inherit,
         Some(repo_root),

@@ -110,6 +110,7 @@ pub enum StaticEnvValue {
 pub enum EnvArg {
     Static(StaticEnvValue),
     Owned(EnvValue),
+    Toolchain(ToolchainName),
     Dir(PathBuf),
 }
 
@@ -119,6 +120,7 @@ impl EnvArg {
         match self {
             Self::Static(s) => std::borrow::Cow::Borrowed(s.as_str()),
             Self::Owned(v) => std::borrow::Cow::Borrowed(v.as_inner().as_str()),
+            Self::Toolchain(t) => std::borrow::Cow::Borrowed(t.as_inner().as_str()),
             Self::Dir(p) => p.to_string_lossy(),
         }
     }
@@ -721,7 +723,7 @@ mod tests {
         mod as_str {
             use std::path::PathBuf;
 
-            use super::super::super::{EnvArg, EnvValue, StaticEnvValue};
+            use super::super::super::{EnvArg, EnvValue, StaticEnvValue, ToolchainName};
 
             #[test]
             fn formats_static_owned_and_dir_variants() {
@@ -730,6 +732,8 @@ mod tests {
                 }
                 let owned = EnvValue::try_new("custom".to_owned()).unwrap();
                 assert_eq!(EnvArg::Owned(owned).as_str().as_ref(), "custom");
+                let tc = ToolchainName::try_new("nightly-2026-12-09".to_owned()).unwrap();
+                assert_eq!(EnvArg::Toolchain(tc).as_str().as_ref(), "nightly-2026-12-09");
                 assert_eq!(EnvArg::Dir(PathBuf::from("/tmp/x")).as_str().as_ref(), "/tmp/x");
             }
         }
@@ -1189,7 +1193,7 @@ mod proptests {
 
             use proptest::prelude::*;
 
-            use super::super::super::{EnvArg, EnvValue, StaticEnvValue};
+            use super::super::super::{EnvArg, EnvValue, StaticEnvValue, ToolchainName};
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -1202,6 +1206,7 @@ mod proptests {
                 fn formats_static_owned_and_dir_variants(
                     member in any::<StaticEnvValue>(),
                     owned in any::<EnvValue>(),
+                    tc in any::<ToolchainName>(),
                     dir in "/[a-z0-9_-]{1,16}/[a-z0-9_-]{1,16}",
                 ) {
                     let static_arg = EnvArg::Static(member);
@@ -1211,6 +1216,10 @@ mod proptests {
                     let owned_arg = EnvArg::Owned(owned);
                     let owned_str = owned_arg.as_str();
                     prop_assert_eq!(owned_str.as_ref(), expected.as_str());
+                    let expected_tc = tc.as_inner().clone();
+                    let tc_arg = EnvArg::Toolchain(tc);
+                    let tc_str = tc_arg.as_str();
+                    prop_assert_eq!(tc_str.as_ref(), expected_tc.as_str());
                     let dir_arg = EnvArg::Dir(PathBuf::from(&dir));
                     let dir_str = dir_arg.as_str();
                     prop_assert_eq!(dir_str.as_ref(), dir.as_str());

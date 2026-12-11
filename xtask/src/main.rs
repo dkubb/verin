@@ -358,16 +358,27 @@ enum CliRequest {
     SkillFuzz(FuzzSeconds),
 }
 
+enum CliError {
+    UnknownCommand(String),
+    InvalidArgs(String),
+}
+
+impl From<String> for CliError {
+    fn from(msg: String) -> Self {
+        Self::InvalidArgs(msg)
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-fn parse_cli(args: &[String]) -> Result<CliRequest, String> {
+fn parse_cli(args: &[String]) -> Result<CliRequest, CliError> {
     let Some((raw_cmd, rest)) = args.split_first() else {
         return Ok(CliRequest::Help);
     };
     if HelpFlag::parse(raw_cmd).is_ok() {
         return Ok(CliRequest::Help);
     }
-    let cmd =
-        XtaskCommand::parse(raw_cmd).map_err(|_| format!("unknown xtask command `{raw_cmd}`"))?;
+    let cmd = XtaskCommand::parse(raw_cmd)
+        .map_err(|_| CliError::UnknownCommand(format!("unknown xtask command `{raw_cmd}`")))?;
 
     match cmd {
         XtaskCommand::Check => {
@@ -387,7 +398,9 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, String> {
             [flag] if TestFlag::parse(flag) == Ok(TestFlag::SkipUi) => {
                 Ok(CliRequest::Test(TestScope::SkipUi))
             }
-            _ => Err(format!("`cargo xtask test` only accepts optional `--skip-ui`, got {rest:?}")),
+            _ => Err(CliError::InvalidArgs(format!(
+                "`cargo xtask test` only accepts optional `--skip-ui`, got {rest:?}"
+            ))),
         },
         XtaskCommand::UiTests => {
             ensure_no_args(cmd, rest)?;
@@ -422,9 +435,9 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, String> {
             [flag] if LlmsFullFlag::parse(flag) == Ok(LlmsFullFlag::Check) => {
                 Ok(CliRequest::LlmsFull(LlmsFullMode::Check))
             }
-            _ => Err(format!(
+            _ => Err(CliError::InvalidArgs(format!(
                 "`cargo xtask llms-full` only accepts optional `--check`, got {rest:?}"
-            )),
+            ))),
         },
         XtaskCommand::LlmsFullCheck => {
             ensure_no_args(cmd, rest)?;
@@ -489,14 +502,16 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, String> {
                 target: FuzzTargetSelection::parse(target)?,
                 seconds: parse_fuzz_seconds(seconds)?,
             }),
-            _ => Err(format!(
+            _ => Err(CliError::InvalidArgs(format!(
                 "`cargo xtask fuzz` accepts at most `[target] [seconds]`, got {rest:?}"
-            )),
+            ))),
         },
         XtaskCommand::SkillFuzz => match rest {
             [] => Ok(CliRequest::SkillFuzz(DEFAULT_FUZZ_SECONDS)),
             [seconds] => Ok(CliRequest::SkillFuzz(parse_fuzz_seconds(seconds)?)),
-            _ => Err(format!("`cargo xtask skill-fuzz` accepts at most `[seconds]`, got {rest:?}")),
+            _ => Err(CliError::InvalidArgs(format!(
+                "`cargo xtask skill-fuzz` accepts at most `[seconds]`, got {rest:?}"
+            ))),
         },
     }
 }
@@ -509,12 +524,11 @@ fn dispatch(
 ) -> Result<(), String> {
     let req = match parse_cli(args) {
         Ok(req) => req,
-        Err(err) => {
-            if err.starts_with("unknown xtask command") {
-                drop(write!(out, "{}", usage_text()));
-            }
+        Err(CliError::UnknownCommand(err)) => {
+            drop(write!(out, "{}", usage_text()));
             return Err(err);
         }
+        Err(CliError::InvalidArgs(err)) => return Err(err),
     };
 
     match req {
