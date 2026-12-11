@@ -132,7 +132,7 @@ pub mod __private {
     pub use verin_core::decimal_domain_strategy;
     #[cfg(all(feature = "proptest", feature = "url"))]
     pub use verin_core::http_url_strategy;
-    pub use verin_core::kernel::{Gate, Implies, force_gate};
+    pub use verin_core::kernel::{Gate, Implies, ModelSeal, force_gate};
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
         LenEitherGate, LenGate, NonEmptyGate, WithinGate, const_value_gate,

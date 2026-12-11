@@ -1,0 +1,5 @@
+error[E0063]: missing field `__verin_model_seal` in initializer of `BadModelAbove`
+ --> tests/ui/reject_model_derive_default_above.rs:1:17
+  |
+1 | #[derive(Debug, Default)]
+  |                 ^ missing `__verin_model_seal`

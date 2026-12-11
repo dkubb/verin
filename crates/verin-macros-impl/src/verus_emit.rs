@@ -788,6 +788,7 @@ pub fn emit_model_verus(
                     }
                     Self {
                         #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
+                        __verin_model_seal: ::verin::__private::ModelSeal::new(),
                     }
                 }
             }
@@ -802,6 +803,9 @@ pub fn emit_model_verus(
                 #(#verus_struct_attrs)*
                 #vis struct #name {
                     #(#clean_fields,)*
+                    /// Private construction seal preventing derive bypasses.
+                    #[doc(hidden)]
+                    __verin_model_seal: ::verin::__private::ModelSeal,
                 }
             }
 
@@ -847,7 +851,10 @@ pub fn emit_model_verus(
                         {
                             #(#field_exec_fast)*
                             #(#exec_checks)*
-                            ::core::result::Result::Ok(Self { #(#field_idents),* })
+                            ::core::result::Result::Ok(Self {
+                                #(#field_idents,)*
+                                __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                            })
                         }
 
                         /// Exhaustive Z3-verified constructor collecting all failing
@@ -898,7 +905,10 @@ pub fn emit_model_verus(
                             match __verin_collector.into_report() {
                                 ::core::option::Option::Some(__verin_report) => ::core::result::Result::Err(__verin_report),
                                 ::core::option::Option::None => {
-                                    ::core::result::Result::Ok(Self { #(#field_idents),* })
+                                    ::core::result::Result::Ok(Self {
+                                #(#field_idents,)*
+                                __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                            })
                                 }
                             }
                         }

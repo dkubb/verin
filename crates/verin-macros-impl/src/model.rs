@@ -202,13 +202,9 @@ impl Parse for FieldConstraint {
     }
 }
 
-fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
-    if !attr.path().is_ident("derive") {
-        return Ok(());
-    }
-    if let Ok(paths) =
-        attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated)
-    {
+fn reject_forbidden_derive_tokens(tokens: TokenStream) -> syn::Result<()> {
+    let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
+    if let Ok(paths) = syn::parse::Parser::parse2(parser, tokens) {
         for path in paths {
             let ident = path.segments.last().map(|seg| seg.ident.to_string());
             match ident.as_deref() {
@@ -229,6 +225,30 @@ fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
         }
     }
     Ok(())
+}
+
+fn reject_forbidden_meta(meta: &syn::Meta) -> syn::Result<()> {
+    let syn::Meta::List(list) = meta else {
+        return Ok(());
+    };
+    let last_ident = list.path.segments.last().map(|seg| seg.ident.to_string());
+    match last_ident.as_deref() {
+        Some("derive") => reject_forbidden_derive_tokens(list.tokens.clone()),
+        Some("cfg_attr") => {
+            let parser = syn::punctuated::Punctuated::<syn::Meta, Token![,]>::parse_terminated;
+            if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+                for nested in items.iter().skip(1) {
+                    reject_forbidden_meta(nested)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
+    reject_forbidden_meta(&attr.meta)
 }
 
 fn is_verin_check_attr(attr: &Attribute) -> bool {
@@ -925,6 +945,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#struct_attrs)*
                 #vis struct #name {
                     #(#clean_fields,)*
+                    /// Private construction seal preventing derive bypasses.
+                    #[doc(hidden)]
+                    __verin_model_seal: ::verin::__private::ModelSeal,
                 }
 
                 impl #name {
@@ -938,7 +961,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                         #(#fast_checks)*
                         #(#inv_fast_checks)*
-                        ::core::result::Result::Ok(Self { #(#field_idents),* })
+                        ::core::result::Result::Ok(Self {
+                            #(#field_idents,)*
+                            __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                        })
                     }
 
                     #(#getters)*
@@ -960,7 +986,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             match __collector.into_report() {
                 ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
                 ::core::option::Option::None => {
-                    ::core::result::Result::Ok(Self { #(#field_idents),* })
+                    ::core::result::Result::Ok(Self {
+                        #(#field_idents,)*
+                        __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    })
                 }
             }
         };
@@ -970,6 +999,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #(#struct_attrs)*
             #vis struct #name {
                 #(#clean_fields,)*
+                /// Private construction seal preventing derive bypasses.
+                #[doc(hidden)]
+                __verin_model_seal: ::verin::__private::ModelSeal,
             }
 
             impl #name {
@@ -982,7 +1014,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #[inline]
                 #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                     #(#fast_checks)*
-                    let __candidate = Self { #(#field_idents),* };
+                    let __candidate = Self {
+                        #(#field_idents,)*
+                        __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    };
                     #(#inv_fast_checks)*
                     ::core::result::Result::Ok(__candidate)
                 }
@@ -999,7 +1034,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         };
         let all_body = quote! {
             #(#all_checks)*
-            let __candidate = Self { #(#field_idents),* };
+            let __candidate = Self {
+                #(#field_idents,)*
+                __verin_model_seal: ::verin::__private::ModelSeal::new(),
+            };
             #inv_all_block
             match __collector.into_report() {
                 ::core::option::Option::Some(report) => ::core::result::Result::Err(report),
@@ -1585,6 +1623,24 @@ mod tests {
             assert!(
                 explicit_spec_custom_field.contains("__verin_verus_model_ExplicitSpecCustomField")
             );
+            assert!(
+                expand(
+                    &quote!(),
+                    quote!(
+                        #[doc = "benign doc"]
+                        #[cfg_attr(all(), allow(dead_code))]
+                        #[cfg_attr(123)]
+                        #[derive(123)]
+                        pub struct BenignAttrs {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string()
+                .contains("__verin_model_seal")
+            );
         }
 
         #[test]
@@ -1677,6 +1733,36 @@ mod tests {
                     quote!(
                         #[derive(Debug, Default)]
                         pub struct BadDefault {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[core::prelude::v1::derive(Default)]
+                        pub struct BadQualifiedDefault {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[cfg_attr(all(), derive(Default))]
+                        pub struct BadCfgDefault {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[cfg_attr(a, cfg_attr(b, derive(serde::Deserialize)))]
+                        pub struct BadNestedCfgDeserialize {
                             #[verin(1..=2)]
                             x: u8,
                         }
@@ -2329,6 +2415,10 @@ mod proptests {
                 let ok_explicit_custom = expand(
                     &quote!(no_proptest),
                     quote!(
+                        #[doc = "model doc"]
+                        #[cfg_attr(all(), allow(dead_code))]
+                        #[cfg_attr(123)]
+                        #[derive(123)]
                         #[verin::check(Bad, "bad", exec = Self::check_ok, spec = Self::spec_ok)]
                         pub struct #name {
                             inner: EditSpan,
@@ -2339,6 +2429,7 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 prop_assert!(ok_explicit_custom.contains(&expected_verus_mod));
+                prop_assert!(ok_explicit_custom.contains("__verin_model_seal"));
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),
@@ -2374,6 +2465,27 @@ mod proptests {
                         quote!(),
                         quote!(
                             #[derive(Debug, Default)]
+                            pub struct #name { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[core::prelude::v1::derive(Default)]
+                            pub struct #name { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[cfg_attr(all(), derive(Default))]
+                            pub struct #name { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[cfg_attr(a, cfg_attr(b, derive(serde::Deserialize)))]
                             pub struct #name { #[verin(1..=2)] x: u8 }
                         ),
                     ),

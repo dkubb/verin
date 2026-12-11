@@ -1,0 +1,5 @@
+error: `#[derive(Default)]` is forbidden on `#[verin::model]` because default field values can bypass model invariants
+ --> tests/ui/reject_model_cfg_attr_default.rs:2:26
+  |
+2 | #[cfg_attr(all(), derive(Default))]
+  |                          ^^^^^^^
