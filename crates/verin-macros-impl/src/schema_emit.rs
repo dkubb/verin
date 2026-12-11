@@ -7,8 +7,22 @@ use quote::quote;
 use syn::{Ident, Type};
 
 #[cfg(feature = "schemars")]
-fn emit_json_schema_impl(name: &Ident, gen_param: &TokenStream, body: &TokenStream) -> TokenStream {
-    let schema_name = name.to_string();
+fn emit_json_schema_impl(
+    name: &Ident,
+    gen_param: &TokenStream,
+    body: &TokenStream,
+    inline: bool,
+) -> TokenStream {
+    let schema_name = crate::unraw_ident(name);
+    let inline_method = if inline {
+        quote! {
+            fn inline_schema() -> bool {
+                true
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
     quote! {
         impl ::verin::__private::schemars::JsonSchema for #name {
             fn schema_name() -> ::verin::__private::Cow<'static, str> {
@@ -18,6 +32,8 @@ fn emit_json_schema_impl(name: &Ident, gen_param: &TokenStream, body: &TokenStre
             fn schema_id() -> ::verin::__private::Cow<'static, str> {
                 ::verin::__private::Cow::Borrowed(::core::any::type_name::<Self>())
             }
+
+            #inline_method
 
             fn json_schema(
                 #gen_param: &mut ::verin::__private::SchemarsGenerator,
@@ -36,6 +52,7 @@ pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
         name,
         &quote!(_gen),
         &quote!(::verin::__private::schema_to_schemars(&<Self as ::verin::DomainType>::schema())),
+        true,
     )
 }
 
@@ -57,6 +74,7 @@ pub fn emit_float_json_schema(name: &Ident, inner_ty: &Type) -> TokenStream {
                 &<Self as ::verin::DomainType>::schema()
             )
         ),
+        true,
     )
 }
 
@@ -66,10 +84,15 @@ pub fn emit_float_json_schema(_name: &Ident, _inner_ty: &Type) -> TokenStream {
 }
 
 /// Emit `impl schemars::JsonSchema` for an HTTP/HTTPS URL domain
-/// (`"format": "uri"`, `minLength: 1`, `maxLength: 2048`).
+/// (`minLength: 1`, `maxLength: 2048`, `pattern: "^https?://"`).
 #[cfg(feature = "schemars")]
 pub fn emit_http_url_json_schema(name: &Ident) -> TokenStream {
-    emit_json_schema_impl(name, &quote!(_gen), &quote!(::verin::__private::http_url_schemars()))
+    emit_json_schema_impl(
+        name,
+        &quote!(_gen),
+        &quote!(::verin::__private::http_url_schemars()),
+        true,
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -89,6 +112,7 @@ pub fn emit_uuid_json_schema(
         name,
         &quote!(_gen),
         &quote!(::verin::__private::uuid_version_schemars::<#version>()),
+        true,
     )
 }
 
@@ -126,6 +150,7 @@ pub fn emit_vec_json_schema(
                 generator.subschema_for::<#elem_ty>(),
             )
         },
+        false,
     )
 }
 
@@ -159,6 +184,7 @@ pub fn emit_map_json_schema(
                 generator.subschema_for::<#val_ty>(),
             )
         },
+        false,
     )
 }
 
@@ -179,6 +205,7 @@ pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
         name,
         &quote!(_gen),
         &quote!(::verin::__private::schema_to_schemars(&::verin::Schema::of_closed_set::<Self>())),
+        true,
     )
 }
 
@@ -217,6 +244,7 @@ pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> Toke
                 #(#entries,)*
             ])
         },
+        false,
     )
 }
 

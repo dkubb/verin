@@ -1366,6 +1366,124 @@ fn same_named_domains_in_distinct_modules_do_not_collide_in_json_schema() {
         assert_eq!(serde_json::from_str::<LineItem>(raw).is_ok(), expected, "serde for {raw}");
         assert_eq!(validator.is_valid(&json), expected, "jsonschema for {raw}: {json_schema}");
     }
+
+    // Ledger #12: two block-local `Id` structs sharing identical `type_name::<Self>()`
+    // must keep independent constraints in both field orders.
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Id(u16);
+    type OuterId = Id;
+    {
+        #[verin::domain(100..=200)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Id(u16);
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Forward {
+            product: OuterId,
+            order: Id,
+            #[verin(1..=5)]
+            quantity: u8,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Reverse {
+            order: Id,
+            product: OuterId,
+            #[verin(1..=5)]
+            quantity: u8,
+        }
+
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(Forward)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(Reverse)).unwrap(),
+        ] {
+            let v = jsonschema::validator_for(&schema).unwrap();
+            assert!(
+                v.is_valid(&serde_json::json!({"product": 1, "order": 100, "quantity": 1})),
+                "{schema}"
+            );
+            assert!(
+                !v.is_valid(&serde_json::json!({"product": 1, "order": 1, "quantity": 1})),
+                "{schema}"
+            );
+            assert!(
+                !v.is_valid(&serde_json::json!({"product": 100, "order": 100, "quantity": 1})),
+                "{schema}"
+            );
+        }
+    }
+}
+
+#[test]
+fn strict_json_schema_format_validation_accepts_all_valid_dates_and_urls() {
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::NaiveDate;
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct UnboundedDates {
+            #[verin(2025-01-01..)]
+            future: NaiveDate,
+            #[verin(..=2025-01-01)]
+            past: NaiveDate,
+            #[verin(2025-01-01..=10000-01-01)]
+            extended: NaiveDate,
+            #[verin(2025-01-01..=2035-12-31)]
+            bounded: NaiveDate,
+        }
+
+        let schema = serde_json::to_value(schemars::schema_for!(UnboundedDates)).unwrap();
+        let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
+        let model = UnboundedDates::try_new(
+            NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap(),
+            NaiveDate::from_ymd_opt(-1, 12, 31).unwrap(),
+            NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(),
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&model).unwrap();
+        let roundtrip: UnboundedDates = serde_json::from_str(&wire).unwrap();
+        assert_eq!(roundtrip, model);
+        let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert!(validator.is_valid(&value), "strict format validation rejected {wire}: {schema}");
+        assert_eq!(schema["properties"]["bounded"]["format"], serde_json::json!("date"));
+        assert!(schema["properties"]["future"].get("format").is_none());
+        assert!(schema["properties"]["past"].get("format").is_none());
+        assert!(schema["properties"]["extended"].get("format").is_none());
+    }
+
+    #[cfg(feature = "url")]
+    {
+        use url::Url;
+
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Webhook(Url);
+
+        let schema = serde_json::to_value(schemars::schema_for!(Webhook)).unwrap();
+        let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
+        for raw in [
+            "https://example.com/discount/100%",
+            "https://example.com/array[0]",
+            "https://example.com/discount/100%25",
+            "http://example.com/ok",
+        ] {
+            let hook: Webhook = raw.parse().unwrap();
+            let wire = serde_json::to_string(&hook).unwrap();
+            let decoded: Webhook = serde_json::from_str(&wire).unwrap();
+            assert_eq!(decoded, hook);
+            let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert!(
+                validator.is_valid(&value),
+                "strict format validation rejected {wire}: {schema}"
+            );
+        }
+        assert!(!validator.is_valid(&serde_json::json!("ftp://example.com/bad")));
+    }
 }
 
 fn assert_zero_rejects_and_valid_shrinks<S, F>(strategy: S, cases: u32, check: F)

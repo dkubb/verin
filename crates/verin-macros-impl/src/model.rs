@@ -495,11 +495,27 @@ fn field_schema_spec(
         };
     };
     match constraint {
+        FieldConstraint::DateRange(range) if *range.max().as_inner() <= 3_652_059 => {
+            ModelSchemaField {
+                ident,
+                schema_expr: quote! { ::verin::__private::date_field_schemars() },
+                uses_generator: false,
+            }
+        }
         FieldConstraint::DateRange(..)
         | FieldConstraint::DateAtLeast(_)
         | FieldConstraint::DateAtMost(_) => ModelSchemaField {
             ident,
-            schema_expr: quote! { ::verin::__private::date_field_schemars() },
+            schema_expr: quote! {
+                ::verin::__private::schema_to_schemars(&::verin::Schema::Str {
+                    min_chars: 1,
+                    max_chars: ::core::option::Option::None,
+                    min_bytes: 1,
+                    max_bytes: ::core::option::Option::None,
+                    charset: ::verin::CharSet::ANY,
+                    opaque: false,
+                })
+            },
             uses_generator: false,
         },
         FieldConstraint::LenItems(range) => {
@@ -1520,6 +1536,18 @@ mod tests {
             ] {
                 assert!(multi.contains(expected), "missing `{expected}` in:\n{multi}");
             }
+            let ext_date = expand(
+                &quote!(),
+                quote!(
+                    pub struct ExtDate {
+                        #[verin(2025-01-01..=10000-01-01)]
+                        d: NaiveDate,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!ext_date.contains("date_field_schemars"));
             assert!(!multi.contains("const _ : () = { } ;"));
             assert!(!multi.contains("__verin_if_not_verus"));
             #[cfg(feature = "proptest")]

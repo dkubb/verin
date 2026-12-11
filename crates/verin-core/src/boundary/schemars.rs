@@ -11,18 +11,45 @@ use serde_json::{Map, Value};
 
 use crate::algebra::Schema;
 
+/// Step a non-zero finite `f64` down by one ULP toward `-∞` (MSRV 1.85.0 safe).
+fn f64_step_down_nonzero(x: f64) -> f64 {
+    let bits = x.to_bits();
+    if x > 0.0 { f64::from_bits(bits - 1) } else { f64::from_bits(bits + 1) }
+}
+
+/// Step a non-zero finite `f64` up by one ULP toward `+∞` (MSRV 1.85.0 safe).
+fn f64_step_up_nonzero(x: f64) -> f64 {
+    let bits = x.to_bits();
+    if x > 0.0 { f64::from_bits(bits + 1) } else { f64::from_bits(bits - 1) }
+}
+
 /// Encode an `i128` bound into a JSON number without losing precision across
 /// `i64::MIN..=u64::MAX` (`i8..=i64`, `u8..=u64`, `isize`, `usize`). Values
-/// outside that range fall back to IEEE-754 `f64` (the widest non-exact JSON
-/// number supported by `serde_json` without arbitrary precision).
-#[allow(clippy::cast_precision_loss)]
-fn i128_to_json_bound(v: i128) -> Value {
+/// outside that range fall back to IEEE-754 `f64` rounded **outward** (`-∞`
+/// for `minimum`, `+∞` for `maximum`) so no valid serialized `i128` value is
+/// rejected by its own JSON Schema.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn i128_to_json_bound(v: i128, round_up: bool) -> Value {
     if let Ok(n) = i64::try_from(v) {
         Value::from(n)
     } else if let Ok(n) = u64::try_from(v) {
         Value::from(n)
     } else {
-        Value::from(v as f64)
+        const TWO_POW_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+        let f = v as f64;
+        let adjusted = if f >= TWO_POW_127 {
+            if round_up { f } else { f64_step_down_nonzero(f) }
+        } else {
+            let back = f as i128;
+            if !round_up && back > v {
+                f64_step_down_nonzero(f)
+            } else if round_up && back < v {
+                f64_step_up_nonzero(f)
+            } else {
+                f
+            }
+        };
+        Value::from(adjusted)
     }
 }
 
@@ -72,8 +99,8 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::IntInterval { min, max } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("integer"));
-            obj.insert(String::from("minimum"), i128_to_json_bound(*min));
-            obj.insert(String::from("maximum"), i128_to_json_bound(*max));
+            obj.insert(String::from("minimum"), i128_to_json_bound(*min, false));
+            obj.insert(String::from("maximum"), i128_to_json_bound(*max, true));
             JsonSchemaVal::from(obj)
         }
         Schema::FloatInterval { min, max } => {
@@ -163,14 +190,19 @@ pub fn date_field_schemars() -> JsonSchemaVal {
     JsonSchemaVal::from(obj)
 }
 
-/// Build an HTTP/HTTPS URL JSON Schema (`{"type": "string", "format": "uri", "minLength": 1, "maxLength": 2048}`).
+/// Build an HTTP/HTTPS URL JSON Schema (`{"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https?://"}`).
+///
+/// Omits RFC 3986 `"format": "uri"` because `url::Url` implements the WHATWG
+/// URL Standard (admitting paths such as `/discount/100%` or `/array[0]`),
+/// ensuring strict format-validating JSON Schema consumers never reject valid
+/// serialized HTTP/HTTPS URLs.
 #[must_use]
 pub fn http_url_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
-    obj.insert(String::from("format"), Value::from("uri"));
     obj.insert(String::from("minLength"), Value::from(1_u32));
     obj.insert(String::from("maxLength"), Value::from(saturating_u32(crate::HTTP_URL_MAX_LEN)));
+    obj.insert(String::from("pattern"), Value::from("^https?://"));
     JsonSchemaVal::from(obj)
 }
 
@@ -266,6 +298,7 @@ mod tests {
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn maps_empty_opaque_numeric_closed_set_seq_and_map_schemas() {
             assert_eq!(schema_to_schemars(&Schema::Empty), JsonSchemaVal::from(false));
             assert_eq!(schema_to_schemars(&Schema::Opaque), JsonSchemaVal::from(true));
@@ -294,6 +327,58 @@ mod tests {
             .unwrap();
             assert!(full_i128.get("minimum").and_then(Value::as_f64).is_some());
             assert!(full_i128.get("maximum").and_then(Value::as_f64).is_some());
+
+            // Outward rounding for i128 bounds outside i64::MIN..=u64::MAX (never rejects valid endpoints).
+            let pos_outward = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: 18_446_744_073_709_553_665_i128, // 2^64 + 2049 -> rounds down to 2^64
+                max: 18_446_744_073_709_553_663_i128, // 2^64 + 2047 -> rounds up to 2^64 + 4096
+            }))
+            .unwrap();
+            assert_eq!(
+                pos_outward.get("minimum").and_then(Value::as_f64),
+                Some(18_446_744_073_709_551_616.0_f64)
+            );
+            assert_eq!(
+                pos_outward.get("maximum").and_then(Value::as_f64),
+                Some(18_446_744_073_709_555_712.0_f64)
+            );
+            let neg_outward = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: -9_223_372_036_854_776_831_i128, // -(2^63 + 1023) -> rounds down to -(2^63 + 2048)
+                max: -9_223_372_036_854_776_833_i128, // -(2^63 + 1025) -> rounds up to -2^63
+            }))
+            .unwrap();
+            assert_eq!(
+                neg_outward.get("minimum").and_then(Value::as_f64),
+                Some(-9_223_372_036_854_777_856.0_f64)
+            );
+            assert_eq!(
+                neg_outward.get("maximum").and_then(Value::as_f64),
+                Some(-9_223_372_036_854_775_808.0_f64)
+            );
+            // Exact power-of-2 i128 bounds outside i64::MIN..=u64::MAX leave `f` unchanged in both directions.
+            let exact_pow2 = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: 1_i128 << 65,
+                max: 1_i128 << 66,
+            }))
+            .unwrap();
+            assert_eq!(
+                exact_pow2.get("minimum").and_then(Value::as_f64),
+                Some(36_893_488_147_419_103_232.0_f64)
+            );
+            assert_eq!(
+                exact_pow2.get("maximum").and_then(Value::as_f64),
+                Some(73_786_976_294_838_206_464.0_f64)
+            );
+            // High positive i128::MAX as minimum steps down below 2^127.
+            let near_max = into_object(schema_to_schemars(&Schema::IntInterval {
+                min: i128::MAX,
+                max: i128::MAX,
+            }))
+            .unwrap();
+            assert!(
+                near_max.get("minimum").and_then(Value::as_f64).unwrap()
+                    < near_max.get("maximum").and_then(Value::as_f64).unwrap()
+            );
 
             let flt_obj =
                 into_object(schema_to_schemars(&Schema::FloatInterval { min: 0.25, max: 1.5 }))
@@ -589,7 +674,8 @@ mod tests {
             let val = Value::from(http_url_schemars());
             let obj = val.as_object().unwrap();
             assert_eq!(obj.get("type"), Some(&Value::from("string")));
-            assert_eq!(obj.get("format"), Some(&Value::from("uri")));
+            assert_eq!(obj.get("format"), None);
+            assert_eq!(obj.get("pattern"), Some(&Value::from("^https?://")));
             assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
             assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
         }
@@ -986,7 +1072,8 @@ mod proptests {
                 let val = Value::from(http_url_schemars());
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
-                prop_assert_eq!(obj.get("format"), Some(&Value::from("uri")));
+                prop_assert_eq!(obj.get("format"), None);
+                prop_assert_eq!(obj.get("pattern"), Some(&Value::from("^https?://")));
                 prop_assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
                 prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
             }
