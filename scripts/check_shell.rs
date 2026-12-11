@@ -188,11 +188,13 @@ fn strip_yaml_quotes(raw: &str) -> &str {
     }
 }
 
-fn parse_yaml_mapping_line(trimmed: &str) -> Option<(bool, &str, &str)> {
-    let (is_seq_item, rest) = if let Some(after_dash) = trimmed.strip_prefix("- ") {
-        (true, after_dash.trim_start())
+fn parse_yaml_mapping_line(trimmed: &str) -> Option<(Option<usize>, &str, &str)> {
+    let (seq_key_offset, rest) = if let Some(after_dash) = trimmed.strip_prefix("- ") {
+        let trimmed_rest = after_dash.trim_start();
+        let key_offset = trimmed.len() - trimmed_rest.len();
+        (Some(key_offset), trimmed_rest)
     } else {
-        (false, trimmed)
+        (None, trimmed)
     };
     let colon = rest.find(':')?;
     let key = &rest[..colon];
@@ -207,7 +209,7 @@ fn parse_yaml_mapping_line(trimmed: &str) -> Option<(bool, &str, &str)> {
     if !after.is_empty() && !after.starts_with(char::is_whitespace) {
         return None;
     }
-    Some((is_seq_item, key, after.trim()))
+    Some((seq_key_offset, key, after.trim()))
 }
 
 fn fold_yaml_block(body_lines: &[String]) -> String {
@@ -263,19 +265,19 @@ fn extract_workflow_runs(
         let indent = line.len() - trimmed.len();
         let line_no = i + 1;
 
-        // Track sequence items (`- ...`) and mapping keys by column indent.
-        if let Some((is_seq_item, key, after)) = parse_yaml_mapping_line(trimmed) {
+        // Track sequence items (`- ...`) and mapping keys by exact column indent.
+        if let Some((seq_key_offset, key, after)) = parse_yaml_mapping_line(trimmed) {
             while key_stack.last().is_some_and(|(k_indent, _)| *k_indent >= indent) {
                 key_stack.pop();
             }
-            let effective_indent = if is_seq_item {
+            let effective_indent = if let Some(key_offset) = seq_key_offset {
                 key_stack.push((indent, String::from("-")));
-                indent + 2
+                indent + key_offset
             } else {
                 indent
             };
 
-            if key == "name" && (is_seq_item || effective_indent >= 6) {
+            if key == "name" && (seq_key_offset.is_some() || effective_indent >= 6) {
                 current_step = strip_yaml_quotes(after).to_owned();
             }
 
@@ -462,9 +464,9 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
         ));
     }
 
-    // 5. Sibling `shell:` after `- run: |` must terminate the block and be checked.
+    // 5. Sibling `shell:` after `- run: |` (including extra spaces after `-`) must terminate the block and be checked.
     let seq_run_override_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - run: |\n          echo hi\n        shell: sh\n"
+        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      -   run: |\n            echo hi\n          shell: sh\n"
     );
     let mut seq_errs = Vec::new();
     let seq_blocks = extract_workflow_runs(
