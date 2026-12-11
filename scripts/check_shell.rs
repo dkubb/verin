@@ -1,19 +1,23 @@
 #!/usr/bin/env rust-script
 //! ```cargo
 //! [dependencies]
+//! serde_json = "1.0"
+//! walkdir = "2.5"
 //! yaml-rust2 = "0.10"
 //! ```
 //!
 //! Strict shell linter and formatter check for `justfile` recipes, shell
 //! scripts in `scripts/`, and GitHub Actions `run:` blocks in
 //! `.github/workflows/*.yml`:
-//! 1. Verifies `justfile` `set shell` options match the shebang of every
-//!    shebang recipe, every shell script in `scripts/`, and top-level
-//!    `defaults.run.shell` in every GitHub Actions workflow (rejecting any
-//!    weaker job-level or step-level `shell:` override via a real YAML 1.2
-//!    AST parser).
-//! 2. Verifies zero `{{...}}` template interpolations inside shebang recipes
-//!    (use `[positional-arguments]` + `"$1"` so every block is pure bash).
+//! 1. Parses `justfile` via `just --dump --dump-format json` (eliminating
+//!    hand-rolled syntax heuristics) and verifies `set shell` options match
+//!    every shebang recipe, `[script]` attribute, shell script under
+//!    `scripts/` (recursively), and top-level `defaults.run.shell` in every
+//!    GitHub Actions workflow (rejecting any weaker job-level or step-level
+//!    `shell:` override via a real YAML 1.2 AST parser).
+//! 2. Verifies zero `{{...}}` template interpolations inside shebang/script
+//!    recipes (use `[positional-arguments]` + `"$1"` so every block is pure
+//!    bash).
 //! 3. Runs `shellcheck --enable=all --severity=style --shell=bash` on every
 //!    block.
 //! 4. Runs `shfmt --binary-next-line --case-indent --diff --indent 4
@@ -21,33 +25,48 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use serde_json::Value;
+use walkdir::WalkDir;
 use yaml_rust2::{Yaml, YamlLoader};
 
-fn parse_set_shell(justfile: &str) -> Result<(String, String), String> {
-    let line = justfile
-        .lines()
-        .find(|l| l.trim_start().starts_with("set shell :="))
+fn dump_justfile_json(path: &Path) -> Result<Value, String> {
+    let output = Command::new("just")
+        .args(["--dump", "--dump-format", "json", "--justfile"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("failed to run `just --dump`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("`just --dump` failed on {}: {}", path.display(), stderr.trim()));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("failed to parse `just --dump` JSON: {e}"))
+}
+
+fn parse_set_shell_json(doc: &Value) -> Result<(Vec<String>, String, String), String> {
+    let shell = doc
+        .get("settings")
+        .and_then(|s| s.get("shell"))
+        .and_then(Value::as_object)
         .ok_or_else(|| "justfile: missing `set shell := [...]` declaration".to_owned())?;
-    let start = line
-        .find('[')
-        .ok_or_else(|| "justfile: malformed `set shell` (missing `[`)".to_owned())?;
-    let end = line
-        .rfind(']')
-        .ok_or_else(|| "justfile: malformed `set shell` (missing `]`)".to_owned())?;
-    let inner = &line[start + 1..end];
-    let mut parts: Vec<String> = Vec::new();
-    for raw in inner.split(',') {
-        let trimmed = raw.trim();
-        let unquoted = trimmed
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .ok_or_else(|| {
-                format!("justfile: expected quoted token in `set shell`, got `{trimmed}`")
-            })?;
-        parts.push(unquoted.to_owned());
+    let command = shell
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "justfile: malformed `set shell` (missing command)".to_owned())?;
+    let args = shell
+        .get("arguments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "justfile: malformed `set shell` (missing arguments)".to_owned())?;
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(command.to_owned());
+    for arg in args {
+        let s = arg
+            .as_str()
+            .ok_or_else(|| "justfile: non-string token in `set shell`".to_owned())?;
+        parts.push(s.to_owned());
     }
     if parts.last().map(String::as_str) != Some("-c") {
         return Err("justfile: expected `set shell` to end with `\"-c\"`".to_owned());
@@ -57,100 +76,187 @@ fn parse_set_shell(justfile: &str) -> Result<(String, String), String> {
         return Err("justfile: empty `set shell`".to_owned());
     }
     let joined = parts.join(" ");
-    Ok((format!("#!/usr/bin/env -S {joined}"), format!("{joined} {{0}}")))
+    Ok((parts, format!("#!/usr/bin/env -S {joined}"), format!("{joined} {{0}}")))
 }
 
+fn parse_interpreter_spec(spec: &Value) -> Option<Vec<String>> {
+    let obj = spec.as_object()?;
+    let cmd = obj.get("command")?.as_str()?;
+    let mut out = vec![cmd.to_owned()];
+    if let Some(args) = obj.get("arguments").and_then(Value::as_array) {
+        for arg in args {
+            out.push(arg.as_str()?.to_owned());
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug)]
 struct RecipeBlock {
     name: String,
-    is_shebang: bool,
-    shebang: Option<String>,
     body: String,
 }
 
-fn extract_justfile_recipes(justfile: &str, expected_shebang: &str) -> Vec<RecipeBlock> {
-    let mut recipes = Vec::new();
-    let lines: Vec<&str> = justfile.lines().collect();
-    let mut i = 0;
+fn extract_justfile_recipes_json(
+    doc: &Value,
+    prefix: &str,
+    strict_interp: &[String],
+    expected_shebang: &str,
+    errors: &mut Vec<String>,
+) -> Vec<RecipeBlock> {
+    let mut blocks = Vec::new();
+    let default_script_interp = doc
+        .get("settings")
+        .and_then(|s| s.get("script_interpreter"))
+        .and_then(parse_interpreter_spec);
 
-    while i < lines.len() {
-        let line = lines[i];
-        let is_header = !line.is_empty()
-            && !line.starts_with(' ')
-            && !line.starts_with('\t')
-            && !line.starts_with('#')
-            && !line.starts_with('[')
-            && !line.starts_with("set ")
-            && line.contains(':')
-            && !line.contains(":=");
+    if let Some(recipes) = doc.get("recipes").and_then(Value::as_object) {
+        let mut names: Vec<&String> = recipes.keys().collect();
+        names.sort();
+        for name in names {
+            let recipe = &recipes[name];
+            let full_name = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}::{name}")
+            };
+            let label = format!("justfile::{full_name}");
 
-        if !is_header {
-            i += 1;
-            continue;
-        }
+            let mut is_script_attr = false;
+            if let Some(attrs) = recipe.get("attributes").and_then(Value::as_array) {
+                for attr in attrs {
+                    if let Some(obj) = attr.as_object() {
+                        if let Some(script_val) = obj.get("script") {
+                            is_script_attr = true;
+                            let effective = if script_val.is_null() {
+                                default_script_interp.clone()
+                            } else {
+                                parse_interpreter_spec(script_val)
+                            };
+                            if effective.as_deref() != Some(strict_interp) {
+                                errors.push(format!(
+                                    "[script-attr] {label}: `[script]` interpreter `{effective:?}` does not match strict `set shell` (`{strict_interp:?}`)"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
 
-        let name = line
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .next()
-            .unwrap_or("unknown")
-            .to_owned();
-
-        i += 1;
-        let mut raw_lines: Vec<String> = Vec::new();
-        let mut recipe_indent: Option<&str> = None;
-        while i < lines.len() {
-            let l = lines[i];
-            if l.trim_matches([' ', '\t']).is_empty() {
-                raw_lines.push(String::new());
-                i += 1;
+            let Some(body_lines) = recipe.get("body").and_then(Value::as_array) else {
+                continue;
+            };
+            if body_lines.is_empty() {
                 continue;
             }
-            let ws_len = l.len() - l.trim_start_matches([' ', '\t']).len();
-            if ws_len == 0 {
-                break;
+
+            let is_shebang = recipe
+                .get("shebang")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut has_interpolation = false;
+            let mut raw_lines = Vec::with_capacity(body_lines.len());
+            for line_val in body_lines {
+                let mut rendered = String::new();
+                if let Some(frags) = line_val.as_array() {
+                    for frag in frags {
+                        if let Some(text) = frag.as_str() {
+                            rendered.push_str(text);
+                        } else {
+                            has_interpolation = true;
+                            rendered.push_str("\"${JUST_INTERPOLATION}\"");
+                        }
+                    }
+                }
+                raw_lines.push(rendered);
             }
-            let prefix = *recipe_indent.get_or_insert(&l[..ws_len]);
-            if let Some(stripped) = l.strip_prefix(prefix) {
-                raw_lines.push(stripped.to_owned());
-                i += 1;
+
+            if is_shebang && has_interpolation {
+                errors.push(format!(
+                    "[template] {label}: shebang/script recipe must not use `{{{{...}}}}` interpolation; use `[positional-arguments]` and positional parameters"
+                ));
+            }
+
+            let body = if is_shebang && !is_script_attr {
+                let first = raw_lines.first().map(String::as_str).unwrap_or("");
+                if first != expected_shebang {
+                    errors.push(format!(
+                        "[shebang] {label}: expected `{expected_shebang}`, found `{first}`"
+                    ));
+                }
+                let mut text = raw_lines.join("\n");
+                text.push('\n');
+                text
             } else {
-                break;
-            }
-        }
-        while raw_lines.last().is_some_and(String::is_empty) {
-            raw_lines.pop();
-        }
-        if raw_lines.is_empty() {
-            continue;
-        }
+                let mut script_lines = Vec::with_capacity(raw_lines.len() + 1);
+                script_lines.push(expected_shebang.to_owned());
+                for raw in &raw_lines {
+                    let cleaned = if is_script_attr {
+                        raw.as_str()
+                    } else {
+                        raw.strip_prefix('@')
+                            .or_else(|| raw.strip_prefix('-'))
+                            .unwrap_or(raw)
+                    };
+                    script_lines.push(cleaned.to_owned());
+                }
+                let mut text = script_lines.join("\n");
+                text.push('\n');
+                text
+            };
 
-        let is_shebang = raw_lines[0].starts_with("#!");
-        let (shebang, body) = if is_shebang {
-            let first = raw_lines[0].clone();
-            let mut text = raw_lines.join("\n");
-            text.push('\n');
-            (Some(first), text)
-        } else {
-            let mut script_lines = Vec::with_capacity(raw_lines.len() + 1);
-            script_lines.push(expected_shebang.to_owned());
-            for raw in &raw_lines {
-                let cleaned = raw
-                    .strip_prefix('@')
-                    .or_else(|| raw.strip_prefix('-'))
-                    .unwrap_or(raw);
-                script_lines.push(cleaned.to_owned());
-            }
-            let mut text = script_lines.join("\n");
-            text.push('\n');
-            (None, text)
-        };
-
-        recipes.push(RecipeBlock { name, is_shebang, shebang, body });
+            blocks.push(RecipeBlock { name: full_name, body });
+        }
     }
 
-    recipes
+    if let Some(modules) = doc.get("modules").and_then(Value::as_object) {
+        let mut mod_names: Vec<&String> = modules.keys().collect();
+        mod_names.sort();
+        for mod_name in mod_names {
+            let sub_prefix = if prefix.is_empty() {
+                mod_name.clone()
+            } else {
+                format!("{prefix}::{mod_name}")
+            };
+            blocks.extend(extract_justfile_recipes_json(
+                &modules[mod_name],
+                &sub_prefix,
+                strict_interp,
+                expected_shebang,
+                errors,
+            ));
+        }
+    }
+
+    blocks
+}
+
+fn is_shell_shebang(first_line: &str) -> bool {
+    let Some(rest) = first_line.strip_prefix("#!") else {
+        return false;
+    };
+    let mut tokens = rest.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let first_base = first.rsplit('/').next().unwrap_or(first);
+    let interp = if first_base == "env" {
+        let mut found = None;
+        for tok in tokens {
+            if tok.starts_with('-') || tok.contains('=') {
+                continue;
+            }
+            found = Some(tok);
+            break;
+        }
+        let Some(cmd) = found else {
+            return false;
+        };
+        cmd.rsplit('/').next().unwrap_or(cmd)
+    } else {
+        first_base
+    };
+    matches!(interp, "sh" | "bash" | "dash" | "ash" | "ksh" | "mksh" | "zsh")
 }
 
 #[derive(Debug)]
@@ -302,7 +408,11 @@ fn extract_workflow_runs(
     blocks
 }
 
-fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Result<(), Vec<String>> {
+fn run_self_tests(
+    strict_interp: &[String],
+    expected_shebang: &str,
+    expected_workflow_shell: &str,
+) -> Result<(), Vec<String>> {
     let mut failures = Vec::new();
 
     // 1. Valid top-level defaults.run.shell + |+, >, >-, >+, |2 + action `with.shell` (no false positive).
@@ -415,25 +525,87 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
         }
     }
 
-    // 4. Justfile recipes indented with 2 spaces, tabs, or containing whitespace-only blank lines must be extracted completely.
-    let indent_justfile = format!(
-        "two-space:\n  echo two\n\ntabbed:\n\t{expected_shebang}\n\techo tab\n\nws-blank:\n    echo before\n  \n    echo after\n"
+    // 4. Justfile JSON AST auditing: dynamic indents, multiline headers, `:=` default args,
+    //    `[script]` / `[script("sh")]` attributes, and `{{...}}` in shebang recipes.
+    let test_justfile = format!(
+        concat!(
+            "set shell := [\"bash\", \"--noprofile\", \"--norc\", \"-o\", \"errexit\", \"-o\", \"errtrace\", \"-o\", \"nounset\", \"-o\", \"pipefail\", \"-c\"]\n\n",
+            "bar:\n    echo bar\n\n",
+            "two-space:\n  echo two\n\n",
+            "tabbed:\n\t{shebang}\n\techo tab\n\n",
+            "ws-blank:\n    echo before\n  \n    echo after\n\n",
+            "multiline-dep: \\\n    bar\n  #!/usr/bin/env sh\n  echo bad\n\n",
+            "multiline-param \\\n  arg=\"a:=b\":\n    #!/usr/bin/env sh\n    echo {{{{arg}}}}\n\n",
+            "[script(\"sh\")]\nscript-weak:\n    echo weak\n\n",
+            "[script]\nscript-default:\n    echo default\n",
+        ),
+        shebang = expected_shebang,
     );
-    let extracted_recipes = extract_justfile_recipes(&indent_justfile, expected_shebang);
-    if extracted_recipes.len() != 3
-        || extracted_recipes[0].name != "two-space"
-        || !extracted_recipes[0].body.ends_with("echo two\n")
-        || extracted_recipes[1].name != "tabbed"
-        || !extracted_recipes[1].is_shebang
-        || !extracted_recipes[1].body.ends_with("echo tab\n")
-        || extracted_recipes[2].name != "ws-blank"
-        || !extracted_recipes[2].body.contains("echo before")
-        || !extracted_recipes[2].body.ends_with("echo after\n")
-    {
-        failures.push(format!(
-            "self-test `justfile_indents` failed: got {} recipes",
-            extracted_recipes.len()
-        ));
+    let tmp_path = std::env::temp_dir().join(format!(
+        "verin_check_shell_selftest_{}.just",
+        std::process::id()
+    ));
+    if let Err(err) = fs::write(&tmp_path, &test_justfile) {
+        failures.push(format!("self-test `justfile_write` failed: {err}"));
+    } else {
+        let dump_res = dump_justfile_json(&tmp_path);
+        let _ = fs::remove_file(&tmp_path);
+        match dump_res {
+            Err(err) => failures.push(format!("self-test `justfile_dump` failed: {err}")),
+            Ok(doc) => {
+                let mut j_errs = Vec::new();
+                let recs = extract_justfile_recipes_json(
+                    &doc,
+                    "",
+                    strict_interp,
+                    expected_shebang,
+                    &mut j_errs,
+                );
+                if recs.len() != 8 {
+                    failures.push(format!(
+                        "self-test `justfile_count` failed: expected 8 recipes, got {}",
+                        recs.len()
+                    ));
+                }
+                let shebang_errs = j_errs.iter().filter(|e| e.starts_with("[shebang]")).count();
+                let script_errs = j_errs.iter().filter(|e| e.starts_with("[script-attr]")).count();
+                let tmpl_errs = j_errs.iter().filter(|e| e.starts_with("[template]")).count();
+                if shebang_errs != 2 || script_errs != 2 || tmpl_errs != 1 {
+                    failures.push(format!(
+                        "self-test `justfile_bypasses` failed: expected (2 shebang, 2 script-attr, 1 template), got ({shebang_errs}, {script_errs}, {tmpl_errs}): {j_errs:?}"
+                    ));
+                }
+            }
+        }
+    }
+
+    // 5. Shell shebang detector catches flags and alternative POSIX/shell interpreters while ignoring rust-script.
+    for should_match in [
+        "#!/bin/sh",
+        "#!/bin/sh -e",
+        "#!/bin/sh ",
+        "#!/usr/bin/env -S sh -eu",
+        "#!/usr/bin/env bash",
+        "#!/bin/dash",
+        "#!/bin/ksh",
+        "#!/bin/zsh",
+    ] {
+        if !is_shell_shebang(should_match) {
+            failures.push(format!(
+                "self-test `is_shell_shebang` failed: expected true for `{should_match}`"
+            ));
+        }
+    }
+    for should_skip in [
+        "#!/usr/bin/env rust-script",
+        "#!/usr/bin/env -S python3 -u",
+        "not a shebang",
+    ] {
+        if is_shell_shebang(should_skip) {
+            failures.push(format!(
+                "self-test `is_shell_shebang` failed: expected false for `{should_skip}`"
+            ));
+        }
     }
 
     if failures.is_empty() { Ok(()) } else { Err(failures) }
@@ -509,23 +681,26 @@ fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
 }
 
 fn main() -> ExitCode {
-    let justfile = match fs::read_to_string("justfile") {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("check_shell: failed to read justfile: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let (expected_shebang, expected_workflow_shell) = match parse_set_shell(&justfile) {
-        Ok(pair) => pair,
+    let just_doc = match dump_justfile_json(Path::new("justfile")) {
+        Ok(doc) => doc,
         Err(e) => {
             eprintln!("check_shell: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    if let Err(failures) = run_self_tests(&expected_shebang, &expected_workflow_shell) {
+    let (strict_interp, expected_shebang, expected_workflow_shell) =
+        match parse_set_shell_json(&just_doc) {
+            Ok(triple) => triple,
+            Err(e) => {
+                eprintln!("check_shell: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+    if let Err(failures) =
+        run_self_tests(&strict_interp, &expected_shebang, &expected_workflow_shell)
+    {
         for err in &failures {
             eprintln!("check_shell self-test: {err}");
         }
@@ -533,47 +708,36 @@ fn main() -> ExitCode {
     }
 
     let mut errors: Vec<String> = Vec::new();
-    let recipes = extract_justfile_recipes(&justfile, &expected_shebang);
+    let recipes = extract_justfile_recipes_json(
+        &just_doc,
+        "",
+        &strict_interp,
+        &expected_shebang,
+        &mut errors,
+    );
     let mut checked_blocks = 0usize;
 
     for recipe in &recipes {
         let label = format!("justfile::{}", recipe.name);
-        if recipe.is_shebang {
-            if recipe.shebang.as_deref() != Some(expected_shebang.as_str()) {
-                errors.push(format!(
-                    "[shebang] {label}: expected `{expected_shebang}`, found `{}`",
-                    recipe.shebang.as_deref().unwrap_or("<none>")
-                ));
-            }
-            if recipe.body.contains("{{") || recipe.body.contains("}}") {
-                errors.push(format!(
-                    "[template] {label}: shebang recipe must not use `{{{{...}}}}` interpolation; use `[positional-arguments]` and positional parameters"
-                ));
-            }
-        }
         check_script(&label, &recipe.body, &mut errors);
         checked_blocks += 1;
     }
 
     let scripts_dir = Path::new("scripts");
-    if let Ok(entries) = fs::read_dir(scripts_dir) {
-        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    if scripts_dir.exists() {
+        let mut paths: Vec<PathBuf> = WalkDir::new(scripts_dir)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.into_path())
+            .collect();
         paths.sort();
         for path in paths {
-            if !path.is_file() {
-                continue;
-            }
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
             let first_line = content.lines().next().unwrap_or("");
-            if !first_line.starts_with("#!") {
-                continue;
-            }
-            if !first_line.contains("bash")
-                && !first_line.ends_with("/sh")
-                && !first_line.ends_with(" sh")
-            {
+            if !is_shell_shebang(first_line) {
                 continue;
             }
             let label = path.display().to_string();
