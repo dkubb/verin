@@ -301,6 +301,88 @@ enum DecimalSpec {
     RangeAndScale(DecimalLit, DecimalLit, DecimalScale),
 }
 
+fn emit_domain_standard_impls(
+    name: &Ident,
+    inner_ty: &Type,
+    pred_ty: &TokenStream,
+    err_name: &Ident,
+) -> TokenStream {
+    quote! {
+        impl ::verin::Value for #name {}
+
+        impl ::verin::DomainType for #name {
+            type Raw = #inner_ty;
+            type Predicate = #pred_ty;
+            type Error = #err_name;
+
+            #[inline]
+            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+
+            #[inline]
+            fn as_inner(&self) -> &Self::Raw {
+                Self::as_inner(self)
+            }
+
+            #[inline]
+            fn into_inner(self) -> Self::Raw {
+                Self::into_inner(self)
+            }
+
+            #[inline]
+            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                &self.0
+            }
+
+            #[inline]
+            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                self.0
+            }
+
+            #[inline]
+            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                Self(refined)
+            }
+
+            #[inline]
+            fn schema() -> ::verin::Schema {
+                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+            }
+        }
+
+        impl ::core::convert::AsRef<#inner_ty> for #name {
+            #[inline]
+            fn as_ref(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::borrow::Borrow<#inner_ty> for #name {
+            #[inline]
+            fn borrow(&self) -> &#inner_ty {
+                self.0.as_inner()
+            }
+        }
+
+        impl ::core::fmt::Display for #name {
+            #[inline]
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl ::core::convert::TryFrom<#inner_ty> for #name {
+            type Error = #err_name;
+
+            #[inline]
+            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(raw)
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn expand_float_range(
     vis: &Visibility,
@@ -316,6 +398,7 @@ fn expand_float_range(
     let pred_ty = quote! { ::verin::FloatInRange<#min_num, #min_den, #max_num, #max_den> };
     let gate_ty =
         quote! { ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den> };
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     quote! {
@@ -403,78 +486,7 @@ fn expand_float_range(
             }
         }
 
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-        }
+        #standard_impls
 
         impl ::core::str::FromStr for #name {
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
@@ -500,6 +512,7 @@ fn expand_float_finite(
     err_name: &Ident,
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::Finite };
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     quote! {
@@ -563,78 +576,7 @@ fn expand_float_finite(
             }
         }
 
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-        }
+        #standard_impls
 
         impl ::core::str::FromStr for #name {
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
@@ -782,6 +724,7 @@ fn expand_decimal(
         }
     };
 
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_decimal_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
 
@@ -839,78 +782,7 @@ fn expand_decimal(
             }
         }
 
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-        }
+        #standard_impls
 
         impl ::core::str::FromStr for #name {
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
@@ -936,6 +808,7 @@ fn expand_http_url(
     err_name: &Ident,
 ) -> TokenStream {
     let pred_ty = quote! { ::verin::HttpUrl };
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_url_serde(name);
     let schema_impls = emit_http_url_json_schema(name);
     quote! {
@@ -1027,83 +900,12 @@ fn expand_http_url(
             }
         }
 
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
+        #standard_impls
 
         impl ::core::convert::AsRef<str> for #name {
             #[inline]
             fn as_ref(&self) -> &str {
                 self.0.as_inner().as_str()
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
             }
         }
 
@@ -1133,6 +935,7 @@ fn expand_uuid_version(
     let version_u8 = version.as_u8();
     let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_uuid_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_uuid_json_schema(name, version);
     quote! {
@@ -1220,78 +1023,7 @@ fn expand_uuid_version(
             }
         }
 
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
-            }
-        }
+        #standard_impls
 
         impl ::core::str::FromStr for #name {
             type Err = #err_name;

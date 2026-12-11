@@ -6,10 +6,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, Type};
 
-/// Emit `impl schemars::JsonSchema` deriving JSON Schema directly from
-/// `<Self as verin::DomainType>::schema()`.
 #[cfg(feature = "schemars")]
-pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
+fn emit_json_schema_impl(name: &Ident, gen_param: &TokenStream, body: &TokenStream) -> TokenStream {
     let schema_name = name.to_string();
     quote! {
         impl ::verin::__private::schemars::JsonSchema for #name {
@@ -18,12 +16,23 @@ pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
             }
 
             fn json_schema(
-                _gen: &mut ::verin::__private::SchemarsGenerator,
+                #gen_param: &mut ::verin::__private::SchemarsGenerator,
             ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::schema_to_schemars(&<Self as ::verin::DomainType>::schema())
+                #body
             }
         }
     }
+}
+
+/// Emit `impl schemars::JsonSchema` deriving JSON Schema directly from
+/// `<Self as verin::DomainType>::schema()`.
+#[cfg(feature = "schemars")]
+pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
+    emit_json_schema_impl(
+        name,
+        &quote!(_gen),
+        &quote!(::verin::__private::schema_to_schemars(&<Self as ::verin::DomainType>::schema())),
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -35,20 +44,7 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
 /// (`"format": "uri"`, `minLength: 1`, `maxLength: 2048`).
 #[cfg(feature = "schemars")]
 pub fn emit_http_url_json_schema(name: &Ident) -> TokenStream {
-    let schema_name = name.to_string();
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                _gen: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::http_url_schemars()
-            }
-        }
-    }
+    emit_json_schema_impl(name, &quote!(_gen), &quote!(::verin::__private::http_url_schemars()))
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -63,21 +59,12 @@ pub fn emit_uuid_json_schema(
     name: &Ident,
     version: crate::domain_boundary::Rfc9562Version,
 ) -> TokenStream {
-    let schema_name = name.to_string();
     let version = version.as_u8();
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                _gen: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::uuid_version_schemars::<#version>()
-            }
-        }
-    }
+    emit_json_schema_impl(
+        name,
+        &quote!(_gen),
+        &quote!(::verin::__private::uuid_version_schemars::<#version>()),
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -98,30 +85,23 @@ pub fn emit_vec_json_schema(
     max_items: Option<usize>,
     unique_items: bool,
 ) -> TokenStream {
-    let schema_name = name.to_string();
     let max_expr = if let Some(m) = max_items {
         quote! { ::core::option::Option::Some(#m) }
     } else {
         quote! { ::core::option::Option::None }
     };
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                generator: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::domain_seq_schemars(
-                    #min_items,
-                    #max_expr,
-                    #unique_items,
-                    generator.subschema_for::<#elem_ty>(),
-                )
-            }
-        }
-    }
+    emit_json_schema_impl(
+        name,
+        &quote!(generator),
+        &quote! {
+            ::verin::__private::domain_seq_schemars(
+                #min_items,
+                #max_expr,
+                #unique_items,
+                generator.subschema_for::<#elem_ty>(),
+            )
+        },
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -144,24 +124,17 @@ pub fn emit_map_json_schema(
     min_entries: usize,
     max_entries: usize,
 ) -> TokenStream {
-    let schema_name = name.to_string();
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                generator: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::model_map_schemars(
-                    #min_entries,
-                    #max_entries,
-                    generator.subschema_for::<#val_ty>(),
-                )
-            }
-        }
-    }
+    emit_json_schema_impl(
+        name,
+        &quote!(generator),
+        &quote! {
+            ::verin::__private::model_map_schemars(
+                #min_entries,
+                #max_entries,
+                generator.subschema_for::<#val_ty>(),
+            )
+        },
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -177,20 +150,11 @@ pub fn emit_map_json_schema(
 /// Emit `impl schemars::JsonSchema` for a `#[verin::closed_set]` enum.
 #[cfg(feature = "schemars")]
 pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
-    let schema_name = name.to_string();
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                _gen: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::schema_to_schemars(&::verin::Schema::of_closed_set::<Self>())
-            }
-        }
-    }
+    emit_json_schema_impl(
+        name,
+        &quote!(_gen),
+        &quote!(::verin::__private::schema_to_schemars(&::verin::Schema::of_closed_set::<Self>())),
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -210,7 +174,6 @@ pub struct ModelSchemaField {
 /// closed JSON object (`additionalProperties: false`, every field required).
 #[cfg(feature = "schemars")]
 pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> TokenStream {
-    let schema_name = name.to_string();
     let uses_generator = fields.iter().any(|f| f.uses_generator);
     let gen_param = if uses_generator { quote!(generator) } else { quote!(_gen) };
     let entries: Vec<TokenStream> = fields
@@ -221,21 +184,15 @@ pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> Toke
             quote! { (#key, #expr) }
         })
         .collect();
-    quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
-
-            fn json_schema(
-                #gen_param: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                ::verin::__private::model_object_schemars(&[
-                    #(#entries,)*
-                ])
-            }
-        }
-    }
+    emit_json_schema_impl(
+        name,
+        &gen_param,
+        &quote! {
+            ::verin::__private::model_object_schemars(&[
+                #(#entries,)*
+            ])
+        },
+    )
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -243,19 +200,24 @@ pub fn emit_model_json_schema(_name: &Ident, _fields: &[ModelSchemaField]) -> To
     TokenStream::new()
 }
 
-/// Emit constructive `impl proptest::arbitrary::Arbitrary` for integer domains.
 #[cfg(feature = "proptest")]
-pub fn emit_int_arbitrary(name: &Ident) -> TokenStream {
+fn emit_arbitrary_impl(name: &Ident, body: &TokenStream) -> TokenStream {
     quote! {
         impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
             type Parameters = ();
             type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
 
             fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::int_domain_strategy::<Self>()
+                #body
             }
         }
     }
+}
+
+/// Emit constructive `impl proptest::arbitrary::Arbitrary` for integer domains.
+#[cfg(feature = "proptest")]
+pub fn emit_int_arbitrary(name: &Ident) -> TokenStream {
+    emit_arbitrary_impl(name, &quote!(::verin::__private::int_domain_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -267,16 +229,7 @@ pub fn emit_int_arbitrary(_name: &Ident) -> TokenStream {
 /// (zero rejection loops, compatible with ingress `normalize(...)`).
 #[cfg(feature = "proptest")]
 pub fn emit_str_arbitrary(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::str_domain_strategy::<Self>()
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &quote!(::verin::__private::str_domain_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -288,16 +241,10 @@ pub fn emit_str_arbitrary(_name: &Ident) -> TokenStream {
 /// with discrete allowed byte lengths (e.g. `bytes(40 | 64)`).
 #[cfg(feature = "proptest")]
 pub fn emit_str_arbitrary_with_lens(name: &Ident, a: usize, b: usize) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::str_domain_strategy_with_lens::<Self>(&[#a, #b])
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::str_domain_strategy_with_lens::<Self>(&[#a, #b])),
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -309,16 +256,7 @@ pub fn emit_str_arbitrary_with_lens(_name: &Ident, _a: usize, _b: usize) -> Toke
 /// `normal_relative_path` domains with zero rejections.
 #[cfg(feature = "proptest")]
 pub fn emit_normal_relative_path_arbitrary(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::normal_relative_path_strategy::<Self>()
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &quote!(::verin::__private::normal_relative_path_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -329,16 +267,7 @@ pub fn emit_normal_relative_path_arbitrary(_name: &Ident) -> TokenStream {
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for closed-set enums.
 #[cfg(feature = "proptest")]
 pub fn emit_closed_set_arbitrary(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::closed_set_strategy::<Self>()
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &quote!(::verin::__private::closed_set_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -349,16 +278,10 @@ pub fn emit_closed_set_arbitrary(_name: &Ident) -> TokenStream {
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for duration domains.
 #[cfg(feature = "proptest")]
 pub fn emit_duration_arbitrary(name: &Ident, min_nanos: u128, max_nanos: u128) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::duration_domain_strategy::<Self>(#min_nanos, #max_nanos)
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::duration_domain_strategy::<Self>(#min_nanos, #max_nanos)),
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -369,16 +292,7 @@ pub fn emit_duration_arbitrary(_name: &Ident, _min_nanos: u128, _max_nanos: u128
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for finite float domains.
 #[cfg(feature = "proptest")]
 pub fn emit_float_finite_arbitrary(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::float_finite_strategy::<Self>()
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &quote!(::verin::__private::float_finite_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -395,16 +309,10 @@ pub fn emit_float_range_arbitrary(
     max_num: i64,
     max_den: u64,
 ) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::float_range_strategy::<Self>(#min_num, #min_den, #max_num, #max_den)
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::float_range_strategy::<Self>(#min_num, #min_den, #max_num, #max_den)),
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -428,22 +336,18 @@ pub fn emit_decimal_arbitrary(
     max_scale: u32,
     max_allowed_scale: u32,
 ) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::decimal_domain_strategy::<Self>(
-                    #min_mant,
-                    #min_scale,
-                    #max_mant,
-                    #max_scale,
-                    #max_allowed_scale,
-                )
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote! {
+            ::verin::__private::decimal_domain_strategy::<Self>(
+                #min_mant,
+                #min_scale,
+                #max_mant,
+                #max_scale,
+                #max_allowed_scale,
+            )
+        },
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -461,16 +365,7 @@ pub fn emit_decimal_arbitrary(
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for HTTP/HTTPS URL domains.
 #[cfg(feature = "proptest")]
 pub fn emit_http_url_arbitrary(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::http_url_strategy::<Self>()
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &quote!(::verin::__private::http_url_strategy::<Self>()))
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -486,16 +381,10 @@ pub fn emit_uuid_arbitrary(
     version: crate::domain_boundary::Rfc9562Version,
 ) -> TokenStream {
     let version = version.as_u8();
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::uuid_version_strategy::<Self, #version>()
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::uuid_version_strategy::<Self, #version>()),
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -520,16 +409,7 @@ pub fn emit_vec_arbitrary(
     } else {
         quote! { ::verin::__private::vec_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
     };
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                #strat_call
-            }
-        }
-    }
+    emit_arbitrary_impl(name, &strat_call)
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -552,16 +432,10 @@ pub fn emit_map_arbitrary(
     min_len: usize,
     max_len: usize,
 ) -> TokenStream {
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::map_domain_strategy::<Self, #key_ty, #val_ty>(#min_len, #max_len)
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::map_domain_strategy::<Self, #key_ty, #val_ty>(#min_len, #max_len)),
+    )
 }
 
 #[cfg(not(feature = "proptest"))]
@@ -600,22 +474,18 @@ pub fn emit_model_arbitrary(
     }
     let idents: Vec<&Ident> =
         core::iter::once(first.ident).chain(rest.iter().map(|f| f.ident)).collect();
-    quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
-            type Parameters = ();
-            type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
-
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                ::verin::__private::proptest::strategy::Strategy::boxed(
-                    ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
-                        #combined_strat,
-                        "admissible model",
-                        |#combined_pat| Self::try_new(#(#idents),*).ok(),
-                    ),
-                )
-            }
-        }
-    }
+    emit_arbitrary_impl(
+        name,
+        &quote! {
+            ::verin::__private::proptest::strategy::Strategy::boxed(
+                ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
+                    #combined_strat,
+                    "admissible model",
+                    |#combined_pat| Self::try_new(#(#idents),*).ok(),
+                ),
+            )
+        },
+    )
 }
 
 #[cfg(not(feature = "proptest"))]

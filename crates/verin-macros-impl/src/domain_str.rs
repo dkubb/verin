@@ -682,19 +682,25 @@ pub fn expand_string_domain(
         }
     };
 
-    let cap_expr =
-        args.predicates().fold(quote!(::verin::__private::StrCap::Uncapped), |acc, pred| {
-            let next = match pred {
-                StrPredSpec::Bytes(_, max) => quote!(::verin::__private::StrCap::Bytes(#max)),
-                StrPredSpec::BytesEither(a, b) => {
-                    let max = (*a).max(*b);
-                    quote!(::verin::__private::StrCap::Bytes(#max))
-                }
-                StrPredSpec::Chars(_, max) => quote!(::verin::__private::StrCap::Chars(#max)),
+    #[cfg(feature = "serde")]
+    let cap_expr = {
+        let cap = args.predicates().fold(verin_core::StrCap::Uncapped, |acc, pred| {
+            let next = match *pred {
+                StrPredSpec::Bytes(_, max) => verin_core::StrCap::Bytes(max),
+                StrPredSpec::BytesEither(a, b) => verin_core::StrCap::Bytes(a.max(b)),
+                StrPredSpec::Chars(_, max) => verin_core::StrCap::Chars(max),
                 _ => return acc,
             };
-            quote!((#acc).tightest(#next))
+            acc.tightest(next)
         });
+        match cap {
+            verin_core::StrCap::Uncapped => quote!(::verin::__private::StrCap::Uncapped),
+            verin_core::StrCap::Bytes(n) => quote!(::verin::__private::StrCap::Bytes(#n)),
+            verin_core::StrCap::Chars(n) => quote!(::verin::__private::StrCap::Chars(#n)),
+        }
+    };
+    #[cfg(not(feature = "serde"))]
+    let cap_expr = TokenStream::new();
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
     let schema_impls = emit_domain_json_schema(name);
     let bytes_either_lens = args.predicates().find_map(|p| match *p {
@@ -1450,8 +1456,8 @@ mod tests {
             ));
             #[cfg(feature = "serde")]
             {
-                assert!(full.contains(":: verin :: __private :: StrCap :: Chars (8usize)"));
                 assert!(full.contains(":: verin :: __private :: StrCap :: Bytes (16usize)"));
+                assert!(!full.contains("tightest"));
                 assert!(full.contains("with_normalization_slack ()"));
             }
             #[cfg(feature = "proptest")]
@@ -2234,8 +2240,19 @@ mod proptests {
                 let expected_len_either =
                     format!("LenBytesEither < {min}usize , {max_bytes}usize >");
                 #[cfg(feature = "serde")]
-                let expected_cap_chars =
-                    format!(":: verin :: __private :: StrCap :: Chars ({max_chars}usize)");
+                let expected_full_cap = match verin_core::StrCap::Chars(max_chars)
+                    .tightest(verin_core::StrCap::Bytes(max_bytes))
+                {
+                    verin_core::StrCap::Uncapped => {
+                        ":: verin :: __private :: StrCap :: Uncapped".to_owned()
+                    }
+                    verin_core::StrCap::Bytes(n) => {
+                        format!(":: verin :: __private :: StrCap :: Bytes ({n}usize)")
+                    }
+                    verin_core::StrCap::Chars(n) => {
+                        format!(":: verin :: __private :: StrCap :: Chars ({n}usize)")
+                    }
+                };
                 #[cfg(feature = "serde")]
                 let expected_cap_bytes =
                     format!(":: verin :: __private :: StrCap :: Bytes ({max_bytes}usize)");
@@ -2305,8 +2322,8 @@ mod proptests {
                 prop_assert!(full.contains(&non_copy_err));
                 #[cfg(feature = "serde")]
                 {
-                    prop_assert!(full.contains(&expected_cap_chars));
-                    prop_assert!(full.contains(&expected_cap_bytes));
+                    prop_assert!(full.contains(&expected_full_cap));
+                    prop_assert!(!full.contains("tightest"));
                     prop_assert!(full.contains("with_normalization_slack ()"));
                 }
                 #[cfg(feature = "proptest")]
