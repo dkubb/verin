@@ -384,18 +384,32 @@ fn scan_code_tokens(
 
         match &tokens[i] {
             TokenTree::Ident(id) => {
+                let raw_ident = id.to_string();
                 let name = ident_name(id);
                 match name.as_str() {
-                    "trait" => {
+                    "trait" if raw_ident == "trait" => {
                         // Scan trait header tokens normally, then scan its `{ ... }`
-                        // body with `in_trait_body = true` so trait `spec fn`
-                        // declarations are permitted while free/impl bodiless
-                        // `spec fn ...;` remain forbidden.
+                        // body (at angle_depth == 0 so const-generic `{ 0 }` defaults
+                        // are not mistaken for the trait body) with `in_trait_body = true`.
                         let mut j = i + 1;
+                        let mut angle_depth: usize = 0;
+                        let mut consumed = false;
                         while j < tokens.len() {
                             match &tokens[j] {
-                                TokenTree::Punct(p) if p.as_char() == ';' => break,
-                                TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                                TokenTree::Punct(p) if p.as_char() == '<' => {
+                                    angle_depth += 1;
+                                    j += 1;
+                                }
+                                TokenTree::Punct(p) if p.as_char() == '>' => {
+                                    angle_depth = angle_depth.saturating_sub(1);
+                                    j += 1;
+                                }
+                                TokenTree::Punct(p) if p.as_char() == ';' && angle_depth == 0 => {
+                                    break;
+                                }
+                                TokenTree::Group(g)
+                                    if g.delimiter() == Delimiter::Brace && angle_depth == 0 =>
+                                {
                                     let header: TokenStream =
                                         tokens[i + 1..j].iter().cloned().collect();
                                     scan_code_tokens(
@@ -415,12 +429,13 @@ fn scan_code_tokens(
                                         errors,
                                     );
                                     i = j + 1;
+                                    consumed = true;
                                     break;
                                 }
                                 _ => j += 1,
                             }
                         }
-                        if i == j + 1 {
+                        if consumed {
                             continue;
                         }
                     }
@@ -460,21 +475,73 @@ fn scan_code_tokens(
                         ));
                     }
                     "spec" if !in_trait_body => {
-                        if matches!(
+                        let fn_start = if matches!(
                             tokens.get(i + 1),
                             Some(TokenTree::Ident(next)) if ident_name(next) == "fn"
                         ) {
-                            let mut j = i + 2;
+                            Some(i + 2)
+                        } else if matches!(
+                            (tokens.get(i + 1), tokens.get(i + 2)),
+                            (
+                                Some(TokenTree::Group(g)),
+                                Some(TokenTree::Ident(next))
+                            ) if g.delimiter() == Delimiter::Parenthesis
+                                && ident_name(next) == "fn"
+                        ) {
+                            Some(i + 3)
+                        } else {
+                            None
+                        };
+                        if let Some(mut j) = fn_start {
                             while j < tokens.len() {
                                 match &tokens[j] {
-                                    TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                                        break;
-                                    }
                                     TokenTree::Punct(p) if p.as_char() == ';' => {
                                         errors.push(format!(
                                             "{file}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
                                         ));
                                         break;
+                                    }
+                                    TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                                        let continues_decl = match tokens.get(j + 1) {
+                                            Some(TokenTree::Punct(p)) => matches!(
+                                                p.as_char(),
+                                                ';' | ','
+                                                    | ':'
+                                                    | '.'
+                                                    | '+'
+                                                    | '-'
+                                                    | '*'
+                                                    | '/'
+                                                    | '%'
+                                                    | '&'
+                                                    | '|'
+                                                    | '='
+                                                    | '!'
+                                                    | '<'
+                                                    | '>'
+                                            ),
+                                            Some(TokenTree::Group(next_g)) => {
+                                                next_g.delimiter() == Delimiter::Brace
+                                            }
+                                            Some(TokenTree::Ident(next_id)) => matches!(
+                                                ident_name(next_id).as_str(),
+                                                "recommends"
+                                                    | "decreases"
+                                                    | "when"
+                                                    | "via"
+                                                    | "where"
+                                                    | "requires"
+                                                    | "ensures"
+                                                    | "opens_invariants"
+                                                    | "no_unwind"
+                                                    | "as"
+                                            ),
+                                            _ => false,
+                                        };
+                                        if !continues_decl {
+                                            break;
+                                        }
+                                        j += 1;
                                     }
                                     _ => j += 1,
                                 }
@@ -719,6 +786,21 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "bodiless_impl_spec_fn",
             "tests/verus_consumer/src/lib.rs",
             "verus! { impl Foo { pub open spec fn magic(x: int) -> int; } }",
+        ),
+        (
+            "bodiless_spec_checked_fn",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec(checked) fn magic(x: int) -> int; }",
+        ),
+        (
+            "bodiless_spec_fn_with_recommends_brace",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(x: int) -> int recommends { true }; }",
+        ),
+        (
+            "raw_trait_ident_spoof",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { mod r#trait { pub open spec fn magic(x: int) -> int; } }",
         ),
         (
             "fndecl_macro",
