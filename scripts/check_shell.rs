@@ -1,14 +1,17 @@
 #!/usr/bin/env rust-script
 //! ```cargo
 //! [dependencies]
+//! yaml-rust2 = "0.10"
 //! ```
 //!
 //! Strict shell linter and formatter check for `justfile` recipes, shell
 //! scripts in `scripts/`, and GitHub Actions `run:` blocks in
 //! `.github/workflows/*.yml`:
 //! 1. Verifies `justfile` `set shell` options match the shebang of every
-//!    shebang recipe, every shell script in `scripts/`, and
-//!    `defaults.run.shell` in every GitHub Actions workflow.
+//!    shebang recipe, every shell script in `scripts/`, and top-level
+//!    `defaults.run.shell` in every GitHub Actions workflow (rejecting any
+//!    weaker job-level or step-level `shell:` override via a real YAML 1.2
+//!    AST parser).
 //! 2. Verifies zero `{{...}}` template interpolations inside shebang recipes
 //!    (use `[positional-arguments]` + `"$1"` so every block is pure bash).
 //! 3. Runs `shellcheck --enable=all --severity=style --shell=bash` on every
@@ -20,6 +23,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
+
+use yaml_rust2::{Yaml, YamlLoader};
 
 fn parse_set_shell(justfile: &str) -> Result<(String, String), String> {
     let line = justfile
@@ -146,108 +151,9 @@ struct WorkflowBlock {
     body: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BlockScalarKind {
-    Literal,
-    Folded,
-}
-
-fn parse_block_scalar_kind(after: &str) -> Option<(BlockScalarKind, Option<usize>)> {
-    // Strip optional trailing YAML comment (`| # comment`).
-    let header = match after.find('#') {
-        Some(idx) if idx == 0 || after[..idx].ends_with(char::is_whitespace) => after[..idx].trim(),
-        _ => after.trim(),
-    };
-    let mut chars = header.chars();
-    let kind = match chars.next()? {
-        '|' => BlockScalarKind::Literal,
-        '>' => BlockScalarKind::Folded,
-        _ => return None,
-    };
-    let mut saw_chomp = false;
-    let mut explicit_indent: Option<usize> = None;
-    for ch in chars {
-        match ch {
-            '+' | '-' if !saw_chomp => saw_chomp = true,
-            '1'..='9' if explicit_indent.is_none() => {
-                explicit_indent = ch.to_digit(10).map(|d| d as usize);
-            }
-            _ => return None,
-        }
-    }
-    Some((kind, explicit_indent))
-}
-
-fn strip_yaml_quotes(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    }
-}
-
-fn parse_yaml_mapping_line(trimmed: &str) -> Option<(Option<usize>, &str, &str)> {
-    let (seq_key_offset, rest) = if let Some(after_dash) = trimmed.strip_prefix("- ") {
-        let trimmed_rest = after_dash.trim_start();
-        let key_offset = trimmed.len() - trimmed_rest.len();
-        (Some(key_offset), trimmed_rest)
-    } else {
-        (None, trimmed)
-    };
-    let (key, after_colon) = if rest.starts_with('"') || rest.starts_with('\'') {
-        let quote = rest.as_bytes()[0] as char;
-        let close = rest[1..].find(quote)? + 1;
-        let tail = &rest[close + 1..];
-        let after_colon = tail.strip_prefix(':')?;
-        (&rest[1..close], after_colon)
-    } else {
-        let colon = rest.find(':')?;
-        let key = &rest[..colon];
-        if key.is_empty() || key.contains(char::is_whitespace) {
-            return None;
-        }
-        (key, &rest[colon + 1..])
-    };
-    if key.is_empty() {
-        return None;
-    }
-    if !after_colon.is_empty() && !after_colon.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some((seq_key_offset, key, after_colon.trim()))
-}
-
-fn fold_yaml_block(body_lines: &[String]) -> String {
-    let mut out = String::new();
-    let mut prev_was_regular = false;
-    let mut pending_blanks = 0usize;
-
-    for line in body_lines {
-        if line.is_empty() {
-            pending_blanks += 1;
-            continue;
-        }
-        let is_more_indented = line.starts_with(' ') || line.starts_with('\t');
-        if !out.is_empty() {
-            if pending_blanks > 0 {
-                for _ in 0..pending_blanks {
-                    out.push('\n');
-                }
-            } else if prev_was_regular && !is_more_indented {
-                out.push(' ');
-            } else {
-                out.push('\n');
-            }
-        }
-        pending_blanks = 0;
-        out.push_str(line);
-        prev_was_regular = !is_more_indented;
-    }
-    out
+fn yaml_get<'a>(doc: &'a Yaml, key: &str) -> Option<&'a Yaml> {
+    let map = doc.as_hash()?;
+    map.get(&Yaml::String(key.to_owned()))
 }
 
 fn extract_workflow_runs(
@@ -258,174 +164,131 @@ fn extract_workflow_runs(
     errors: &mut Vec<String>,
 ) -> Vec<WorkflowBlock> {
     let mut blocks = Vec::new();
-    let lines: Vec<&str> = yaml.lines().collect();
-    let mut saw_top_level_default_shell = false;
-    let mut current_step = String::from("unnamed-step");
-    let mut key_stack: Vec<(usize, String)> = Vec::new();
-    let mut i = 0;
-
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            i += 1;
-            continue;
+    let docs = match YamlLoader::load_from_str(yaml) {
+        Ok(docs) => docs,
+        Err(err) => {
+            errors.push(format!("[workflow-yaml] {path_label}: failed to parse YAML: {err}"));
+            return blocks;
         }
-        let indent = line.len() - trimmed.len();
-        let line_no = i + 1;
-
-        // Reject YAML flow mappings (`{ ... }`) fail-closed so shell/run keys
-        // cannot be smuggled past block-style auditing.
-        let flow_candidate = trimmed
-            .strip_prefix("- ")
-            .map_or(trimmed, str::trim_start);
-        if flow_candidate.starts_with('{') {
-            errors.push(format!(
-                "[workflow-shell] {path_label}:{line_no}: YAML flow mapping `{{...}}` is forbidden in workflows; use block-style YAML"
-            ));
-            i += 1;
-            continue;
-        }
-
-        // Track sequence items (`- ...`) and mapping keys by exact column indent.
-        if let Some((seq_key_offset, key, after)) = parse_yaml_mapping_line(trimmed) {
-            while key_stack.last().is_some_and(|(k_indent, _)| *k_indent >= indent) {
-                key_stack.pop();
-            }
-            let effective_indent = if let Some(key_offset) = seq_key_offset {
-                key_stack.push((indent, String::from("-")));
-                indent + key_offset
-            } else {
-                indent
-            };
-
-            if after.starts_with('{') {
-                errors.push(format!(
-                    "[workflow-shell] {path_label}:{line_no}: YAML flow mapping value on `{key}:` is forbidden in workflows; use block-style YAML"
-                ));
-                i += 1;
-                continue;
-            }
-
-            if key == "name" && (seq_key_offset.is_some() || effective_indent >= 6) {
-                current_step = strip_yaml_quotes(after).to_owned();
-            }
-
-            if key == "shell" {
-                let shell_val = strip_yaml_quotes(after);
-                let is_top_level_defaults_run = key_stack.len() == 2
-                    && key_stack[0].0 == 0
-                    && key_stack[0].1 == "defaults"
-                    && key_stack[1].1 == "run";
-                if is_top_level_defaults_run {
-                    if shell_val == expected_workflow_shell {
-                        saw_top_level_default_shell = true;
-                    } else {
-                        errors.push(format!(
-                            "[workflow-shell] {path_label}:{line_no}: top-level `defaults.run.shell` is `{shell_val}`, expected `{expected_workflow_shell}`"
-                        ));
-                    }
-                } else if shell_val != expected_workflow_shell {
-                    errors.push(format!(
-                        "[workflow-shell] {path_label}:{line_no}: forbidden shell override `{shell_val}` (must match `{expected_workflow_shell}`)"
-                    ));
-                }
-            }
-
-            if let Some((kind, explicit_indent)) = parse_block_scalar_kind(after) {
-                let block_parent_indent = effective_indent;
-                i += 1;
-                let mut block_indent: Option<usize> =
-                    explicit_indent.map(|offset| block_parent_indent + offset);
-                let mut body_lines: Vec<String> = Vec::new();
-                while i < lines.len() {
-                    let l = lines[i];
-                    if l.trim().is_empty() {
-                        body_lines.push(String::new());
-                        i += 1;
-                        continue;
-                    }
-                    let l_indent = l.len() - l.trim_start().len();
-                    if l_indent <= block_parent_indent {
-                        break;
-                    }
-                    let base = *block_indent.get_or_insert(l_indent);
-                    let dedented = if l.len() >= base { &l[base..] } else { l.trim_start() };
-                    body_lines.push(dedented.to_owned());
-                    i += 1;
-                }
-                while body_lines.last().is_some_and(String::is_empty) {
-                    body_lines.pop();
-                }
-                if key == "run" {
-                    let body_rendered = match kind {
-                        BlockScalarKind::Literal => body_lines.join("\n"),
-                        BlockScalarKind::Folded => fold_yaml_block(&body_lines),
-                    };
-                    let text = format!("{expected_shebang}\n{body_rendered}\n");
-                    blocks.push(WorkflowBlock {
-                        label: format!("{path_label}::{current_step}"),
-                        body: text,
-                    });
-                }
-                continue;
-            } else if key == "run"
-                && !key_stack.last().is_some_and(|(_, parent)| parent == "defaults")
-            {
-                // Step `run:` plain or quoted scalar, including next-line and
-                // multiline continuation scalars folded with spaces per YAML.
-                let mut parts: Vec<String> = Vec::new();
-                if !after.is_empty() {
-                    parts.push(after.to_owned());
-                }
-                i += 1;
-                while i < lines.len() {
-                    let l = lines[i];
-                    let l_trimmed = l.trim();
-                    if l_trimmed.is_empty() {
-                        i += 1;
-                        continue;
-                    }
-                    let l_indent = l.len() - l.trim_start().len();
-                    if l_indent <= effective_indent {
-                        break;
-                    }
-                    parts.push(l_trimmed.to_owned());
-                    i += 1;
-                }
-                let joined = parts.join(" ");
-                let cmd = strip_yaml_quotes(&joined);
-                if cmd.is_empty() {
-                    errors.push(format!(
-                        "[workflow-shell] {path_label}:{line_no}: empty `run:` scalar"
-                    ));
-                } else {
-                    let text = format!("{expected_shebang}\n{cmd}\n");
-                    blocks.push(WorkflowBlock {
-                        label: format!("{path_label}::{current_step}"),
-                        body: text,
-                    });
-                }
-                continue;
-            }
-
-            if after.is_empty() {
-                key_stack.push((effective_indent, key.to_owned()));
-            }
-        } else if trimmed == "-" || trimmed.starts_with("- ") {
-            while key_stack.last().is_some_and(|(k_indent, _)| *k_indent >= indent) {
-                key_stack.pop();
-            }
-            key_stack.push((indent, String::from("-")));
-        }
-
-        i += 1;
+    };
+    let Some(root) = docs.first() else {
+        errors.push(format!("[workflow-yaml] {path_label}: empty YAML document"));
+        return blocks;
+    };
+    if docs.len() != 1 || root.as_hash().is_none() {
+        errors.push(format!(
+            "[workflow-yaml] {path_label}: expected a single top-level YAML mapping"
+        ));
+        return blocks;
     }
 
-    if !saw_top_level_default_shell {
-        errors.push(format!(
-            "[workflow-shell] {path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"
-        ));
+    // 1. Enforce exact top-level `defaults.run.shell`.
+    let top_shell = yaml_get(root, "defaults")
+        .and_then(|d| yaml_get(d, "run"))
+        .and_then(|r| yaml_get(r, "shell"));
+    match top_shell.and_then(Yaml::as_str) {
+        Some(val) if val == expected_workflow_shell => {}
+        Some(val) => {
+            errors.push(format!(
+                "[workflow-shell] {path_label}: top-level `defaults.run.shell` is `{val}`, expected `{expected_workflow_shell}`"
+            ));
+        }
+        None => {
+            errors.push(format!(
+                "[workflow-shell] {path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"
+            ));
+        }
+    }
+
+    // 2. Walk every job and step in `jobs:`.
+    let Some(jobs_yaml) = yaml_get(root, "jobs") else {
+        return blocks;
+    };
+    let Some(jobs_map) = jobs_yaml.as_hash() else {
+        errors.push(format!("[workflow-yaml] {path_label}: `jobs` must be a YAML mapping"));
+        return blocks;
+    };
+
+    for (job_key, job_val) in jobs_map {
+        let job_name = job_key.as_str().unwrap_or("unnamed-job");
+
+        // Reject any weaker or non-string job-level `defaults.run.shell` override.
+        if let Some(job_shell) = yaml_get(job_val, "defaults")
+            .and_then(|d| yaml_get(d, "run"))
+            .and_then(|r| yaml_get(r, "shell"))
+        {
+            match job_shell.as_str() {
+                Some(val) if val == expected_workflow_shell => {}
+                Some(val) => {
+                    errors.push(format!(
+                        "[workflow-shell] {path_label}::{job_name}: forbidden job shell override `{val}` (must match `{expected_workflow_shell}`)"
+                    ));
+                }
+                None => {
+                    errors.push(format!(
+                        "[workflow-shell] {path_label}::{job_name}: non-string job `defaults.run.shell` override"
+                    ));
+                }
+            }
+        }
+
+        let Some(steps_yaml) = yaml_get(job_val, "steps") else {
+            continue;
+        };
+        let Some(steps) = steps_yaml.as_vec() else {
+            errors.push(format!(
+                "[workflow-yaml] {path_label}::{job_name}: `steps` must be a YAML sequence"
+            ));
+            continue;
+        };
+
+        for (idx, step) in steps.iter().enumerate() {
+            if step.as_hash().is_none() {
+                errors.push(format!(
+                    "[workflow-yaml] {path_label}::{job_name}: step {} must be a YAML mapping",
+                    idx + 1
+                ));
+                continue;
+            }
+            let step_name = yaml_get(step, "name")
+                .and_then(Yaml::as_str)
+                .map_or_else(|| format!("step-{}", idx + 1), str::to_owned);
+            let label = format!("{path_label}::{step_name}");
+
+            // Reject any weaker or non-string step-level `shell:` override.
+            if let Some(step_shell) = yaml_get(step, "shell") {
+                match step_shell.as_str() {
+                    Some(val) if val == expected_workflow_shell => {}
+                    Some(val) => {
+                        errors.push(format!(
+                            "[workflow-shell] {label}: forbidden step shell override `{val}` (must match `{expected_workflow_shell}`)"
+                        ));
+                    }
+                    None => {
+                        errors.push(format!(
+                            "[workflow-shell] {label}: non-string step `shell` override"
+                        ));
+                    }
+                }
+            }
+
+            if let Some(run_yaml) = yaml_get(step, "run") {
+                match run_yaml.as_str() {
+                    Some(cmd) if !cmd.trim().is_empty() => {
+                        let body = format!("{expected_shebang}\n{}\n", cmd.trim_end_matches('\n'));
+                        blocks.push(WorkflowBlock { label, body });
+                    }
+                    Some(_) => {
+                        errors.push(format!("[workflow-shell] {label}: empty `run:` command"));
+                    }
+                    None => {
+                        errors.push(format!(
+                            "[workflow-shell] {label}: non-string `run:` value"
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     blocks
@@ -434,9 +297,9 @@ fn extract_workflow_runs(
 fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Result<(), Vec<String>> {
     let mut failures = Vec::new();
 
-    // 1. Valid top-level defaults.run.shell + |+, >, >-, >+ block scalars.
+    // 1. Valid top-level defaults.run.shell + |+, >, >-, >+, |2 + action `with.shell` (no false positive).
     let valid_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - name: LiteralPlus\n        run: |+\n          echo one\n      - name: FoldedPlain\n        run: >\n          echo\n          two\n      - name: FoldedStrip\n        run: >-\n          echo\n          three\n      - name: FoldedKeep\n        run: >+\n          echo\n          four\n      - name: NonRunBlock\n        with:\n          note: |\n            shell: sh\n"
+        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - name: LiteralPlus\n        run: |+\n          echo one\n      - name: FoldedPlain\n        run: >\n          echo\n          two\n      - name: FoldedStrip\n        run: >-\n          echo\n          three\n      - name: FoldedKeep\n        run: >+\n          echo\n          four\n      - name: ExplicitIndent\n        run: |2\n            if true; then\n              echo five\n            fi\n      - name: ActionWithShell\n        uses: example/action@deadbeef\n        with:\n          shell: sh\n"
     );
     let mut errs = Vec::new();
     let blocks = extract_workflow_runs(
@@ -449,9 +312,9 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
     if !errs.is_empty() {
         failures.push(format!("self-test `valid_yaml` failed: {errs:?}"));
     }
-    if blocks.len() != 4 {
+    if blocks.len() != 5 {
         failures.push(format!(
-            "self-test `block_scalars` failed: expected 4 run blocks, got {}",
+            "self-test `block_scalars` failed: expected 5 run blocks, got {}",
             blocks.len()
         ));
     } else {
@@ -466,6 +329,9 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
         }
         if !blocks[3].body.ends_with("echo four\n") {
             failures.push(format!("self-test `>+` unexpected body: {:?}", blocks[3].body));
+        }
+        if !blocks[4].body.contains("if true; then\n") {
+            failures.push(format!("self-test `|2` unexpected body: {:?}", blocks[4].body));
         }
     }
 
@@ -490,114 +356,55 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
         ));
     }
 
-    // 3. Weaker step-level shell override must be rejected even with valid top-level defaults.
-    let step_override_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - name: Weak\n        shell: bash\n        run: echo weak\n"
+    // 3. Adversarial YAML 1.2 shell overrides & run encodings must ALL be parsed and caught:
+    //    - spaces before colon (`shell : sh`, `run : ...`)
+    //    - flow sequence/mapping (`steps: [{ shell: sh, run: ... }]`)
+    //    - anchored flow mapping (`- &s { shell: sh, run: ... }`)
+    //    - YAML `# comment` before next-line plain `run:` scalar
+    //    - double-quoted escape keys (`"sh\x65ll": sh`) & `\n` escapes in `run:`
+    //    - explicit `? key` mapping entries
+    //    - extra spaces after `-` (`-   run: |` with sibling `shell: sh`)
+    let adversarial_yaml = format!(
+        "name: Adversarial\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  j1:\n    defaults:\n      run:\n        shell: sh\n    steps:\n      - name: SpaceBeforeColon\n        shell : sh\n        run : echo s1\n      - name: CommentBeforePlain\n        run: # harmless comment\n          echo s2\n      - name: EscapedDoubleQuoted\n        \"sh\\x65ll\": sh\n        \"r\\x75n\": \"# note\\necho s3\"\n      - name: ExplicitKey\n        ? shell\n        : sh\n        ? run\n        : echo s4\n      -   run: |\n            echo s5\n          shell: sh\n  j2:\n    steps: [{{ name: FlowSeq, shell: sh, run: \"echo s6\" }}]\n  j3:\n    steps:\n      - &s {{ name: AnchoredFlow, shell: sh, run: \"echo s7\" }}\n"
     );
-    let mut step_errs = Vec::new();
-    let _ = extract_workflow_runs(
-        "self-test-step-override.yml",
-        &step_override_yaml,
+    let mut adv_errs = Vec::new();
+    let adv_blocks = extract_workflow_runs(
+        "self-test-adversarial.yml",
+        &adversarial_yaml,
         expected_shebang,
         expected_workflow_shell,
-        &mut step_errs,
+        &mut adv_errs,
     );
-    if !step_errs.iter().any(|e| e.contains("forbidden shell override")) {
+    // 1 job override + 6 step overrides = 7 shell override errors.
+    let override_count = adv_errs
+        .iter()
+        .filter(|e| e.contains("forbidden") && e.contains("shell override"))
+        .count();
+    if override_count != 7 {
         failures.push(format!(
-            "self-test `weak_step_shell` failed: expected override error, got {step_errs:?}"
+            "self-test `adversarial_overrides` failed: expected 7 shell override errors, got {override_count}: {adv_errs:?}"
         ));
     }
-
-    // 4. Weaker job-level defaults.run.shell override must be rejected.
-    let job_override_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    defaults:\n      run:\n        shell: sh\n    steps:\n      - name: WeakJob\n        run: echo weak\n"
-    );
-    let mut job_errs = Vec::new();
-    let _ = extract_workflow_runs(
-        "self-test-job-override.yml",
-        &job_override_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut job_errs,
-    );
-    if !job_errs.iter().any(|e| e.contains("forbidden shell override")) {
+    if adv_blocks.len() != 7 {
         failures.push(format!(
-            "self-test `weak_job_shell` failed: expected override error, got {job_errs:?}"
-        ));
-    }
-
-    // 5. Sibling `shell:` after `- run: |` (including extra spaces after `-`) must terminate the block and be checked.
-    let seq_run_override_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      -   run: |\n            echo hi\n          shell: sh\n"
-    );
-    let mut seq_errs = Vec::new();
-    let seq_blocks = extract_workflow_runs(
-        "self-test-seq-override.yml",
-        &seq_run_override_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut seq_errs,
-    );
-    if seq_blocks.len() != 1 || !seq_blocks[0].body.ends_with("echo hi\n") {
-        failures.push(format!(
-            "self-test `seq_run_block_boundary` failed: got {seq_blocks:?}"
-        ));
-    }
-    if !seq_errs.iter().any(|e| e.contains("forbidden shell override")) {
-        failures.push(format!(
-            "self-test `seq_run_sibling_shell` failed: expected override error, got {seq_errs:?}"
-        ));
-    }
-
-    // 6. Next-line plain `run:`, multiline continuation `run:`, and quoted keys must be extracted/checked.
-    let plain_and_quoted_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - name: NextLinePlain\n        run:\n          echo nextline\n      - name: ContinuationPlain\n        run: echo first\n          && echo second\n      - name: QuotedKeys\n        \"shell\": sh\n        'run': \"echo quoted\"\n"
-    );
-    let mut pq_errs = Vec::new();
-    let pq_blocks = extract_workflow_runs(
-        "self-test-plain-quoted.yml",
-        &plain_and_quoted_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut pq_errs,
-    );
-    if pq_blocks.len() != 3 {
-        failures.push(format!(
-            "self-test `plain_and_quoted` failed: expected 3 blocks, got {pq_blocks:?}"
+            "self-test `adversarial_runs` failed: expected 7 extracted run blocks, got {}: {adv_blocks:?}",
+            adv_blocks.len()
         ));
     } else {
-        if !pq_blocks[0].body.ends_with("echo nextline\n") {
-            failures.push(format!("self-test `next_line_plain` got {:?}", pq_blocks[0].body));
+        // CommentBeforePlain must NOT fold the YAML comment into the bash command.
+        if adv_blocks[1].body.contains("harmless") || !adv_blocks[1].body.ends_with("echo s2\n") {
+            failures.push(format!(
+                "self-test `comment_before_plain` failed: {:?}",
+                adv_blocks[1].body
+            ));
         }
-        if !pq_blocks[1].body.ends_with("echo first && echo second\n") {
-            failures.push(format!("self-test `continuation_plain` got {:?}", pq_blocks[1].body));
+        // Double-quoted `\n` escape must unescape into a real newline before `echo s3`.
+        if !adv_blocks[2].body.ends_with("# note\necho s3\n") {
+            failures.push(format!(
+                "self-test `escaped_newline_run` failed: {:?}",
+                adv_blocks[2].body
+            ));
         }
-        if !pq_blocks[2].body.ends_with("echo quoted\n") {
-            failures.push(format!("self-test `quoted_run` got {:?}", pq_blocks[2].body));
-        }
-    }
-    if !pq_errs.iter().any(|e| e.contains("forbidden shell override")) {
-        failures.push(format!(
-            "self-test `quoted_shell_override` failed: expected override error, got {pq_errs:?}"
-        ));
-    }
-
-    // 7. Flow mappings (`- { shell: sh, run: ... }`) must be rejected fail-closed.
-    let flow_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - {{ shell: sh, run: \"echo flow\" }}\n"
-    );
-    let mut flow_errs = Vec::new();
-    let _ = extract_workflow_runs(
-        "self-test-flow.yml",
-        &flow_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut flow_errs,
-    );
-    if !flow_errs.iter().any(|e| e.contains("YAML flow mapping")) {
-        failures.push(format!(
-            "self-test `flow_mapping` failed: expected flow-mapping error, got {flow_errs:?}"
-        ));
     }
 
     if failures.is_empty() { Ok(()) } else { Err(failures) }
