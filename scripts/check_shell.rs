@@ -102,7 +102,7 @@ fn extract_justfile_recipes(justfile: &str, expected_shebang: &str) -> Vec<Recip
         let mut recipe_indent: Option<&str> = None;
         while i < lines.len() {
             let l = lines[i];
-            if l.is_empty() {
+            if l.trim_matches([' ', '\t']).is_empty() {
                 raw_lines.push(String::new());
                 i += 1;
                 continue;
@@ -415,17 +415,20 @@ fn run_self_tests(expected_shebang: &str, expected_workflow_shell: &str) -> Resu
         }
     }
 
-    // 4. Justfile recipes indented with 2 spaces or tabs must be extracted (not only 4 spaces).
+    // 4. Justfile recipes indented with 2 spaces, tabs, or containing whitespace-only blank lines must be extracted completely.
     let indent_justfile = format!(
-        "two-space:\n  echo two\n\ntabbed:\n\t{expected_shebang}\n\techo tab\n"
+        "two-space:\n  echo two\n\ntabbed:\n\t{expected_shebang}\n\techo tab\n\nws-blank:\n    echo before\n  \n    echo after\n"
     );
     let extracted_recipes = extract_justfile_recipes(&indent_justfile, expected_shebang);
-    if extracted_recipes.len() != 2
+    if extracted_recipes.len() != 3
         || extracted_recipes[0].name != "two-space"
         || !extracted_recipes[0].body.ends_with("echo two\n")
         || extracted_recipes[1].name != "tabbed"
         || !extracted_recipes[1].is_shebang
         || !extracted_recipes[1].body.ends_with("echo tab\n")
+        || extracted_recipes[2].name != "ws-blank"
+        || !extracted_recipes[2].body.contains("echo before")
+        || !extracted_recipes[2].body.ends_with("echo after\n")
     {
         failures.push(format!(
             "self-test `justfile_indents` failed: got {} recipes",
