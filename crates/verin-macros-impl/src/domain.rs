@@ -436,7 +436,10 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
 
 fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
     match expr {
-        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit.base10_parse::<i128>(),
+        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
+            .base10_digits()
+            .parse::<i128>()
+            .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = inner.as_ref() {
                 let neg = format!("-{}", lit.base10_digits());
@@ -1151,6 +1154,7 @@ mod tests {
                     (quote!("bad"..=10), "expected an integer literal bound"),
                     (quote!(-"bad"..=10), "expected an integer literal bound"),
                     (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
+                    (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
                     (quote!(0..="bad"), "expected an integer literal bound"),
                     (quote!(..="bad"), "expected an integer literal bound"),
                     (quote!("bad"..), "expected an integer literal bound"),
@@ -1707,6 +1711,7 @@ mod proptests {
                         (quote!("bad"..=10), "expected an integer literal bound"),
                         (quote!(-"bad"..=10), "expected an integer literal bound"),
                         (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
+                        (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
                         (quote!(0..="bad"), "expected an integer literal bound"),
                         (quote!(..="bad"), "expected an integer literal bound"),
                         (quote!("bad"..), "expected an integer literal bound"),

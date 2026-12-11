@@ -34,11 +34,29 @@ impl proptest::arbitrary::Arbitrary for DurationConstraint {
     }
 }
 
+fn is_rust_int_suffix(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+    )
+}
+
 pub fn looks_like_duration_range(range: &ExprRange) -> bool {
     let is_dur = |expr: &Expr| {
         matches!(
             expr,
-            Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) if !lit.suffix().is_empty()
+            Expr::Lit(ExprLit { lit: Lit::Int(lit), .. })
+                if !lit.suffix().is_empty() && !is_rust_int_suffix(lit.suffix())
         )
     };
     range.start.as_deref().is_some_and(is_dur) || range.end.as_deref().is_some_and(is_dur)
@@ -425,7 +443,16 @@ mod tests {
                 let range: ExprRange = syn::parse2(yes).unwrap();
                 assert!(looks_like_duration_range(&range));
             }
-            for no in [quote!(0..=10), quote!(..=10), quote!(5..), quote!(..), quote!("a"..="b")] {
+            for no in [
+                quote!(0..=10),
+                quote!(0u8..=100u8),
+                quote!(1i32..),
+                quote!(..=5usize),
+                quote!(..=10),
+                quote!(5..),
+                quote!(..),
+                quote!("a"..="b"),
+            ] {
                 let range: ExprRange = syn::parse2(no).unwrap();
                 assert!(!looks_like_duration_range(&range));
             }
@@ -602,12 +629,16 @@ mod proptests {
                 let plain_a = proc_macro2::Literal::u64_unsuffixed(a);
                 let plain_b = proc_macro2::Literal::u64_unsuffixed(b);
                 let r_plain: ExprRange = syn::parse2(quote!(#plain_a..=#plain_b)).unwrap();
+                let u8_a = syn::LitInt::new(&format!("{a}u64"), proc_macro2::Span::call_site());
+                let u8_b = syn::LitInt::new(&format!("{b}u64"), proc_macro2::Span::call_site());
+                let r_int_suffixed: ExprRange = syn::parse2(quote!(#u8_a..=#u8_b)).unwrap();
                 let r_unbounded: ExprRange = syn::parse2(quote!(..)).unwrap();
 
                 prop_assert!(looks_like_duration_range(&r_both));
                 prop_assert!(looks_like_duration_range(&r_start));
                 prop_assert!(looks_like_duration_range(&r_end));
                 prop_assert!(!looks_like_duration_range(&r_plain));
+                prop_assert!(!looks_like_duration_range(&r_int_suffixed));
                 prop_assert!(!looks_like_duration_range(&r_unbounded));
             }
         }
