@@ -77,8 +77,11 @@ where
 {
     let lo = min.max(T::MIN_I128);
     let hi = max.min(T::MAX_I128).max(lo);
+    let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
+    let near_lo = lo.saturating_add(1).min(hi);
+    let near_hi = hi.saturating_sub(1).max(lo);
     proptest::prop_oneof![
-        1 => proptest::sample::select(alloc::vec![lo, hi]),
+        1 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
         3 => lo..=hi,
     ]
     .prop_filter_map("admissible bounded integer", T::from_i128)
@@ -1025,7 +1028,7 @@ mod tests {
                 .unwrap();
             assert!(saw_gt_one_interval.get());
             let saw_gt_one_opaque = core::cell::Cell::new(false);
-            TestRunner::new(cfg())
+            TestRunner::new(Config { cases: 96, failure_persistence: None, ..Config::default() })
                 .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
                     assert!((1..=5).contains(v.as_inner()));
                     saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
@@ -1952,7 +1955,7 @@ mod proptests {
                     Ok(())
                 }).unwrap();
                 let saw_gt_one_opaque = core::cell::Cell::new(false);
-                TestRunner::new(Config { cases: 16, failure_persistence: None, ..Config::default() })
+                TestRunner::new(Config { cases: 96, failure_persistence: None, ..Config::default() })
                     .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
                         prop_assert!((1..=5).contains(v.as_inner()));
                         saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
