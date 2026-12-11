@@ -231,12 +231,16 @@ mod tests {
             }
         }
 
-        mod fmt {
+        mod debug {
             use super::*;
 
-            #[test]
-            fn debug_formats_as_model_seal() {
-                assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+            mod fmt {
+                use super::*;
+
+                #[test]
+                fn debug_formats_as_model_seal() {
+                    assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                }
             }
         }
 
@@ -252,30 +256,45 @@ mod tests {
             }
         }
 
-        mod eq {
+        mod partial_eq {
             use super::*;
 
-            #[test]
-            fn all_seals_compare_equal() {
-                assert!(ModelSeal::new().eq(&ModelSeal::new()));
+            mod eq {
+                use super::*;
+
+                #[test]
+                fn all_seals_compare_equal() {
+                    assert!(ModelSeal::new().eq(&ModelSeal::new()));
+                }
             }
         }
 
-        mod partial_cmp {
+        mod partial_ord {
             use super::*;
 
-            #[test]
-            fn partial_cmp_returns_some_equal() {
-                assert_eq!(ModelSeal::new().partial_cmp(&ModelSeal::new()), Some(Ordering::Equal));
+            mod partial_cmp {
+                use super::*;
+
+                #[test]
+                fn partial_cmp_returns_some_equal() {
+                    assert_eq!(
+                        ModelSeal::new().partial_cmp(&ModelSeal::new()),
+                        Some(Ordering::Equal)
+                    );
+                }
             }
         }
 
-        mod cmp {
+        mod ord {
             use super::*;
 
-            #[test]
-            fn cmp_returns_equal() {
-                assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
+            mod cmp {
+                use super::*;
+
+                #[test]
+                fn cmp_returns_equal() {
+                    assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
+                }
             }
         }
 
@@ -330,13 +349,17 @@ mod proptests {
             }
         }
 
-        mod fmt {
+        mod debug {
             use super::*;
 
-            proptest! {
-                #[test]
-                fn always_formats_consistently(_n in 0u8..8u8) {
-                    prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+            mod fmt {
+                use super::*;
+
+                proptest! {
+                    #[test]
+                    fn always_formats_consistently(_n in 0u8..8u8) {
+                        prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    }
                 }
             }
         }
@@ -354,38 +377,50 @@ mod proptests {
             }
         }
 
-        mod eq {
+        mod partial_eq {
             use super::*;
 
-            proptest! {
-                #[test]
-                fn eq_is_always_true(_n in 0u8..8u8) {
-                    prop_assert!(ModelSeal::new().eq(&ModelSeal::new()));
+            mod eq {
+                use super::*;
+
+                proptest! {
+                    #[test]
+                    fn eq_is_always_true(_n in 0u8..8u8) {
+                        prop_assert!(ModelSeal::new().eq(&ModelSeal::new()));
+                    }
                 }
             }
         }
 
-        mod partial_cmp {
+        mod partial_ord {
             use super::*;
 
-            proptest! {
-                #[test]
-                fn partial_cmp_is_always_equal(_n in 0u8..8u8) {
-                    prop_assert_eq!(
-                        ModelSeal::new().partial_cmp(&ModelSeal::new()),
-                        Some(Ordering::Equal)
-                    );
+            mod partial_cmp {
+                use super::*;
+
+                proptest! {
+                    #[test]
+                    fn partial_cmp_is_always_equal(_n in 0u8..8u8) {
+                        prop_assert_eq!(
+                            ModelSeal::new().partial_cmp(&ModelSeal::new()),
+                            Some(Ordering::Equal)
+                        );
+                    }
                 }
             }
         }
 
-        mod cmp {
+        mod ord {
             use super::*;
 
-            proptest! {
-                #[test]
-                fn cmp_is_always_equal(_n in 0u8..8u8) {
-                    prop_assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
+            mod cmp {
+                use super::*;
+
+                proptest! {
+                    #[test]
+                    fn cmp_is_always_equal(_n in 0u8..8u8) {
+                        prop_assert_eq!(ModelSeal::new().cmp(&ModelSeal::new()), Ordering::Equal);
+                    }
                 }
             }
         }
