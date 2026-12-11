@@ -129,10 +129,10 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 
 ## Additional Assurance Layers
 
-- **Kani Bounded Model Checking (`cargo xtask kani`):** 8 bit-precise CBMC
+- **Kani Bounded Model Checking (`cargo xtask kani`):** 9 bit-precise CBMC
     proofs in `crates/verin-core/src/kani_proofs.rs` (run in CI) verify
-    `Finite::check`, `FloatInRange::check`, `DurationInRange`,
-    `DurationAtLeast`, `DurationAtMost`, `UuidVersion`, and
+    `Finite::check`, `FloatInRange::check`, `f32_inward_bounds`,
+    `DurationInRange`, `DurationAtLeast`, `DurationAtMost`, `UuidVersion`, and
     `parse_uuid_version` across all IEEE-754 `f32`/`f64` bit patterns (quiet
     and signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`), all `(u64, u32)`
     `Duration` values, and all 128-bit UUID patterns with zero assumptions.

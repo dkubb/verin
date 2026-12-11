@@ -138,7 +138,7 @@ delegates to the same `xtask` subcommand):
 cargo xtask ci         # fmt, clippy, verify, shell-lint, tests, all 17 examples, rustdoc, docs, llms-full-check
 cargo xtask coverage   # 100.00% regions, functions, lines, and branches via llvm-cov JSON (0 #[coverage(off)])
 cargo xtask verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
-cargo xtask kani       # 8 Kani CBMC bit-precise proofs (IEEE-754 floats, Duration, RFC 9562 UUIDs)
+cargo xtask kani       # 9 Kani CBMC bit-precise proofs (IEEE-754 floats, Duration, RFC 9562 UUIDs)
 cargo xtask consumers  # plain_consumer (strict clippy::restriction) + no_std_consumer + verus_consumer (0 vstd)
 ```
 

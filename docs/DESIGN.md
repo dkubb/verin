@@ -105,7 +105,7 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus `<= MAX_ERRORS` on
       `try_new_all_capped`.
-    - Kani CBMC bit-precise proofs (8 harnesses covering IEEE-754 floats,
+    - Kani CBMC bit-precise proofs (9 harnesses covering IEEE-754 floats,
       `Duration`, and RFC 9562 UUIDs).
     - Three downstream consumer fixtures: `tests/plain_consumer` (strict
       `clippy::restriction`, zero `vstd`, MSRV 1.85.0 checked),

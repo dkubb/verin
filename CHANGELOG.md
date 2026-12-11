@@ -32,7 +32,7 @@ All notable changes to `verin` are documented in this file.
 - Optional Verus formal verification (`verin-core` proofs, `verin::verus!`,
     automatic `#[verifier::type_invariant]` / `View` emission, 69-site audited
     TCB manifest in `docs/verification.md`) with zero `vstd` in plain and
-    `no_std` builds, plus 8 Kani CBMC harnesses, `verus-mutants`, and
+    `no_std` builds, plus 9 Kani CBMC harnesses, `verus-mutants`, and
     `cargo-fuzz` differential harnesses.
 - Self-hosted `xtask` automation crate using `verin` (JSON 4-axis 100.00%
     coverage gate, `verus_syn`/`syn` AST verifier, shellcheck/shfmt linter,
