@@ -32,7 +32,9 @@ use crate::primitive::{
     LenChars, RangeError, StrRule, Within, WithinGate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
-use crate::primitive::{Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems};
+use crate::primitive::{
+    Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems, NonEmptyGate,
+};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::verus_proofs::{VerusStrPred, spec_distinct};
 
@@ -447,44 +449,7 @@ vstd::prelude::verus! {
         }
     }
 
-    impl<T: Value, P> Refined<Vec<T>, P> {
-        /// Verified panic-free first-element borrow for non-empty `Vec<T>` domains.
-        #[inline]
-        #[must_use]
-        pub fn verus_first(&self) -> (out: &T)
-            requires
-                self.spec_inner()@.len() >= 1,
-            ensures
-                *out == self.spec_inner()@[0],
-        {
-            &self.as_inner()[0]
-        }
-
-        /// Verified panic-free last-element borrow for non-empty `Vec<T>` domains.
-        #[inline]
-        #[must_use]
-        pub fn verus_last(&self) -> (out: &T)
-            requires
-                self.spec_inner()@.len() >= 1,
-            ensures
-                *out == self.spec_inner()@[self.spec_inner()@.len() - 1],
-        {
-            let v = self.as_inner();
-            &v[v.len() - 1]
-        }
-    }
-
     impl<T: Value + Clone, P> Refined<Vec<T>, P> {
-        /// Verified length-preserving clone for any `Clone` element `Vec<T>` domain.
-        #[inline]
-        #[must_use]
-        pub fn verus_clone_len(&self) -> (out: Self)
-            ensures
-                out.spec_inner()@.len() == self.spec_inner()@.len(),
-        {
-            Self::from_proven(self.as_inner().clone())
-        }
-
         /// Verified element-preserving clone for `Clone` element `Vec<T>` domains
         /// whose element `Clone` obeys equality (`obeys_clone_eq::<T>()`).
         #[inline]
@@ -506,6 +471,44 @@ vstd::prelude::verus! {
     }
 
     impl<T: Value, const MIN: usize, const MAX: usize> Refined<Vec<T>, LenItems<MIN, MAX>> {
+        /// Verified panic-free first-element borrow for non-empty `LenItems<MIN, MAX>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_first(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[0],
+        {
+            force_gate::<NonEmptyGate<MIN>>();
+            &self.as_inner()[0]
+        }
+
+        /// Verified panic-free last-element borrow for non-empty `LenItems<MIN, MAX>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_last(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[self.spec_inner()@.len() - 1],
+        {
+            force_gate::<NonEmptyGate<MIN>>();
+            let v = self.as_inner();
+            &v[v.len() - 1]
+        }
+
+        /// Verified length-preserving clone for `LenItems<MIN, MAX>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_clone_len(&self) -> (out: Self)
+            where
+                T: Clone,
+            ensures
+                out.spec_inner()@.len() == self.spec_inner()@.len(),
+        {
+            Self::from_proven(self.as_inner().clone())
+        }
         /// Verified checked constructor for `LenItems<MIN, MAX>`.
         #[inline]
         pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, LenError>)
@@ -577,7 +580,7 @@ vstd::prelude::verus! {
         }
     }
 
-    impl<T: Value + PartialEq> Refined<Vec<T>, Distinct> {
+    impl<T: Value + Ord> Refined<Vec<T>, Distinct> {
         /// Verified checked constructor for `Distinct`.
         #[inline]
         pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, DuplicateError>)
@@ -643,9 +646,35 @@ vstd::prelude::verus! {
         }
     }
 
-    impl<T: Value + PartialEq, const MIN: usize, const MAX: usize>
+    impl<T: Value + Ord, const MIN: usize, const MAX: usize>
         Refined<Vec<T>, And<LenItems<MIN, MAX>, Distinct>>
     {
+        /// Verified panic-free first-element borrow for non-empty distinct `Vec<T>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_first(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[0],
+        {
+            force_gate::<NonEmptyGate<MIN>>();
+            &self.as_inner()[0]
+        }
+
+        /// Verified panic-free last-element borrow for non-empty distinct `Vec<T>` domains.
+        #[inline]
+        #[must_use]
+        pub fn verus_last(&self) -> (out: &T)
+            requires
+                self.spec_inner()@.len() >= 1,
+            ensures
+                *out == self.spec_inner()@[self.spec_inner()@.len() - 1],
+        {
+            force_gate::<NonEmptyGate<MIN>>();
+            let v = self.as_inner();
+            &v[v.len() - 1]
+        }
         /// Verified checked constructor for `And<LenItems<MIN, MAX>, Distinct>`.
         #[inline]
         pub fn verus_try_new(raw: Vec<T>) -> (out: Result<Self, Either<LenError, DuplicateError>>)
