@@ -18,11 +18,11 @@ use super::traits::{Implies, Normalize, Predicate, force_gate};
 use super::value::Value;
 use crate::primitive::{NonEmptyVec, StrRule};
 
-/// Zero-sized, variance-neutral predicate marker preserving `Send`/`Sync`/
+/// Zero-sized, invariant predicate marker preserving `Send`/`Sync`/
 /// `Unpin` and `#[repr(transparent)]` layout while remaining Verus-friendly.
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[repr(transparent)]
-struct PredMarker<P>(PhantomData<fn() -> P>);
+struct PredMarker<P>(PhantomData<fn(P) -> P>);
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<P> PredMarker<P> {
@@ -57,7 +57,7 @@ vstd::prelude::verus! {
     #[verifier::external_body]
     #[verifier::reject_recursive_types(P)]
     #[repr(transparent)]
-    pub(crate) struct PredMarker<P>(PhantomData<fn() -> P>);
+    pub(crate) struct PredMarker<P>(PhantomData<fn(P) -> P>);
 
     impl<P> PredMarker<P> {
         #[verifier::external_body]
