@@ -13,6 +13,7 @@
 //! 4. Runs `shfmt --binary-next-line --case-indent --diff --indent 4
 //!    --language-dialect bash --simplify --space-redirects` on every block.
 
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
@@ -20,7 +21,9 @@ use serde_json::Value;
 use walkdir::WalkDir;
 use yaml_rust2::{Yaml, YamlLoader};
 
-use crate::cmd::{Program, TempEntryName, TempFileGuard, Tool, run_output, run_stdin_tool};
+use crate::cmd::{
+    Program, TempEntryName, TempFileGuard, Tool, parse_repo_rel_path, run_output, run_stdin_tool,
+};
 
 const STRICT_SHELL: &[&str] = &[
     "bash",
@@ -38,9 +41,111 @@ const STRICT_SHELL: &[&str] = &[
 
 const EXPECTED_SET_SHELL_LINE: &str = "set shell := [\"bash\", \"--noprofile\", \"--norc\", \"-o\", \"errexit\", \"-o\", \"errtrace\", \"-o\", \"nounset\", \"-o\", \"pipefail\", \"-c\"]";
 
-#[verin::domain(non_empty)]
+#[verin::domain(bytes(1..=262_144))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct NonEmptyBlock(String);
+struct ShellBlock(String);
+
+#[verin::domain(bytes(1..=128), each_char(ascii_alphanumeric | '-' | '_' | ':'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecipeName(String);
+
+#[verin::domain(bytes(1..=128), each_char(ascii_alphanumeric | '-' | '_'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ThinRecipeName(String);
+
+#[verin::domain(bytes(1..=256), printable_line)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlockLabel(String);
+
+#[verin::domain(1..=10_000)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CheckedBlockCount(usize);
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellInterpreter {
+    #[verin(wire = "sh")]
+    Sh,
+    #[verin(wire = "bash")]
+    Bash,
+    #[verin(wire = "dash")]
+    Dash,
+    #[verin(wire = "ash")]
+    Ash,
+    #[verin(wire = "ksh")]
+    Ksh,
+    #[verin(wire = "mksh")]
+    Mksh,
+    #[verin(wire = "zsh")]
+    Zsh,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkflowYamlKey {
+    #[verin(wire = "defaults")]
+    Defaults,
+    #[verin(wire = "run")]
+    Run,
+    #[verin(wire = "shell")]
+    Shell,
+    #[verin(wire = "jobs")]
+    Jobs,
+    #[verin(wire = "steps")]
+    Steps,
+    #[verin(wire = "name")]
+    Name,
+}
+
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellLintTag {
+    #[verin(wire = "script-attr")]
+    ScriptAttr,
+    #[verin(wire = "template")]
+    Template,
+    #[verin(wire = "shebang")]
+    Shebang,
+    #[verin(wire = "set-shell")]
+    SetShell,
+    #[verin(wire = "just-syntax")]
+    JustSyntax,
+    #[verin(wire = "workflow-yaml")]
+    WorkflowYaml,
+    #[verin(wire = "workflow-shell")]
+    WorkflowShell,
+    #[verin(wire = "shellcheck")]
+    Shellcheck,
+    #[verin(wire = "shfmt")]
+    Shfmt,
+    #[verin(wire = "io")]
+    Io,
+    #[verin(wire = "shell-lint")]
+    ShellLint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShellLintViolation {
+    tag: ShellLintTag,
+    message: String,
+}
+
+impl ShellLintViolation {
+    fn new(tag: ShellLintTag, message: String) -> Self {
+        Self { tag, message }
+    }
+}
+
+impl fmt::Display for ShellLintViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.tag.as_str(), self.message)
+    }
+}
+
+struct StrictShellSpec {
+    interp: Vec<String>,
+    shebang: String,
+}
 
 fn strict_shebang() -> String {
     format!("#!/usr/bin/env -S {}", STRICT_SHELL.join(" "))
@@ -74,7 +179,7 @@ fn dump_justfile_json(path: &Path) -> Result<Value, String> {
         .map_err(|e| format!("failed to parse `just --dump` JSON: {e}"))
 }
 
-fn parse_set_shell_json(doc: &Value) -> Result<(Vec<String>, String, String), String> {
+fn parse_set_shell_json(doc: &Value) -> Result<StrictShellSpec, String> {
     let shell = doc
         .get("settings")
         .and_then(|s| s.get("shell"))
@@ -106,7 +211,7 @@ fn parse_set_shell_json(doc: &Value) -> Result<(Vec<String>, String, String), St
         ));
     }
     let joined = parts.join(" ");
-    Ok((parts, format!("#!/usr/bin/env -S {joined}"), format!("{joined} {{0}}")))
+    Ok(StrictShellSpec { interp: parts, shebang: format!("#!/usr/bin/env -S {joined}") })
 }
 
 fn parse_interpreter_spec(spec: &Value) -> Option<Vec<String>> {
@@ -123,8 +228,8 @@ fn parse_interpreter_spec(spec: &Value) -> Option<Vec<String>> {
 
 #[derive(Debug)]
 struct RecipeBlock {
-    name: String,
-    body: NonEmptyBlock,
+    name: RecipeName,
+    body: ShellBlock,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -133,7 +238,7 @@ fn extract_justfile_recipes_json(
     prefix: &str,
     strict_interp: &[String],
     expected_shebang: &str,
-    errors: &mut Vec<String>,
+    errors: &mut Vec<ShellLintViolation>,
 ) -> Vec<RecipeBlock> {
     let mut blocks = Vec::new();
     let default_script_interp = doc
@@ -163,8 +268,11 @@ fn extract_justfile_recipes_json(
                             parse_interpreter_spec(script_val)
                         };
                         if effective.as_deref() != Some(strict_interp) {
-                            errors.push(format!(
-                                "[script-attr] {label}: `[script]` interpreter `{effective:?}` does not match strict `set shell` (`{strict_interp:?}`)"
+                            errors.push(ShellLintViolation::new(
+                                ShellLintTag::ScriptAttr,
+                                format!(
+                                    "{label}: `[script]` interpreter `{effective:?}` does not match strict `set shell` (`{strict_interp:?}`)"
+                                ),
                             ));
                         }
                     }
@@ -197,16 +305,20 @@ fn extract_justfile_recipes_json(
             }
 
             if is_shebang && has_interpolation {
-                errors.push(format!(
-                    "[template] {label}: shebang/script recipe must not use `{{{{...}}}}` interpolation; use `[positional-arguments]` and positional parameters"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::Template,
+                    format!(
+                        "{label}: shebang/script recipe must not use `{{{{...}}}}` interpolation; use `[positional-arguments]` and positional parameters"
+                    ),
                 ));
             }
 
             let body = if is_shebang && !is_script_attr {
                 let first = raw_lines.first().map_or("", String::as_str);
                 if first != expected_shebang {
-                    errors.push(format!(
-                        "[shebang] {label}: expected `{expected_shebang}`, found `{first}`"
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::Shebang,
+                        format!("{label}: expected `{expected_shebang}`, found `{first}`"),
                     ));
                 }
                 let mut text = raw_lines.join("\n");
@@ -228,8 +340,22 @@ fn extract_justfile_recipes_json(
                 text
             };
 
-            if let Ok(block) = NonEmptyBlock::try_new(body) {
-                blocks.push(RecipeBlock { name: full_name, body: block });
+            let recipe_name = match RecipeName::try_new(full_name) {
+                Ok(n) => n,
+                Err(err) => {
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::JustSyntax,
+                        format!("{label}: invalid recipe name: {err}"),
+                    ));
+                    continue;
+                }
+            };
+            match ShellBlock::try_new(body) {
+                Ok(block) => blocks.push(RecipeBlock { name: recipe_name, body: block }),
+                Err(err) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::ShellLint,
+                    format!("{label}: shell block out of bounds: {err}"),
+                )),
             }
         }
     }
@@ -241,17 +367,20 @@ fn extract_justfile_recipes_json(
             let sub_prefix =
                 if prefix.is_empty() { mod_name.clone() } else { format!("{prefix}::{mod_name}") };
             match parse_set_shell_json(&modules[mod_name]) {
-                Ok((sub_interp, sub_shebang, _)) => {
+                Ok(spec) => {
                     blocks.extend(extract_justfile_recipes_json(
                         &modules[mod_name],
                         &sub_prefix,
-                        &sub_interp,
-                        &sub_shebang,
+                        &spec.interp,
+                        &spec.shebang,
                         errors,
                     ));
                 }
                 Err(err) => {
-                    errors.push(format!("[set-shell] justfile::{sub_prefix}: {err}"));
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::SetShell,
+                        format!("justfile::{sub_prefix}: {err}"),
+                    ));
                     blocks.extend(extract_justfile_recipes_json(
                         &modules[mod_name],
                         &sub_prefix,
@@ -313,15 +442,18 @@ fn contains_script_attr(attr_line: &str) -> Result<bool, String> {
 fn extract_thin_justfile_recipes(
     content: &str,
     expected_shebang: &str,
-    errors: &mut Vec<String>,
+    errors: &mut Vec<ShellLintViolation>,
 ) -> Vec<RecipeBlock> {
     let mut blocks = Vec::new();
     let mut saw_set_shell = false;
-    let mut current_recipe: Option<String> = None;
+    let mut current_recipe: Option<ThinRecipeName> = None;
     let mut current_lines: Vec<String> = Vec::new();
 
-    let flush = |name: &mut Option<String>, lines: &mut Vec<String>, out: &mut Vec<RecipeBlock>| {
-        if let Some(recipe_name) = name.take()
+    let flush = |name: &mut Option<ThinRecipeName>,
+                 lines: &mut Vec<String>,
+                 out: &mut Vec<RecipeBlock>,
+                 errs: &mut Vec<ShellLintViolation>| {
+        if let Some(thin_name) = name.take()
             && !lines.is_empty()
         {
             let mut body = String::from(expected_shebang);
@@ -330,8 +462,19 @@ fn extract_thin_justfile_recipes(
                 body.push_str(&line);
                 body.push('\n');
             }
-            if let Ok(non_empty) = NonEmptyBlock::try_new(body) {
-                out.push(RecipeBlock { name: recipe_name, body: non_empty });
+            let raw_name = thin_name.into_inner();
+            match (RecipeName::try_new(raw_name.clone()), ShellBlock::try_new(body)) {
+                (Ok(recipe_name), Ok(block)) => {
+                    out.push(RecipeBlock { name: recipe_name, body: block });
+                }
+                (Err(err), _) => errs.push(ShellLintViolation::new(
+                    ShellLintTag::JustSyntax,
+                    format!("justfile::{raw_name}: invalid recipe name: {err}"),
+                )),
+                (_, Err(err)) => errs.push(ShellLintViolation::new(
+                    ShellLintTag::ShellLint,
+                    format!("justfile::{raw_name}: shell block out of bounds: {err}"),
+                )),
             }
         } else {
             lines.clear();
@@ -346,20 +489,29 @@ fn extract_thin_justfile_recipes(
         }
         if line.starts_with(' ') || line.starts_with('\t') {
             if current_recipe.is_none() {
-                errors.push(format!(
-                    "[just-syntax] justfile: line {line_no}: unexpected indented line outside a recipe body (requires `just` CLI)"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::JustSyntax,
+                    format!(
+                        "justfile: line {line_no}: unexpected indented line outside a recipe body (requires `just` CLI)"
+                    ),
                 ));
                 continue;
             }
             if trimmed.starts_with("#!") {
-                errors.push(format!(
-                    "[shebang] justfile: line {line_no}: shebang recipe requires `just` CLI or migration to `xtask`"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::Shebang,
+                    format!(
+                        "justfile: line {line_no}: shebang recipe requires `just` CLI or migration to `xtask`"
+                    ),
                 ));
                 continue;
             }
             if trimmed.contains("{{") {
-                errors.push(format!(
-                    "[template] justfile: line {line_no}: template interpolation requires `just` CLI or positional arguments"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::Template,
+                    format!(
+                        "justfile: line {line_no}: template interpolation requires `just` CLI or positional arguments"
+                    ),
                 ));
                 continue;
             }
@@ -369,21 +521,23 @@ fn extract_thin_justfile_recipes(
             continue;
         }
 
-        flush(&mut current_recipe, &mut current_lines, &mut blocks);
+        flush(&mut current_recipe, &mut current_lines, &mut blocks, errors);
 
         if trimmed.starts_with('#') {
             continue;
         }
         if trimmed.ends_with('\\') {
-            errors.push(format!(
-                "[just-syntax] justfile: line {line_no}: line continuation requires `just` CLI"
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::JustSyntax,
+                format!("justfile: line {line_no}: line continuation requires `just` CLI"),
             ));
             continue;
         }
         if trimmed == EXPECTED_SET_SHELL_LINE {
             if saw_set_shell {
-                errors.push(format!(
-                    "[set-shell] justfile: line {line_no}: duplicate `set shell` declaration"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::SetShell,
+                    format!("justfile: line {line_no}: duplicate `set shell` declaration"),
                 ));
             }
             saw_set_shell = true;
@@ -391,13 +545,17 @@ fn extract_thin_justfile_recipes(
         }
         if trimmed.starts_with('[') {
             match contains_script_attr(trimmed) {
-                Ok(true) => errors.push(format!(
-                    "[script-attr] justfile: line {line_no}: `[script]` recipe requires `just` CLI or migration to `xtask`"
+                Ok(true) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::ScriptAttr,
+                    format!(
+                        "justfile: line {line_no}: `[script]` recipe requires `just` CLI or migration to `xtask`"
+                    ),
                 )),
                 Ok(false) => {}
-                Err(msg) => {
-                    errors.push(format!("[just-syntax] justfile: line {line_no}: {msg}"));
-                }
+                Err(msg) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::JustSyntax,
+                    format!("justfile: line {line_no}: {msg}"),
+                )),
             }
             continue;
         }
@@ -407,83 +565,77 @@ fn extract_thin_justfile_recipes(
             || trimmed.starts_with("alias ")
             || trimmed.contains(":=")
         {
-            errors.push(format!(
-                "[just-syntax] justfile: line {line_no}: unsupported directive `{trimmed}` in thin justfile mode (requires `just` CLI)"
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::JustSyntax,
+                format!(
+                    "justfile: line {line_no}: unsupported directive `{trimmed}` in thin justfile mode (requires `just` CLI)"
+                ),
             ));
             continue;
         }
         if let Some((head, _)) = trimmed.split_once(':') {
             let name = head.split_whitespace().next().unwrap_or("");
-            if name.is_empty()
-                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
-                errors.push(format!(
-                    "[just-syntax] justfile: line {line_no}: invalid recipe header `{trimmed}`"
-                ));
-            } else {
-                current_recipe = Some(name.to_owned());
+            match ThinRecipeName::try_new(name.to_owned()) {
+                Ok(valid) => current_recipe = Some(valid),
+                Err(_) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::JustSyntax,
+                    format!("justfile: line {line_no}: invalid recipe header `{trimmed}`"),
+                )),
             }
         } else {
-            errors.push(format!(
-                "[just-syntax] justfile: line {line_no}: unrecognized top-level justfile line `{trimmed}`"
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::JustSyntax,
+                format!(
+                    "justfile: line {line_no}: unrecognized top-level justfile line `{trimmed}`"
+                ),
             ));
         }
     }
-    flush(&mut current_recipe, &mut current_lines, &mut blocks);
+    flush(&mut current_recipe, &mut current_lines, &mut blocks, errors);
 
     if !saw_set_shell {
-        errors.push(format!("[set-shell] justfile: missing exact `{EXPECTED_SET_SHELL_LINE}`"));
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::SetShell,
+            format!("justfile: missing exact `{EXPECTED_SET_SHELL_LINE}`"),
+        ));
     }
 
     blocks
 }
 
-fn is_shell_shebang(first_line: &str) -> bool {
-    let Some(rest) = first_line.strip_prefix("#!") else {
-        return false;
-    };
+fn parse_shell_shebang(first_line: &str) -> Option<ShellInterpreter> {
+    let rest = first_line.strip_prefix("#!")?;
     let mut tokens = rest.split_whitespace();
-    let Some(first) = tokens.next() else {
-        return false;
-    };
+    let first = tokens.next()?;
     let first_base = first.rsplit('/').next().unwrap_or(first);
     let interp = if first_base == "env" {
-        let mut found = None;
-        for tok in tokens {
-            if tok.starts_with('-') || tok.contains('=') {
-                continue;
-            }
-            found = Some(tok);
-            break;
-        }
-        let Some(cmd) = found else {
-            return false;
-        };
+        let cmd = tokens.find(|tok| !tok.starts_with('-') && !tok.contains('='))?;
         cmd.rsplit('/').next().unwrap_or(cmd)
     } else {
         first_base
     };
-    matches!(interp, "sh" | "bash" | "dash" | "ash" | "ksh" | "mksh" | "zsh")
+    ShellInterpreter::parse(interp).ok()
 }
 
 #[derive(Debug)]
 struct WorkflowBlock {
-    label: String,
-    body: NonEmptyBlock,
+    label: BlockLabel,
+    body: ShellBlock,
 }
 
 fn yaml_get_ci<'a>(
     doc: &'a Yaml,
-    key: &str,
+    key: WorkflowYamlKey,
     context: &str,
-    errors: &mut Vec<String>,
+    errors: &mut Vec<ShellLintViolation>,
 ) -> Option<&'a Yaml> {
     let map = doc.as_hash()?;
+    let key_str = key.as_str();
     let mut found: Option<&'a Yaml> = None;
     let mut count = 0_usize;
     for (k, v) in map {
         if let Some(s) = k.as_str()
-            && s.eq_ignore_ascii_case(key)
+            && s.eq_ignore_ascii_case(key_str)
         {
             count += 1;
             if found.is_none() {
@@ -492,8 +644,11 @@ fn yaml_get_ci<'a>(
         }
     }
     if count > 1 {
-        errors.push(format!(
-            "[workflow-yaml] {context}: duplicate case-colliding YAML key `{key}` ({count} occurrences)"
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!(
+                "{context}: duplicate case-colliding YAML key `{key_str}` ({count} occurrences)"
+            ),
         ));
     }
     found
@@ -505,49 +660,63 @@ fn extract_workflow_runs(
     yaml: &str,
     expected_shebang: &str,
     expected_workflow_shell: &str,
-    errors: &mut Vec<String>,
+    errors: &mut Vec<ShellLintViolation>,
 ) -> Vec<WorkflowBlock> {
     let mut blocks = Vec::new();
     let docs = match YamlLoader::load_from_str(yaml) {
         Ok(docs) => docs,
         Err(err) => {
-            errors.push(format!("[workflow-yaml] {path_label}: failed to parse YAML: {err}"));
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowYaml,
+                format!("{path_label}: failed to parse YAML: {err}"),
+            ));
             return blocks;
         }
     };
     let Some(root) = docs.first() else {
-        errors.push(format!("[workflow-yaml] {path_label}: empty YAML document"));
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{path_label}: empty YAML document"),
+        ));
         return blocks;
     };
     if docs.len() != 1 || root.as_hash().is_none() {
-        errors.push(format!(
-            "[workflow-yaml] {path_label}: expected a single top-level YAML mapping"
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{path_label}: expected a single top-level YAML mapping"),
         ));
         return blocks;
     }
 
-    let top_shell = yaml_get_ci(root, "defaults", path_label, errors)
-        .and_then(|d| yaml_get_ci(d, "run", path_label, errors))
-        .and_then(|r| yaml_get_ci(r, "shell", path_label, errors));
+    let top_shell = yaml_get_ci(root, WorkflowYamlKey::Defaults, path_label, errors)
+        .and_then(|d| yaml_get_ci(d, WorkflowYamlKey::Run, path_label, errors))
+        .and_then(|r| yaml_get_ci(r, WorkflowYamlKey::Shell, path_label, errors));
     match top_shell.and_then(Yaml::as_str) {
         Some(val) if val == expected_workflow_shell => {}
         Some(val) => {
-            errors.push(format!(
-                "[workflow-shell] {path_label}: top-level `defaults.run.shell` is `{val}`, expected `{expected_workflow_shell}`"
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowShell,
+                format!(
+                    "{path_label}: top-level `defaults.run.shell` is `{val}`, expected `{expected_workflow_shell}`"
+                ),
             ));
         }
         None => {
-            errors.push(format!(
-                "[workflow-shell] {path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowShell,
+                format!("{path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"),
             ));
         }
     }
 
-    let Some(jobs_yaml) = yaml_get_ci(root, "jobs", path_label, errors) else {
+    let Some(jobs_yaml) = yaml_get_ci(root, WorkflowYamlKey::Jobs, path_label, errors) else {
         return blocks;
     };
     let Some(jobs_map) = jobs_yaml.as_hash() else {
-        errors.push(format!("[workflow-yaml] {path_label}: `jobs` must be a YAML mapping"));
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{path_label}: `jobs` must be a YAML mapping"),
+        ));
         return blocks;
     };
 
@@ -555,75 +724,104 @@ fn extract_workflow_runs(
         let job_name = job_key.as_str().unwrap_or("unnamed-job");
         let job_ctx = format!("{path_label}::{job_name}");
 
-        if let Some(job_shell) = yaml_get_ci(job_val, "defaults", &job_ctx, errors)
-            .and_then(|d| yaml_get_ci(d, "run", &job_ctx, errors))
-            .and_then(|r| yaml_get_ci(r, "shell", &job_ctx, errors))
+        if let Some(job_shell) = yaml_get_ci(job_val, WorkflowYamlKey::Defaults, &job_ctx, errors)
+            .and_then(|d| yaml_get_ci(d, WorkflowYamlKey::Run, &job_ctx, errors))
+            .and_then(|r| yaml_get_ci(r, WorkflowYamlKey::Shell, &job_ctx, errors))
         {
             match job_shell.as_str() {
                 Some(val) if val == expected_workflow_shell => {}
                 Some(val) => {
-                    errors.push(format!(
-                        "[workflow-shell] {job_ctx}: forbidden job shell override `{val}` (must match `{expected_workflow_shell}`)"
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!(
+                            "{job_ctx}: forbidden job shell override `{val}` (must match `{expected_workflow_shell}`)"
+                        ),
                     ));
                 }
                 None => {
-                    errors.push(format!(
-                        "[workflow-shell] {job_ctx}: non-string job `defaults.run.shell` override"
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!("{job_ctx}: non-string job `defaults.run.shell` override"),
                     ));
                 }
             }
         }
 
-        let Some(steps_yaml) = yaml_get_ci(job_val, "steps", &job_ctx, errors) else {
+        let Some(steps_yaml) = yaml_get_ci(job_val, WorkflowYamlKey::Steps, &job_ctx, errors)
+        else {
             continue;
         };
         let Some(steps) = steps_yaml.as_vec() else {
-            errors.push(format!("[workflow-yaml] {job_ctx}: `steps` must be a YAML sequence"));
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowYaml,
+                format!("{job_ctx}: `steps` must be a YAML sequence"),
+            ));
             continue;
         };
 
         for (idx, step) in steps.iter().enumerate() {
             if step.as_hash().is_none() {
-                errors.push(format!(
-                    "[workflow-yaml] {job_ctx}: step {} must be a YAML mapping",
-                    idx + 1
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::WorkflowYaml,
+                    format!("{job_ctx}: step {} must be a YAML mapping", idx + 1),
                 ));
                 continue;
             }
-            let step_name = yaml_get_ci(step, "name", &job_ctx, errors)
+            let step_name = yaml_get_ci(step, WorkflowYamlKey::Name, &job_ctx, errors)
                 .and_then(Yaml::as_str)
                 .map_or_else(|| format!("step-{}", idx + 1), str::to_owned);
-            let label = format!("{path_label}::{step_name}");
+            let raw_label = format!("{path_label}::{step_name}");
 
-            if let Some(step_shell) = yaml_get_ci(step, "shell", &label, errors) {
+            if let Some(step_shell) = yaml_get_ci(step, WorkflowYamlKey::Shell, &raw_label, errors)
+            {
                 match step_shell.as_str() {
                     Some(val) if val == expected_workflow_shell => {}
                     Some(val) => {
-                        errors.push(format!(
-                            "[workflow-shell] {label}: forbidden step shell override `{val}` (must match `{expected_workflow_shell}`)"
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::WorkflowShell,
+                            format!(
+                                "{raw_label}: forbidden step shell override `{val}` (must match `{expected_workflow_shell}`)"
+                            ),
                         ));
                     }
                     None => {
-                        errors.push(format!(
-                            "[workflow-shell] {label}: non-string step `shell` override"
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::WorkflowShell,
+                            format!("{raw_label}: non-string step `shell` override"),
                         ));
                     }
                 }
             }
 
-            if let Some(run_yaml) = yaml_get_ci(step, "run", &label, errors) {
+            if let Some(run_yaml) = yaml_get_ci(step, WorkflowYamlKey::Run, &raw_label, errors) {
                 match run_yaml.as_str() {
                     Some(cmd) if !cmd.trim().is_empty() => {
                         let body = format!("{expected_shebang}\n{}\n", cmd.trim_end_matches('\n'));
-                        if let Ok(block) = NonEmptyBlock::try_new(body) {
-                            blocks.push(WorkflowBlock { label, body: block });
+                        match (BlockLabel::try_new(raw_label.clone()), ShellBlock::try_new(body)) {
+                            (Ok(label), Ok(block)) => {
+                                blocks.push(WorkflowBlock { label, body: block });
+                            }
+                            (Err(err), _) => errors.push(ShellLintViolation::new(
+                                ShellLintTag::WorkflowYaml,
+                                format!("{raw_label}: invalid step label: {err}"),
+                            )),
+                            (_, Err(err)) => errors.push(ShellLintViolation::new(
+                                ShellLintTag::ShellLint,
+                                format!("{raw_label}: shell block out of bounds: {err}"),
+                            )),
                         }
                     }
                     Some(_) => {
-                        errors.push(format!("[workflow-shell] {label}: empty `run:` command"));
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::WorkflowShell,
+                            format!("{raw_label}: empty `run:` command"),
+                        ));
                     }
                     None => {
-                        errors.push(format!("[workflow-shell] {label}: non-string `run:` value"));
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::WorkflowShell,
+                            format!("{raw_label}: non-string `run:` value"),
+                        ));
                     }
                 }
             }
@@ -633,13 +831,18 @@ fn extract_workflow_runs(
     blocks
 }
 
-fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
+fn check_script(label: &BlockLabel, content: &ShellBlock, errors: &mut Vec<ShellLintViolation>) {
+    let label_str = label.as_inner();
+    let body = content.as_inner();
     if let Err(err) = run_stdin_tool(
         Tool::Shellcheck,
         &["--enable=all", "--severity=style", "--shell=bash", "-"],
-        content,
+        body,
     ) {
-        errors.push(format!("[shellcheck] {label}:\n{err}"));
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::Shellcheck,
+            format!("{label_str}:\n{err}"),
+        ));
     }
 
     if let Err(err) = run_stdin_tool(
@@ -649,7 +852,7 @@ fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
             "--case-indent",
             "--diff",
             "--filename",
-            label,
+            label_str,
             "--indent",
             "4",
             "--language-dialect",
@@ -658,9 +861,9 @@ fn check_script(label: &str, content: &str, errors: &mut Vec<String>) {
             "--space-redirects",
             "-",
         ],
-        content,
+        body,
     ) {
-        errors.push(format!("[shfmt] {label}:\n{err}"));
+        errors.push(ShellLintViolation::new(ShellLintTag::Shfmt, format!("{label_str}:\n{err}")));
     }
 }
 
@@ -721,7 +924,10 @@ fn run_self_tests(
         expected_workflow_shell,
         &mut nested_errs,
     ));
-    if !nested_errs.iter().any(|e| e.contains("missing top-level `defaults.run.shell")) {
+    if !nested_errs.iter().any(|e| {
+        e.tag == ShellLintTag::WorkflowShell
+            && e.message.contains("missing top-level `defaults.run.shell")
+    }) {
         failures.push(format!(
             "self-test `nested_only_defaults` failed: expected missing top-level error, got {nested_errs:?}"
         ));
@@ -738,8 +944,14 @@ fn run_self_tests(
         expected_workflow_shell,
         &mut adv_errs,
     );
-    let override_count =
-        adv_errs.iter().filter(|e| e.contains("forbidden") && e.contains("shell override")).count();
+    let override_count = adv_errs
+        .iter()
+        .filter(|e| {
+            e.tag == ShellLintTag::WorkflowShell
+                && e.message.contains("forbidden")
+                && e.message.contains("shell override")
+        })
+        .count();
     if override_count != 7 {
         failures.push(format!(
             "self-test `adversarial_overrides` failed: expected 7 shell override errors, got {override_count}: {adv_errs:?}"
@@ -808,11 +1020,11 @@ fn run_self_tests(
                                 ));
                             }
                             let shebang_errs =
-                                j_errs.iter().filter(|e| e.starts_with("[shebang]")).count();
+                                j_errs.iter().filter(|e| e.tag == ShellLintTag::Shebang).count();
                             let script_errs =
-                                j_errs.iter().filter(|e| e.starts_with("[script-attr]")).count();
+                                j_errs.iter().filter(|e| e.tag == ShellLintTag::ScriptAttr).count();
                             let tmpl_errs =
-                                j_errs.iter().filter(|e| e.starts_with("[template]")).count();
+                                j_errs.iter().filter(|e| e.tag == ShellLintTag::Template).count();
                             if shebang_errs != 2 || script_errs != 2 || tmpl_errs != 1 {
                                 failures.push(format!(
                                     "self-test `justfile_bypasses` failed: expected (2 shebang, 2 script-attr, 1 template), got ({shebang_errs}, {script_errs}, {tmpl_errs}): {j_errs:?}"
@@ -825,28 +1037,28 @@ fn run_self_tests(
         }
     }
 
-    for should_match in [
-        "#!/bin/sh",
-        "#!/bin/sh -e",
-        "#!/bin/sh ",
-        "#!/usr/bin/env -S sh -eu",
-        "#!/usr/bin/env bash",
-        "#!/bin/dash",
-        "#!/bin/ksh",
-        "#!/bin/zsh",
+    for (line, expected) in [
+        ("#!/bin/sh", ShellInterpreter::Sh),
+        ("#!/bin/sh -e", ShellInterpreter::Sh),
+        ("#!/bin/sh ", ShellInterpreter::Sh),
+        ("#!/usr/bin/env -S sh -eu", ShellInterpreter::Sh),
+        ("#!/usr/bin/env bash", ShellInterpreter::Bash),
+        ("#!/bin/dash", ShellInterpreter::Dash),
+        ("#!/bin/ksh", ShellInterpreter::Ksh),
+        ("#!/bin/zsh", ShellInterpreter::Zsh),
     ] {
-        if !is_shell_shebang(should_match) {
+        if parse_shell_shebang(line) != Some(expected) {
             failures.push(format!(
-                "self-test `is_shell_shebang` failed: expected true for `{should_match}`"
+                "self-test `parse_shell_shebang` failed: expected {expected:?} for `{line}`"
             ));
         }
     }
     for should_skip in
         ["#!/usr/bin/env rust-script", "#!/usr/bin/env -S python3 -u", "not a shebang"]
     {
-        if is_shell_shebang(should_skip) {
+        if parse_shell_shebang(should_skip).is_some() {
             failures.push(format!(
-                "self-test `is_shell_shebang` failed: expected false for `{should_skip}`"
+                "self-test `parse_shell_shebang` failed: expected None for `{should_skip}`"
             ));
         }
     }
@@ -874,14 +1086,14 @@ fn run_self_tests(
     );
     let mut thin_errs = Vec::new();
     let thin_blocks = extract_thin_justfile_recipes(&thin_bad, expected_shebang, &mut thin_errs);
-    let thin_script_errs = thin_errs.iter().filter(|e| e.starts_with("[script-attr]")).count();
-    let thin_syntax_errs = thin_errs.iter().filter(|e| e.starts_with("[just-syntax]")).count();
+    let thin_script_errs = thin_errs.iter().filter(|e| e.tag == ShellLintTag::ScriptAttr).count();
+    let thin_syntax_errs = thin_errs.iter().filter(|e| e.tag == ShellLintTag::JustSyntax).count();
     if thin_script_errs != 2 || thin_syntax_errs < 5 {
         failures.push(format!(
             "self-test `thin_justfile_fail_closed` failed: expected (2 script-attr, >=5 syntax), got ({thin_script_errs}, {thin_syntax_errs}): {thin_errs:?}"
         ));
     }
-    if !thin_blocks.iter().any(|b| b.name == "ok") {
+    if !thin_blocks.iter().any(|b| b.name.as_inner() == "ok") {
         failures.push(format!(
             "self-test `thin_justfile_valid_recipe` failed: missing `ok` recipe in {thin_blocks:?}"
         ));
@@ -899,8 +1111,9 @@ fn run_self_tests(
         expected_workflow_shell,
         &mut mixed_errs,
     );
-    if !mixed_errs.iter().any(|e| e.contains("forbidden step shell override"))
-        || mixed_blocks.len() != 1
+    if !mixed_errs.iter().any(|e| {
+        e.tag == ShellLintTag::WorkflowShell && e.message.contains("forbidden step shell override")
+    }) || mixed_blocks.len() != 1
     {
         failures.push(format!(
             "self-test `mixed_case_yaml` failed: errs={mixed_errs:?}, blocks={mixed_blocks:?}"
@@ -929,7 +1142,10 @@ fn run_self_tests(
         expected_shebang,
         &mut submod_errs,
     ));
-    if !submod_errs.iter().any(|e| e.starts_with("[set-shell] justfile::sub:")) {
+    if !submod_errs
+        .iter()
+        .any(|e| e.tag == ShellLintTag::SetShell && e.message.starts_with("justfile::sub:"))
+    {
         failures.push(format!(
             "self-test `submodule_set_shell` failed: expected submodule set-shell error, got {submod_errs:?}"
         ));
@@ -960,17 +1176,25 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
     if justfile_path.exists() {
         let recipes = if use_just {
             let doc = dump_justfile_json(&justfile_path)?;
-            let (parsed_interp, parsed_shebang, _) = parse_set_shell_json(&doc)?;
-            extract_justfile_recipes_json(&doc, "", &parsed_interp, &parsed_shebang, &mut errors)
+            let spec = parse_set_shell_json(&doc)?;
+            extract_justfile_recipes_json(&doc, "", &spec.interp, &spec.shebang, &mut errors)
         } else {
             let content = fs::read_to_string(&justfile_path)
                 .map_err(|e| format!("failed to read justfile: {e}"))?;
             extract_thin_justfile_recipes(&content, &expected_shebang, &mut errors)
         };
         for recipe in &recipes {
-            let label = format!("justfile::{}", recipe.name);
-            check_script(&label, recipe.body.as_inner(), &mut errors);
-            checked_blocks += 1;
+            let raw_label = format!("justfile::{}", recipe.name.as_inner());
+            match BlockLabel::try_new(raw_label.clone()) {
+                Ok(label) => {
+                    check_script(&label, &recipe.body, &mut errors);
+                    checked_blocks += 1;
+                }
+                Err(err) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::JustSyntax,
+                    format!("{raw_label}: invalid recipe block label: {err}"),
+                )),
+            }
         }
     }
 
@@ -981,44 +1205,75 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
             match entry {
                 Ok(e) if e.file_type().is_file() => paths.push(e.into_path()),
                 Ok(_) => {}
-                Err(err) => errors.push(format!("[io] failed walking scripts/: {err}")),
+                Err(err) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::Io,
+                    format!("failed walking scripts/: {err}"),
+                )),
             }
         }
         paths.sort();
         for path in paths {
-            let rel = path.strip_prefix(repo_root).unwrap_or(&path);
-            let label = rel.display().to_string();
+            let rel = match parse_repo_rel_path(repo_root, &path) {
+                Ok(r) => r,
+                Err(err) => {
+                    errors.push(ShellLintViolation::new(ShellLintTag::Io, err));
+                    continue;
+                }
+            };
+            let label_str = rel.as_inner();
             let content = match fs::read_to_string(&path) {
                 Ok(c) => c,
                 Err(err) => {
-                    errors.push(format!("[io] {label}: failed to read file: {err}"));
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::Io,
+                        format!("{label_str}: failed to read file: {err}"),
+                    ));
                     continue;
                 }
             };
             let first_line = content.lines().next().unwrap_or("");
-            if !is_shell_shebang(first_line) {
+            if parse_shell_shebang(first_line).is_none() {
                 continue;
             }
             if first_line != expected_shebang {
-                errors.push(format!(
-                    "[shebang] {label}: expected `{expected_shebang}`, found `{first_line}`"
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::Shebang,
+                    format!("{label_str}: expected `{expected_shebang}`, found `{first_line}`"),
                 ));
             }
-            check_script(&label, &content, &mut errors);
-            checked_blocks += 1;
+            match (BlockLabel::try_new(label_str.clone()), ShellBlock::try_new(content)) {
+                (Ok(label), Ok(block)) => {
+                    check_script(&label, &block, &mut errors);
+                    checked_blocks += 1;
+                }
+                (Err(err), _) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::Io,
+                    format!("{label_str}: invalid script label: {err}"),
+                )),
+                (_, Err(err)) => errors.push(ShellLintViolation::new(
+                    ShellLintTag::ShellLint,
+                    format!("{label_str}: shell script out of bounds: {err}"),
+                )),
+            }
         }
     }
 
     let workflows_dir = repo_root.join(".github/workflows");
     match fs::read_dir(&workflows_dir) {
-        Err(err) => errors.push(format!("[io] failed to read .github/workflows: {err}")),
+        Err(err) => errors.push(ShellLintViolation::new(
+            ShellLintTag::Io,
+            format!("failed to read .github/workflows: {err}"),
+        )),
         Ok(entries) => {
             let mut paths = Vec::new();
             for entry in entries {
                 match entry {
                     Ok(e) => paths.push(e.path()),
                     Err(err) => {
-                        errors.push(format!("[io] failed reading .github/workflows entry: {err}"));
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::Io,
+                            format!("failed reading .github/workflows entry: {err}"),
+                        ));
                     }
                 }
             }
@@ -1028,43 +1283,61 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                 if !path.is_file() || !matches!(ext, Some("yml" | "yaml")) {
                     continue;
                 }
-                let rel = path.strip_prefix(repo_root).unwrap_or(&path);
-                let path_label = rel.display().to_string();
+                let rel = match parse_repo_rel_path(repo_root, &path) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        errors.push(ShellLintViolation::new(ShellLintTag::Io, err));
+                        continue;
+                    }
+                };
+                let path_label = rel.as_inner();
                 let yaml = match fs::read_to_string(&path) {
                     Ok(y) => y,
                     Err(err) => {
-                        errors.push(format!("[io] {path_label}: failed to read workflow: {err}"));
+                        errors.push(ShellLintViolation::new(
+                            ShellLintTag::Io,
+                            format!("{path_label}: failed to read workflow: {err}"),
+                        ));
                         continue;
                     }
                 };
                 let blocks = extract_workflow_runs(
-                    &path_label,
+                    path_label,
                     &yaml,
                     &expected_shebang,
                     &expected_workflow_shell,
                     &mut errors,
                 );
                 for block in &blocks {
-                    check_script(&block.label, block.body.as_inner(), &mut errors);
+                    check_script(&block.label, &block.body, &mut errors);
                     checked_blocks += 1;
                 }
             }
         }
     }
 
-    if checked_blocks == 0 {
-        errors.push("[shell-lint] vacuous run: 0 shell blocks checked".to_owned());
-    }
+    let checked = match CheckedBlockCount::try_new(checked_blocks) {
+        Ok(count) => Some(count),
+        Err(err) => {
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::ShellLint,
+                format!("vacuous or excessive shell-lint run ({checked_blocks} blocks): {err}"),
+            ));
+            None
+        }
+    };
 
     if errors.is_empty() {
         println!(
-            "shell-lint: {checked_blocks} shell blocks checked (shebang parity + shellcheck --enable=all + shfmt) — 0 violations"
+            "shell-lint: {} shell blocks checked (shebang parity + shellcheck --enable=all + shfmt) — 0 violations",
+            checked.map_or(0, |c| *c.as_inner())
         );
         Ok(())
     } else {
+        let rendered: Vec<String> = errors.iter().map(ToString::to_string).collect();
         Err(format!(
             "{}\n\nshell-lint: FAILED with {} violation(s)",
-            errors.join("\n\n"),
+            rendered.join("\n\n"),
             errors.len()
         ))
     }
@@ -1073,8 +1346,8 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        STRICT_SHELL, extract_thin_justfile_recipes, has_just_cli, run_self_tests, strict_shebang,
-        strict_workflow_shell,
+        BlockLabel, STRICT_SHELL, ShellBlock, ShellLintTag, extract_thin_justfile_recipes,
+        has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
     };
 
     #[test]
@@ -1089,7 +1362,15 @@ mod tests {
         let mut errs = Vec::new();
         let bad = "foo:\n    #!/bin/sh\n    echo hi\n";
         drop(extract_thin_justfile_recipes(bad, &strict_shebang(), &mut errs));
-        assert!(errs.iter().any(|e| e.starts_with("[shebang]")));
-        assert!(errs.iter().any(|e| e.starts_with("[set-shell]")));
+        assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
+        assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
+    }
+
+    #[test]
+    fn shell_block_and_label_enforce_bounds() {
+        assert!(ShellBlock::try_new(String::new()).is_err());
+        assert!(ShellBlock::try_new("a".repeat(262_145)).is_err());
+        assert!(BlockLabel::try_new("bad\nlabel".to_owned()).is_err());
+        assert!(BlockLabel::try_new("a".repeat(257)).is_err());
     }
 }
