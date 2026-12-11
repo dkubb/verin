@@ -42,9 +42,24 @@ pub enum LlmsFullMode {
     Check,
 }
 
+fn io_err(err: impl core::fmt::Display) -> String {
+    err.to_string()
+}
+
 fn read_source_doc(path: &Path, label: &str) -> Result<SourceDocText, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {label}: {e}"))?;
     SourceDocText::try_new(raw).map_err(|e| format!("{label} failed SourceDocText bounds: {e}"))
+}
+
+fn collect_rs_paths(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
 }
 
 fn build_bundle(repo_root: &Path) -> Result<LlmsBundle, String> {
@@ -63,17 +78,12 @@ fn build_bundle(repo_root: &Path) -> Result<LlmsBundle, String> {
     }
 
     let mut validated_paths = Vec::new();
-    let entries =
-        fs::read_dir(repo_root.join("examples")).map_err(|e| format!("read examples/: {e}"))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("read examples/ entry: {e}"))?;
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "rs") {
-            let rel = parse_repo_rel_path(repo_root, &path)?;
-            let valid = ExampleRelPath::try_new(rel.into_inner())
-                .map_err(|e| format!("invalid example relative path `{}`: {e}", path.display()))?;
-            validated_paths.push(valid);
-        }
+    for path in collect_rs_paths(&repo_root.join("examples")).map_err(io_err)? {
+        let valid = parse_repo_rel_path(repo_root, &path).and_then(|rel| {
+            ExampleRelPath::try_new(rel.into_inner())
+                .map_err(|e| format!("invalid example relative path `{}`: {e}", path.display()))
+        })?;
+        validated_paths.push(valid);
     }
     validated_paths.sort();
 
@@ -119,81 +129,103 @@ pub fn run(repo_root: &Path, mode: LlmsFullMode) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    mod build_bundle {
-        use std::path::Path;
+    mod run {
+        use std::fs;
 
-        use super::super::build_bundle;
+        use super::super::{LlmsFullMode, run};
+        use crate::cmd::{TempDirGuard, TempEntryName};
+
+        fn make_fixture(tag: &str) -> TempDirGuard {
+            let name =
+                TempEntryName::try_new(format!("verin_llms_{tag}_{}", std::process::id())).unwrap();
+            let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            fs::create_dir_all(dir.path().join("skills/verin")).unwrap();
+            fs::create_dir_all(dir.path().join("examples")).unwrap();
+            fs::write(dir.path().join("README.md"), "# Readme\n").unwrap();
+            fs::write(dir.path().join("skills/verin/SKILL.md"), "# Skill\n").unwrap();
+            fs::write(dir.path().join("examples/02_b.rs"), "fn main() {}\n").unwrap();
+            fs::write(dir.path().join("examples/01_a.rs"), "fn main() {}\n").unwrap();
+            fs::write(dir.path().join("examples/notes.txt"), "ignored\n").unwrap();
+            dir
+        }
 
         #[test]
-        fn builds_bounded_bundle_covering_docs_and_examples() {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-            let bundle = build_bundle(root).unwrap();
-            let text = bundle.as_inner();
-            assert!(text.contains("<!-- BEGIN README.md -->"));
-            assert!(text.contains("<!-- BEGIN skills/verin/SKILL.md -->"));
-            assert!(text.contains("### `examples/17_entity_uuid.rs`"));
-        }
-    }
+        fn writes_checks_sorts_and_enforces_all_error_paths() {
+            let dir = make_fixture("ok");
 
-    mod source_doc_text {
-        mod try_new {
-            use super::super::super::SourceDocText;
+            // Missing llms-full.txt fails Check.
+            assert!(run(dir.path(), LlmsFullMode::Check).unwrap_err().contains("failed to read"));
 
-            #[test]
-            fn rejects_empty_and_accepts_bounded_docs() {
-                assert!(SourceDocText::try_new(String::new()).is_err());
-                assert!(SourceDocText::try_new("# Title\n".to_owned()).is_ok());
+            // Write creates sorted bundle; Check then succeeds.
+            run(dir.path(), LlmsFullMode::Write).unwrap();
+            let written = fs::read_to_string(dir.path().join("llms-full.txt")).unwrap();
+            let pos_a = written.find("### `examples/01_a.rs`").unwrap();
+            let pos_b = written.find("### `examples/02_b.rs`").unwrap();
+            assert!(pos_a < pos_b);
+            assert!(written.contains("<!-- BEGIN README.md -->"));
+            assert!(written.contains("<!-- BEGIN skills/verin/SKILL.md -->"));
+            assert!(!written.contains("notes.txt"));
+            run(dir.path(), LlmsFullMode::Check).unwrap();
+
+            // Stale llms-full.txt fails Check.
+            fs::write(dir.path().join("llms-full.txt"), "stale").unwrap();
+            assert!(run(dir.path(), LlmsFullMode::Check).unwrap_err().contains("stale"));
+
+            // Write fails when llms-full.txt is a directory.
+            fs::remove_file(dir.path().join("llms-full.txt")).unwrap();
+            fs::create_dir(dir.path().join("llms-full.txt")).unwrap();
+            assert!(run(dir.path(), LlmsFullMode::Write).unwrap_err().contains("failed to write"));
+            fs::remove_dir(dir.path().join("llms-full.txt")).unwrap();
+
+            // Invalid example filename triggers ExampleRelPath error.
+            fs::write(dir.path().join("examples/bad name.rs"), "fn main() {}\n").unwrap();
+            assert!(
+                run(dir.path(), LlmsFullMode::Write)
+                    .unwrap_err()
+                    .contains("invalid example relative path")
+            );
+            fs::remove_file(dir.path().join("examples/bad name.rs")).unwrap();
+
+            // Empty example fails SourceDocText bounds.
+            fs::write(dir.path().join("examples/01_a.rs"), "").unwrap();
+            assert!(run(dir.path(), LlmsFullMode::Write).unwrap_err().contains("SourceDocText"));
+            fs::write(dir.path().join("examples/01_a.rs"), "fn main() {}\n").unwrap();
+
+            // Oversized aggregate bundle > 1 MiB fails LlmsBundle bounds.
+            let chunk = "a".repeat(130_000);
+            for i in 0..9 {
+                fs::write(dir.path().join(format!("examples/big_{i}.rs")), &chunk).unwrap();
             }
-        }
-    }
+            assert!(run(dir.path(), LlmsFullMode::Write).unwrap_err().contains("out of bounds"));
 
-    mod llms_bundle {
-        mod try_new {
-            use super::super::super::LlmsBundle;
+            // Empty examples/ fails ExamplePaths bounds.
+            let empty_ex = make_fixture("empty_ex");
+            fs::remove_file(empty_ex.path().join("examples/01_a.rs")).unwrap();
+            fs::remove_file(empty_ex.path().join("examples/02_b.rs")).unwrap();
+            assert!(run(empty_ex.path(), LlmsFullMode::Write).unwrap_err().contains("1..=64"));
 
-            #[test]
-            fn rejects_empty_and_accepts_bounded_bundle() {
-                assert!(LlmsBundle::try_new(String::new()).is_err());
-                assert!(LlmsBundle::try_new("bundle".to_owned()).is_ok());
-            }
-        }
-    }
+            // Missing examples/ fails read_dir.
+            fs::remove_dir_all(empty_ex.path().join("examples")).unwrap();
+            assert!(run(empty_ex.path(), LlmsFullMode::Write).is_err());
 
-    mod example_rel_path {
-        mod try_new {
-            use super::super::super::ExampleRelPath;
-
-            #[test]
-            fn rejects_traversal_and_accepts_normal_paths() {
-                assert!(ExampleRelPath::try_new("../escape.rs".to_owned()).is_err());
-                assert!(ExampleRelPath::try_new("examples/01.rs".to_owned()).is_ok());
-            }
-        }
-    }
-
-    mod example_paths {
-        mod try_new {
-            use super::super::super::{ExamplePaths, ExampleRelPath};
-
-            #[test]
-            fn rejects_duplicates_and_accepts_distinct_paths() {
-                let p = ExampleRelPath::try_new("examples/01.rs".to_owned()).unwrap();
-                let q = ExampleRelPath::try_new("examples/02.rs".to_owned()).unwrap();
-                assert!(ExamplePaths::try_new(vec![p.clone(), p.clone()]).is_err());
-                assert!(ExamplePaths::try_new(vec![p, q]).is_ok());
-            }
+            // Missing README.md fails read_source_doc.
+            fs::remove_file(empty_ex.path().join("README.md")).unwrap();
+            assert!(
+                run(empty_ex.path(), LlmsFullMode::Write).unwrap_err().contains("read README.md")
+            );
         }
     }
 }
 
 #[cfg(test)]
 mod proptests {
-    mod build_bundle {
-        use std::path::Path;
+    mod run {
+        use std::fs;
 
         use proptest::prelude::*;
 
-        use super::super::build_bundle;
+        use super::super::{LlmsFullMode, run};
+        use crate::cmd::{TempDirGuard, TempEntryName};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -203,107 +235,68 @@ mod proptests {
             })]
 
             #[test]
-            fn bundle_is_deterministic_across_runs(_seed in 0u8..8u8) {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-                let a = build_bundle(root).unwrap();
-                let b = build_bundle(root).unwrap();
-                prop_assert_eq!(a, b);
-            }
-        }
-    }
+            fn roundtrips_write_check_and_rejects_all_boundary_violations(
+                id in 0u32..100_000u32,
+                body in "[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}",
+            ) {
+                let name = TempEntryName::try_new(format!(
+                    "verin_prop_llms_{}_{id}",
+                    std::process::id()
+                ))
+                .unwrap();
+                let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                fs::create_dir_all(dir.path().join("skills/verin")).unwrap();
+                fs::create_dir_all(dir.path().join("examples")).unwrap();
+                fs::write(dir.path().join("README.md"), format!("# {body}\n")).unwrap();
+                fs::write(dir.path().join("skills/verin/SKILL.md"), format!("## {body}\n")).unwrap();
+                fs::write(dir.path().join("examples/02_b.rs"), format!("// {body}\n")).unwrap();
+                fs::write(dir.path().join("examples/01_a.rs"), format!("// {body}\n")).unwrap();
+                fs::write(dir.path().join("examples/skip.txt"), "skip").unwrap();
 
-    mod source_doc_text {
-        mod try_new {
-            use proptest::prelude::*;
+                prop_assert!(run(dir.path(), LlmsFullMode::Check).is_err());
+                run(dir.path(), LlmsFullMode::Write).unwrap();
+                let written = fs::read_to_string(dir.path().join("llms-full.txt")).unwrap();
+                prop_assert!(written.contains(&body));
+                prop_assert!(
+                    written.find("### `examples/01_a.rs`").unwrap()
+                        < written.find("### `examples/02_b.rs`").unwrap()
+                );
+                run(dir.path(), LlmsFullMode::Check).unwrap();
 
-            use super::super::super::SourceDocText;
+                fs::write(dir.path().join("llms-full.txt"), "stale").unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Check).is_err());
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
+                fs::remove_file(dir.path().join("llms-full.txt")).unwrap();
+                fs::create_dir(dir.path().join("llms-full.txt")).unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
+                fs::remove_dir(dir.path().join("llms-full.txt")).unwrap();
 
-                #[test]
-                fn accepts_non_empty_bounded_text(s in "[a-zA-Z0-9 \n#_-]{1,128}") {
-                    let doc = SourceDocText::try_new(s.clone()).unwrap();
-                    prop_assert_eq!(doc.as_inner(), &s);
+                fs::write(dir.path().join("examples/bad name.rs"), "fn main() {}\n").unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
+                fs::remove_file(dir.path().join("examples/bad name.rs")).unwrap();
+
+                fs::write(dir.path().join("examples/01_a.rs"), "").unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
+                fs::write(dir.path().join("examples/01_a.rs"), "fn main() {}\n").unwrap();
+
+                let chunk = "a".repeat(130_000);
+                for i in 0..9 {
+                    fs::write(dir.path().join(format!("examples/big_{i}.rs")), &chunk).unwrap();
                 }
-            }
-        }
-    }
-
-    mod llms_bundle {
-        mod try_new {
-            use proptest::prelude::*;
-
-            use super::super::super::LlmsBundle;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_non_empty_bounded_bundle(s in "[a-zA-Z0-9 \n#_-]{1,128}") {
-                    let bundle = LlmsBundle::try_new(s.clone()).unwrap();
-                    prop_assert_eq!(bundle.as_inner(), &s);
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
+                for i in 0..9 {
+                    fs::remove_file(dir.path().join(format!("examples/big_{i}.rs"))).unwrap();
                 }
-            }
-        }
-    }
 
-    mod example_rel_path {
-        mod try_new {
-            use proptest::prelude::*;
+                fs::remove_file(dir.path().join("examples/01_a.rs")).unwrap();
+                fs::remove_file(dir.path().join("examples/02_b.rs")).unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
 
-            use super::super::super::ExampleRelPath;
+                fs::remove_dir_all(dir.path().join("examples")).unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_normal_example_paths_and_rejects_parent_traversal(
-                    stem in "[a-z0-9_]{1,20}",
-                ) {
-                    let good = format!("examples/{stem}.rs");
-                    prop_assert!(ExampleRelPath::try_new(good).is_ok());
-                    let bad = format!("../{stem}.rs");
-                    prop_assert!(ExampleRelPath::try_new(bad).is_err());
-                }
-            }
-        }
-    }
-
-    mod example_paths {
-        mod try_new {
-            use proptest::prelude::*;
-
-            use super::super::super::{ExamplePaths, ExampleRelPath};
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_distinct_paths_and_rejects_repeated_entries(count in 1usize..=8usize) {
-                    let paths: Vec<ExampleRelPath> = (0..count)
-                        .map(|i| ExampleRelPath::try_new(format!("examples/{i:02}.rs")).unwrap())
-                        .collect();
-                    prop_assert!(ExamplePaths::try_new(paths.clone()).is_ok());
-                    let first = paths[0].clone();
-                    prop_assert!(ExamplePaths::try_new(vec![first.clone(), first]).is_err());
-                }
+                fs::remove_file(dir.path().join("README.md")).unwrap();
+                prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
             }
         }
     }
