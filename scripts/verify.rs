@@ -334,6 +334,7 @@ fn scan_attr_tokens(
 fn scan_code_tokens(
     file: &str,
     allow_from_proven: bool,
+    in_trait_body: bool,
     stream: TokenStream,
     tcb_counts: &mut BTreeMap<(String, String), usize>,
     errors: &mut Vec<String>,
@@ -352,6 +353,7 @@ fn scan_code_tokens(
                         scan_code_tokens(
                             file,
                             allow_from_proven,
+                            false,
                             group.stream(),
                             tcb_counts,
                             errors,
@@ -368,6 +370,7 @@ fn scan_code_tokens(
                         scan_code_tokens(
                             file,
                             allow_from_proven,
+                            false,
                             group.stream(),
                             tcb_counts,
                             errors,
@@ -383,6 +386,44 @@ fn scan_code_tokens(
             TokenTree::Ident(id) => {
                 let name = ident_name(id);
                 match name.as_str() {
+                    "trait" => {
+                        // Scan trait header tokens normally, then scan its `{ ... }`
+                        // body with `in_trait_body = true` so trait `spec fn`
+                        // declarations are permitted while free/impl bodiless
+                        // `spec fn ...;` remain forbidden.
+                        let mut j = i + 1;
+                        while j < tokens.len() {
+                            match &tokens[j] {
+                                TokenTree::Punct(p) if p.as_char() == ';' => break,
+                                TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                                    let header: TokenStream =
+                                        tokens[i + 1..j].iter().cloned().collect();
+                                    scan_code_tokens(
+                                        file,
+                                        allow_from_proven,
+                                        false,
+                                        header,
+                                        tcb_counts,
+                                        errors,
+                                    );
+                                    scan_code_tokens(
+                                        file,
+                                        allow_from_proven,
+                                        true,
+                                        g.stream(),
+                                        tcb_counts,
+                                        errors,
+                                    );
+                                    i = j + 1;
+                                    break;
+                                }
+                                _ => j += 1,
+                            }
+                        }
+                        if i == j + 1 {
+                            continue;
+                        }
+                    }
                     "unsafe" => {
                         errors.push(format!(
                             "{file}: forbidden `unsafe` keyword in code or macro body"
@@ -418,6 +459,28 @@ fn scan_code_tokens(
                             "{file}: forbidden Verus soundness escape `uninterp`"
                         ));
                     }
+                    "spec" if !in_trait_body => {
+                        if matches!(
+                            tokens.get(i + 1),
+                            Some(TokenTree::Ident(next)) if ident_name(next) == "fn"
+                        ) {
+                            let mut j = i + 2;
+                            while j < tokens.len() {
+                                match &tokens[j] {
+                                    TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                                        break;
+                                    }
+                                    TokenTree::Punct(p) if p.as_char() == ';' => {
+                                        errors.push(format!(
+                                            "{file}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
+                                        ));
+                                        break;
+                                    }
+                                    _ => j += 1,
+                                }
+                            }
+                        }
+                    }
                     "axiom" => {
                         if matches!(
                             tokens.get(i + 1),
@@ -436,6 +499,7 @@ fn scan_code_tokens(
                 scan_code_tokens(
                     file,
                     allow_from_proven,
+                    false,
                     group.stream(),
                     tcb_counts,
                     errors,
@@ -475,7 +539,7 @@ fn check_source(
 
     match TokenStream::from_str(source) {
         Ok(stream) => {
-            scan_code_tokens(path_str, allow_from_proven, stream, tcb_counts, &mut errors);
+            scan_code_tokens(path_str, allow_from_proven, false, stream, tcb_counts, &mut errors);
         }
         Err(err) => {
             errors.push(format!("{path_str}: failed to lex token stream: {err}"));
@@ -647,6 +711,16 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "#[verus_spec(with Tracked({ Refined::from_proven(1) }))] fn f() {}",
         ),
         (
+            "bodiless_free_spec_fn",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { spec fn magic(x: int) -> int; }",
+        ),
+        (
+            "bodiless_impl_spec_fn",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { impl Foo { pub open spec fn magic(x: int) -> int; } }",
+        ),
+        (
             "fndecl_macro",
             "crates/verin-core/src/example.rs",
             "fndecl!(spec fn magic(x: int) -> int);",
@@ -776,7 +850,7 @@ fn run_self_tests() -> Result<(), Vec<String>> {
     let mut clean_counts = BTreeMap::new();
     let clean_errs = check_source(
         "tests/verus_consumer/src/lib.rs",
-        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }",
+        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\nverus! { pub trait Good { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
         &mut clean_counts,
     );
     if !clean_errs.is_empty() || !clean_counts.is_empty() {
