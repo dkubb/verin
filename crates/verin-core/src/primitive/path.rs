@@ -1,5 +1,4 @@
-//! Path-traversal-safe relative path predicates (`NormalRelativePath`,
-//! `RelativePath`).
+//! Path-traversal-safe relative path predicate (`NormalRelativePath`).
 
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
