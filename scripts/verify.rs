@@ -75,10 +75,11 @@ fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<S
             }
         }
         syn::UseTree::Rename(r) => {
-            let name = ident_name(&r.rename);
-            if name.ends_with("Gate") {
+            let orig = ident_name(&r.ident);
+            let rename = ident_name(&r.rename);
+            if orig.ends_with("Gate") || rename.ends_with("Gate") {
                 errors.push(format!(
-                    "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
+                    "{path_str}: forbidden public `*Gate` export `{orig} as {rename}` (keep inside `__private`)"
                 ));
             }
         }
@@ -432,7 +433,7 @@ fn check_source(
         }
     };
     let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
-    let check_public_gates = path_str == "src/lib.rs";
+    let check_public_gates = path_str.starts_with("src/");
     let mut visitor = HygieneVisitor {
         file: path_str.to_owned(),
         allow_from_proven,
@@ -621,6 +622,26 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "turbofish_assume_call",
             "tests/verus_consumer/src/lib.rs",
             "verus! { proof fn f() { assume::<>(false); } }",
+        ),
+        (
+            "renamed_gate_reexport",
+            "src/lib.rs",
+            "pub use verin_core::WithinGate as PublicGuard;",
+        ),
+        (
+            "underscore_renamed_gate_reexport",
+            "src/lib.rs",
+            "pub use verin_core::kernel::Gate as _;",
+        ),
+        (
+            "out_of_line_src_module_glob",
+            "src/extra.rs",
+            "pub use verin_core::*;",
+        ),
+        (
+            "out_of_line_src_module_gate",
+            "src/extra.rs",
+            "pub struct ExtraGate;",
         ),
         (
             "public_glob_reexport_in_root",
