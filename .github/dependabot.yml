@@ -1,0 +1,34 @@
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: "cargo"
+    directories:
+      - "/"
+      - "/fuzz"
+      - "/skills/verin-to-rust/tests"
+      - "/skills/verin-to-rust/tests/fuzz"
+      - "/tests/no_std_consumer"
+      - "/tests/plain_consumer"
+      - "/xtask"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    open-pull-requests-limit: 10
+    ignore:
+      # Exact-pinned to the Verus compiler release in CI and xtask.
+      - dependency-name: "verus_builtin"
+      - dependency-name: "verus_builtin_macros"
+      - dependency-name: "verus_syn"
+      - dependency-name: "vstd"
