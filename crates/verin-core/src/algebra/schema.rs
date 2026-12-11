@@ -1020,8 +1020,8 @@ impl Schema {
                 if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
                     Self::Empty
                 } else {
-                    let min = a1.max(*a2);
-                    let max = b1.min(*b2);
+                    let min = a1.max(*a2).max(f64::MIN);
+                    let max = b1.min(*b2).min(f64::MAX);
                     if min > max { Self::Empty } else { Self::FloatInterval { min, max } }
                 }
             }
@@ -1701,6 +1701,30 @@ mod tests {
                 opaque: bool,
             ) -> Schema {
                 Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque }
+            }
+
+            #[test]
+            fn rejects_non_finite_float_intervals_without_finite_witness() {
+                assert_eq!(
+                    Schema::FloatInterval { min: f64::INFINITY, max: f64::INFINITY }.intersect(
+                        &Schema::FloatInterval { min: f64::INFINITY, max: f64::INFINITY }
+                    ),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::FloatInterval { min: f64::NEG_INFINITY, max: f64::NEG_INFINITY }
+                        .intersect(&Schema::FloatInterval {
+                            min: f64::NEG_INFINITY,
+                            max: f64::NEG_INFINITY,
+                        }),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::FloatInterval { min: f64::NEG_INFINITY, max: f64::INFINITY }.intersect(
+                        &Schema::FloatInterval { min: f64::NEG_INFINITY, max: f64::INFINITY }
+                    ),
+                    Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
+                );
             }
 
             #[test]
@@ -3352,6 +3376,28 @@ mod proptests {
                     proptest::prop_assert_eq!(
                         f1.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
                         Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: f64::INFINITY, max: f64::INFINITY }.intersect(
+                            &Schema::FloatInterval { min: f64::INFINITY, max: f64::INFINITY }
+                        ),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: f64::NEG_INFINITY, max: f64::NEG_INFINITY }
+                            .intersect(&Schema::FloatInterval {
+                                min: f64::NEG_INFINITY,
+                                max: f64::NEG_INFINITY,
+                            }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::FloatInterval { min: f64::NEG_INFINITY, max: f64::INFINITY }
+                            .intersect(&Schema::FloatInterval {
+                                min: f64::NEG_INFINITY,
+                                max: f64::INFINITY,
+                            }),
+                        Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
                     );
                     proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
                 }

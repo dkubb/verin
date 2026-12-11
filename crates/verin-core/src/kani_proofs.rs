@@ -9,6 +9,7 @@
 
 use core::time::Duration;
 
+use crate::algebra::Schema;
 use crate::boundary::float::{
     Finite, FiniteError, FloatInRange, FloatRangeError, f32_inward_bounds,
 };
@@ -252,5 +253,30 @@ fn kani_f32_inward_bounds_exact_equivalence() {
         let in_inward = x.is_finite() && x >= lo && x <= hi;
         let in_f64 = x.is_finite() && f64::from(x) >= min && f64::from(x) <= max;
         assert!(in_inward == in_f64);
+    }
+}
+
+#[kani::proof]
+fn kani_schema_intersect_float_interval_all_bit_patterns() {
+    let a1: f64 = kani::any();
+    let b1: f64 = kani::any();
+    let a2: f64 = kani::any();
+    let b2: f64 = kani::any();
+    let x: f64 = kani::any();
+    let s1 = Schema::FloatInterval { min: a1, max: b1 };
+    let s2 = Schema::FloatInterval { min: a2, max: b2 };
+    let inter = s1.intersect(&s2);
+    assert!(inter.denotes_f64(x) == (s1.denotes_f64(x) && s2.denotes_f64(x)));
+    match inter {
+        Schema::FloatInterval { min, max } => {
+            assert!(min.is_finite());
+            assert!(max.is_finite());
+            assert!(min <= max);
+            assert!(s1.denotes_f64(min) && s2.denotes_f64(min));
+        }
+        Schema::Empty => {
+            assert!(!(s1.denotes_f64(x) && s2.denotes_f64(x)));
+        }
+        other => assert!(matches!(other, Schema::Empty)),
     }
 }
