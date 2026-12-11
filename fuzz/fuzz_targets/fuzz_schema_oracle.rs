@@ -48,7 +48,7 @@ fuzz_target!(|input: OracleInput| {
     assert_eq!(sa.intersect(&sa), sa);
 
     // 3-way parity: Schema::denotes_i128 == jsonschema(schema_to_schemars(&inter)).
-    let int_json = serde_json::Value::from(verin::__private::schema_to_schemars(&inter));
+    let int_json = serde_json::Value::from(verin::schema_to_schemars(&inter));
     let int_validator = jsonschema::validator_for(&int_json).expect("compile int schema");
     assert_eq!(int_validator.is_valid(&serde_json::json!(input.probe)), denotes_int);
 
@@ -70,7 +70,7 @@ fuzz_target!(|input: OracleInput| {
             charset: CharSet { ascii_mask: printable_mask, allow_non_ascii: false },
             opaque: false,
         };
-        let str_json = serde_json::Value::from(verin::__private::schema_to_schemars(&str_schema));
+        let str_json = serde_json::Value::from(verin::schema_to_schemars(&str_schema));
         let str_validator = jsonschema::validator_for(&str_json).expect("compile str schema");
         assert_eq!(
             str_validator.is_valid(&serde_json::Value::String(input.probe_str.clone())),
