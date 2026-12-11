@@ -49,6 +49,7 @@ use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 /// Keeping string caps distinct from sequence/map caps makes it impossible at
 /// compile time to pass `SeqItems` or `MapEntries` to string deserialization or
 /// string predicate combinators.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrCap {
     /// Explicitly unbounded string predicate.
@@ -59,6 +60,7 @@ pub enum StrCap {
     Chars(usize),
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl StrCap {
     /// Combine two string caps under logical conjunction (`And`), keeping the
     /// tighter bound.
@@ -114,6 +116,7 @@ impl StrCap {
 }
 
 /// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapPolicy {
     /// Fixed-size scalar or explicitly unbounded predicate.
@@ -128,6 +131,7 @@ pub enum CapPolicy {
     MapEntries(usize),
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl CapPolicy {
     /// Combine two policies under logical conjunction (`And`), keeping the
     /// tighter bound.
@@ -152,6 +156,222 @@ impl CapPolicy {
         }
     }
 }
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+mod verus_cap_policy {
+    use vstd::prelude::*;
+
+    vstd::prelude::verus! {
+        /// String-only wire-ingress `DoS` cap policy declared by every [`super::StrCapPolicy`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum StrCap {
+            /// Explicitly unbounded string predicate.
+            Uncapped,
+            /// Pre-allocation UTF-8 byte cap (`<= max` bytes).
+            Bytes(usize),
+            /// Pre-allocation UTF-8 char cap (`<= max` chars, implying `<= 4 * max` bytes).
+            Chars(usize),
+        }
+
+        /// Wire-ingress `DoS` cap policy declared by every [`super::DeserializeRule`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum CapPolicy {
+            /// Fixed-size scalar or explicitly unbounded predicate.
+            Uncapped,
+            /// Pre-allocation UTF-8 byte cap (`<= max` bytes).
+            StrBytes(usize),
+            /// Pre-allocation UTF-8 char cap (`<= max` chars, implying `<= 4 * max` bytes).
+            StrChars(usize),
+            /// Streaming sequence cap (aborts on item `max + 1`).
+            SeqItems(usize),
+            /// Streaming map cap (aborts on entry `max + 1`, rejecting duplicate keys).
+            MapEntries(usize),
+        }
+
+        /// Mathematical admission predicate for a [`StrCap`] over a valid UTF-8 string
+        /// with `nc` Unicode scalar values and `nb` UTF-8 bytes (`0 <= nc <= nb <= 4 * nc`).
+        pub open spec fn spec_str_cap_admits(cap: StrCap, nc: int, nb: int) -> bool {
+            match cap {
+                StrCap::Uncapped => true,
+                StrCap::Bytes(max) => nb <= max as int,
+                StrCap::Chars(max) => nc <= max as int && nb <= (max as int) * 4,
+            }
+        }
+
+        /// Exact saturating multiplication by 4 in `usize`.
+        pub open spec fn spec_sat_mul4(c: usize) -> usize {
+            if (c as int) * 4 <= (usize::MAX as int) {
+                ((c as int) * 4) as usize
+            } else {
+                usize::MAX
+            }
+        }
+
+        /// Exact saturating addition of 64 in `usize`.
+        pub open spec fn spec_sat_add64(n: usize) -> usize {
+            if (n as int) + 64 <= (usize::MAX as int) {
+                ((n as int) + 64) as usize
+            } else {
+                usize::MAX
+            }
+        }
+
+        impl StrCap {
+            /// Combine two string caps under logical conjunction (`And`), keeping the
+            /// tighter bound (verified sound and commutative).
+            #[must_use]
+            pub const fn tightest(self, other: Self) -> (out: Self)
+                ensures
+                    out == match (self, other) {
+                        (Self::Uncapped, p) | (p, Self::Uncapped) => p,
+                        (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a <= b { a } else { b }),
+                        (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a <= b { a } else { b }),
+                        (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                            if b <= spec_sat_mul4(c) { Self::Bytes(b) } else { Self::Chars(c) }
+                        }
+                    },
+                    forall|nc: int, nb: int|
+                        0 <= nc && nc <= nb && nb <= nc * 4
+                        && #[trigger] spec_str_cap_admits(self, nc, nb)
+                        && spec_str_cap_admits(other, nc, nb)
+                        ==> spec_str_cap_admits(out, nc, nb),
+            {
+                match (self, other) {
+                    (Self::Uncapped, p) | (p, Self::Uncapped) => p,
+                    (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a <= b { a } else { b }),
+                    (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a <= b { a } else { b }),
+                    (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                        if b <= c.saturating_mul(4) { Self::Bytes(b) } else { Self::Chars(c) }
+                    }
+                }
+            }
+
+            /// Combine two string caps under logical disjunction (`Or`), keeping the
+            /// wider bound (verified sound: never rejects a string admitted by either branch).
+            #[must_use]
+            pub const fn widest(self, other: Self) -> (out: Self)
+                ensures
+                    out == match (self, other) {
+                        (Self::Uncapped, _) | (_, Self::Uncapped) => Self::Uncapped,
+                        (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a >= b { a } else { b }),
+                        (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a >= b { a } else { b }),
+                        (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                            let cb = spec_sat_mul4(c);
+                            Self::Bytes(if b >= cb { b } else { cb })
+                        }
+                    },
+                    forall|nc: int, nb: int|
+                        0 <= nc && nc <= nb && nb <= nc * 4 && nb <= (usize::MAX as int)
+                        && (#[trigger] spec_str_cap_admits(self, nc, nb)
+                            || spec_str_cap_admits(other, nc, nb))
+                        ==> spec_str_cap_admits(out, nc, nb),
+            {
+                match (self, other) {
+                    (Self::Uncapped, _) | (_, Self::Uncapped) => Self::Uncapped,
+                    (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(if a >= b { a } else { b }),
+                    (Self::Chars(a), Self::Chars(b)) => Self::Chars(if a >= b { a } else { b }),
+                    (Self::Bytes(b), Self::Chars(c)) | (Self::Chars(c), Self::Bytes(b)) => {
+                        let char_bytes = c.saturating_mul(4);
+                        Self::Bytes(if b >= char_bytes { b } else { char_bytes })
+                    }
+                }
+            }
+
+            /// Expand a string cap with 64-unit saturating headroom for normalizers
+            /// (verified monotone).
+            #[must_use]
+            pub const fn with_normalization_slack(self) -> (out: Self)
+                ensures
+                    out == match self {
+                        Self::Uncapped => Self::Uncapped,
+                        Self::Bytes(n) => Self::Bytes(spec_sat_add64(n)),
+                        Self::Chars(n) => Self::Chars(spec_sat_add64(n)),
+                    },
+                    forall|nc: int, nb: int|
+                        0 <= nc && nc <= nb && nb <= nc * 4
+                        && #[trigger] spec_str_cap_admits(self, nc, nb)
+                        ==> spec_str_cap_admits(out, nc, nb),
+            {
+                match self {
+                    Self::Uncapped => Self::Uncapped,
+                    Self::Bytes(n) => Self::Bytes(n.saturating_add(64)),
+                    Self::Chars(n) => Self::Chars(n.saturating_add(64)),
+                }
+            }
+
+            /// Lift this string cap into the general [`CapPolicy`] enum.
+            #[must_use]
+            pub const fn into_cap_policy(self) -> (out: CapPolicy)
+                ensures
+                    out == match self {
+                        Self::Uncapped => CapPolicy::Uncapped,
+                        Self::Bytes(n) => CapPolicy::StrBytes(n),
+                        Self::Chars(n) => CapPolicy::StrChars(n),
+                    },
+            {
+                match self {
+                    Self::Uncapped => CapPolicy::Uncapped,
+                    Self::Bytes(n) => CapPolicy::StrBytes(n),
+                    Self::Chars(n) => CapPolicy::StrChars(n),
+                }
+            }
+        }
+
+        impl CapPolicy {
+            /// Combine two policies under logical conjunction (`And`), keeping the
+            /// tighter bound.
+            #[must_use]
+            pub const fn tightest(self, other: Self) -> (out: Self)
+                ensures
+                    out == match (self, other) {
+                        (Self::Uncapped, p) | (p, Self::Uncapped) => p,
+                        (Self::StrBytes(a), Self::StrBytes(b)) => {
+                            Self::StrBytes(if a <= b { a } else { b })
+                        }
+                        (Self::StrChars(a), Self::StrChars(b)) => {
+                            Self::StrChars(if a <= b { a } else { b })
+                        }
+                        (Self::StrBytes(b), Self::StrChars(c))
+                        | (Self::StrChars(c), Self::StrBytes(b)) => {
+                            if b <= spec_sat_mul4(c) { Self::StrBytes(b) } else { Self::StrChars(c) }
+                        }
+                        (Self::SeqItems(a), Self::SeqItems(b)) => {
+                            Self::SeqItems(if a <= b { a } else { b })
+                        }
+                        (Self::MapEntries(a), Self::MapEntries(b)) => {
+                            Self::MapEntries(if a <= b { a } else { b })
+                        }
+                        (a, _) => a,
+                    },
+            {
+                match (self, other) {
+                    (Self::Uncapped, p) | (p, Self::Uncapped) => p,
+                    (Self::StrBytes(a), Self::StrBytes(b)) => {
+                        StrCap::Bytes(a).tightest(StrCap::Bytes(b)).into_cap_policy()
+                    }
+                    (Self::StrChars(a), Self::StrChars(b)) => {
+                        StrCap::Chars(a).tightest(StrCap::Chars(b)).into_cap_policy()
+                    }
+                    (Self::StrBytes(b), Self::StrChars(c))
+                    | (Self::StrChars(c), Self::StrBytes(b)) => {
+                        StrCap::Bytes(b).tightest(StrCap::Chars(c)).into_cap_policy()
+                    }
+                    (Self::SeqItems(a), Self::SeqItems(b)) => {
+                        Self::SeqItems(if a <= b { a } else { b })
+                    }
+                    (Self::MapEntries(a), Self::MapEntries(b)) => {
+                        Self::MapEntries(if a <= b { a } else { b })
+                    }
+                    (a, _) => a,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use verus_cap_policy::{CapPolicy, StrCap, spec_sat_add64, spec_sat_mul4, spec_str_cap_admits};
 
 fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
     match policy {
