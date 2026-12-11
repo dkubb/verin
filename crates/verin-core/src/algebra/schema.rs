@@ -602,6 +602,46 @@ fn intersect_usize_bounds(
     if max.is_some_and(|mx| min > mx) { None } else { Some((min, max)) }
 }
 
+type StrBounds = (usize, Option<usize>, usize, Option<usize>, CharSet);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[allow(clippy::too_many_arguments)]
+fn intersect_str_bounds(
+    cmin1: usize,
+    cmax1: Option<usize>,
+    bmin1: usize,
+    bmax1: Option<usize>,
+    cs1: CharSet,
+    cmin2: usize,
+    cmax2: Option<usize>,
+    bmin2: usize,
+    bmax2: Option<usize>,
+    cs2: CharSet,
+) -> Option<StrBounds> {
+    let min_chars = cmin1.max(cmin2);
+    let max_chars = min_opt(cmax1, cmax2);
+    let min_bytes = bmin1.max(bmin2);
+    let max_bytes = min_opt(bmax1, bmax2);
+    let charset = cs1.intersect(cs2);
+    let empty_chars = max_chars.is_some_and(|mx| min_chars > mx);
+    let empty_bytes = max_bytes.is_some_and(|mx| min_bytes > mx);
+    let empty_alphabet = charset.is_empty() && (min_chars > 0 || min_bytes > 0);
+    let max_bytes_per_char: usize = if charset.allow_non_ascii { 4 } else { 1 };
+    let min_bytes_per_char: usize =
+        if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
+    let eff_min_chars = min_chars.max(min_bytes.div_ceil(max_bytes_per_char));
+    let incompatible_utf8 = max_chars
+        .is_some_and(|mx| min_bytes > mx.saturating_mul(max_bytes_per_char))
+        || max_bytes.is_some_and(|mx| eff_min_chars > mx / min_bytes_per_char);
+    if empty_chars || empty_bytes || empty_alphabet || incompatible_utf8 {
+        None
+    } else {
+        let (max_chars, max_bytes) =
+            if charset.is_empty() { (Some(0), Some(0)) } else { (max_chars, max_bytes) };
+        Some((min_chars, max_chars, min_bytes, max_bytes, charset))
+    }
+}
+
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Spec helper for optional inclusive upper bound membership (`x <= max`).
@@ -689,6 +729,274 @@ vstd::prelude::verus! {
             _ => Some((min, max)),
         }
     }
+
+    /// Whether a string with `nc` Unicode scalars and `nb` UTF-8 bytes can be
+    /// formed from characters in `cs`.
+    pub open spec fn spec_utf8_realizable(cs: CharSet, nc: int, nb: int) -> bool {
+        if spec_charset_is_empty(cs) {
+            nc == 0 && nb == 0
+        } else {
+            let min_bpc: int = if cs.ascii_mask == 0 && cs.allow_non_ascii { 2 } else { 1 };
+            let max_bpc: int = if cs.allow_non_ascii { 4 } else { 1 };
+            nc >= 0 && nb >= 0 && nc * min_bpc <= nb && nb <= nc * max_bpc
+        }
+    }
+
+    /// Whether a string with `(nc, nb)` satisfies a string schema's length and
+    /// character-set bounds.
+    pub open spec fn spec_in_str_bounds(
+        nc: int,
+        nb: int,
+        min_chars: usize,
+        max_chars: Option<usize>,
+        min_bytes: usize,
+        max_bytes: Option<usize>,
+        cs: CharSet,
+    ) -> bool {
+        spec_in_usize_bounds(nc, min_chars, max_chars)
+            && spec_in_usize_bounds(nb, min_bytes, max_bytes)
+            && spec_utf8_realizable(cs, nc, nb)
+    }
+
+    /// Verus-verified exact string-schema intersection over UTF-8 `(char_len, byte_len, charset)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn intersect_str_bounds(
+        cmin1: usize,
+        cmax1: Option<usize>,
+        bmin1: usize,
+        bmax1: Option<usize>,
+        cs1: CharSet,
+        cmin2: usize,
+        cmax2: Option<usize>,
+        bmin2: usize,
+        bmax2: Option<usize>,
+        cs2: CharSet,
+    ) -> (out: Option<StrBounds>)
+        ensures
+            out matches Some((_, _, _, _, cs)) ==> (
+                cs.ascii_mask == (cs1.ascii_mask & cs2.ascii_mask)
+                && cs.allow_non_ascii == (cs1.allow_non_ascii && cs2.allow_non_ascii)
+            ),
+            out matches Some((cmin, cmax, bmin, bmax, cs)) ==> (
+                forall|nc: int, nb: int|
+                    0 <= nc && nc <= (usize::MAX as int)
+                    && 0 <= nb && nb <= (usize::MAX as int)
+                    && spec_utf8_realizable(cs, nc, nb) ==> (
+                        #[trigger] spec_in_str_bounds(nc, nb, cmin, cmax, bmin, bmax, cs)
+                        <==> (spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                            && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2))
+                    )
+            ),
+            out matches Some((cmin, cmax, bmin, bmax, cs)) ==> (
+                exists|nc: int, nb: int|
+                    #[trigger] spec_in_str_bounds(nc, nb, cmin, cmax, bmin, bmax, cs)
+            ),
+            out.is_none() ==> (
+                forall|nc: int, nb: int|
+                    0 <= nc && nc <= (usize::MAX as int)
+                    && 0 <= nb && nb <= (usize::MAX as int) ==> !(
+                        #[trigger] spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                        && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2)
+                        && spec_utf8_realizable(
+                            CharSet {
+                                ascii_mask: cs1.ascii_mask & cs2.ascii_mask,
+                                allow_non_ascii: cs1.allow_non_ascii && cs2.allow_non_ascii,
+                            },
+                            nc,
+                            nb,
+                        )
+                    )
+            ),
+    {
+        let min_chars = if cmin1 >= cmin2 { cmin1 } else { cmin2 };
+        let max_chars = min_opt(cmax1, cmax2);
+        let min_bytes = if bmin1 >= bmin2 { bmin1 } else { bmin2 };
+        let max_bytes = min_opt(bmax1, bmax2);
+        let charset = cs1.intersect(cs2);
+        let empty_chars = match max_chars {
+            Some(mx) => min_chars > mx,
+            None => false,
+        };
+        let empty_bytes = match max_bytes {
+            Some(mx) => min_bytes > mx,
+            None => false,
+        };
+        let is_empty_cs = charset.is_empty();
+        let empty_alphabet = is_empty_cs && (min_chars > 0 || min_bytes > 0);
+        let max_bytes_per_char: usize = if charset.allow_non_ascii { 4 } else { 1 };
+        let min_bytes_per_char: usize =
+            if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
+        let ceil_min_chars: usize = if max_bytes_per_char == 1 {
+            min_bytes
+        } else {
+            (min_bytes / 4) + if min_bytes % 4 == 0 { 0 } else { 1 }
+        };
+        let eff_min_chars = if min_chars >= ceil_min_chars { min_chars } else { ceil_min_chars };
+        let too_many_min_bytes = match max_chars {
+            Some(mx) => min_bytes > mx.saturating_mul(max_bytes_per_char),
+            None => false,
+        };
+        let too_few_max_bytes = match max_bytes {
+            Some(mx) => eff_min_chars > mx / min_bytes_per_char,
+            None => false,
+        };
+        if empty_chars || empty_bytes || empty_alphabet || too_many_min_bytes || too_few_max_bytes {
+            proof {
+                assert forall|nc: int, nb: int|
+                    0 <= nc && nc <= (usize::MAX as int)
+                    && 0 <= nb && nb <= (usize::MAX as int)
+                    implies !(
+                        #[trigger] spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                        && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2)
+                        && spec_utf8_realizable(charset, nc, nb)
+                    )
+                by {
+                    if spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                        && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2)
+                        && spec_utf8_realizable(charset, nc, nb)
+                    {
+                        assert(spec_le_opt(nc, max_chars));
+                        assert(spec_le_opt(nb, max_bytes));
+                        assert(nc >= min_chars as int);
+                        assert(nb >= min_bytes as int);
+                        if !is_empty_cs {
+                            let min_bpc = min_bytes_per_char as int;
+                            let max_bpc = max_bytes_per_char as int;
+                            assert(nc * min_bpc <= nb && nb <= nc * max_bpc);
+                            assert(nc >= ceil_min_chars as int);
+                            assert(nc >= eff_min_chars as int);
+                            if too_many_min_bytes {
+                                match max_chars {
+                                    Some(mx) => {
+                                        assert(nc <= mx as int);
+                                        assert(nb <= (mx as int) * max_bpc);
+                                        assert(min_bytes as int <= nb);
+                                        assert(false);
+                                    }
+                                    None => {
+                                        assert(false);
+                                    }
+                                }
+                            }
+                            if too_few_max_bytes {
+                                match max_bytes {
+                                    Some(mx) => {
+                                        assert(nb <= mx as int);
+                                        assert((eff_min_chars as int) * min_bpc <= nb);
+                                        assert(false);
+                                    }
+                                    None => {
+                                        assert(false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+            None
+        } else {
+            let (out_max_chars, out_max_bytes) =
+                if is_empty_cs { (Some(0usize), Some(0usize)) } else { (max_chars, max_bytes) };
+            proof {
+                assert forall|nc: int, nb: int|
+                    0 <= nc && nc <= (usize::MAX as int)
+                    && 0 <= nb && nb <= (usize::MAX as int)
+                    && spec_utf8_realizable(charset, nc, nb)
+                    implies (
+                        #[trigger] spec_in_str_bounds(
+                            nc, nb, min_chars, out_max_chars, min_bytes, out_max_bytes, charset
+                        )
+                        <==> (spec_in_str_bounds(nc, nb, cmin1, cmax1, bmin1, bmax1, cs1)
+                            && spec_in_str_bounds(nc, nb, cmin2, cmax2, bmin2, bmax2, cs2))
+                    )
+                by {
+                    assert(spec_le_opt(nc, max_chars) <==> (spec_le_opt(nc, cmax1) && spec_le_opt(nc, cmax2)));
+                    assert(spec_le_opt(nb, max_bytes) <==> (spec_le_opt(nb, bmax1) && spec_le_opt(nb, bmax2)));
+                    if is_empty_cs {
+                        assert(nc == 0 && nb == 0);
+                        assert(min_chars == 0 && min_bytes == 0);
+                    } else {
+                        assert(spec_utf8_realizable(cs1, nc, nb)) by {
+                            assert(!spec_charset_is_empty(cs1));
+                            if cs1.ascii_mask == 0 && cs1.allow_non_ascii {
+                                let m2 = cs2.ascii_mask;
+                                assert((0u128 & m2) == 0u128) by (bit_vector);
+                                assert(charset.ascii_mask == 0);
+                                assert forall|b: u8| b < 128 implies !spec_mask_has_bit(0u128, b) by {
+                                    assert((0u128 & (1u128 << (b as u128))) == 0u128) by (bit_vector);
+                                };
+                                assert(charset.allow_non_ascii);
+                            }
+                            if !cs1.allow_non_ascii {
+                                assert(!charset.allow_non_ascii);
+                            }
+                        };
+                        assert(spec_utf8_realizable(cs2, nc, nb)) by {
+                            assert(!spec_charset_is_empty(cs2));
+                            if cs2.ascii_mask == 0 && cs2.allow_non_ascii {
+                                let m1 = cs1.ascii_mask;
+                                assert((m1 & 0u128) == 0u128) by (bit_vector);
+                                assert(charset.ascii_mask == 0);
+                                assert forall|b: u8| b < 128 implies !spec_mask_has_bit(0u128, b) by {
+                                    assert((0u128 & (1u128 << (b as u128))) == 0u128) by (bit_vector);
+                                };
+                                assert(charset.allow_non_ascii);
+                            }
+                            if !cs2.allow_non_ascii {
+                                assert(!charset.allow_non_ascii);
+                            }
+                        };
+                    }
+                };
+                let witness: (int, int) = if is_empty_cs {
+                    (0int, 0int)
+                } else {
+                    let w_nc: int = eff_min_chars as int;
+                    let min_bpc: int = min_bytes_per_char as int;
+                    let max_bpc: int = max_bytes_per_char as int;
+                    if max_bytes_per_char == 1 {
+                        assert((ceil_min_chars as int) * 1 >= min_bytes as int);
+                        assert(w_nc * 1 >= min_bytes as int);
+                    } else {
+                        assert(max_bpc == 4);
+                        assert((ceil_min_chars as int) * 4 >= min_bytes as int);
+                        assert(w_nc * 4 >= min_bytes as int);
+                    }
+                    assert(min_bpc <= max_bpc);
+                    let w_nb: int = if (min_bytes as int) >= w_nc * min_bpc {
+                        min_bytes as int
+                    } else {
+                        w_nc * min_bpc
+                    };
+                    if min_bytes_per_char == 1 {
+                        assert(w_nc * 1 <= w_nb);
+                    } else {
+                        assert(min_bpc == 2);
+                        assert(w_nc * 2 <= w_nb);
+                    }
+                    assert(w_nc * min_bpc <= w_nb && w_nb <= w_nc * max_bpc);
+                    assert(spec_le_opt(w_nc, out_max_chars));
+                    assert(spec_le_opt(w_nb, out_max_bytes));
+                    (w_nc, w_nb)
+                };
+                assert(spec_in_str_bounds(
+                    witness.0, witness.1, min_chars, out_max_chars, min_bytes, out_max_bytes, charset
+                ));
+            }
+            let out = Some((min_chars, out_max_chars, min_bytes, out_max_bytes, charset));
+            proof {
+                match out {
+                    Some((cmin, cmax, bmin, bmax, cs)) => {
+                        assert(cmin == min_chars && cmax == out_max_chars && bmin == min_bytes
+                            && bmax == out_max_bytes && cs == charset);
+                    }
+                    None => {}
+                }
+            }
+            out
+        }
+    }
 }
 
 impl Schema {
@@ -734,41 +1042,19 @@ impl Schema {
                     charset: cs2,
                     opaque: op2,
                 },
-            ) => {
-                let min_chars = (*cmin1).max(*cmin2);
-                let max_chars = min_opt(*cmax1, *cmax2);
-                let min_bytes = (*bmin1).max(*bmin2);
-                let max_bytes = min_opt(*bmax1, *bmax2);
-                let charset = cs1.intersect(*cs2);
-                let empty_chars = max_chars.is_some_and(|mx| min_chars > mx);
-                let empty_bytes = max_bytes.is_some_and(|mx| min_bytes > mx);
-                let empty_alphabet = charset.is_empty() && (min_chars > 0 || min_bytes > 0);
-                let max_bytes_per_char: usize = if charset.allow_non_ascii { 4 } else { 1 };
-                let min_bytes_per_char: usize =
-                    if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
-                let eff_min_chars = min_chars.max(min_bytes.div_ceil(max_bytes_per_char));
-                let incompatible_utf8 = max_chars
-                    .is_some_and(|mx| min_bytes > mx.saturating_mul(max_bytes_per_char))
-                    || max_bytes
-                        .is_some_and(|mx| eff_min_chars.saturating_mul(min_bytes_per_char) > mx);
-                if empty_chars || empty_bytes || empty_alphabet || incompatible_utf8 {
-                    Self::Empty
-                } else {
-                    let (max_chars, max_bytes) = if charset.is_empty() {
-                        (Some(0), Some(0))
-                    } else {
-                        (max_chars, max_bytes)
-                    };
-                    Self::Str {
-                        min_chars,
-                        max_chars,
-                        min_bytes,
-                        max_bytes,
-                        charset,
-                        opaque: *op1 || *op2,
-                    }
-                }
-            }
+            ) => match intersect_str_bounds(
+                *cmin1, *cmax1, *bmin1, *bmax1, *cs1, *cmin2, *cmax2, *bmin2, *bmax2, *cs2,
+            ) {
+                Some((min_chars, max_chars, min_bytes, max_bytes, charset)) => Self::Str {
+                    min_chars,
+                    max_chars,
+                    min_bytes,
+                    max_bytes,
+                    charset,
+                    opaque: *op1 || *op2,
+                },
+                None => Self::Empty,
+            },
             (Self::ClosedSet { variants: v1 }, Self::ClosedSet { variants: v2 }) => {
                 let common: Vec<&'static str> =
                     v1.iter().copied().filter(|v| v2.contains(v)).collect();
