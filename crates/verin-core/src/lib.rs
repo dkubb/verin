@@ -81,7 +81,8 @@ pub const DECIMAL_MAX_SCALE: u32 = 28;
 pub const HTTP_URL_MAX_LEN: usize = 2_048;
 pub use boundary::float::{
     DecimalRationalError, Finite, FiniteError, FloatCarrier, FloatCarrierRangeGate, FloatInRange,
-    FloatRangeError, FloatRangeGate, f32_inward_bounds, reduce_decimal_to_rational,
+    FloatRangeError, FloatRangeGate, f32_inward_bounds, rational_to_f64_exact,
+    reduce_decimal_to_rational,
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};

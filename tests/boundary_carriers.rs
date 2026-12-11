@@ -38,6 +38,40 @@ fn float_domain_macros() {
     );
     assert_eq!(UnitFloat::try_new(-0.1), Err(UnitFloatError::BelowMin { value: -0.1 }));
     assert_eq!(UnitFloat::try_new(1.5), Err(UnitFloatError::AboveMax { value: 1.5 }));
+
+    // High-precision dyadic 59031/65536 = 0.9007415771484375 must not double-round 1 ULP high.
+    #[verin::domain(0.0..=0.9007415771484375)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct DyadicCap(f64);
+
+    #[verin::domain(0.9007415771484375..=0.9007415771484375)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct DyadicSingletonF64(f64);
+
+    #[verin::domain(0.9007415771484375..=0.9007415771484375)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct DyadicSingletonF32(f32);
+
+    assert!(DyadicCap::try_new(0.900_741_577_148_437_5).is_ok());
+    assert_eq!(
+        DyadicCap::try_new(0.900_741_577_148_437_6),
+        Err(DyadicCapError::AboveMax { value: 0.900_741_577_148_437_6 })
+    );
+    assert!(DyadicSingletonF64::try_new(0.900_741_577_148_437_5).is_ok());
+    assert_eq!(
+        DyadicSingletonF64::try_new(0.900_741_577_148_437_6),
+        Err(DyadicSingletonF64Error::AboveMax { value: 0.900_741_577_148_437_6 })
+    );
+    assert!(DyadicSingletonF32::try_new(59_031.0_f32 / 65_536.0_f32).is_ok());
+    assert_eq!(
+        <DyadicSingletonF64 as verin::DomainType>::schema(),
+        verin::Schema::FloatInterval { min: 0.900_741_577_148_437_5, max: 0.900_741_577_148_437_5 }
+    );
+    #[cfg(feature = "serde")]
+    {
+        assert!(serde_json::from_str::<DyadicCap>("0.9007415771484375").is_ok());
+        assert!(serde_json::from_str::<DyadicCap>("0.9007415771484376").is_err());
+    }
 }
 
 #[cfg(feature = "decimal")]

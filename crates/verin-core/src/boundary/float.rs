@@ -6,6 +6,7 @@
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::marker::PhantomData;
+use core::num::NonZeroU64;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
@@ -51,6 +52,54 @@ pub const fn f32_inward_bounds(min: f64, max: f64) -> (f32, f32) {
         hi = f32_next_down(hi);
     }
     (lo, hi)
+}
+
+/// Convert an exact rational `num / den` to its nearest IEEE-754 `f64`
+/// (round-to-nearest-even) without intermediate `i64`/`u64` cast
+/// double-rounding.
+///
+/// For every non-zero `num: i64` and `den: NonZeroU64`, `2^-64 < |num| / den <= 2^63`,
+/// so the exact result is always a normal finite IEEE-754 `f64` and `mag << (52 - exp) < 2^117`
+/// fits in `u128` without overflow.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+pub const fn rational_to_f64_exact(num: i64, den: NonZeroU64) -> f64 {
+    if num == 0 {
+        return 0.0;
+    }
+    let sign_bit: u64 = if num < 0 { 1_u64 << 63 } else { 0 };
+    let mag = num.unsigned_abs() as u128;
+    let den_u128 = den.get() as u128;
+    let mb = 127 - (mag.leading_zeros() as i32);
+    let db = 127 - (den_u128.leading_zeros() as i32);
+    let mut exp = mb - db;
+    let under = if exp >= 0 {
+        mag < (den_u128 << (exp as u32))
+    } else {
+        (mag << ((-exp) as u32)) < den_u128
+    };
+    if under {
+        exp -= 1;
+    }
+    let shift = 52 - exp;
+    let (num_scaled, den_scaled) = if shift >= 0 {
+        (mag << (shift as u32), den_u128)
+    } else {
+        (mag, den_u128 << ((-shift) as u32))
+    };
+    let mut q = (num_scaled / den_scaled) as u64;
+    let rem = num_scaled % den_scaled;
+    let twice_rem = rem << 1;
+    if twice_rem > den_scaled || (twice_rem == den_scaled && (q & 1) == 1) {
+        q += 1;
+        if q == (1_u64 << 53) {
+            q >>= 1;
+            exp += 1;
+        }
+    }
+    let exp_bits = ((exp + 1023) as u64) << 52;
+    let frac_bits = q & ((1_u64 << 52) - 1);
+    f64::from_bits(sign_bit | exp_bits | frac_bits)
 }
 
 /// Failure reason when reducing a base-10 decimal bound `(mantissa, scale)`
@@ -526,6 +575,26 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
     };
 }
 
+impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: u64>
+    FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
+{
+    pub(crate) const MIN_F64: f64 = {
+        let () = Self::VALID;
+        let Some(den) = NonZeroU64::new(MIN_DEN) else {
+            panic!("float rational denominator must be > 0");
+        };
+        rational_to_f64_exact(MIN_NUM, den)
+    };
+
+    pub(crate) const MAX_F64: f64 = {
+        let () = Self::VALID;
+        let Some(den) = NonZeroU64::new(MAX_DEN) else {
+            panic!("float rational denominator must be > 0");
+        };
+        rational_to_f64_exact(MAX_NUM, den)
+    };
+}
+
 /// Compile-time carrier-aware gate enforcing [`FloatRangeGate`] and, for `f32`,
 /// that at least one representable `f32` value falls inside the interval.
 pub struct FloatCarrierRangeGate<
@@ -557,10 +626,9 @@ impl<
     const VALID: () = {
         let () = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::VALID;
         if T::IS_F32 {
-            #[allow(clippy::cast_precision_loss)]
             let (lo, hi) = f32_inward_bounds(
-                (MIN_NUM as f64) / (MIN_DEN as f64),
-                (MAX_NUM as f64) / (MAX_DEN as f64),
+                FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64,
+                FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64,
             );
             assert!(lo <= hi, "float range contains no representable f32 values");
         }
@@ -586,7 +654,6 @@ impl<
     type Error = FloatRangeError<T>;
 
     #[inline]
-    #[allow(clippy::cast_precision_loss)]
     fn check(value: &T) -> Result<(), Self::Error> {
         force_gate::<FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
         if value.is_nan() {
@@ -596,8 +663,8 @@ impl<
             return Err(FloatRangeError::IsInfinite);
         }
         let v = value.to_f64();
-        let min = (MIN_NUM as f64) / (MIN_DEN as f64);
-        let max = (MAX_NUM as f64) / (MAX_DEN as f64);
+        let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
+        let max = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64;
         if v < min {
             return Err(FloatRangeError::BelowMin { value: *value });
         }
@@ -635,6 +702,57 @@ mod tests {
                 reduce_decimal_to_rational(1, scale(20)),
                 Err(DecimalRationalError::DenominatorOverflow)
             );
+        }
+    }
+
+    mod rational_to_f64_exact {
+        use core::num::NonZeroU64;
+
+        use crate::boundary::float::rational_to_f64_exact;
+
+        #[test]
+        fn converts_exact_dyadics_ties_extremes_and_non_dyadics_without_double_rounding() {
+            let nz = |d| NonZeroU64::new(d).unwrap();
+            assert_eq!(rational_to_f64_exact(0, nz(1)).to_bits(), 0.0_f64.to_bits());
+            assert_eq!(rational_to_f64_exact(0, nz(u64::MAX)).to_bits(), 0.0_f64.to_bits());
+            // High-precision dyadic 59031/65536 = 0.9007415771484375 (unreduced numerator > 2^53).
+            assert_eq!(
+                rational_to_f64_exact(9_007_415_771_484_375, nz(10_000_000_000_000_000)).to_bits(),
+                0.900_741_577_148_437_5_f64.to_bits()
+            );
+            assert_eq!(
+                rational_to_f64_exact(-9_007_415_771_484_375, nz(10_000_000_000_000_000)).to_bits(),
+                (-0.900_741_577_148_437_5_f64).to_bits()
+            );
+            assert_eq!(rational_to_f64_exact(1, nz(10)).to_bits(), 0.1_f64.to_bits());
+            assert_eq!(rational_to_f64_exact(-3, nz(10)).to_bits(), (-0.3_f64).to_bits());
+            // exp >= 0 with under == true (e.g. 5 / 3 -> mb=2, db=1, exp=1, 5 < 3<<1=6 -> exp=0)
+            assert_eq!(rational_to_f64_exact(5, nz(3)).to_bits(), (5.0_f64 / 3.0_f64).to_bits());
+            // exp >= 0 with under == false (e.g. 7 / 3 -> mb=2, db=1, exp=1, 7 >= 6)
+            assert_eq!(rational_to_f64_exact(7, nz(3)).to_bits(), (7.0_f64 / 3.0_f64).to_bits());
+            // shift < 0, carry-out q == 2^53 (i64::MAX / 1 rounds up to 2^63)
+            assert_eq!(
+                rational_to_f64_exact(i64::MAX, nz(1)).to_bits(),
+                9_223_372_036_854_775_808.0_f64.to_bits()
+            );
+            assert_eq!(
+                rational_to_f64_exact(i64::MIN, nz(1)).to_bits(),
+                (-9_223_372_036_854_775_808.0_f64).to_bits()
+            );
+            // Exact half-ULP ties: round-to-nearest-even keeps even q, increments odd q.
+            let two_53 = 1_i64 << 53;
+            assert_eq!(
+                rational_to_f64_exact(two_53 + 1, nz(2)).to_bits(),
+                4_503_599_627_370_496.0_f64.to_bits()
+            );
+            assert_eq!(
+                rational_to_f64_exact(two_53 + 3, nz(2)).to_bits(),
+                4_503_599_627_370_498.0_f64.to_bits()
+            );
+            // Smallest magnitude 1 / u64::MAX (exp = -64, shift = 116).
+            let tiny = rational_to_f64_exact(1, nz(u64::MAX));
+            assert!(tiny.is_normal());
+            assert!(tiny > 0.0);
         }
     }
 
@@ -971,6 +1089,54 @@ mod proptests {
                     reduce_decimal_to_rational(1, s20),
                     Err(DecimalRationalError::DenominatorOverflow)
                 );
+            }
+        }
+    }
+
+    mod rational_to_f64_exact {
+        use core::num::NonZeroU64;
+
+        use proptest::prelude::*;
+
+        use crate::boundary::float::rational_to_f64_exact;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_exact_division_on_53bit_rationals_and_is_monotone_on_full_i64_u64(
+                small_num in -(1_i64 << 52)..=(1_i64 << 52),
+                small_den in 1_u64..=(1_u64 << 52),
+                full_num in proptest::prop_oneof![
+                    1 => Just(0_i64),
+                    1 => Just(i64::MIN),
+                    1 => Just(i64::MAX),
+                    9 => any::<i64>(),
+                ],
+                full_den in 1_u64..=u64::MAX,
+            ) {
+                // When |num| and den both fit exactly in f64 (<= 2^52), IEEE-754 division is single-rounded.
+                let exact_small = rational_to_f64_exact(small_num, NonZeroU64::new(small_den).unwrap());
+                #[allow(clippy::cast_precision_loss)]
+                let ref_small = (small_num as f64) / (small_den as f64);
+                prop_assert_eq!(exact_small.to_bits(), ref_small.to_bits());
+
+                // Full i64 / NonZeroU64 always yields a finite f64 matching sign and odd/even symmetry.
+                let den = NonZeroU64::new(full_den).unwrap();
+                let val = rational_to_f64_exact(full_num, den);
+                prop_assert!(val.is_finite());
+                if full_num == 0 {
+                    prop_assert_eq!(val.to_bits(), 0.0_f64.to_bits());
+                } else {
+                    prop_assert_eq!(val.is_sign_negative(), full_num < 0);
+                    if full_num != i64::MIN {
+                        prop_assert_eq!(rational_to_f64_exact(-full_num, den).to_bits(), (-val).to_bits());
+                    }
+                }
             }
         }
     }

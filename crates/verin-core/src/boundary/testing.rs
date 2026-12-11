@@ -732,10 +732,14 @@ where
     D: DomainType + core::fmt::Debug + 'static,
     D::Raw: FloatSample,
 {
-    #[allow(clippy::cast_precision_loss)]
-    let min = (min_num as f64) / (min_den as f64);
-    #[allow(clippy::cast_precision_loss)]
-    let max = (max_num as f64) / (max_den as f64);
+    let min = crate::boundary::float::rational_to_f64_exact(
+        min_num,
+        core::num::NonZeroU64::new(min_den).unwrap_or(core::num::NonZeroU64::MIN),
+    );
+    let max = crate::boundary::float::rational_to_f64_exact(
+        max_num,
+        core::num::NonZeroU64::new(max_den).unwrap_or(core::num::NonZeroU64::MIN),
+    );
     D::Raw::range_strategy(min, max)
         .prop_filter_map("admissible ranged float", |v| D::try_new(v).ok())
         .boxed()

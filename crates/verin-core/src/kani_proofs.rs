@@ -415,3 +415,26 @@ fn kani_ymd_to_ce_days_matches_chrono_naive_date() {
         assert!(ours == theirs);
     }
 }
+
+#[kani::proof]
+fn kani_rational_to_f64_exact_no_double_rounding() {
+    use core::num::NonZeroU64;
+
+    use crate::boundary::float::rational_to_f64_exact;
+
+    // 1. Exact agreement on the high-precision dyadic 59031/65536 = 0.9007415771484375.
+    let dyadic_den = NonZeroU64::new(10_000_000_000_000_000).unwrap();
+    let got = rational_to_f64_exact(9_007_415_771_484_375, dyadic_den);
+    assert!(got.to_bits() == 0.900_741_577_148_437_5_f64.to_bits());
+
+    // 2. For any 53-bit-exact (num, den), agrees bit-for-bit with IEEE-754 single-rounded division.
+    let num: i64 = kani::any();
+    let den_raw: u64 = kani::any();
+    if let Some(den) = NonZeroU64::new(den_raw) {
+        if num >= -(1_i64 << 52) && num <= (1_i64 << 52) && den_raw <= (1_u64 << 52) {
+            #[allow(clippy::cast_precision_loss)]
+            let reference = (num as f64) / (den_raw as f64);
+            assert!(rational_to_f64_exact(num, den).to_bits() == reference.to_bits());
+        }
+    }
+}

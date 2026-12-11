@@ -1512,12 +1512,11 @@ impl<
     const MAX_DEN: u64,
 > PredicateSchema<T> for FloatInRange<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
 {
-    #[allow(clippy::cast_precision_loss)]
     fn schema() -> Schema {
         force_gate::<FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
         let (min, max) = T::clamp_range_inward(
-            (MIN_NUM as f64) / (MIN_DEN as f64),
-            (MAX_NUM as f64) / (MAX_DEN as f64),
+            crate::boundary::float::FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64,
+            crate::boundary::float::FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64,
         );
         Schema::FloatInterval { min, max }
     }

@@ -238,11 +238,15 @@ pub fn expand_boundary_domain(
                     ));
                 }
                 if is_f32_type(inner_ty) {
-                    #[allow(clippy::cast_precision_loss)]
-                    let (lo, hi) = verin_core::f32_inward_bounds(
-                        (min_num as f64) / (min_den as f64),
-                        (max_num as f64) / (max_den as f64),
+                    let min_f64 = verin_core::rational_to_f64_exact(
+                        min_num,
+                        core::num::NonZeroU64::new(min_den).unwrap_or(core::num::NonZeroU64::MIN),
                     );
+                    let max_f64 = verin_core::rational_to_f64_exact(
+                        max_num,
+                        core::num::NonZeroU64::new(max_den).unwrap_or(core::num::NonZeroU64::MIN),
+                    );
+                    let (lo, hi) = verin_core::f32_inward_bounds(min_f64, max_f64);
                     if lo > hi {
                         return Err(syn::Error::new(
                             name.span(),
