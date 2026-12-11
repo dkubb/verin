@@ -295,11 +295,22 @@ impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
     /// violate `P`.
     #[inline]
     pub fn try_push(&mut self, item: T) -> Result<(), P::Error> {
+        struct PopOnDrop<'a, U>(&'a mut Vec<U>);
+        impl<U> Drop for PopOnDrop<'_, U> {
+            fn drop(&mut self) {
+                drop(self.0.pop());
+            }
+        }
+
         self.inner.push(item);
-        match P::check(&self.inner) {
-            Ok(()) => Ok(()),
+        let guard = PopOnDrop(&mut self.inner);
+        match P::check(guard.0) {
+            Ok(()) => {
+                core::mem::forget(guard);
+                Ok(())
+            }
             Err(err) => {
-                drop(self.inner.pop());
+                drop(guard);
                 Err(err)
             }
         }

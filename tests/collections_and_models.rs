@@ -103,3 +103,32 @@ fn model_date_bounds_match_verin_core_ymd_to_ce_days() {
         assert_eq!(LeapWindow::try_new(date).is_ok(), expected_ok);
     }
 }
+
+#[test]
+fn refined_try_push_rolls_back_element_on_predicate_panic() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use verin::{And, LenItems, Predicate, Refined};
+
+    struct PanicOnLen2;
+    impl Predicate<Vec<u8>> for PanicOnLen2 {
+        type Error = ();
+
+        fn check(value: &Vec<u8>) -> Result<(), ()> {
+            assert!(value.len() < 2, "simulated predicate panic");
+            Ok(())
+        }
+    }
+
+    let mut refined =
+        Refined::<Vec<u8>, And<PanicOnLen2, LenItems<1, 2>>>::try_new(vec![42]).unwrap();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let _ = refined.try_push(99);
+    }));
+    assert!(res.is_err(), "predicate panic must unwind");
+    assert_eq!(
+        refined.as_inner(),
+        &vec![42],
+        "try_push must pop the unvalidated element during unwind"
+    );
+}
