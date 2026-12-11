@@ -493,11 +493,18 @@ pub fn msrv(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
     )
 }
 
-/// Runs Kani (CBMC) bit-precise model checking for floats, `Duration`, and RFC 9562 UUIDs.
+/// Runs Kani (CBMC) bit-precise model checking for floats, `Duration`, UUIDs, `Decimal`, and dates.
 pub fn kani(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     runner.run_status(
         &Program::Tool(Tool::Cargo),
-        &["kani", "--features", "uuid", "--no-default-features", "--package", "verin-core"],
+        &[
+            "kani",
+            "--features",
+            "chrono,decimal,uuid",
+            "--no-default-features",
+            "--package",
+            "verin-core",
+        ],
         &[],
         &[],
         StdinMode::Inherit,
@@ -1171,7 +1178,7 @@ mod tests {
                 vec![
                     "kani",
                     "--features",
-                    "uuid",
+                    "chrono,decimal,uuid",
                     "--no-default-features",
                     "--package",
                     "verin-core"
