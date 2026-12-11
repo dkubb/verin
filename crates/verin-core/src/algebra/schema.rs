@@ -804,10 +804,16 @@ impl Schema {
     }
 }
 
-/// Maps a built-in [`CharPredicate`] to its exact [`CharSet`].
+/// Maps a built-in [`CharPredicate`] to its canonical [`CharSet`].
 pub trait CharSetOf: CharPredicate {
-    /// Exact admissible character set.
+    /// Admissible character set (exact when [`Self::IS_EXACT`] is `true`, sound
+    /// over-approximation when `false`).
     const CHAR_SET: CharSet;
+
+    /// `true` iff [`Self::CHAR_SET`] denotes the exact same character set as
+    /// [`CharPredicate::test`]. Non-ASCII [`CharLiteral`] over-approximates to
+    /// `allow_non_ascii = true`, so its `IS_EXACT` is `false`.
+    const IS_EXACT: bool = true;
 }
 
 impl CharSetOf for AsciiUppercase {
@@ -839,6 +845,7 @@ impl CharSetOf for PrintableLineChar {
 }
 impl<const C: char> CharSetOf for CharLiteral<C> {
     const CHAR_SET: CharSet = CharSet::literal(C);
+    const IS_EXACT: bool = C.is_ascii();
 }
 impl<const B: u8> CharSetOf for AsciiByte<B> {
     const CHAR_SET: CharSet = {
@@ -848,6 +855,7 @@ impl<const B: u8> CharSetOf for AsciiByte<B> {
 }
 impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
     const CHAR_SET: CharSet = A::CHAR_SET.union(B::CHAR_SET);
+    const IS_EXACT: bool = A::IS_EXACT && B::IS_EXACT;
 }
 
 /// Maps a pure `Predicate<str>` to its canonical [`Schema`].
@@ -919,7 +927,7 @@ impl<C: CharSetOf> StrSchemaOf for EachChar<C> {
             min_bytes: 0,
             max_bytes: None,
             charset: C::CHAR_SET,
-            opaque: false,
+            opaque: !C::IS_EXACT,
         }
     }
 }
@@ -1908,6 +1916,28 @@ mod tests {
                             max_bytes: None,
                             charset: CharSet::ASCII_UPPERCASE.union(CharSet::literal('-')),
                             opaque: false,
+                        }
+                    );
+                    assert_eq!(
+                        EachChar::<CharLiteral<'é'>>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::literal('é'),
+                            opaque: true,
+                        }
+                    );
+                    assert_eq!(
+                        EachChar::<CharOr<AsciiUppercase, CharLiteral<'é'>>>::str_schema(),
+                        Schema::Str {
+                            min_chars: 0,
+                            max_chars: None,
+                            min_bytes: 0,
+                            max_bytes: None,
+                            charset: CharSet::ASCII_UPPERCASE.union(CharSet::literal('é')),
+                            opaque: true,
                         }
                     );
                     assert_eq!(
@@ -3454,7 +3484,9 @@ mod proptests {
     mod each_char {
         mod str_schema_of {
             mod str_schema {
-                use super::super::super::super::{AsciiDigit, EachChar, StrSchemaOf};
+                use super::super::super::super::{
+                    AsciiDigit, CharLiteral, CharOr, EachChar, Schema, StrSchemaOf,
+                };
                 use crate::kernel::Predicate;
 
                 proptest::proptest! {
@@ -3470,6 +3502,12 @@ mod proptests {
                             schema.denotes_str(&s),
                             EachChar::<AsciiDigit>::check(&s).is_ok()
                         );
+                        let non_ascii = EachChar::<CharLiteral<'é'>>::str_schema();
+                        let non_ascii_opaque = matches!(non_ascii, Schema::Str { opaque: true, .. });
+                        proptest::prop_assert!(non_ascii_opaque);
+                        let mixed = EachChar::<CharOr<AsciiDigit, CharLiteral<'é'>>>::str_schema();
+                        let mixed_opaque = matches!(mixed, Schema::Str { opaque: true, .. });
+                        proptest::prop_assert!(mixed_opaque);
                     }
                 }
             }

@@ -643,7 +643,13 @@ pub fn expand_string_domain(
     });
     let is_path_domain =
         args.predicates.iter().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
-    let arb_impls = if args.no_proptest {
+    let has_non_ascii_only_each_char = args.predicates.iter().any(|p| match p {
+        StrPredSpec::EachChar(first, rest) => core::iter::once(first)
+            .chain(rest)
+            .all(|atom| matches!(atom, CharAtom::Literal(c) if !c.is_ascii())),
+        _ => false,
+    });
+    let arb_impls = if args.no_proptest || has_non_ascii_only_each_char {
         TokenStream::new()
     } else if let Some((a, b)) = bytes_either_lens {
         emit_str_arbitrary_with_lens(name, a, b)
@@ -708,7 +714,7 @@ pub fn expand_string_domain(
                         min_bytes: 0,
                         max_bytes: ::core::option::Option::None,
                         charset: <#char_ty as ::verin::CharSetOf>::CHAR_SET,
-                        opaque: false,
+                        opaque: !<#char_ty as ::verin::CharSetOf>::IS_EXACT,
                     })
                 }
                 StrPredSpec::PrintableLine => quote!(::verin::Schema::Str {
@@ -1439,6 +1445,50 @@ mod tests {
         }
 
         #[test]
+        fn suppresses_arbitrary_and_marks_opaque_for_non_ascii_literal_only_each_char() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Accent");
+            let non_ascii_only = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Chars(1, 4),
+                        StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(non_ascii_only.contains("IS_EXACT"));
+            assert!(!non_ascii_only.contains("Arbitrary for Accent"));
+
+            let mixed = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Chars(1, 4),
+                        StrPredSpec::EachChar(CharAtom::Literal('a'), vec![CharAtom::Literal('é')]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(mixed.contains("IS_EXACT"));
+            #[cfg(feature = "proptest")]
+            assert!(mixed.contains("Arbitrary for Accent"));
+        }
+
+        #[test]
         fn emits_verus_block_only_for_verus_eligible_string_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Token");
@@ -1948,6 +1998,48 @@ mod proptests {
                 prop_assert!(plain.contains("StrRule < :: verin :: NonEmpty >"));
                 prop_assert!(plain.contains(":: try_new (raw)"));
                 prop_assert!(!plain.contains("try_new_normalized"));
+
+                let non_ascii_only = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Chars(1, 4),
+                            StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(non_ascii_only.contains("IS_EXACT"));
+                prop_assert!(!non_ascii_only.contains("Arbitrary for"));
+
+                let mixed_lit = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Chars(1, 4),
+                            StrPredSpec::EachChar(
+                                CharAtom::Literal('a'),
+                                vec![CharAtom::Literal('é')],
+                            ),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(mixed_lit.contains("IS_EXACT"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(mixed_lit.contains("Arbitrary for"));
                 prop_assert!(!plain.contains("as_domain_ref"));
                 prop_assert!(plain.contains(&copy_err));
                 #[cfg(feature = "serde")]

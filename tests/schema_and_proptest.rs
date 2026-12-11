@@ -1074,6 +1074,22 @@ fn three_way_differential_oracle_uuid_v1_through_v8() {
 }
 
 #[test]
+fn non_ascii_char_literal_emits_opaque_schema_and_suppresses_broken_arbitrary() {
+    #[verin::domain(chars(1..=4), each_char('é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AccentOnly(String);
+
+    #[verin::domain(chars(1..=4), each_char('-'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DashOnly(String);
+
+    assert!(AccentOnly::try_new("éé".to_owned()).is_ok());
+    assert!(AccentOnly::try_new("ü".to_owned()).is_err());
+    assert!(matches!(AccentOnly::schema(), verin::Schema::Str { opaque: true, .. }));
+    assert!(matches!(DashOnly::schema(), verin::Schema::Str { opaque: false, .. }));
+}
+
+#[test]
 #[should_panic(expected = "schema value 0 must be accepted")]
 fn assert_boundaries_panics_when_domain_contradicts_schema() {
     #[derive(Debug, Clone, Copy, verin::Value)]
