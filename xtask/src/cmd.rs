@@ -7,6 +7,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Repo-relative normalized path (`1..=256` bytes, no leading `/`, `.`, `..`,
+/// `\`, `:`, or control characters).
+#[verin::domain(normal_relative_path, bytes(1..=256))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RepoRelPath(String);
+
 /// Single-segment temporary file or directory entry name (`1..=128` bytes,
 /// no `/` separator or traversal segments).
 #[verin::domain(
@@ -115,6 +121,16 @@ enum VerusToolDir {
     Arm64Macos,
     #[verin(wire = ".tools/verus-x86-linux")]
     X86Linux,
+}
+
+/// Strips `repo_root` from `path` and parses the result as a `RepoRelPath`.
+pub fn parse_repo_rel_path(repo_root: &Path, path: &Path) -> Result<RepoRelPath, String> {
+    let rel = path.strip_prefix(repo_root).map_err(|_| {
+        format!("path `{}` is outside repository root `{}`", path.display(), repo_root.display())
+    })?;
+    let normalized = rel.to_string_lossy().replace('\\', "/");
+    RepoRelPath::try_new(normalized)
+        .map_err(|e| format!("invalid repository-relative path `{}`: {e}", rel.display()))
 }
 
 /// Reads a bounded environment override for `var`, returning `None` when unset or empty.
@@ -307,7 +323,12 @@ pub fn verus_env(repo_root: &Path) -> Result<Vec<(EnvVar, EnvValue)>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EnvValue, TempDirGuard, TempEntryName, TempFileGuard, ToolchainName};
+    use std::path::Path;
+
+    use super::{
+        EnvValue, RepoRelPath, TempDirGuard, TempEntryName, TempFileGuard, ToolchainName,
+        parse_repo_rel_path,
+    };
 
     #[test]
     fn temp_entry_name_rejects_traversal_and_separators() {
@@ -322,6 +343,13 @@ mod tests {
         assert!(ToolchainName::try_new("bad toolchain".to_owned()).is_err());
         assert!(ToolchainName::try_new(String::new()).is_err());
         assert!(EnvValue::try_new(String::new()).is_err());
+
+        let root = Path::new("/repo");
+        assert_eq!(
+            parse_repo_rel_path(root, Path::new("/repo/src/lib.rs")).unwrap(),
+            RepoRelPath::try_new("src/lib.rs".to_owned()).unwrap()
+        );
+        assert!(parse_repo_rel_path(root, Path::new("/other/src/lib.rs")).is_err());
     }
 
     #[test]

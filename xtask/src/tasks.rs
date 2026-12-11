@@ -535,7 +535,7 @@ pub fn ci(repo_root: &Path) -> Result<(), String> {
     examples::run(repo_root)?;
     doc_build(repo_root)?;
     docs(repo_root)?;
-    llms_full::run(repo_root, true)
+    llms_full::run(repo_root, llms_full::LlmsFullMode::Check)
 }
 
 /// Runs the 4-axis 100.00% coverage gate.

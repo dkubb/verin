@@ -150,15 +150,15 @@ fn dispatch(root: &Path, args: &[String]) -> Result<(), String> {
             tasks::verus(root)
         }
         "llms-full" => match rest {
-            [] => llms_full::run(root, false),
-            [flag] if flag == "--check" => llms_full::run(root, true),
+            [] => llms_full::run(root, llms_full::LlmsFullMode::Write),
+            [flag] if flag == "--check" => llms_full::run(root, llms_full::LlmsFullMode::Check),
             _ => Err(format!(
                 "`cargo xtask llms-full` only accepts optional `--check`, got {rest:?}"
             )),
         },
         "llms-full-check" => {
             ensure_no_args(cmd, rest)?;
-            llms_full::run(root, true)
+            llms_full::run(root, llms_full::LlmsFullMode::Check)
         }
         "plain-consumers" => {
             ensure_no_args(cmd, rest)?;
