@@ -3,6 +3,7 @@
 //! [dependencies]
 //! proc-macro2 = "1.0"
 //! syn = { version = "3.0", features = ["full", "visit"] }
+//! verus_syn = { version = "=0.0.0-2026-12-06-0432", features = ["full", "visit"] }
 //! walkdir = "2.5"
 //! ```
 //!
@@ -170,10 +171,77 @@ impl HygieneVisitor {
     }
 }
 
+struct VerusAstVisitor<'a> {
+    file: &'a str,
+    errors: &'a mut Vec<String>,
+}
+
+impl<'ast> verus_syn::visit::Visit<'ast> for VerusAstVisitor<'_> {
+    fn visit_item_fn(&mut self, node: &'ast verus_syn::ItemFn) {
+        if matches!(
+            node.sig.mode,
+            verus_syn::FnMode::Spec(_) | verus_syn::FnMode::SpecChecked(_)
+        ) && node.semi_token.is_some()
+        {
+            self.errors.push(format!(
+                "{}: forbidden bodiless non-trait `spec fn` `{}` (uninterpreted Verus function)",
+                self.file, node.sig.ident
+            ));
+        }
+        verus_syn::visit::visit_item_fn(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast verus_syn::ImplItemFn) {
+        if matches!(
+            node.sig.mode,
+            verus_syn::FnMode::Spec(_) | verus_syn::FnMode::SpecChecked(_)
+        ) && node.semi_token.is_some()
+        {
+            self.errors.push(format!(
+                "{}: forbidden bodiless non-trait `spec fn` `{}` (uninterpreted Verus function)",
+                self.file, node.sig.ident
+            ));
+        }
+        verus_syn::visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast verus_syn::Macro) {
+        if mac.path.segments.last().is_some_and(|seg| {
+            matches!(ident_name(&seg.ident).as_str(), "verus" | "verus_")
+        }) {
+            audit_verus_macro_ast(self.file, mac.tokens.clone(), self.errors);
+        }
+        verus_syn::visit::visit_macro(self, mac);
+    }
+}
+
+fn audit_verus_macro_ast(file: &str, tokens: TokenStream, errors: &mut Vec<String>) {
+    match verus_syn::parse2::<verus_syn::File>(tokens) {
+        Ok(verus_file) => {
+            let mut visitor = VerusAstVisitor { file, errors };
+            verus_syn::visit::visit_file(&mut visitor, &verus_file);
+        }
+        Err(err) => {
+            errors.push(format!(
+                "{file}: failed to parse `verus!` block with verus_syn: {err}"
+            ));
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for HygieneVisitor {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         self.check_attrs(std::slice::from_ref(attr));
         visit::visit_attribute(self, attr);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.segments.last().is_some_and(|seg| {
+            matches!(ident_name(&seg.ident).as_str(), "verus" | "verus_")
+        }) {
+            audit_verus_macro_ast(&self.file, mac.tokens.clone(), &mut self.errors);
+        }
+        visit::visit_macro(self, mac);
     }
 
     fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
@@ -391,52 +459,65 @@ fn scan_code_tokens(
                         // Scan trait header tokens normally, then scan its `{ ... }`
                         // body (at angle_depth == 0 so const-generic `{ 0 }` defaults
                         // are not mistaken for the trait body) with `in_trait_body = true`.
-                        let mut j = i + 1;
-                        let mut angle_depth: usize = 0;
-                        let mut consumed = false;
-                        while j < tokens.len() {
-                            match &tokens[j] {
-                                TokenTree::Punct(p) if p.as_char() == '<' => {
-                                    angle_depth += 1;
-                                    j += 1;
+                        // Require an identifier directly after `trait` so `wrap!(trait { ... })`
+                        // cannot spoof a trait block.
+                        if matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) {
+                            let mut j = i + 2;
+                            let mut angle_depth: usize = 0;
+                            let mut consumed = false;
+                            while j < tokens.len() {
+                                match &tokens[j] {
+                                    TokenTree::Punct(p) if p.as_char() == '<' => {
+                                        angle_depth += 1;
+                                        j += 1;
+                                    }
+                                    TokenTree::Punct(p) if p.as_char() == '>' => {
+                                        let is_arrow = matches!(
+                                            tokens.get(j.saturating_sub(1)),
+                                            Some(TokenTree::Punct(prev)) if prev.as_char() == '-'
+                                        );
+                                        if !is_arrow {
+                                            angle_depth = angle_depth.saturating_sub(1);
+                                        }
+                                        j += 1;
+                                    }
+                                    TokenTree::Punct(p)
+                                        if p.as_char() == ';' && angle_depth == 0 =>
+                                    {
+                                        break;
+                                    }
+                                    TokenTree::Group(g)
+                                        if g.delimiter() == Delimiter::Brace
+                                            && angle_depth == 0 =>
+                                    {
+                                        let header: TokenStream =
+                                            tokens[i + 1..j].iter().cloned().collect();
+                                        scan_code_tokens(
+                                            file,
+                                            allow_from_proven,
+                                            false,
+                                            header,
+                                            tcb_counts,
+                                            errors,
+                                        );
+                                        scan_code_tokens(
+                                            file,
+                                            allow_from_proven,
+                                            true,
+                                            g.stream(),
+                                            tcb_counts,
+                                            errors,
+                                        );
+                                        i = j + 1;
+                                        consumed = true;
+                                        break;
+                                    }
+                                    _ => j += 1,
                                 }
-                                TokenTree::Punct(p) if p.as_char() == '>' => {
-                                    angle_depth = angle_depth.saturating_sub(1);
-                                    j += 1;
-                                }
-                                TokenTree::Punct(p) if p.as_char() == ';' && angle_depth == 0 => {
-                                    break;
-                                }
-                                TokenTree::Group(g)
-                                    if g.delimiter() == Delimiter::Brace && angle_depth == 0 =>
-                                {
-                                    let header: TokenStream =
-                                        tokens[i + 1..j].iter().cloned().collect();
-                                    scan_code_tokens(
-                                        file,
-                                        allow_from_proven,
-                                        false,
-                                        header,
-                                        tcb_counts,
-                                        errors,
-                                    );
-                                    scan_code_tokens(
-                                        file,
-                                        allow_from_proven,
-                                        true,
-                                        g.stream(),
-                                        tcb_counts,
-                                        errors,
-                                    );
-                                    i = j + 1;
-                                    consumed = true;
-                                    break;
-                                }
-                                _ => j += 1,
                             }
-                        }
-                        if consumed {
-                            continue;
+                            if consumed {
+                                continue;
+                            }
                         }
                     }
                     "unsafe" => {
@@ -457,6 +538,16 @@ fn scan_code_tokens(
                     "fndecl" => {
                         errors.push(format!(
                             "{file}: forbidden Verus soundness escape `fndecl!`"
+                        ));
+                    }
+                    "exec_spec_unverified" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus TCB bypass `exec_spec_unverified`"
+                        ));
+                    }
+                    "inline_air_stmt" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus soundness escape `inline_air_stmt`"
                         ));
                     }
                     "verus_verify" => {
@@ -515,14 +606,18 @@ fn scan_code_tokens(
                                                     | '%'
                                                     | '&'
                                                     | '|'
+                                                    | '^'
                                                     | '='
                                                     | '!'
                                                     | '<'
                                                     | '>'
                                             ),
-                                            Some(TokenTree::Group(next_g)) => {
-                                                next_g.delimiter() == Delimiter::Brace
-                                            }
+                                            Some(TokenTree::Group(next_g)) => matches!(
+                                                next_g.delimiter(),
+                                                Delimiter::Brace
+                                                    | Delimiter::Bracket
+                                                    | Delimiter::Parenthesis
+                                            ),
                                             Some(TokenTree::Ident(next_id)) => matches!(
                                                 ident_name(next_id).as_str(),
                                                 "recommends"
@@ -532,9 +627,17 @@ fn scan_code_tokens(
                                                     | "where"
                                                     | "requires"
                                                     | "ensures"
+                                                    | "returns"
+                                                    | "default_ensures"
                                                     | "opens_invariants"
                                                     | "no_unwind"
+                                                    | "else"
+                                                    | "is"
+                                                    | "matches"
                                                     | "as"
+                                                    | "by"
+                                                    | "with"
+                                                    | "atomic"
                                             ),
                                             _ => false,
                                         };
@@ -798,6 +901,51 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "verus! { pub open spec fn magic(x: int) -> int recommends { true }; }",
         ),
         (
+            "bodiless_spec_fn_if_else",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(x: int) -> int recommends if x > 0 { true } else { true }; }",
+        ),
+        (
+            "bodiless_spec_fn_is",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(o: Option<int>) -> int recommends { o } is Some; }",
+        ),
+        (
+            "bodiless_spec_fn_matches",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(o: Option<int>) -> int recommends { o } matches Some(_); }",
+        ),
+        (
+            "bodiless_spec_fn_index",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(s: Seq<bool>) -> int recommends { s }[0]; }",
+        ),
+        (
+            "bodiless_spec_fn_call",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(f: spec_fn(int) -> bool) -> int recommends { f }(0); }",
+        ),
+        (
+            "bodiless_spec_fn_xor",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { pub open spec fn magic(x: u8) -> int recommends { x } ^ 0u8 == 0u8; }",
+        ),
+        (
+            "exec_spec_unverified_macro",
+            "tests/verus_consumer/src/lib.rs",
+            "vstd::contrib::exec_spec::exec_spec_unverified! { fn f() {} }",
+        ),
+        (
+            "exec_spec_unverified_import",
+            "tests/verus_consumer/src/lib.rs",
+            "use vstd::contrib::exec_spec::exec_spec_unverified as esu;",
+        ),
+        (
+            "inline_air_stmt",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { inline_air_stmt!(\"(assume false)\"); } }",
+        ),
+        (
             "raw_trait_ident_spoof",
             "tests/verus_consumer/src/lib.rs",
             "verus! { mod r#trait { pub open spec fn magic(x: int) -> int; } }",
@@ -932,7 +1080,7 @@ fn run_self_tests() -> Result<(), Vec<String>> {
     let mut clean_counts = BTreeMap::new();
     let clean_errs = check_source(
         "tests/verus_consumer/src/lib.rs",
-        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\nverus! { pub trait Good { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
+        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\nverus! { pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
         &mut clean_counts,
     );
     if !clean_errs.is_empty() || !clean_counts.is_empty() {
