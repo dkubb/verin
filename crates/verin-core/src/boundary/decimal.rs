@@ -6,8 +6,11 @@ use core::fmt::{self, Display, Formatter};
 use rust_decimal::Decimal;
 
 use crate::kernel::sealed::Sealed;
-use crate::kernel::{Gate, Predicate, Value, force_gate};
-use crate::primitive::numeric::RangeError;
+use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
+use crate::primitive::numeric::{AtMost, RangeError};
+
+/// Verified decimal fractional scale in `0..=28`.
+pub(crate) type DecimalScale = Refined<u32, AtMost<28>>;
 
 impl Value for Decimal {}
 
@@ -49,18 +52,25 @@ const POW10: [i128; 29] = [
 ];
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-pub(crate) const fn pow10(exp: u32) -> i128 {
-    POW10[exp as usize]
+pub(crate) const fn pow10(exp: DecimalScale) -> i128 {
+    POW10[*exp.as_inner() as usize]
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-pub(crate) const fn decimal_le(a_mant: i128, a_scale: u32, b_mant: i128, b_scale: u32) -> bool {
+pub(crate) const fn decimal_le(
+    a_mant: i128,
+    a_scale: DecimalScale,
+    b_mant: i128,
+    b_scale: DecimalScale,
+) -> bool {
+    let a_s = *a_scale.as_inner();
+    let b_s = *b_scale.as_inner();
     let a_div = pow10(a_scale);
     let b_div = pow10(b_scale);
     let a_int = a_mant / a_div;
     let b_int = b_mant / b_div;
-    let a_frac = (a_mant % a_div) * pow10(DECIMAL_MAX_SCALE - a_scale);
-    let b_frac = (b_mant % b_div) * pow10(DECIMAL_MAX_SCALE - b_scale);
+    let a_frac = (a_mant % a_div) * POW10[(DECIMAL_MAX_SCALE - a_s) as usize];
+    let b_frac = (b_mant % b_div) * POW10[(DECIMAL_MAX_SCALE - b_s) as usize];
     a_int < b_int || (a_int == b_int && a_frac <= b_frac)
 }
 
@@ -70,22 +80,25 @@ pub(crate) const fn decimal_le(a_mant: i128, a_scale: u32, b_mant: i128, b_scale
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub(crate) const fn decimal_range_has_scale_witness(
     min_mant: i128,
-    min_scale: u32,
+    min_scale: DecimalScale,
     max_mant: i128,
-    max_scale: u32,
-    max_allowed_scale: u32,
+    max_scale: DecimalScale,
+    max_allowed_scale: DecimalScale,
 ) -> bool {
     if !decimal_le(min_mant, min_scale, max_mant, max_scale) {
         return false;
     }
-    if min_scale <= max_allowed_scale || max_scale <= max_allowed_scale {
+    let min_s = *min_scale.as_inner();
+    let max_s = *max_scale.as_inner();
+    let allowed_s = *max_allowed_scale.as_inner();
+    if min_s <= allowed_s || max_s <= allowed_s {
         return true;
     }
-    let min_div = pow10(min_scale - max_allowed_scale);
+    let min_div = POW10[(min_s - allowed_s) as usize];
     let min_q = min_mant / min_div;
     let lo = if min_mant % min_div > 0 { min_q + 1 } else { min_q };
 
-    let max_div = pow10(max_scale - max_allowed_scale);
+    let max_div = POW10[(max_s - allowed_s) as usize];
     let max_q = max_mant / max_div;
     let hi = if max_mant % max_div < 0 { max_q - 1 } else { max_q };
 
@@ -96,6 +109,8 @@ pub(crate) const fn decimal_range_has_scale_witness(
 #[allow(missing_docs)]
 mod verus_decimal {
     use vstd::prelude::*;
+
+    use super::DecimalScale;
 
     verus! {
         pub const VERUS_DECIMAL_MAX_MANTISSA: u128 = 79_228_162_514_264_337_593_543_950_335;
@@ -188,7 +203,7 @@ mod verus_decimal {
         }
 
         /// Verus-verified O(1) `10^exp` lookup for `exp <= 28`.
-        pub(crate) const fn pow10(exp: u32) -> (out: i128)
+        const fn pow10_raw(exp: u32) -> (out: i128)
             requires
                 exp <= VERUS_DECIMAL_MAX_SCALE,
             ensures
@@ -200,6 +215,17 @@ mod verus_decimal {
                 lemma_pow10_pos(exp as nat);
             }
             VERUS_POW10[exp as usize]
+        }
+
+        /// Verus-verified O(1) `10^exp` lookup for a refined `DecimalScale`.
+        pub(crate) const fn pow10(exp: DecimalScale) -> (out: i128)
+            requires
+                exp.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
+            ensures
+                out as int == spec_pow10(exp.spec_inner() as nat),
+                out >= 1,
+        {
+            pow10_raw(*exp.as_inner())
         }
 
         /// Exact truncating signed division/remainder for `d > 0` and `m != i128::MIN`,
@@ -336,38 +362,40 @@ mod verus_decimal {
         /// Verus-verified overflow-free exact ordering over all 96-bit `Decimal` bounds.
         pub(crate) const fn decimal_le(
             a_mant: i128,
-            a_scale: u32,
+            a_scale: DecimalScale,
             b_mant: i128,
-            b_scale: u32,
+            b_scale: DecimalScale,
         ) -> (out: bool)
             requires
-                a_scale <= VERUS_DECIMAL_MAX_SCALE,
-                b_scale <= VERUS_DECIMAL_MAX_SCALE,
+                a_scale.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
+                b_scale.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
                 spec_in_96bit_range(a_mant as int),
                 spec_in_96bit_range(b_mant as int),
             ensures
                 out <==> (
-                    spec_decimal_scaled(a_mant as int, a_scale as nat)
-                    <= spec_decimal_scaled(b_mant as int, b_scale as nat)
+                    spec_decimal_scaled(a_mant as int, a_scale.spec_inner() as nat)
+                    <= spec_decimal_scaled(b_mant as int, b_scale.spec_inner() as nat)
                 ),
         {
-            let a_div = pow10(a_scale);
-            let b_div = pow10(b_scale);
-            let a_rem_mul = pow10(VERUS_DECIMAL_MAX_SCALE - a_scale);
-            let b_rem_mul = pow10(VERUS_DECIMAL_MAX_SCALE - b_scale);
+            let a_s = *a_scale.as_inner();
+            let b_s = *b_scale.as_inner();
+            let a_div = pow10_raw(a_s);
+            let b_div = pow10_raw(b_s);
+            let a_rem_mul = pow10_raw(VERUS_DECIMAL_MAX_SCALE - a_s);
+            let b_rem_mul = pow10_raw(VERUS_DECIMAL_MAX_SCALE - b_s);
             let (a_int, a_rem) = trunc_div_rem(a_mant, a_div);
             let (b_int, b_rem) = trunc_div_rem(b_mant, b_div);
             proof {
-                lemma_decimal_split(a_mant, a_scale, a_div, a_rem_mul, a_int, a_rem);
-                lemma_decimal_split(b_mant, b_scale, b_div, b_rem_mul, b_int, b_rem);
+                lemma_decimal_split(a_mant, a_s, a_div, a_rem_mul, a_int, a_rem);
+                lemma_decimal_split(b_mant, b_s, b_div, b_rem_mul, b_int, b_rem);
             }
             let a_frac = a_rem * a_rem_mul;
             let b_frac = b_rem * b_rem_mul;
             let out = a_int < b_int || (a_int == b_int && a_frac <= b_frac);
             proof {
                 let p = spec_pow10(VERUS_DECIMAL_MAX_SCALE as nat);
-                let sa = spec_decimal_scaled(a_mant as int, a_scale as nat);
-                let sb = spec_decimal_scaled(b_mant as int, b_scale as nat);
+                let sa = spec_decimal_scaled(a_mant as int, a_s as nat);
+                let sb = spec_decimal_scaled(b_mant as int, b_s as nat);
                 assert(sa == (a_int as int) * p + (a_frac as int));
                 assert(sb == (b_int as int) * p + (b_frac as int));
                 if a_int < b_int {
@@ -402,57 +430,63 @@ mod verus_decimal {
         /// Verus-verified exact inhabitance witness check for `DecimalInRange` + `DecimalMaxScale`.
         pub(crate) const fn decimal_range_has_scale_witness(
             min_mant: i128,
-            min_scale: u32,
+            min_scale: DecimalScale,
             max_mant: i128,
-            max_scale: u32,
-            max_allowed_scale: u32,
+            max_scale: DecimalScale,
+            max_allowed_scale: DecimalScale,
         ) -> (out: bool)
             requires
-                min_scale <= VERUS_DECIMAL_MAX_SCALE,
-                max_scale <= VERUS_DECIMAL_MAX_SCALE,
-                max_allowed_scale <= VERUS_DECIMAL_MAX_SCALE,
+                min_scale.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
+                max_scale.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
+                max_allowed_scale.spec_inner() <= VERUS_DECIMAL_MAX_SCALE,
                 spec_in_96bit_range(min_mant as int),
                 spec_in_96bit_range(max_mant as int),
             ensures
                 out <==> exists|k: int, s: nat|
-                    s <= max_allowed_scale as nat
+                    s <= max_allowed_scale.spec_inner() as nat
                     && spec_in_96bit_range(k)
-                    && spec_decimal_scaled(min_mant as int, min_scale as nat)
+                    && spec_decimal_scaled(min_mant as int, min_scale.spec_inner() as nat)
                         <= #[trigger] spec_decimal_scaled(k, s)
                     && spec_decimal_scaled(k, s)
-                        <= spec_decimal_scaled(max_mant as int, max_scale as nat),
+                        <= spec_decimal_scaled(max_mant as int, max_scale.spec_inner() as nat),
         {
             if !decimal_le(min_mant, min_scale, max_mant, max_scale) {
                 return false;
             }
-            if min_scale <= max_allowed_scale {
+            let min_s = *min_scale.as_inner();
+            let max_s = *max_scale.as_inner();
+            let max_allowed_s = *max_allowed_scale.as_inner();
+            if min_s <= max_allowed_s {
                 proof {
                     let k: int = min_mant as int;
-                    let s: nat = min_scale as nat;
-                    assert(spec_decimal_scaled(min_mant as int, min_scale as nat)
+                    let s: nat = min_s as nat;
+                    assert(spec_decimal_scaled(min_mant as int, min_s as nat)
                         <= spec_decimal_scaled(k, s));
                 }
                 return true;
             }
-            if max_scale <= max_allowed_scale {
+            if max_s <= max_allowed_s {
                 proof {
                     let k: int = max_mant as int;
-                    let s: nat = max_scale as nat;
+                    let s: nat = max_s as nat;
                     assert(spec_decimal_scaled(k, s)
-                        <= spec_decimal_scaled(max_mant as int, max_scale as nat));
+                        <= spec_decimal_scaled(max_mant as int, max_s as nat));
                 }
                 return true;
             }
-            let min_div = pow10(min_scale - max_allowed_scale);
+            let min_div = pow10_raw(min_s - max_allowed_s);
             let (min_q, min_r) = trunc_div_rem(min_mant, min_div);
             let lo = if min_r > 0 { min_q + 1 } else { min_q };
 
-            let max_div = pow10(max_scale - max_allowed_scale);
+            let max_div = pow10_raw(max_s - max_allowed_s);
             let (max_q, max_r) = trunc_div_rem(max_mant, max_div);
             let hi = if max_r < 0 { max_q - 1 } else { max_q };
 
             let out = lo <= hi;
             proof {
+                let min_scale = min_s;
+                let max_scale = max_s;
+                let max_allowed_scale = max_allowed_s;
                 let s_allowed: nat = max_allowed_scale as nat;
                 let d_min: int = min_div as int;
                 let d_max: int = max_div as int;
@@ -622,14 +656,15 @@ impl<
     const VALID: () = {
         force_gate::<DecimalRangeGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>>();
         force_gate::<DecimalScaleGate<MAX_ALLOWED_SCALE>>();
+        let (Ok(min_s), Ok(max_s), Ok(allowed_s)) = (
+            DecimalScale::const_try_new(MIN_SCALE),
+            DecimalScale::const_try_new(MAX_SCALE),
+            DecimalScale::const_try_new(MAX_ALLOWED_SCALE),
+        ) else {
+            panic!("decimal scale must be <= 28");
+        };
         assert!(
-            decimal_range_has_scale_witness(
-                MIN_MANT,
-                MIN_SCALE,
-                MAX_MANT,
-                MAX_SCALE,
-                MAX_ALLOWED_SCALE,
-            ),
+            decimal_range_has_scale_witness(MIN_MANT, min_s, MAX_MANT, max_s, allowed_s),
             "decimal range has no representable value within max_scale"
         );
     };
@@ -657,14 +692,12 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
                 && MAX_MANT.unsigned_abs() <= DECIMAL_MAX_MANTISSA,
             "decimal mantissa must fit in 96 bits"
         );
-        assert!(
-            MIN_SCALE <= DECIMAL_MAX_SCALE && MAX_SCALE <= DECIMAL_MAX_SCALE,
-            "decimal scale must be <= 28"
-        );
-        assert!(
-            decimal_le(MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE),
-            "decimal range requires MIN <= MAX"
-        );
+        let (Ok(min_s), Ok(max_s)) =
+            (DecimalScale::const_try_new(MIN_SCALE), DecimalScale::const_try_new(MAX_SCALE))
+        else {
+            panic!("decimal scale must be <= 28");
+        };
+        assert!(decimal_le(MIN_MANT, min_s, MAX_MANT, max_s), "decimal range requires MIN <= MAX");
     };
 }
 
@@ -743,72 +776,81 @@ impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod pow10 {
-        use crate::boundary::decimal::pow10;
+        use crate::boundary::decimal::{DecimalScale, pow10};
 
         #[test]
         fn computes_exact_powers_of_ten_from_zero_to_max_scale() {
-            assert_eq!(pow10(0), 1);
-            assert_eq!(pow10(1), 10);
-            assert_eq!(pow10(2), 100);
-            assert_eq!(pow10(9), 1_000_000_000);
-            assert_eq!(pow10(28), 10_i128.pow(28));
+            assert_eq!(pow10(DecimalScale::const_try_new(0).unwrap()), 1);
+            assert_eq!(pow10(DecimalScale::const_try_new(1).unwrap()), 10);
+            assert_eq!(pow10(DecimalScale::const_try_new(2).unwrap()), 100);
+            assert_eq!(pow10(DecimalScale::const_try_new(9).unwrap()), 1_000_000_000);
+            assert_eq!(pow10(DecimalScale::const_try_new(28).unwrap()), 10_i128.pow(28));
         }
     }
 
     mod decimal_le {
-        use crate::boundary::decimal::decimal_le;
+        use crate::boundary::decimal::{DecimalScale, decimal_le};
+
+        fn scale(s: u32) -> DecimalScale {
+            DecimalScale::const_try_new(s).unwrap()
+        }
 
         #[test]
         fn compares_same_and_cross_scale_decimals_across_all_ordering_branches() {
             // a_int < b_int
-            assert!(decimal_le(1, 0, 2, 0));
-            assert!(decimal_le(99, 2, 1, 0));
+            assert!(decimal_le(1, scale(0), 2, scale(0)));
+            assert!(decimal_le(99, scale(2), 1, scale(0)));
             // a_int > b_int
-            assert!(!decimal_le(2, 0, 1, 0));
-            assert!(!decimal_le(1, 0, 99, 2));
+            assert!(!decimal_le(2, scale(0), 1, scale(0)));
+            assert!(!decimal_le(1, scale(0), 99, scale(2)));
             // a_int == b_int && a_frac <= b_frac (equal and strictly less, cross-scale)
-            assert!(decimal_le(1, 2, 10, 2));
-            assert!(decimal_le(15, 1, 150, 2));
-            assert!(decimal_le(150, 2, 15, 1));
-            assert!(decimal_le(100, 2, 1, 0));
+            assert!(decimal_le(1, scale(2), 10, scale(2)));
+            assert!(decimal_le(15, scale(1), 150, scale(2)));
+            assert!(decimal_le(150, scale(2), 15, scale(1)));
+            assert!(decimal_le(100, scale(2), 1, scale(0)));
             // a_int == b_int && a_frac > b_frac
-            assert!(!decimal_le(151, 2, 15, 1));
-            assert!(!decimal_le(15, 1, 149, 2));
-            assert!(!decimal_le(101, 2, 1, 0));
-            assert!(!decimal_le(5, 1, 1, 1));
+            assert!(!decimal_le(151, scale(2), 15, scale(1)));
+            assert!(!decimal_le(15, scale(1), 149, scale(2)));
+            assert!(!decimal_le(101, scale(2), 1, scale(0)));
+            assert!(!decimal_le(5, scale(1), 1, scale(1)));
         }
     }
 
     mod decimal_range_has_scale_witness {
         use crate::boundary::decimal::{
-            DECIMAL_MAX_MANTISSA, DecimalRangeScaleGate, decimal_range_has_scale_witness,
+            DECIMAL_MAX_MANTISSA, DecimalRangeScaleGate, DecimalScale,
+            decimal_range_has_scale_witness,
         };
         use crate::kernel::force_gate;
+
+        fn scale(s: u32) -> DecimalScale {
+            DecimalScale::const_try_new(s).unwrap()
+        }
 
         #[test]
         fn detects_inhabited_and_uninhabited_range_scale_combinations() {
             // Inverted range is always uninhabited.
-            assert!(!decimal_range_has_scale_witness(2, 0, 1, 0, 2));
+            assert!(!decimal_range_has_scale_witness(2, scale(0), 1, scale(0), scale(2)));
             // Endpoint scale already within max_allowed_scale (both left and right).
-            assert!(decimal_range_has_scale_witness(1, 2, 25, 3, 2));
-            assert!(decimal_range_has_scale_witness(1, 3, 2, 2, 2));
+            assert!(decimal_range_has_scale_witness(1, scale(2), 25, scale(3), scale(2)));
+            assert!(decimal_range_has_scale_witness(1, scale(3), 2, scale(2), scale(2)));
             // Positive uninhabited range between consecutive scale-2 grid points: 0.001..=0.002.
-            assert!(!decimal_range_has_scale_witness(1, 3, 2, 3, 2));
+            assert!(!decimal_range_has_scale_witness(1, scale(3), 2, scale(3), scale(2)));
             // Positive inhabited range containing 0.01: 0.001..=0.010, and exact 0.010..=0.015.
-            assert!(decimal_range_has_scale_witness(1, 3, 10, 3, 2));
-            assert!(decimal_range_has_scale_witness(10, 3, 15, 3, 2));
+            assert!(decimal_range_has_scale_witness(1, scale(3), 10, scale(3), scale(2)));
+            assert!(decimal_range_has_scale_witness(10, scale(3), 15, scale(3), scale(2)));
             // Negative uninhabited range: -0.002..=-0.001 with max_scale = 2.
-            assert!(!decimal_range_has_scale_witness(-2, 3, -1, 3, 2));
+            assert!(!decimal_range_has_scale_witness(-2, scale(3), -1, scale(3), scale(2)));
             // Negative inhabited range containing -0.01: -0.015..=-0.010 and -0.010..=-0.001.
-            assert!(decimal_range_has_scale_witness(-15, 3, -10, 3, 2));
-            assert!(decimal_range_has_scale_witness(-10, 3, -1, 3, 2));
+            assert!(decimal_range_has_scale_witness(-15, scale(3), -10, scale(3), scale(2)));
+            assert!(decimal_range_has_scale_witness(-10, scale(3), -1, scale(3), scale(2)));
             // Zero-crossing range containing 0: -0.001..=0.001 with max_scale = 0.
-            assert!(decimal_range_has_scale_witness(-1, 3, 1, 3, 0));
+            assert!(decimal_range_has_scale_witness(-1, scale(3), 1, scale(3), scale(0)));
             // Full 96-bit Decimal::MAX at scale 0 with max_scale = 2.
             let max_m = i128::try_from(DECIMAL_MAX_MANTISSA).unwrap();
-            assert!(decimal_range_has_scale_witness(max_m, 0, max_m, 0, 2));
+            assert!(decimal_range_has_scale_witness(max_m, scale(0), max_m, scale(0), scale(2)));
             // High-scale 96-bit singleton without a scale-2 witness.
-            assert!(!decimal_range_has_scale_witness(max_m, 28, max_m, 28, 2));
+            assert!(!decimal_range_has_scale_witness(max_m, scale(28), max_m, scale(28), scale(2)));
 
             // Compile-time gate accepts valid inhabited combinations.
             force_gate::<DecimalRangeScaleGate<1, 3, 10, 3, 2>>();
@@ -902,7 +944,7 @@ mod proptests {
     mod pow10 {
         use proptest::prelude::*;
 
-        use crate::boundary::decimal::{DECIMAL_MAX_SCALE, pow10};
+        use crate::boundary::decimal::{DecimalScale, pow10};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -912,9 +954,9 @@ mod proptests {
             })]
 
             #[test]
-            fn matches_checked_i128_pow_including_zero(exp in 1_u32..=DECIMAL_MAX_SCALE) {
-                prop_assert_eq!(pow10(0), 1);
-                prop_assert_eq!(pow10(exp), 10_i128.pow(exp));
+            fn matches_checked_i128_pow_including_zero(exp in any::<DecimalScale>()) {
+                prop_assert_eq!(pow10(DecimalScale::const_try_new(0).unwrap()), 1);
+                prop_assert_eq!(pow10(exp), 10_i128.pow(*exp.as_inner()));
             }
         }
     }
@@ -923,7 +965,13 @@ mod proptests {
         use proptest::prelude::*;
         use rust_decimal::Decimal;
 
-        use crate::boundary::decimal::{DECIMAL_MAX_SCALE, decimal_le};
+        use crate::boundary::decimal::{DECIMAL_MAX_SCALE, DecimalScale, decimal_le};
+        use crate::kernel::Refined;
+        use crate::primitive::numeric::AtMost;
+
+        fn scale(s: u32) -> DecimalScale {
+            DecimalScale::const_try_new(s).unwrap()
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -936,23 +984,28 @@ mod proptests {
             fn agrees_with_rust_decimal_ordering_across_all_branches(
                 a_mant in -1_000_000_i64..=1_000_000_i64,
                 b_mant in -1_000_000_i64..=1_000_000_i64,
-                a_scale in 0_u32..=6_u32,
-                b_scale in 0_u32..=6_u32,
+                a_scale in any::<Refined<u32, AtMost<6>>>(),
+                b_scale in any::<Refined<u32, AtMost<6>>>(),
                 base in 0_i64..=10_000_i64,
             ) {
-                let da = Decimal::new(a_mant, a_scale);
-                let db = Decimal::new(b_mant, b_scale);
+                let da = Decimal::new(a_mant, *a_scale.as_inner());
+                let db = Decimal::new(b_mant, *b_scale.as_inner());
                 prop_assert_eq!(
-                    decimal_le(i128::from(a_mant), a_scale, i128::from(b_mant), b_scale),
+                    decimal_le(
+                        i128::from(a_mant),
+                        a_scale.weaken(),
+                        i128::from(b_mant),
+                        b_scale.weaken(),
+                    ),
                     da <= db
                 );
                 // Deterministically hit all four comparison branches every case:
                 let base128 = i128::from(base);
-                prop_assert!(decimal_le(base128, 0, base128 + 1, 0));
-                prop_assert!(!decimal_le(base128 + 1, 0, base128, 0));
-                prop_assert!(decimal_le(base128 * 10 + 5, 1, base128 * 100 + 50, 2));
-                prop_assert!(!decimal_le(base128 * 100 + 51, 2, base128 * 10 + 5, 1));
-                prop_assert!(decimal_le(0, DECIMAL_MAX_SCALE, 0, 0));
+                prop_assert!(decimal_le(base128, scale(0), base128 + 1, scale(0)));
+                prop_assert!(!decimal_le(base128 + 1, scale(0), base128, scale(0)));
+                prop_assert!(decimal_le(base128 * 10 + 5, scale(1), base128 * 100 + 50, scale(2)));
+                prop_assert!(!decimal_le(base128 * 100 + 51, scale(2), base128 * 10 + 5, scale(1)));
+                prop_assert!(decimal_le(0, scale(DECIMAL_MAX_SCALE), 0, scale(0)));
             }
         }
     }
@@ -961,7 +1014,13 @@ mod proptests {
         use proptest::prelude::*;
         use rust_decimal::Decimal;
 
-        use crate::boundary::decimal::{decimal_le, decimal_range_has_scale_witness};
+        use crate::boundary::decimal::{DecimalScale, decimal_le, decimal_range_has_scale_witness};
+        use crate::kernel::Refined;
+        use crate::primitive::numeric::AtMost;
+
+        fn scale(s: u32) -> DecimalScale {
+            DecimalScale::const_try_new(s).unwrap()
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -974,27 +1033,33 @@ mod proptests {
             fn agrees_with_brute_force_grid_search_over_bounded_ranges(
                 min_m in -500_i64..=500_i64,
                 max_m in -500_i64..=500_i64,
-                min_s in 0_u32..=3_u32,
-                max_s in 0_u32..=3_u32,
-                allowed in 0_u32..=2_u32,
+                min_s in any::<Refined<u32, AtMost<3>>>(),
+                max_s in any::<Refined<u32, AtMost<3>>>(),
+                allowed in any::<Refined<u32, AtMost<2>>>(),
             ) {
-                let d_min = Decimal::new(min_m, min_s);
-                let d_max = Decimal::new(max_m, max_s);
+                let min_s_raw = *min_s.as_inner();
+                let max_s_raw = *max_s.as_inner();
+                let allowed_raw = *allowed.as_inner();
+                let d_min = Decimal::new(min_m, min_s_raw);
+                let d_max = Decimal::new(max_m, max_s_raw);
+                let min_scale: DecimalScale = min_s.weaken();
+                let max_scale: DecimalScale = max_s.weaken();
+                let allowed_scale: DecimalScale = allowed.weaken();
                 let got = decimal_range_has_scale_witness(
                     i128::from(min_m),
-                    min_s,
+                    min_scale,
                     i128::from(max_m),
-                    max_s,
-                    allowed,
+                    max_scale,
+                    allowed_scale,
                 );
-                let expected = if decimal_le(i128::from(min_m), min_s, i128::from(max_m), max_s) {
+                let expected = if decimal_le(i128::from(min_m), min_scale, i128::from(max_m), max_scale) {
                     // Brute-force check over all grid points k / 10^allowed in [-50_000, 50_000]:
                     let mut found = false;
-                    let scale_factor = 10_i64.pow(allowed);
-                    let lo_k = (min_m / 10_i64.pow(min_s)).saturating_sub(1) * scale_factor;
-                    let hi_k = (max_m / 10_i64.pow(max_s)).saturating_add(1) * scale_factor;
+                    let scale_factor = 10_i64.pow(allowed_raw);
+                    let lo_k = (min_m / 10_i64.pow(min_s_raw)).saturating_sub(1) * scale_factor;
+                    let hi_k = (max_m / 10_i64.pow(max_s_raw)).saturating_add(1) * scale_factor;
                     for k in lo_k..=hi_k {
-                        let candidate = Decimal::new(k, allowed);
+                        let candidate = Decimal::new(k, allowed_raw);
                         if candidate >= d_min && candidate <= d_max {
                             found = true;
                             break;
@@ -1007,13 +1072,13 @@ mod proptests {
                 prop_assert_eq!(got, expected);
 
                 // Deterministically hit all branches every case:
-                prop_assert!(!decimal_range_has_scale_witness(2, 0, 1, 0, 2));
-                prop_assert!(decimal_range_has_scale_witness(1, 2, 25, 3, 2));
-                prop_assert!(decimal_range_has_scale_witness(1, 3, 2, 2, 2));
-                prop_assert!(!decimal_range_has_scale_witness(1, 3, 2, 3, 2));
-                prop_assert!(decimal_range_has_scale_witness(1, 3, 10, 3, 2));
-                prop_assert!(!decimal_range_has_scale_witness(-2, 3, -1, 3, 2));
-                prop_assert!(decimal_range_has_scale_witness(-10, 3, -1, 3, 2));
+                prop_assert!(!decimal_range_has_scale_witness(2, scale(0), 1, scale(0), scale(2)));
+                prop_assert!(decimal_range_has_scale_witness(1, scale(2), 25, scale(3), scale(2)));
+                prop_assert!(decimal_range_has_scale_witness(1, scale(3), 2, scale(2), scale(2)));
+                prop_assert!(!decimal_range_has_scale_witness(1, scale(3), 2, scale(3), scale(2)));
+                prop_assert!(decimal_range_has_scale_witness(1, scale(3), 10, scale(3), scale(2)));
+                prop_assert!(!decimal_range_has_scale_witness(-2, scale(3), -1, scale(3), scale(2)));
+                prop_assert!(decimal_range_has_scale_witness(-10, scale(3), -1, scale(3), scale(2)));
             }
         }
     }
