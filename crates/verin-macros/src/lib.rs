@@ -6,6 +6,10 @@ use proc_macro::TokenStream;
 
 /// Define a nominal, zero-cost refined domain type with a private inner field
 /// and an exact, zero-dead-variant error enum.
+///
+/// Place `#[verin::domain(...)]` as the outermost attribute (above any
+/// `#[derive(...)]`) so it can reject invariant-bypassing derives such as
+/// `#[derive(Deserialize)]`.
 #[proc_macro_attribute]
 pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::domain::expand(attr.into(), item.into())
@@ -14,6 +18,10 @@ pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Define a closed set of unit enum variants backed by canonical wire strings.
+///
+/// Place `#[verin::closed_set]` as the outermost attribute (above any
+/// `#[derive(...)]`) so it can reject `#[derive(Deserialize)]` even when the
+/// `serde` feature is disabled.
 #[proc_macro_attribute]
 pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::closed_set::expand(&attr.into(), item.into())
@@ -24,6 +32,10 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Define a multi-field product model with private fields, inline field
 /// constraints (`#[verin(...)]`), and cross-field invariants
 /// (`#[verin::check(Variant, "message", Self::method)]`).
+///
+/// Place `#[verin::model]` as the outermost attribute (above any
+/// `#[derive(...)]`) so it can reject invariant-bypassing `#[derive(Default)]`
+/// and `#[derive(Deserialize)]`.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())

@@ -337,6 +337,28 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
         visit::visit_expr_unsafe(self, node);
     }
 
+    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+        check_forbidden_derives_above_verin_macro(
+            &self.file,
+            &node.ident,
+            &node.attrs,
+            &["closed_set"],
+            &mut self.errors,
+        );
+        visit::visit_item_enum(self, node);
+    }
+
+    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+        check_forbidden_derives_above_verin_macro(
+            &self.file,
+            &node.ident,
+            &node.attrs,
+            &["domain", "model"],
+            &mut self.errors,
+        );
+        visit::visit_item_struct(self, node);
+    }
+
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         if matches!(node.sig.safety, syn::Safety::Unsafe(_)) {
             self.errors.push(format!("{}: forbidden unsafe fn `{}`", self.file, node.sig.ident));
@@ -366,6 +388,77 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
             ));
         }
         visit::visit_ident(self, ident);
+    }
+}
+
+fn verin_item_macro_name<'a>(attr: &syn::Attribute, allowed: &[&'a str]) -> Option<&'a str> {
+    let segs: Vec<String> = attr.path().segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+    let candidate = match segs.as_slice() {
+        [name] => name.as_str(),
+        [.., prefix, name] if prefix == "verin" => name.as_str(),
+        _ => return None,
+    };
+    allowed.iter().copied().find(|&name| name == candidate)
+}
+
+fn scan_meta_for_forbidden_derive(
+    file: &str,
+    item_ident: &syn::Ident,
+    macro_name: &str,
+    meta: &syn::Meta,
+    errors: &mut Vec<String>,
+) {
+    let syn::Meta::List(list) = meta else {
+        return;
+    };
+    let last_ident = list.path.segments.last().map(|seg| ident_name(&seg.ident));
+    match last_ident.as_deref() {
+        Some("derive") => {
+            let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
+            if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+                for path in paths {
+                    let trait_name = path.segments.last().map(|seg| ident_name(&seg.ident));
+                    let forbidden = match trait_name.as_deref() {
+                        Some("Deserialize") => Some("Deserialize"),
+                        Some("Default") if macro_name == "model" => Some("Default"),
+                        _ => None,
+                    };
+                    if let Some(trait_name) = forbidden {
+                        errors.push(format!(
+                            "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (place `#[verin::{macro_name}]` as the outermost attribute)"
+                        ));
+                    }
+                }
+            }
+        }
+        Some("cfg_attr") => {
+            let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+            if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+                for nested in items.iter().skip(1) {
+                    scan_meta_for_forbidden_derive(file, item_ident, macro_name, nested, errors);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_forbidden_derives_above_verin_macro(
+    file: &str,
+    item_ident: &syn::Ident,
+    attrs: &[syn::Attribute],
+    allowed_macros: &[&str],
+    errors: &mut Vec<String>,
+) {
+    let Some((verin_idx, macro_name)) = attrs
+        .iter()
+        .enumerate()
+        .find_map(|(idx, attr)| verin_item_macro_name(attr, allowed_macros).map(|m| (idx, m)))
+    else {
+        return;
+    };
+    for attr in &attrs[..verin_idx] {
+        scan_meta_for_forbidden_derive(file, item_ident, macro_name, &attr.meta, errors);
     }
 }
 
@@ -1084,6 +1177,26 @@ fn run_self_tests() -> Result<(), Vec<String>> {
         ("public_type_gate_in_root", "src/lib.rs", "pub type SecretGate = ();"),
         ("public_trait_gate_in_root", "src/lib.rs", "pub trait SecretGate {}"),
         ("public_fn_gate_in_root", "src/lib.rs", "pub fn leak_Gate() {}"),
+        (
+            "derive_deserialize_above_closed_set",
+            "tests/plain_consumer/src/lib.rs",
+            "#[derive(Debug, serde::Deserialize)]\n#[verin::closed_set]\npub enum Tier { Free }",
+        ),
+        (
+            "cfg_attr_deserialize_above_closed_set",
+            "tests/plain_consumer/src/lib.rs",
+            "#[cfg_attr(all(), derive(r#Deserialize))]\n#[verin::closed_set]\npub enum Tier { Free }",
+        ),
+        (
+            "derive_deserialize_above_domain",
+            "tests/plain_consumer/src/lib.rs",
+            "#[derive(Deserialize)]\n#[verin::domain(1..=10)]\npub struct Small(u8);",
+        ),
+        (
+            "derive_default_above_model",
+            "tests/plain_consumer/src/lib.rs",
+            "#[cfg_attr(all(), cfg_attr(all(), derive(Default)))]\n#[verin::model]\npub struct Order { qty: u8 }",
+        ),
     ];
 
     for &(label, file, snippet) in cases {
@@ -1114,7 +1227,7 @@ fn run_self_tests() -> Result<(), Vec<String>> {
     let mut clean_counts = BTreeMap::new();
     let clean_errs = check_source(
         "tests/verus_consumer/src/lib.rs",
-        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\nverus! { pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
+        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\n#[verin::closed_set]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum CleanTier { Free }\nverus! { pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
         &mut clean_counts,
     );
     if !clean_errs.is_empty() || !clean_counts.is_empty() {

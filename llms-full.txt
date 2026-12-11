@@ -245,8 +245,10 @@ verified functions with `verin`.
 
 - Public inner fields on `#[verin::domain]` or `#[verin::model]` structs.
 - Invariant-bypassing `#[derive(Default)]` or `#[derive(Deserialize)]` on
-    `#[verin::model]` (sealed with `ModelSeal`) and `#[derive(Deserialize)]` on
-    `#[verin::closed_set]`.
+    `#[verin::model]` (sealed with `ModelSeal`), and `#[derive(Deserialize)]`
+    on `#[verin::domain]` or `#[verin::closed_set]`. Always place
+    `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
+    outermost attribute above any `#[derive(...)]`.
 - Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) via `Value`, or
     mismatched carrier types on string/duration domains.
 - Inverted bounds (`10..=5`, `chars(5..=2)`, `index_below(0)`, out-of-width
