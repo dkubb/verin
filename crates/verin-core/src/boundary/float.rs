@@ -333,6 +333,16 @@ mod tests {
             assert!(core::primitive::f64::from(lo3) >= 0.3);
             assert_eq!(hi3.to_bits(), 1.0_f32.to_bits());
 
+            // Non-dyadic lower bound 0.7 rounds down below 0.7_f64 (exercises f32_next_up on x > 0.0).
+            let (lo7, hi7) = f32_inward_bounds(0.7, 1.0);
+            assert!(core::primitive::f64::from(lo7) >= 0.7);
+            assert_eq!(hi7.to_bits(), 1.0_f32.to_bits());
+
+            // Non-dyadic upper bound -0.7 rounds up above -0.7_f64 (exercises f32_next_down on x < 0.0).
+            let (neg_lo7, neg_hi7) = f32_inward_bounds(-1.0, -0.7);
+            assert_eq!(neg_lo7.to_bits(), (-1.0_f32).to_bits());
+            assert!(core::primitive::f64::from(neg_hi7) <= -0.7);
+
             // Negative non-dyadic bounds exercise x < 0.0 branches in next_up/next_down.
             let (neg_lo, neg_hi) = f32_inward_bounds(-0.1, -0.3 + 0.0);
             assert!(core::primitive::f64::from(neg_lo) >= -0.1);
