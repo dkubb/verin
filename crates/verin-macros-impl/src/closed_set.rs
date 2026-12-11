@@ -37,18 +37,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             "`#[verin::closed_set]` does not support generic enums",
         ));
     }
-    let variant_count = verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(
-        item_enum.variants.len(),
-    )
-    .map_err(|_| {
-        syn::Error::new(
-            item_enum.ident.span(),
-            "`#[verin::closed_set]` requires at least one unit variant",
-        )
-    })?;
-    let count = *variant_count.as_inner();
-
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(item_enum.variants.len());
     let mut seen_wires = BTreeSet::new();
 
     for variant in &mut item_enum.variants {
@@ -87,6 +76,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         entries.push((variant.ident.clone(), wire_str));
     }
 
+    let Some(((first_ident, first_wire), rest_entries)) = entries.split_first() else {
+        return Err(syn::Error::new(
+            item_enum.ident.span(),
+            "`#[verin::closed_set]` requires at least one unit variant",
+        ));
+    };
+    let count = entries.len();
+
     item_enum.attrs.push(syn::parse_quote!(#[allow(clippy::exhaustive_enums)]));
     let vis = &item_enum.vis;
     let name = &item_enum.ident;
@@ -107,12 +104,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         })
         .collect();
     let indices: Vec<usize> = (0..count).collect();
-    let first_ident = idents[0];
     let spec_member_body = idents.iter().zip(indices.iter()).rev().fold(
         quote!(Self::#first_ident),
         |acc, (id, idx)| quote!(if idx == (#idx as nat) { Self::#id } else { #acc }),
     );
-    let max_wire_bytes = wires.iter().map(|w| w.len()).max().unwrap_or(0);
+    let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
     let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
     let schema_impls = emit_closed_set_json_schema(name);
     let arb_impls = emit_closed_set_arbitrary(name);

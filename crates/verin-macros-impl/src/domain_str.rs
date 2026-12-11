@@ -48,12 +48,80 @@ pub enum StrPredSpec {
     Custom(Ident, Box<Type>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BuiltinVariantKey {
+    CharLen,
+    ByteLen,
+    Empty,
+    InvalidChar,
+    ForbiddenByte,
+    AbsoluteRoot,
+    EmptySegment,
+    CurrentSegment,
+    ParentSegment,
+}
+
+impl BuiltinVariantKey {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::CharLen => "CharLen",
+            Self::ByteLen => "ByteLen",
+            Self::Empty => "Empty",
+            Self::InvalidChar => "InvalidChar",
+            Self::ForbiddenByte => "ForbiddenByte",
+            Self::AbsoluteRoot => "AbsoluteRoot",
+            Self::EmptySegment => "EmptySegment",
+            Self::CurrentSegment => "CurrentSegment",
+            Self::ParentSegment => "ParentSegment",
+        }
+    }
+}
+
+impl StrPredSpec {
+    pub(crate) const fn builtin_variant_keys(&self) -> &'static [BuiltinVariantKey] {
+        match self {
+            Self::Chars(..) => &[BuiltinVariantKey::CharLen],
+            Self::Bytes(..) | Self::BytesEither(..) => &[BuiltinVariantKey::ByteLen],
+            Self::NonEmpty => &[BuiltinVariantKey::Empty],
+            Self::EachChar(..) | Self::PrintableLine => &[BuiltinVariantKey::InvalidChar],
+            Self::NormalRelativePath => &[
+                BuiltinVariantKey::Empty,
+                BuiltinVariantKey::ForbiddenByte,
+                BuiltinVariantKey::AbsoluteRoot,
+                BuiltinVariantKey::EmptySegment,
+                BuiltinVariantKey::CurrentSegment,
+                BuiltinVariantKey::ParentSegment,
+            ],
+            Self::Custom(..) => &[],
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum VariantKey {
+    Builtin(BuiltinVariantKey),
+    Custom(String),
+}
+
+struct ErrorVariantSpec {
+    key: VariantKey,
+    def: TokenStream,
+    display: TokenStream,
+}
+
 pub struct StrDomainArgs {
     pub normalizers: Vec<StrNorm>,
-    pub predicates: Vec<StrPredSpec>,
+    pub first_pred: StrPredSpec,
+    pub rest_preds: Vec<StrPredSpec>,
     pub borrowed: Option<Ident>,
     pub no_proptest: bool,
     pub error_copy: bool,
+}
+
+impl StrDomainArgs {
+    fn predicates(&self) -> impl Iterator<Item = &StrPredSpec> {
+        core::iter::once(&self.first_pred).chain(&self.rest_preds)
+    }
 }
 
 pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<Vec<StrNorm>> {
@@ -200,12 +268,10 @@ pub fn parse_custom_predicate(input: ParseStream<'_>) -> syn::Result<StrPredSpec
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside `predicate(...)`"));
     }
-    let mut variant_ident = None;
-    if let Type::Path(tp) = &ty {
-        for seg in &tp.path.segments {
-            variant_ident = Some(seg.ident.clone());
-        }
-    }
+    let variant_ident = match &ty {
+        Type::Path(tp) => tp.path.segments.last().map(|seg| seg.ident.clone()),
+        _ => None,
+    };
     let Some(variant_ident) = variant_ident else {
         return Err(syn::Error::new(ty.span(), "expected a named predicate type"));
     };
@@ -254,8 +320,7 @@ fn norm_chain_tokens(norms: &[StrNorm]) -> Option<TokenStream> {
 struct CompiledPred {
     pred_ty: TokenStream,
     gate_assert: TokenStream,
-    err_variants: Vec<(String, TokenStream)>,
-    display_arms: Vec<(String, TokenStream)>,
+    variants: Vec<ErrorVariantSpec>,
     map_arms: Vec<TokenStream>,
 }
 
@@ -272,68 +337,48 @@ fn compile_path_pred(
     CompiledPred {
         pred_ty: quote!(::verin::NormalRelativePath),
         gate_assert: quote! {},
-        err_variants: vec![
-            (
-                String::from("Empty"),
-                quote! { /// Path was empty.
+        variants: vec![
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::Empty),
+                def: quote! { /// Path was empty.
                 Empty, },
-            ),
-            (
-                String::from("ForbiddenByte"),
-                quote! { /// Path contained a backslash, NUL, or control byte.
+                display: quote! { Self::Empty => f.write_str("path must not be empty"), },
+            },
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::ForbiddenByte),
+                def: quote! { /// Path contained a backslash, NUL, or control byte.
                 ForbiddenByte {
                     /// Byte offset of the first offending byte.
                     byte_offset: usize,
                     /// Offending byte value.
                     byte: u8,
                 }, },
-            ),
-            (
-                String::from("AbsoluteRoot"),
-                quote! { /// Path began with an absolute root or drive prefix.
+                display: quote! { Self::ForbiddenByte { byte_offset, byte } => ::core::write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}"), },
+            },
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::AbsoluteRoot),
+                def: quote! { /// Path began with an absolute root or drive prefix.
                 AbsoluteRoot, },
-            ),
-            (
-                String::from("EmptySegment"),
-                quote! { /// Path contained an empty segment.
+                display: quote! { Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"), },
+            },
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::EmptySegment),
+                def: quote! { /// Path contained an empty segment.
                 EmptySegment, },
-            ),
-            (
-                String::from("CurrentSegment"),
-                quote! { /// Path contained a `.` segment.
+                display: quote! { Self::EmptySegment => f.write_str("path must not contain empty segments"), },
+            },
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::CurrentSegment),
+                def: quote! { /// Path contained a `.` segment.
                 CurrentSegment, },
-            ),
-            (
-                String::from("ParentSegment"),
-                quote! { /// Path contained a `..` traversal segment.
+                display: quote! { Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"), },
+            },
+            ErrorVariantSpec {
+                key: VariantKey::Builtin(BuiltinVariantKey::ParentSegment),
+                def: quote! { /// Path contained a `..` traversal segment.
                 ParentSegment, },
-            ),
-        ],
-        display_arms: vec![
-            (
-                String::from("Empty"),
-                quote! { Self::Empty => f.write_str("path must not be empty"), },
-            ),
-            (
-                String::from("ForbiddenByte"),
-                quote! { Self::ForbiddenByte { byte_offset, byte } => ::core::write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}"), },
-            ),
-            (
-                String::from("AbsoluteRoot"),
-                quote! { Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"), },
-            ),
-            (
-                String::from("EmptySegment"),
-                quote! { Self::EmptySegment => f.write_str("path must not contain empty segments"), },
-            ),
-            (
-                String::from("CurrentSegment"),
-                quote! { Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"), },
-            ),
-            (
-                String::from("ParentSegment"),
-                quote! { Self::ParentSegment => f.write_str("path must not contain `..` parent segments"), },
-            ),
+                display: quote! { Self::ParentSegment => f.write_str("path must not contain `..` parent segments"), },
+            },
         ],
         map_arms: vec![
             quote! { #p_empty => #err_name::Empty, },
@@ -358,24 +403,21 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenChars<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
-                err_variants: vec![(
-                    String::from("CharLen"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::CharLen),
+                    def: quote! {
                         /// Character count fell outside the allowed range.
                         CharLen {
                             /// Observed Unicode scalar count.
                             actual: usize,
                         },
                     },
-                )],
-                display_arms: vec![(
-                    String::from("CharLen"),
-                    quote! {
+                    display: quote! {
                         Self::CharLen { actual } => {
                             ::core::write!(f, "character count {actual} is out of allowed range")
                         }
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::CharLen { actual },
                 }],
@@ -386,24 +428,21 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytes<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
-                err_variants: vec![(
-                    String::from("ByteLen"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::ByteLen),
+                    def: quote! {
                         /// UTF-8 byte length fell outside the allowed range.
                         ByteLen {
                             /// Observed UTF-8 byte length.
                             actual: usize,
                         },
                     },
-                )],
-                display_arms: vec![(
-                    String::from("ByteLen"),
-                    quote! {
+                    display: quote! {
                         Self::ByteLen { actual } => {
                             ::core::write!(f, "byte length {actual} is out of allowed range")
                         }
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
@@ -414,24 +453,21 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytesEither<#a, #b>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenEitherGate<#a, #b>>();),
-                err_variants: vec![(
-                    String::from("ByteLen"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::ByteLen),
+                    def: quote! {
                         /// UTF-8 byte length was not one of the allowed lengths.
                         ByteLen {
                             /// Observed UTF-8 byte length.
                             actual: usize,
                         },
                     },
-                )],
-                display_arms: vec![(
-                    String::from("ByteLen"),
-                    quote! {
+                    display: quote! {
                         Self::ByteLen { actual } => {
                             ::core::write!(f, "byte length {actual} is out of allowed range")
                         }
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
@@ -442,19 +478,16 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::NonEmpty),
                 gate_assert: quote! {},
-                err_variants: vec![(
-                    String::from("Empty"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::Empty),
+                    def: quote! {
                         /// String was empty.
                         Empty,
                     },
-                )],
-                display_arms: vec![(
-                    String::from("Empty"),
-                    quote! {
+                    display: quote! {
                         Self::Empty => f.write_str("string must not be empty"),
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::Empty,
                 }],
@@ -466,9 +499,9 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::EachChar<#char_ty>),
                 gate_assert: quote! {},
-                err_variants: vec![(
-                    String::from("InvalidChar"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::InvalidChar),
+                    def: quote! {
                         /// Character violated the allowed character class.
                         InvalidChar {
                             /// UTF-8 byte offset of the offending character.
@@ -477,15 +510,12 @@ fn compile_single_pred(
                             ch: char,
                         },
                     },
-                )],
-                display_arms: vec![(
-                    String::from("InvalidChar"),
-                    quote! {
+                    display: quote! {
                         Self::InvalidChar { byte_offset, ch } => {
                             ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
                         }
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
@@ -496,9 +526,9 @@ fn compile_single_pred(
             CompiledPred {
                 pred_ty: quote!(::verin::PrintableLine),
                 gate_assert: quote! {},
-                err_variants: vec![(
-                    String::from("InvalidChar"),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Builtin(BuiltinVariantKey::InvalidChar),
+                    def: quote! {
                         /// Character was not single-line printable ASCII.
                         InvalidChar {
                             /// UTF-8 byte offset of the offending character.
@@ -507,15 +537,12 @@ fn compile_single_pred(
                             ch: char,
                         },
                     },
-                )],
-                display_arms: vec![(
-                    String::from("InvalidChar"),
-                    quote! {
+                    display: quote! {
                         Self::InvalidChar { byte_offset, ch } => {
                             ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
                         }
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
@@ -524,23 +551,19 @@ fn compile_single_pred(
         StrPredSpec::NormalRelativePath => compile_path_pred(err_name, wrapper),
         StrPredSpec::Custom(variant_ident, ty) => {
             let pat = wrapper(quote!(err));
-            let key = variant_ident.to_string();
             CompiledPred {
                 pred_ty: quote!(#ty),
                 gate_assert: quote! {},
-                err_variants: vec![(
-                    key.clone(),
-                    quote! {
+                variants: vec![ErrorVariantSpec {
+                    key: VariantKey::Custom(variant_ident.to_string()),
+                    def: quote! {
                         /// Custom domain predicate rejection.
                         #variant_ident(<#ty as ::verin::Predicate<str>>::Error),
                     },
-                )],
-                display_arms: vec![(
-                    key,
-                    quote! {
+                    display: quote! {
                         Self::#variant_ident(err) => ::core::fmt::Display::fmt(err, f),
                     },
-                )],
+                }],
                 map_arms: vec![quote! {
                     #pat => #err_name::#variant_ident(err),
                 }],
@@ -550,35 +573,29 @@ fn compile_single_pred(
 }
 
 fn compile_pred_list(
-    specs: &[StrPredSpec],
+    first: &StrPredSpec,
+    rest: &[StrPredSpec],
     err_name: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
-    if let [single] = specs {
-        return compile_single_pred(single, err_name, wrapper);
-    }
-    let (first, rest) = specs.split_at(1);
+    let [next, tail @ ..] = rest else {
+        return compile_single_pred(first, err_name, wrapper);
+    };
     let left_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Left(#inner)));
     let right_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Right(#inner)));
 
-    let left = compile_single_pred(&first[0], err_name, &left_wrap);
-    let right = compile_pred_list(rest, err_name, &right_wrap);
+    let left = compile_single_pred(first, err_name, &left_wrap);
+    let right = compile_pred_list(next, tail, err_name, &right_wrap);
 
     let l_ty = left.pred_ty;
     let r_ty = right.pred_ty;
     let l_gate = left.gate_assert;
     let r_gate = right.gate_assert;
 
-    let mut err_variants = left.err_variants;
-    for (k, v) in right.err_variants {
-        if !err_variants.iter().any(|(existing, _)| *existing == k) {
-            err_variants.push((k, v));
-        }
-    }
-    let mut display_arms = left.display_arms;
-    for (k, a) in right.display_arms {
-        if !display_arms.iter().any(|(existing, _)| *existing == k) {
-            display_arms.push((k, a));
+    let mut variants = left.variants;
+    for spec in right.variants {
+        if !variants.iter().any(|existing| existing.key == spec.key) {
+            variants.push(spec);
         }
     }
     let mut map_arms = left.map_arms;
@@ -587,9 +604,41 @@ fn compile_pred_list(
     CompiledPred {
         pred_ty: quote!(::verin::And<#l_ty, #r_ty>),
         gate_assert: quote!(#l_gate #r_gate),
-        err_variants,
-        display_arms,
+        variants,
         map_arms,
+    }
+}
+
+fn pred_schema_expr(pred: &StrPredSpec) -> TokenStream {
+    match pred {
+        StrPredSpec::Chars(min, max) => {
+            quote!(<::verin::LenChars<#min, #max> as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::Bytes(min, max) => {
+            quote!(<::verin::LenBytes<#min, #max> as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::BytesEither(a, b) => {
+            quote!(<::verin::LenBytesEither<#a, #b> as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::NonEmpty => quote!(<::verin::NonEmpty as ::verin::StrSchemaOf>::str_schema()),
+        StrPredSpec::EachChar(first, rest) => {
+            let char_ty = char_pred_tokens(first, rest);
+            quote!(<::verin::EachChar<#char_ty> as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::PrintableLine => {
+            quote!(<::verin::PrintableLine as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::NormalRelativePath => {
+            quote!(<::verin::NormalRelativePath as ::verin::StrSchemaOf>::str_schema())
+        }
+        StrPredSpec::Custom(_, _) => quote!(::verin::Schema::Str {
+            min_chars: 0,
+            max_chars: ::core::option::Option::None,
+            min_bytes: 0,
+            max_bytes: ::core::option::Option::None,
+            charset: ::verin::CharSet::ANY,
+            opaque: true,
+        }),
     }
 }
 
@@ -616,13 +665,11 @@ pub fn expand_string_domain(
     args: &StrDomainArgs,
 ) -> TokenStream {
     let err_name = format_ident!("{name}Error");
-    let compiled = compile_pred_list(&args.predicates, &err_name, &|inner| inner);
+    let compiled = compile_pred_list(&args.first_pred, &args.rest_preds, &err_name, &|inner| inner);
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
-    let err_variants: Vec<TokenStream> =
-        compiled.err_variants.into_iter().map(|(_, v)| v).collect();
-    let display_arms: Vec<TokenStream> =
-        compiled.display_arms.into_iter().map(|(_, a)| a).collect();
+    let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) =
+        compiled.variants.into_iter().map(|spec| (spec.def, spec.display)).unzip();
     let map_arms = compiled.map_arms;
 
     let rule_ty = quote!(::verin::StrRule<#str_pred_ty>);
@@ -635,9 +682,8 @@ pub fn expand_string_domain(
         }
     };
 
-    let cap_expr = args.predicates.iter().fold(
-        quote!(::verin::__private::CapPolicy::Uncapped),
-        |acc, pred| {
+    let cap_expr =
+        args.predicates().fold(quote!(::verin::__private::CapPolicy::Uncapped), |acc, pred| {
             let next = match pred {
                 StrPredSpec::Bytes(_, max) => quote!(::verin::__private::CapPolicy::StrBytes(#max)),
                 StrPredSpec::BytesEither(a, b) => {
@@ -648,18 +694,16 @@ pub fn expand_string_domain(
                 _ => return acc,
             };
             quote!((#acc).tightest(#next))
-        },
-    );
+        });
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
     let schema_impls = emit_domain_json_schema(name);
-    let bytes_either_lens = args.predicates.iter().find_map(|p| match *p {
+    let bytes_either_lens = args.predicates().find_map(|p| match *p {
         StrPredSpec::BytesEither(a, b) => Some((a, b)),
         _ => None,
     });
-    let is_path_domain =
-        args.predicates.iter().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
+    let is_path_domain = args.predicates().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
     let combined_charset =
-        args.predicates.iter().fold(verin_core::CharSet::ANY, |acc, pred| match pred {
+        args.predicates().fold(verin_core::CharSet::ANY, |acc, pred| match pred {
             StrPredSpec::EachChar(first, rest) => {
                 let clause_cs = core::iter::once(first)
                     .chain(rest)
@@ -669,7 +713,7 @@ pub fn expand_string_domain(
             StrPredSpec::PrintableLine => acc.intersect(verin_core::CharSet::PRINTABLE_LINE),
             _ => acc,
         });
-    let requires_non_empty = args.predicates.iter().any(|pred| match *pred {
+    let requires_non_empty = args.predicates().any(|pred| match *pred {
         StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
         StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
         StrPredSpec::BytesEither(a, b) => a.min(b) > 0,
@@ -707,94 +751,13 @@ pub fn expand_string_domain(
         emit_str_arbitrary(name)
     };
 
-    let schema_expr = args.predicates.iter().fold(
-        quote!(::verin::Schema::Str {
-            min_chars: 0,
-            max_chars: ::core::option::Option::None,
-            min_bytes: 0,
-            max_bytes: ::core::option::Option::None,
-            charset: ::verin::CharSet::ANY,
-            opaque: false,
-        }),
-        |acc, pred| {
-            let next = match pred {
-                StrPredSpec::Chars(min, max) => quote!(::verin::Schema::Str {
-                    min_chars: #min,
-                    max_chars: ::core::option::Option::Some(#max),
-                    min_bytes: 0,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::ANY,
-                    opaque: false,
-                }),
-                StrPredSpec::Bytes(min, max) => quote!(::verin::Schema::Str {
-                    min_chars: 0,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: #min,
-                    max_bytes: ::core::option::Option::Some(#max),
-                    charset: ::verin::CharSet::ANY,
-                    opaque: false,
-                }),
-                StrPredSpec::BytesEither(a, b) => {
-                    let min = (*a).min(*b);
-                    let max = (*a).max(*b);
-                    quote!(::verin::Schema::Str {
-                        min_chars: 0,
-                        max_chars: ::core::option::Option::None,
-                        min_bytes: #min,
-                        max_bytes: ::core::option::Option::Some(#max),
-                        charset: ::verin::CharSet::ANY,
-                        opaque: true,
-                    })
-                }
-                StrPredSpec::NonEmpty => quote!(::verin::Schema::Str {
-                    min_chars: 1,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: 1,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::ANY,
-                    opaque: false,
-                }),
-                StrPredSpec::EachChar(first, rest) => {
-                    let char_ty = char_pred_tokens(first, rest);
-                    quote!(::verin::Schema::Str {
-                        min_chars: 0,
-                        max_chars: ::core::option::Option::None,
-                        min_bytes: 0,
-                        max_bytes: ::core::option::Option::None,
-                        charset: <#char_ty as ::verin::CharSetOf>::CHAR_SET,
-                        opaque: !<#char_ty as ::verin::CharSetOf>::IS_EXACT,
-                    })
-                }
-                StrPredSpec::PrintableLine => quote!(::verin::Schema::Str {
-                    min_chars: 0,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: 0,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::PRINTABLE_LINE,
-                    opaque: false,
-                }),
-                StrPredSpec::NormalRelativePath => quote!(::verin::Schema::Str {
-                    min_chars: 1,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: 1,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::ANY,
-                    opaque: true,
-                }),
-                StrPredSpec::Custom(_, _) => quote!(::verin::Schema::Str {
-                    min_chars: 0,
-                    max_chars: ::core::option::Option::None,
-                    min_bytes: 0,
-                    max_bytes: ::core::option::Option::None,
-                    charset: ::verin::CharSet::ANY,
-                    opaque: true,
-                }),
-            };
+    let schema_expr =
+        args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred), |acc, pred| {
+            let next = pred_schema_expr(pred);
             quote!((#acc).intersect(&(#next)))
-        },
-    );
+        });
 
-    let has_custom = args.predicates.iter().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
+    let has_custom = args.predicates().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
     let err_derives = if has_custom && !args.error_copy {
         quote!(#[derive(Debug, Clone, PartialEq, Eq)])
     } else {
@@ -818,7 +781,7 @@ pub fn expand_string_domain(
         })
         .collect();
 
-    let preds_verus_eligible = args.predicates.iter().all(|pred| match pred {
+    let preds_verus_eligible = args.predicates().all(|pred| match pred {
         StrPredSpec::Bytes(_, _)
         | StrPredSpec::BytesEither(_, _)
         | StrPredSpec::Chars(_, _)
@@ -1113,6 +1076,80 @@ pub fn expand_string_domain(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod builtin_variant_key {
+        mod as_str {
+            use super::super::super::BuiltinVariantKey;
+
+            #[test]
+            fn maps_all_builtin_keys_to_pascal_names() {
+                assert_eq!(BuiltinVariantKey::CharLen.as_str(), "CharLen");
+                assert_eq!(BuiltinVariantKey::ByteLen.as_str(), "ByteLen");
+                assert_eq!(BuiltinVariantKey::Empty.as_str(), "Empty");
+                assert_eq!(BuiltinVariantKey::InvalidChar.as_str(), "InvalidChar");
+                assert_eq!(BuiltinVariantKey::ForbiddenByte.as_str(), "ForbiddenByte");
+                assert_eq!(BuiltinVariantKey::AbsoluteRoot.as_str(), "AbsoluteRoot");
+                assert_eq!(BuiltinVariantKey::EmptySegment.as_str(), "EmptySegment");
+                assert_eq!(BuiltinVariantKey::CurrentSegment.as_str(), "CurrentSegment");
+                assert_eq!(BuiltinVariantKey::ParentSegment.as_str(), "ParentSegment");
+            }
+        }
+    }
+
+    mod str_pred_spec {
+        mod builtin_variant_keys {
+            use quote::format_ident;
+
+            use super::super::super::{BuiltinVariantKey, CharAtom, StrPredSpec};
+
+            #[test]
+            fn returns_expected_keys_for_every_predicate_variant() {
+                assert_eq!(
+                    StrPredSpec::Chars(1, 8).builtin_variant_keys(),
+                    &[BuiltinVariantKey::CharLen]
+                );
+                assert_eq!(
+                    StrPredSpec::Bytes(1, 8).builtin_variant_keys(),
+                    &[BuiltinVariantKey::ByteLen]
+                );
+                assert_eq!(
+                    StrPredSpec::BytesEither(4, 8).builtin_variant_keys(),
+                    &[BuiltinVariantKey::ByteLen]
+                );
+                assert_eq!(
+                    StrPredSpec::NonEmpty.builtin_variant_keys(),
+                    &[BuiltinVariantKey::Empty]
+                );
+                assert_eq!(
+                    StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]).builtin_variant_keys(),
+                    &[BuiltinVariantKey::InvalidChar]
+                );
+                assert_eq!(
+                    StrPredSpec::PrintableLine.builtin_variant_keys(),
+                    &[BuiltinVariantKey::InvalidChar]
+                );
+                assert_eq!(
+                    StrPredSpec::NormalRelativePath.builtin_variant_keys(),
+                    &[
+                        BuiltinVariantKey::Empty,
+                        BuiltinVariantKey::ForbiddenByte,
+                        BuiltinVariantKey::AbsoluteRoot,
+                        BuiltinVariantKey::EmptySegment,
+                        BuiltinVariantKey::CurrentSegment,
+                        BuiltinVariantKey::ParentSegment,
+                    ]
+                );
+                assert_eq!(
+                    StrPredSpec::Custom(
+                        format_ident!("CustomErr"),
+                        Box::new(syn::parse_quote!(MyPred)),
+                    )
+                    .builtin_variant_keys(),
+                    &[]
+                );
+            }
+        }
+    }
+
     mod parse_normalizers {
         use quote::quote;
         use syn::parse::Parser;
@@ -1349,8 +1386,9 @@ mod tests {
                 ":: verin :: CharLiteral < 'é' > >"
             );
             let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
-            let expected_charset =
-                format!("< {expected_char_pred} as :: verin :: CharSetOf > :: CHAR_SET");
+            let expected_str_schema = format!(
+                "< :: verin :: EachChar < {expected_char_pred} > as :: verin :: StrSchemaOf > :: str_schema ()"
+            );
 
             let full = expand_string_domain(
                 &vis,
@@ -1363,8 +1401,8 @@ mod tests {
                         StrNorm::AsciiUppercase,
                         StrNorm::AsciiLowercase,
                     ],
-                    predicates: vec![
-                        StrPredSpec::Chars(3, 8),
+                    first_pred: StrPredSpec::Chars(3, 8),
+                    rest_preds: vec![
                         StrPredSpec::Bytes(1, 16),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::EachChar(
@@ -1402,7 +1440,7 @@ mod tests {
             assert!(full.contains("LenChars < 3usize , 8usize >"));
             assert!(full.contains("LenBytes < 1usize , 16usize >"));
             assert!(full.contains(&expected_each_char));
-            assert!(full.contains(&expected_charset));
+            assert!(full.contains(&expected_str_schema));
             assert!(full.contains("PrintableLine"));
             assert!(full.contains("NormalRelativePath"));
             assert!(full.contains("pub struct CodeRef < 'a >"));
@@ -1426,7 +1464,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::BytesEither(40, 64)],
+                    first_pred: StrPredSpec::BytesEither(40, 64),
+                    rest_preds: vec![],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
@@ -1460,10 +1499,11 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::NonEmpty,
-                        StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
-                    ],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![StrPredSpec::Custom(
+                        format_ident!("MyCheck"),
+                        Box::new(custom_ty),
+                    )],
                     borrowed: None,
                     no_proptest: true,
                     error_copy: true,
@@ -1483,7 +1523,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::NonEmpty],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
@@ -1521,17 +1562,15 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::Chars(1, 4),
-                        StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
-                    ],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
                 },
             )
             .to_string();
-            assert!(non_ascii_only.contains("IS_EXACT"));
+            assert!(non_ascii_only.contains("StrSchemaOf > :: str_schema ()"));
             assert!(!non_ascii_only.contains("Arbitrary for Accent"));
 
             let mixed = expand_string_domain(
@@ -1541,17 +1580,18 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::Chars(1, 4),
-                        StrPredSpec::EachChar(CharAtom::Literal('a'), vec![CharAtom::Literal('é')]),
-                    ],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(
+                        CharAtom::Literal('a'),
+                        vec![CharAtom::Literal('é')],
+                    )],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
                 },
             )
             .to_string();
-            assert!(mixed.contains("IS_EXACT"));
+            assert!(mixed.contains("StrSchemaOf > :: str_schema ()"));
             #[cfg(feature = "proptest")]
             assert!(mixed.contains("Arbitrary for Accent"));
 
@@ -1562,8 +1602,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::Literal('a'), vec![CharAtom::Literal('é')]),
                         StrPredSpec::EachChar(CharAtom::Literal('b'), vec![CharAtom::Literal('é')]),
                     ],
@@ -1588,8 +1628,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::Chars(1, 5),
+                    first_pred: StrPredSpec::Chars(1, 5),
+                    rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
@@ -1608,8 +1648,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::BytesEither(2, 4),
+                    first_pred: StrPredSpec::BytesEither(2, 4),
+                    rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
@@ -1628,10 +1668,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::NormalRelativePath,
-                        StrPredSpec::EachChar(CharAtom::Literal('/'), vec![]),
-                    ],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('/'), vec![])],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
@@ -1647,8 +1685,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![
-                        StrPredSpec::Bytes(0, 5),
+                    first_pred: StrPredSpec::Bytes(0, 5),
+                    rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
@@ -1667,7 +1705,8 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::NormalRelativePath],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![],
                     borrowed: None,
                     no_proptest: false,
                     error_copy: false,
@@ -1695,10 +1734,8 @@ mod tests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::NormalRelativePath,
-                            StrPredSpec::EachChar(atom, vec![]),
-                        ],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![StrPredSpec::EachChar(atom, vec![])],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
@@ -1726,8 +1763,8 @@ mod tests {
                         StrNorm::AsciiUppercase,
                         StrNorm::AsciiLowercase,
                     ],
-                    predicates: vec![
-                        StrPredSpec::Bytes(1, 8),
+                    first_pred: StrPredSpec::Bytes(1, 8),
+                    rest_preds: vec![
                         StrPredSpec::Chars(1, 8),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::PrintableLine,
@@ -1753,24 +1790,27 @@ mod tests {
             for ineligible_args in [
                 StrDomainArgs {
                     normalizers: vec![StrNorm::Trim],
-                    predicates: vec![StrPredSpec::NonEmpty],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
                     borrowed: Some(format_ident!("TokenRef")),
                     no_proptest: true,
                     error_copy: false,
                 },
                 StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
+                    first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                    rest_preds: vec![],
                     borrowed: None,
                     no_proptest: true,
                     error_copy: false,
                 },
                 StrDomainArgs {
                     normalizers: vec![],
-                    predicates: vec![StrPredSpec::EachChar(
+                    first_pred: StrPredSpec::EachChar(
                         CharAtom::AsciiUppercase,
                         vec![CharAtom::Literal('é')],
-                    )],
+                    ),
+                    rest_preds: vec![],
                     borrowed: None,
                     no_proptest: true,
                     error_copy: false,
@@ -1787,6 +1827,106 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod builtin_variant_key {
+        mod as_str {
+            use proptest::prelude::*;
+
+            use super::super::super::BuiltinVariantKey;
+
+            const ALL_KEYS: [BuiltinVariantKey; 9] = [
+                BuiltinVariantKey::CharLen,
+                BuiltinVariantKey::ByteLen,
+                BuiltinVariantKey::Empty,
+                BuiltinVariantKey::InvalidChar,
+                BuiltinVariantKey::ForbiddenByte,
+                BuiltinVariantKey::AbsoluteRoot,
+                BuiltinVariantKey::EmptySegment,
+                BuiltinVariantKey::CurrentSegment,
+                BuiltinVariantKey::ParentSegment,
+            ];
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn all_keys_produce_unique_non_empty_pascal_names(
+                    i in 0usize..ALL_KEYS.len(),
+                    j in 0usize..ALL_KEYS.len(),
+                ) {
+                    let a = ALL_KEYS[i].as_str();
+                    let b = ALL_KEYS[j].as_str();
+                    prop_assert!(!a.is_empty());
+                    prop_assert!(a.chars().next().is_some_and(|c| c.is_ascii_uppercase()));
+                    prop_assert_eq!(a == b, i == j);
+                }
+            }
+        }
+    }
+
+    mod str_pred_spec {
+        mod builtin_variant_keys {
+            use proptest::prelude::*;
+            use quote::format_ident;
+
+            use super::super::super::{BuiltinVariantKey, CharAtom, StrPredSpec};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn every_predicate_returns_exact_expected_key_set(
+                    min in 0usize..16usize,
+                    span in 0usize..16usize,
+                    suffix in 1u32..500u32,
+                ) {
+                    let max = min + span;
+                    prop_assert_eq!(
+                        StrPredSpec::Chars(min, max).builtin_variant_keys(),
+                        &[BuiltinVariantKey::CharLen]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::Bytes(min, max).builtin_variant_keys(),
+                        &[BuiltinVariantKey::ByteLen]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::BytesEither(min, max).builtin_variant_keys(),
+                        &[BuiltinVariantKey::ByteLen]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::NonEmpty.builtin_variant_keys(),
+                        &[BuiltinVariantKey::Empty]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]).builtin_variant_keys(),
+                        &[BuiltinVariantKey::InvalidChar]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::PrintableLine.builtin_variant_keys(),
+                        &[BuiltinVariantKey::InvalidChar]
+                    );
+                    prop_assert_eq!(
+                        StrPredSpec::NormalRelativePath.builtin_variant_keys().len(),
+                        6
+                    );
+                    let id = format_ident!("Custom{suffix}");
+                    prop_assert!(
+                        StrPredSpec::Custom(id, Box::new(syn::parse_quote!(MyPred)))
+                            .builtin_variant_keys()
+                            .is_empty()
+                    );
+                }
+            }
+        }
+    }
+
     mod parse_normalizers {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -2072,8 +2212,8 @@ mod proptests {
                     ":: verin :: CharLiteral < 'é' > >"
                 );
                 let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
-                let expected_charset =
-                    format!("< {expected_char_pred} as :: verin :: CharSetOf > :: CHAR_SET");
+                let expected_each_char_schema =
+                    format!("< {expected_each_char} as :: verin :: StrSchemaOf > :: str_schema ()");
                 let non_copy_err = format!(
                     "# [derive (Debug , Clone , PartialEq , Eq)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
                 );
@@ -2110,8 +2250,8 @@ mod proptests {
                             StrNorm::AsciiUppercase,
                             StrNorm::AsciiLowercase,
                         ],
-                        predicates: vec![
-                            StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![
                             StrPredSpec::Bytes(min, max_bytes),
                             StrPredSpec::NonEmpty,
                             StrPredSpec::EachChar(
@@ -2150,7 +2290,7 @@ mod proptests {
                 prop_assert!(full.contains(&expected_len_chars));
                 prop_assert!(full.contains(&expected_len_bytes));
                 prop_assert!(full.contains(&expected_each_char));
-                prop_assert!(full.contains(&expected_charset));
+                prop_assert!(full.contains(&expected_each_char_schema));
                 prop_assert!(full.contains("PrintableLine"));
                 prop_assert!(full.contains("NormalRelativePath"));
                 prop_assert!(full.contains(&expected_ref_struct));
@@ -2172,7 +2312,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::BytesEither(min, max_bytes)],
+                        first_pred: StrPredSpec::BytesEither(min, max_bytes),
+                        rest_preds: vec![],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
@@ -2199,10 +2340,11 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::NonEmpty,
-                            StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
-                        ],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![StrPredSpec::Custom(
+                            format_ident!("MyCheck"),
+                            Box::new(custom_ty),
+                        )],
                         borrowed: None,
                         no_proptest: true,
                         error_copy: true,
@@ -2220,7 +2362,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::NonEmpty],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
@@ -2238,17 +2381,15 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Chars(1, 4),
-                            StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
-                        ],
+                        first_pred: StrPredSpec::Chars(1, 4),
+                        rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
                     },
                 )
                 .to_string();
-                prop_assert!(non_ascii_only.contains("IS_EXACT"));
+                prop_assert!(non_ascii_only.contains("StrSchemaOf > :: str_schema ()"));
                 prop_assert!(!non_ascii_only.contains("Arbitrary for"));
 
                 let mixed_lit = expand_string_domain(
@@ -2258,20 +2399,18 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Chars(1, 4),
-                            StrPredSpec::EachChar(
-                                CharAtom::Literal('a'),
-                                vec![CharAtom::Literal('é')],
-                            ),
-                        ],
+                        first_pred: StrPredSpec::Chars(1, 4),
+                        rest_preds: vec![StrPredSpec::EachChar(
+                            CharAtom::Literal('a'),
+                            vec![CharAtom::Literal('é')],
+                        )],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
                     },
                 )
                 .to_string();
-                prop_assert!(mixed_lit.contains("IS_EXACT"));
+                prop_assert!(mixed_lit.contains("StrSchemaOf > :: str_schema ()"));
                 #[cfg(feature = "proptest")]
                 prop_assert!(mixed_lit.contains("Arbitrary for"));
 
@@ -2282,8 +2421,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Chars(1, 4),
+                        first_pred: StrPredSpec::Chars(1, 4),
+                        rest_preds: vec![
                             StrPredSpec::EachChar(
                                 CharAtom::Literal('a'),
                                 vec![CharAtom::Literal('é')],
@@ -2321,8 +2460,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Bytes(1, max_bytes),
+                        first_pred: StrPredSpec::Bytes(1, max_bytes),
+                        rest_preds: vec![
                             StrPredSpec::NonEmpty,
                             StrPredSpec::PrintableLine,
                             StrPredSpec::NormalRelativePath,
@@ -2350,8 +2489,8 @@ mod proptests {
                             StrNorm::AsciiUppercase,
                             StrNorm::AsciiLowercase,
                         ],
-                        predicates: vec![
-                            StrPredSpec::NonEmpty,
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![
                             StrPredSpec::Chars(min, max_bytes),
                             StrPredSpec::EachChar(
                                 CharAtom::AsciiUppercase,
@@ -2370,24 +2509,27 @@ mod proptests {
                 for ineligible in [
                     StrDomainArgs {
                         normalizers: vec![StrNorm::Trim],
-                        predicates: vec![StrPredSpec::NonEmpty],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![],
                         borrowed: Some(format_ident!("Tok{suffix}Ref")),
                         no_proptest: true,
                         error_copy: false,
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
+                        first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                        rest_preds: vec![],
                         borrowed: None,
                         no_proptest: true,
                         error_copy: false,
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::EachChar(
+                        first_pred: StrPredSpec::EachChar(
                             CharAtom::AsciiUppercase,
                             vec![CharAtom::Literal('é')],
-                        )],
+                        ),
+                        rest_preds: vec![],
                         borrowed: None,
                         no_proptest: true,
                         error_copy: false,
@@ -2401,8 +2543,8 @@ mod proptests {
                 for bad_uninhabited in [
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Chars(min, max_bytes),
+                        first_pred: StrPredSpec::Chars(min, max_bytes),
+                        rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
@@ -2412,8 +2554,8 @@ mod proptests {
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::BytesEither(min, max_bytes),
+                        first_pred: StrPredSpec::BytesEither(min, max_bytes),
+                        rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
@@ -2423,10 +2565,8 @@ mod proptests {
                     },
                     StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::NormalRelativePath,
-                            StrPredSpec::EachChar(CharAtom::Literal('/'), vec![]),
-                        ],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('/'), vec![])],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
@@ -2444,8 +2584,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![
-                            StrPredSpec::Bytes(0, max_bytes),
+                        first_pred: StrPredSpec::Bytes(0, max_bytes),
+                        rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
@@ -2464,7 +2604,8 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        predicates: vec![StrPredSpec::NormalRelativePath],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![],
                         borrowed: None,
                         no_proptest: false,
                         error_copy: false,
@@ -2486,10 +2627,8 @@ mod proptests {
                         &str_ty,
                         &StrDomainArgs {
                             normalizers: vec![],
-                            predicates: vec![
-                                StrPredSpec::NormalRelativePath,
-                                StrPredSpec::EachChar(atom, vec![]),
-                            ],
+                            first_pred: StrPredSpec::NormalRelativePath,
+                            rest_preds: vec![StrPredSpec::EachChar(atom, vec![])],
                             borrowed: None,
                             no_proptest: false,
                             error_copy: false,

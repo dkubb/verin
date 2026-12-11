@@ -280,7 +280,7 @@ pub fn emit_model_serde(
         .collect();
 
     let field_idents: Vec<&Ident> = fields.iter().map(|f| f.ident).collect();
-    let max_field_key_bytes = field_names.iter().map(String::len).max().unwrap_or(1).max(64);
+    let max_field_key_bytes = field_names.iter().map(String::len).fold(64, usize::max);
     let expecting_msg = format!("struct `{struct_name_str}`");
 
     quote! {

@@ -33,41 +33,35 @@ pub enum VecDistinct {
 }
 
 pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
-    if let Type::Path(tp) = ty {
-        let len = tp.path.segments.len();
-        for (idx, seg) in tp.path.segments.iter().enumerate() {
-            if idx + 1 == len && seg.ident == "Vec" {
-                if let PathArguments::AngleBracketed(ref args) = seg.arguments {
-                    if args.args.len() == 1 {
-                        if let GenericArgument::Type(elem) = &args.args[0] {
-                            return Some(elem);
-                        }
-                    }
-                }
-            }
-        }
+    let Type::Path(tp) = ty else {
+        return None;
+    };
+    let PathArguments::AngleBracketed(ref args) =
+        tp.path.segments.last().filter(|seg| seg.ident == "Vec")?.arguments
+    else {
+        return None;
+    };
+    let mut iter = args.args.iter();
+    match (iter.next(), iter.next()) {
+        (Some(GenericArgument::Type(elem)), None) => Some(elem),
+        _ => None,
     }
-    None
 }
 
 pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
-    if let Type::Path(tp) = ty {
-        let len = tp.path.segments.len();
-        for (idx, seg) in tp.path.segments.iter().enumerate() {
-            if idx + 1 == len && seg.ident == "BTreeMap" {
-                if let PathArguments::AngleBracketed(ref args) = seg.arguments {
-                    if args.args.len() == 2 {
-                        if let (GenericArgument::Type(k), GenericArgument::Type(v)) =
-                            (&args.args[0], &args.args[1])
-                        {
-                            return Some((k, v));
-                        }
-                    }
-                }
-            }
-        }
+    let Type::Path(tp) = ty else {
+        return None;
+    };
+    let PathArguments::AngleBracketed(ref args) =
+        tp.path.segments.last().filter(|seg| seg.ident == "BTreeMap")?.arguments
+    else {
+        return None;
+    };
+    let mut iter = args.args.iter();
+    match (iter.next(), iter.next(), iter.next()) {
+        (Some(GenericArgument::Type(k)), Some(GenericArgument::Type(v)), None) => Some((k, v)),
+        _ => None,
     }
-    None
 }
 
 fn extract_vec_elem_type(ty: &Type) -> syn::Result<&Type> {

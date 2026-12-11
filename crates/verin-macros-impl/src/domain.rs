@@ -318,16 +318,19 @@ impl Parse for DomainArgs {
                         "`widens_to(...)` is only supported on numeric `#[verin::domain]` types",
                     ));
                 }
-                if str_preds.is_empty() {
+                let mut pred_iter = str_preds.into_iter();
+                let Some(first_pred) = pred_iter.next() else {
                     return Err(syn::Error::new(
                         Span::call_site(),
                         "string `#[verin::domain]` requires at least one predicate clause",
                     ));
-                }
-                validate_str_pred_variants(&str_preds)?;
+                };
+                let rest_preds: Vec<_> = pred_iter.collect();
+                validate_str_pred_variants(&first_pred, &rest_preds)?;
                 DomainKind::String(StrDomainArgs {
                     normalizers: str_norms,
-                    predicates: str_preds,
+                    first_pred,
+                    rest_preds,
                     borrowed,
                     no_proptest,
                     error_copy,
@@ -381,37 +384,15 @@ impl Parse for DomainArgs {
     }
 }
 
-fn validate_str_pred_variants(specs: &[StrPredSpec]) -> syn::Result<()> {
+fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
     let mut builtin_names = std::collections::BTreeSet::<&'static str>::new();
-    for spec in specs {
-        match spec {
-            StrPredSpec::Chars(..) => {
-                builtin_names.insert("CharLen");
-            }
-            StrPredSpec::Bytes(..) | StrPredSpec::BytesEither(..) => {
-                builtin_names.insert("ByteLen");
-            }
-            StrPredSpec::NonEmpty => {
-                builtin_names.insert("Empty");
-            }
-            StrPredSpec::EachChar(..) | StrPredSpec::PrintableLine => {
-                builtin_names.insert("InvalidChar");
-            }
-            StrPredSpec::NormalRelativePath => {
-                builtin_names.extend([
-                    "Empty",
-                    "ForbiddenByte",
-                    "AbsoluteRoot",
-                    "EmptySegment",
-                    "CurrentSegment",
-                    "ParentSegment",
-                ]);
-            }
-            StrPredSpec::Custom(..) => {}
+    for spec in core::iter::once(first).chain(rest) {
+        for &key in spec.builtin_variant_keys() {
+            builtin_names.insert(key.as_str());
         }
     }
     let mut seen_custom = std::collections::BTreeSet::<String>::new();
-    for spec in specs {
+    for spec in core::iter::once(first).chain(rest) {
         if let StrPredSpec::Custom(ident, _) = spec {
             let name = ident.to_string();
             if builtin_names.contains(name.as_str()) || !seen_custom.insert(name) {
@@ -1008,7 +989,7 @@ mod test_support {
                 format!(
                     "Str:n={}:p={}:b={bor}:ec={}:np={}",
                     s.normalizers.len(),
-                    s.predicates.len(),
+                    1 + s.rest_preds.len(),
                     s.error_copy,
                     s.no_proptest
                 )
