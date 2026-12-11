@@ -1365,7 +1365,8 @@ mod tests {
                 use super::super::super::super::BoundaryProbe;
                 use super::super::super::super::test_support::{
                     AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr,
-                    OpaqueSchemaStr, RelPathStr, UnboundedNonEmptyStr,
+                    OpaqueSchemaStr, RelPathStr, SpaceOnlyStr, UnboundedNonEmptyStr, Utf8DenseStr,
+                    Utf8WideStr,
                 };
 
                 #[test]
@@ -1377,6 +1378,9 @@ mod tests {
                     String::assert_domain_boundaries::<EmptyCharsetStr>();
                     String::assert_domain_boundaries::<RelPathStr>();
                     String::assert_domain_boundaries::<OpaqueSchemaStr>();
+                    String::assert_domain_boundaries::<Utf8DenseStr>();
+                    String::assert_domain_boundaries::<Utf8WideStr>();
+                    String::assert_domain_boundaries::<SpaceOnlyStr>();
                 }
 
                 #[test]
@@ -2341,7 +2345,8 @@ mod proptests {
                 use super::super::super::super::BoundaryProbe;
                 use super::super::super::super::test_support::{
                     AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr,
-                    OpaqueSchemaStr, RelPathStr, UnboundedNonEmptyStr,
+                    OpaqueSchemaStr, RelPathStr, SpaceOnlyStr, UnboundedNonEmptyStr, Utf8DenseStr,
+                    Utf8WideStr,
                 };
 
                 proptest! {
@@ -2360,6 +2365,9 @@ mod proptests {
                         String::assert_domain_boundaries::<EmptyCharsetStr>();
                         String::assert_domain_boundaries::<RelPathStr>();
                         String::assert_domain_boundaries::<OpaqueSchemaStr>();
+                        String::assert_domain_boundaries::<Utf8DenseStr>();
+                        String::assert_domain_boundaries::<Utf8WideStr>();
+                        String::assert_domain_boundaries::<SpaceOnlyStr>();
                     }
                 }
                 #[test]
