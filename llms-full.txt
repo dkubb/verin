@@ -1,6 +1,6 @@
 # verin — Complete LLM Reference
 
-Generated from `README.md`, `skills/verin/SKILL.md`, and `examples/*.rs` via `scripts/gen_llms_full.rs`.
+Generated from `README.md`, `skills/verin/SKILL.md`, and `examples/*.rs` via `cargo xtask llms-full`.
 
 <!-- BEGIN README.md -->
 # `verin`
