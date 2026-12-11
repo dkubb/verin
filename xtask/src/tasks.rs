@@ -3,13 +3,10 @@
 use std::path::Path;
 
 use crate::cmd::{
-    EnvValue, EnvVar, ExecutablePath, ExtraArgs, Program, RepoRelPath, StdinMode, TempDirGuard,
-    TempEntryName, Tool, ToolchainName, read_env_value, run_output, run_status, verus_env,
+    CommandRunner, EnvArg, EnvVar, ExecutablePath, ExtraArgs, Program, RepoRelPath, StaticEnvValue,
+    StdinMode, TempDirGuard, TempDirPrefix, Tool, verus_env,
 };
 use crate::{coverage, examples, llms_full, shell_lint, verify};
-
-const FUZZ_TOOLCHAIN: &str = "nightly-2026-12-09";
-const MSRV_TOOLCHAIN: &str = "1.85.0";
 
 /// Bounded fuzz run duration in seconds (`1..=86_400`, i.e., 1 second to 24 hours).
 #[verin::domain(1..=86_400)]
@@ -119,31 +116,23 @@ enum VerusTarget {
     Consumer,
 }
 
-fn env_val(raw: &str) -> Result<EnvValue, String> {
-    EnvValue::try_new(raw.to_owned()).map_err(|e| format!("invalid environment value `{raw}`: {e}"))
-}
-
-fn toolchain_env(raw: &str) -> Result<EnvValue, String> {
-    let valid = ToolchainName::try_new(raw.to_owned())
-        .map_err(|e| format!("invalid toolchain name `{raw}`: {e}"))?;
-    EnvValue::try_new(valid.into_inner())
-        .map_err(|e| format!("invalid RUSTUP_TOOLCHAIN env value: {e}"))
-}
-
-fn resolve_custom_program(var: EnvVar, default_bin: &str) -> Result<Program, String> {
-    let raw = match read_env_value(var)? {
-        Some(v) => v.into_inner(),
-        None => default_bin.to_owned(),
-    };
-    let path = ExecutablePath::try_new(raw)
-        .map_err(|e| format!("invalid executable override for `{}`: {e}", var.as_str()))?;
-    Ok(Program::Custom(path))
+fn resolve_custom_program(
+    var: EnvVar,
+    default_tool: Tool,
+    runner: &impl CommandRunner,
+) -> Result<Program, String> {
+    match runner.read_env(var)? {
+        Some(v) => ExecutablePath::try_new(v.into_inner())
+            .map(Program::Custom)
+            .map_err(|e| format!("invalid executable override for `{}`: {e}", var.as_str())),
+        None => Ok(Program::Tool(default_tool)),
+    }
 }
 
 /// Fast type-check across workspace and `xtask`.
-pub fn check(repo_root: &Path) -> Result<(), String> {
+pub fn check(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    run_status(
+    runner.run_status(
         &cargo,
         &["check", "--all-features", "--all-targets", "--workspace"],
         &[],
@@ -151,7 +140,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["check", "--all-targets", "--manifest-path", SubManifest::Xtask.as_str()],
         &[],
@@ -162,9 +151,9 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Rustfmt check across workspace and `xtask`.
-pub fn fmt_check(repo_root: &Path) -> Result<(), String> {
+pub fn fmt_check(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    run_status(
+    runner.run_status(
         &cargo,
         &["fmt", "--all", "--", "--check"],
         &[],
@@ -172,7 +161,7 @@ pub fn fmt_check(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["fmt", "--manifest-path", SubManifest::Xtask.as_str(), "--", "--check"],
         &[],
@@ -183,9 +172,9 @@ pub fn fmt_check(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Clippy lint gate across workspace (`--all-features` & `--no-default-features`) and `xtask`.
-pub fn lint(repo_root: &Path) -> Result<(), String> {
+pub fn lint(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    run_status(
+    runner.run_status(
         &cargo,
         &["clippy", "--all-features", "--all-targets", "--workspace", "--", "--deny", "warnings"],
         &[],
@@ -193,7 +182,7 @@ pub fn lint(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &[
             "clippy",
@@ -209,7 +198,7 @@ pub fn lint(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &[
             "clippy",
@@ -228,11 +217,15 @@ pub fn lint(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Runs unit, integration, and doc tests across all-features, no-default-features, and `xtask`.
-pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
+pub fn test(
+    repo_root: &Path,
+    scope: TestScope,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     match scope {
         TestScope::SkipUi => {
-            run_status(
+            runner.run_status(
                 &cargo,
                 &["test", "--all-features", "--workspace", "--", "--skip", "compile_fail_guards"],
                 &[],
@@ -242,7 +235,7 @@ pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
             )?;
         }
         TestScope::Full => {
-            run_status(
+            runner.run_status(
                 &cargo,
                 &["test", "--all-features", "--workspace"],
                 &[],
@@ -252,7 +245,7 @@ pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
             )?;
         }
     }
-    run_status(
+    runner.run_status(
         &cargo,
         &["test", "--no-default-features", "--workspace", "--", "--skip", "compile_fail_guards"],
         &[],
@@ -260,7 +253,7 @@ pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["test", "--manifest-path", SubManifest::Xtask.as_str()],
         &[],
@@ -271,8 +264,8 @@ pub fn test(repo_root: &Path, scope: TestScope) -> Result<(), String> {
 }
 
 /// Runs `trybuild` compile-fail and pass UI tests.
-pub fn ui_tests(repo_root: &Path) -> Result<(), String> {
-    run_status(
+pub fn ui_tests(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["test", "--all-features", "--test", "compile_fail"],
         &[],
@@ -294,24 +287,29 @@ fn parse_tracked_markdown_files(stdout: &str) -> Result<TrackedMarkdownFiles, St
 }
 
 /// Checks markdown documentation formatting via `mado`.
-pub fn docs(repo_root: &Path) -> Result<(), String> {
-    let out = run_output(&Program::Tool(Tool::Git), &["ls-files", "*.md"], &[], Some(repo_root))?;
+pub fn docs(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let out = runner.run_output(
+        &Program::Tool(Tool::Git),
+        &["ls-files", "*.md"],
+        &[],
+        Some(repo_root),
+    )?;
     if !out.success {
         return Err(format!("`git ls-files *.md` failed: {}", out.stderr.trim()));
     }
     let files = parse_tracked_markdown_files(&out.stdout)?;
     let mut args = Vec::with_capacity(files.as_inner().len() + 1);
-    args.push("check".to_owned());
-    args.extend(files.as_inner().iter().map(|p| p.as_inner().clone()));
-    run_status(&Program::Tool(Tool::Mado), &args, &[], &[], StdinMode::Null, Some(repo_root))
+    args.push("check");
+    args.extend(files.as_inner().iter().map(|p| p.as_inner().as_str()));
+    runner.run_status(&Program::Tool(Tool::Mado), &args, &[], &[], StdinMode::Null, Some(repo_root))
 }
 
 /// Verifies rustdoc builds cleanly without warnings.
-pub fn doc_build(repo_root: &Path) -> Result<(), String> {
-    run_status(
+pub fn doc_build(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["doc", "--all-features", "--no-deps", "--workspace"],
-        &[(EnvVar::RustdocFlags, env_val("--deny warnings")?)],
+        &[(EnvVar::RustdocFlags, EnvArg::Static(StaticEnvValue::RustdocDenyWarnings))],
         &[],
         StdinMode::Inherit,
         Some(repo_root),
@@ -322,16 +320,13 @@ fn run_verus_checked(
     repo_root: &Path,
     target: VerusTarget,
     args: &[&str],
-    envs: &[(EnvVar, EnvValue)],
+    envs: &[(EnvVar, EnvArg)],
+    runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
     let label = target.as_str();
-    let out = run_output(&Program::Tool(Tool::CargoVerus), args, envs, Some(repo_root))?;
-    if !out.stdout.is_empty() {
-        print!("{}", out.stdout);
-    }
-    if !out.stderr.is_empty() {
-        eprint!("{}", out.stderr);
-    }
+    let out = runner.run_output(&Program::Tool(Tool::CargoVerus), args, envs, Some(repo_root))?;
+    print!("{}", out.stdout);
+    eprint!("{}", out.stderr);
     if !out.success {
         return Err(format!("cargo-verus failed for {label}"));
     }
@@ -344,43 +339,50 @@ fn run_verus_checked(
 }
 
 /// Runs Verus formal verification on `verin-core` (`verus`-only and `--all-features`).
-pub fn verus_core(repo_root: &Path) -> Result<(), String> {
-    let envs = verus_env(repo_root)?;
+pub fn verus_core(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let envs = verus_env(repo_root, runner)?;
     run_verus_checked(
         repo_root,
         VerusTarget::CoreVerusOnly,
         &["verify", "--features", "verus", "--no-default-features", "--package", "verin-core"],
         &envs,
+        runner,
     )?;
     run_verus_checked(
         repo_root,
         VerusTarget::CoreAllFeatures,
         &["verify", "--all-features", "--package", "verin-core"],
         &envs,
+        runner,
     )
 }
 
 /// Runs Verus formal verification on `tests/verus_consumer`.
-pub fn verus_consumer(repo_root: &Path) -> Result<(), String> {
-    let envs = verus_env(repo_root)?;
+pub fn verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let envs = verus_env(repo_root, runner)?;
     run_verus_checked(
         repo_root,
         VerusTarget::Consumer,
         &["verify", "--manifest-path", SubManifest::VerusConsumer.as_str()],
         &envs,
+        runner,
     )
 }
 
 /// Runs Verus formal verification on both `verin-core` and `tests/verus_consumer`.
-pub fn verus(repo_root: &Path) -> Result<(), String> {
-    verus_core(repo_root)?;
-    verus_consumer(repo_root)
+pub fn verus(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    verus_core(repo_root, runner)?;
+    verus_consumer(repo_root, runner)
 }
 
-fn verify_zero_vstd(repo_root: &Path, consumer: PlainConsumer) -> Result<(), String> {
+fn verify_zero_vstd(
+    repo_root: &Path,
+    consumer: PlainConsumer,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
     let label = consumer.as_str();
     let manifest = consumer.manifest().as_str();
-    let out = run_output(
+    let out = runner.run_output(
         &Program::Tool(Tool::Cargo),
         &["tree", "--manifest-path", manifest],
         &[],
@@ -397,11 +399,11 @@ fn verify_zero_vstd(repo_root: &Path, consumer: PlainConsumer) -> Result<(), Str
 
 /// Verifies `plain_consumer` (strict `clippy::restriction`, zero `vstd`) and
 /// `no_std_consumer` (`#![no_std]` + `alloc`, zero `vstd`).
-pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
+pub fn plain_consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    let deny_docs = [(EnvVar::RustdocFlags, env_val("--deny warnings")?)];
+    let deny_docs = [(EnvVar::RustdocFlags, EnvArg::Static(StaticEnvValue::RustdocDenyWarnings))];
     let plain_manifest = SubManifest::PlainConsumer.as_str();
-    run_status(
+    runner.run_status(
         &cargo,
         &["clippy", "--lib", "--manifest-path", plain_manifest, "--", "--deny", "warnings"],
         &[],
@@ -409,7 +411,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["doc", "--document-private-items", "--manifest-path", plain_manifest, "--no-deps"],
         &deny_docs,
@@ -417,7 +419,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["test", "--manifest-path", plain_manifest],
         &[],
@@ -425,10 +427,10 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    verify_zero_vstd(repo_root, PlainConsumer::Plain)?;
+    verify_zero_vstd(repo_root, PlainConsumer::Plain, runner)?;
 
     let no_std_manifest = SubManifest::NoStdConsumer.as_str();
-    run_status(
+    runner.run_status(
         &cargo,
         &["clippy", "--lib", "--manifest-path", no_std_manifest, "--", "--deny", "warnings"],
         &[],
@@ -436,7 +438,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["doc", "--manifest-path", no_std_manifest, "--no-deps"],
         &deny_docs,
@@ -444,7 +446,7 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["test", "--manifest-path", no_std_manifest],
         &[],
@@ -452,14 +454,14 @@ pub fn plain_consumers(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    verify_zero_vstd(repo_root, PlainConsumer::NoStd)
+    verify_zero_vstd(repo_root, PlainConsumer::NoStd, runner)
 }
 
 /// Verifies all three downstream consumers (`plain_consumer`, `no_std_consumer`, `verus_consumer`).
-pub fn consumers(repo_root: &Path) -> Result<(), String> {
-    verus(repo_root)?;
-    plain_consumers(repo_root)?;
-    run_status(
+pub fn consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    verus(repo_root, runner)?;
+    plain_consumers(repo_root, runner)?;
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["check", "--lib", "--manifest-path", SubManifest::VerusConsumer.as_str()],
         &[],
@@ -474,8 +476,8 @@ pub fn consumers(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Runs `cargo-deny` supply-chain check.
-pub fn deny(repo_root: &Path) -> Result<(), String> {
-    run_status(
+pub fn deny(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["deny", "check"],
         &[],
@@ -486,11 +488,11 @@ pub fn deny(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Verifies MSRV (1.85.0) on standalone `plain_consumer`.
-pub fn msrv(repo_root: &Path) -> Result<(), String> {
-    run_status(
+pub fn msrv(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["test", "--manifest-path", SubManifest::PlainConsumer.as_str()],
-        &[(EnvVar::RustupToolchain, toolchain_env(MSRV_TOOLCHAIN)?)],
+        &[(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::MsrvToolchain))],
         &[],
         StdinMode::Inherit,
         Some(repo_root),
@@ -498,8 +500,8 @@ pub fn msrv(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Runs Kani (CBMC) bit-precise model checking for floats, `Duration`, and RFC 9562 UUIDs.
-pub fn kani(repo_root: &Path) -> Result<(), String> {
-    run_status(
+pub fn kani(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["kani", "--features", "uuid", "--no-default-features", "--package", "verin-core"],
         &[],
@@ -510,10 +512,10 @@ pub fn kani(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Runs `skills/verin-to-rust` differential property tests and clippy check.
-pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
+pub fn skill_diff(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     let manifest = SubManifest::SkillDiff.as_str();
-    run_status(
+    runner.run_status(
         &cargo,
         &["clippy", "--all-targets", "--manifest-path", manifest, "--", "--deny", "warnings"],
         &[],
@@ -521,7 +523,7 @@ pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
         StdinMode::Inherit,
         Some(repo_root),
     )?;
-    run_status(
+    runner.run_status(
         &cargo,
         &["test", "--manifest-path", manifest],
         &[],
@@ -532,18 +534,21 @@ pub fn skill_diff(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Opt-in workspace mutation testing via `cargo-mutants` with RAII temp cleanup.
-pub fn mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), String> {
-    let dir_name = TempEntryName::try_new(format!("mutants-tmp-{}", std::process::id()))
-        .map_err(|e| format!("invalid mutants temp dir name: {e}"))?;
-    let tmp_guard = TempDirGuard::create_under(&repo_root.join("target"), &dir_name)?;
+pub fn mutants(
+    repo_root: &Path,
+    extra_args: &ExtraArgs,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let tmp_guard =
+        TempDirGuard::create_under_pid(&repo_root.join("target"), TempDirPrefix::MutantsTmp)?;
     let mut args =
         vec!["mutants".to_owned(), "--jobs".to_owned(), "2".to_owned(), "--workspace".to_owned()];
     extra_args.extend_strings(&mut args);
-    let tmp_dir = EnvValue::try_new(tmp_guard.path().display().to_string())
-        .map_err(|e| format!("invalid TMPDIR value: {e}"))?;
-    run_status(
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let tmp_dir = EnvArg::Dir(tmp_guard.path().to_path_buf());
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
-        &args,
+        &arg_refs,
         &[(EnvVar::TmpDir, tmp_dir)],
         &[EnvVar::CargoTargetDir],
         StdinMode::Inherit,
@@ -552,11 +557,15 @@ pub fn mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), String> {
 }
 
 /// Opt-in Verus proof-mutation testing across `verus_consumer` and `verin-core`.
-pub fn verus_mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), String> {
-    let envs = verus_env(repo_root)?;
-    let vm_bin = resolve_custom_program(EnvVar::VerusMutantsBin, "cargo-verus-mutants")?;
+pub fn verus_mutants(
+    repo_root: &Path,
+    extra_args: &ExtraArgs,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let envs = verus_env(repo_root, runner)?;
+    let vm_bin = resolve_custom_program(EnvVar::VerusMutantsBin, Tool::CargoVerusMutants, runner)?;
 
-    run_status(
+    runner.run_status(
         &vm_bin,
         &["run", "--automatic-only", "--in-place"],
         &envs,
@@ -576,19 +585,26 @@ pub fn verus_mutants(repo_root: &Path, extra_args: &ExtraArgs) -> Result<(), Str
         "--redundancy".to_owned(),
     ];
     extra_args.extend_strings(&mut args);
-    run_status(&vm_bin, &args, &envs, &[], StdinMode::Inherit, Some(repo_root))
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    runner.run_status(&vm_bin, &arg_refs, &envs, &[], StdinMode::Inherit, Some(repo_root))
 }
 
 /// Opt-in diff-scoped per-function isolated coverage/mutation audit via RTI.
-pub fn rti(repo_root: &Path, scope: RtiScope, extra_args: &ExtraArgs) -> Result<(), String> {
-    let rti_bin = resolve_custom_program(EnvVar::RtiBin, "rti")?;
+pub fn rti(
+    repo_root: &Path,
+    scope: RtiScope,
+    extra_args: &ExtraArgs,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let rti_bin = resolve_custom_program(EnvVar::RtiBin, Tool::Rti, runner)?;
     let mut args = Vec::new();
     if matches!(scope, RtiScope::AllFunctions) {
         args.push("--all-functions".to_owned());
     }
     args.push("--coverage".to_owned());
     extra_args.extend_strings(&mut args);
-    run_status(&rti_bin, &args, &[], &[], StdinMode::Inherit, Some(repo_root))
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    runner.run_status(&rti_bin, &arg_refs, &[], &[], StdinMode::Inherit, Some(repo_root))
 }
 
 /// Opt-in coverage-guided `cargo-fuzz` differential harnesses.
@@ -596,16 +612,17 @@ pub fn fuzz(
     repo_root: &Path,
     target: FuzzTargetSelection,
     seconds: FuzzSeconds,
+    runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
     let targets: Vec<FuzzTarget> = match target {
         FuzzTargetSelection::All => FuzzTarget::members().to_vec(),
         FuzzTargetSelection::Single(t) => vec![t],
     };
     let time_arg = format!("-max_total_time={}", seconds.as_inner());
-    let envs = [(EnvVar::RustupToolchain, toolchain_env(FUZZ_TOOLCHAIN)?)];
+    let envs = [(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::NightlyToolchain))];
     let cargo = Program::Tool(Tool::Cargo);
     for t in targets {
-        run_status(
+        runner.run_status(
             &cargo,
             &["fuzz", "run", t.as_str(), "--", &time_arg, "-rss_limit_mb=4096"],
             &envs,
@@ -618,12 +635,16 @@ pub fn fuzz(
 }
 
 /// Opt-in coverage-guided `cargo-fuzz` differential harness for `skills/verin-to-rust`.
-pub fn skill_fuzz(repo_root: &Path, seconds: FuzzSeconds) -> Result<(), String> {
+pub fn skill_fuzz(
+    repo_root: &Path,
+    seconds: FuzzSeconds,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
     let time_arg = format!("-max_total_time={}", seconds.as_inner());
-    run_status(
+    runner.run_status(
         &Program::Tool(Tool::Cargo),
         &["fuzz", "run", "fuzz-verin-to-rust", "--", &time_arg, "-rss_limit_mb=4096"],
-        &[(EnvVar::RustupToolchain, toolchain_env(FUZZ_TOOLCHAIN)?)],
+        &[(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::NightlyToolchain))],
         &[],
         StdinMode::Inherit,
         Some(&repo_root.join("skills/verin-to-rust/tests")),
@@ -631,21 +652,21 @@ pub fn skill_fuzz(repo_root: &Path, seconds: FuzzSeconds) -> Result<(), String> 
 }
 
 /// Full local PR verification gate.
-pub fn ci(repo_root: &Path) -> Result<(), String> {
-    fmt_check(repo_root)?;
-    lint(repo_root)?;
+pub fn ci(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    fmt_check(repo_root, runner)?;
+    lint(repo_root, runner)?;
     verify::run(repo_root)?;
-    shell_lint::run(repo_root)?;
-    test(repo_root, TestScope::Full)?;
-    examples::run(repo_root)?;
-    doc_build(repo_root)?;
-    docs(repo_root)?;
+    shell_lint::run(repo_root, runner)?;
+    test(repo_root, TestScope::Full, runner)?;
+    examples::run(repo_root, runner)?;
+    doc_build(repo_root, runner)?;
+    docs(repo_root, runner)?;
     llms_full::run(repo_root, llms_full::LlmsFullMode::Check)
 }
 
 /// Runs the 4-axis 100.00% coverage gate.
-pub fn run_coverage(repo_root: &Path) -> Result<(), String> {
-    coverage::run(repo_root)
+pub fn run_coverage(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    coverage::run(repo_root, runner)
 }
 
 #[cfg(test)]
@@ -661,34 +682,793 @@ mod tests {
                     FuzzTargetSelection::parse("fuzz_schema_oracle"),
                     Ok(FuzzTargetSelection::Single(FuzzTarget::SchemaOracle))
                 );
-                assert!(FuzzTargetSelection::parse("--help").is_err());
+                let err = FuzzTargetSelection::parse("--help").unwrap_err();
+                assert!(err.contains("invalid fuzz target") && err.contains("fuzz_schema_oracle"));
             }
         }
     }
 
-    mod fuzz_seconds {
-        mod try_new {
-            use super::super::super::FuzzSeconds;
+    mod check {
+        use std::path::Path;
 
-            #[test]
-            fn enforces_inclusive_day_bounds() {
-                assert!(FuzzSeconds::try_new(0).is_err());
-                assert!(FuzzSeconds::try_new(86_401).is_err());
-                assert!(FuzzSeconds::try_new(15).is_ok());
-            }
-        }
-    }
-
-    mod parse_tracked_markdown_files {
-        use super::super::parse_tracked_markdown_files;
+        use super::super::check;
+        use crate::cmd::test_support::FakeRunner;
 
         #[test]
-        fn rejects_empty_duplicates_and_traversal() {
-            let ok = parse_tracked_markdown_files("README.md\ndocs/DESIGN.md\n").unwrap();
-            assert_eq!(ok.as_inner().len(), 2);
-            assert!(parse_tracked_markdown_files("").is_err());
-            assert!(parse_tracked_markdown_files("README.md\nREADME.md\n").is_err());
-            assert!(parse_tracked_markdown_files("../escape.md\n").is_err());
+        fn runs_workspace_and_xtask_checks_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            check(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
+            assert_eq!(
+                r.status_calls[0].args,
+                vec!["check", "--all-features", "--all-targets", "--workspace"]
+            );
+            assert_eq!(
+                r.status_calls[1].args,
+                vec!["check", "--all-targets", "--manifest-path", "xtask/Cargo.toml"]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("err".to_owned()));
+            assert_eq!(check(Path::new("/repo"), &mut fail).unwrap_err(), "err");
+        }
+    }
+
+    mod fmt_check {
+        use std::path::Path;
+
+        use super::super::fmt_check;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_workspace_and_xtask_fmt_checks_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            fmt_check(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
+            assert_eq!(r.status_calls[0].args, vec!["fmt", "--all", "--", "--check"]);
+            assert_eq!(
+                r.status_calls[1].args,
+                vec!["fmt", "--manifest-path", "xtask/Cargo.toml", "--", "--check"]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("fmt".to_owned()));
+            assert_eq!(fmt_check(Path::new("/repo"), &mut fail).unwrap_err(), "fmt");
+        }
+    }
+
+    mod lint {
+        use std::path::Path;
+
+        use super::super::lint;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_all_three_clippy_passes_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            lint(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 3);
+            assert!(r.status_calls[0].args.contains(&"--all-features".to_owned()));
+            assert!(r.status_calls[1].args.contains(&"--no-default-features".to_owned()));
+            assert!(r.status_calls[2].args.contains(&"xtask/Cargo.toml".to_owned()));
+
+            for step in 0..3 {
+                let mut fail = FakeRunner::default();
+                for _ in 0..step {
+                    fail.push_status(Ok(()));
+                }
+                fail.push_status(Err("lint".to_owned()));
+                assert_eq!(lint(Path::new("/repo"), &mut fail).unwrap_err(), "lint");
+            }
+        }
+    }
+
+    mod test {
+        use std::path::Path;
+
+        use super::super::{TestScope, test};
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_full_and_skip_ui_scopes_and_propagates_errors() {
+            let mut full = FakeRunner::default();
+            test(Path::new("/repo"), TestScope::Full, &mut full).unwrap();
+            assert_eq!(full.status_calls.len(), 3);
+            assert_eq!(full.status_calls[0].args, vec!["test", "--all-features", "--workspace"]);
+
+            let mut skip = FakeRunner::default();
+            test(Path::new("/repo"), TestScope::SkipUi, &mut skip).unwrap();
+            assert_eq!(skip.status_calls.len(), 3);
+            assert!(skip.status_calls[0].args.contains(&"--skip".to_owned()));
+
+            for (scope, step) in [
+                (TestScope::Full, 0),
+                (TestScope::SkipUi, 0),
+                (TestScope::Full, 1),
+                (TestScope::Full, 2),
+            ] {
+                let mut fail = FakeRunner::default();
+                for _ in 0..step {
+                    fail.push_status(Ok(()));
+                }
+                fail.push_status(Err("t".to_owned()));
+                assert_eq!(test(Path::new("/repo"), scope, &mut fail).unwrap_err(), "t");
+            }
+        }
+    }
+
+    mod ui_tests {
+        use std::path::Path;
+
+        use super::super::ui_tests;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn invokes_compile_fail_test_target_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            ui_tests(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].args,
+                vec!["test", "--all-features", "--test", "compile_fail"]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("ui".to_owned()));
+            assert_eq!(ui_tests(Path::new("/repo"), &mut fail).unwrap_err(), "ui");
+        }
+    }
+
+    mod docs {
+        use std::path::Path;
+
+        use super::super::docs;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{CommandOutput, StdinMode};
+
+        #[test]
+        fn lists_markdown_files_invokes_mado_and_rejects_invalid_or_failed_git_output() {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\ndocs/DESIGN.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            docs(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls[0].program, "mado");
+            assert_eq!(r.status_calls[0].args, vec!["check", "README.md", "docs/DESIGN.md"]);
+            assert_eq!(r.status_calls[0].stdin, StdinMode::Null);
+
+            // git spawn err, git non-zero exit, empty/dup/traversal markdown lists, mado err.
+            let mut spawn_err = FakeRunner::default();
+            spawn_err.push_output(Err("git".to_owned()));
+            assert_eq!(docs(Path::new("/repo"), &mut spawn_err).unwrap_err(), "git");
+
+            let mut git_fail = FakeRunner::default();
+            git_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "bad".to_owned(),
+            }));
+            assert!(docs(Path::new("/repo"), &mut git_fail).unwrap_err().contains("git ls-files"));
+
+            for bad_out in ["", "README.md\nREADME.md\n", "../escape.md\n"] {
+                let mut bad = FakeRunner::default();
+                bad.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: bad_out.to_owned(),
+                    stderr: String::new(),
+                }));
+                assert!(docs(Path::new("/repo"), &mut bad).is_err());
+            }
+
+            let mut mado_fail = FakeRunner::default();
+            mado_fail.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            mado_fail.push_status(Err("mado".to_owned()));
+            assert_eq!(docs(Path::new("/repo"), &mut mado_fail).unwrap_err(), "mado");
+        }
+    }
+
+    mod doc_build {
+        use std::path::Path;
+
+        use super::super::doc_build;
+        use crate::cmd::EnvVar;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn builds_workspace_docs_with_deny_warnings_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            doc_build(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].envs,
+                vec![(EnvVar::RustdocFlags, "--deny warnings".to_owned())]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("doc".to_owned()));
+            assert_eq!(doc_build(Path::new("/repo"), &mut fail).unwrap_err(), "doc");
+        }
+    }
+
+    mod verus_core {
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::verus_core;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{CommandOutput, EnvVar, TempDirGuard, TempEntryName};
+
+        #[test]
+        fn runs_both_verus_core_targets_and_rejects_failures_and_auto_triggers() {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "ok\n".to_owned(),
+                stderr: "w\n".to_owned(),
+            }));
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            verus_core(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.output_calls.len(), 2);
+            assert_eq!(r.output_calls[0].program, "cargo-verus");
+
+            // Propagates verus_env error.
+            let name = TempEntryName::try_new(format!("verin_vc_{}", std::process::id())).unwrap();
+            let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+            let mut env_fail = FakeRunner::default();
+            env_fail.set_env_err(EnvVar::Path, "env");
+            assert_eq!(verus_core(dir.path(), &mut env_fail).unwrap_err(), "env");
+
+            // Spawn err, non-zero exit, trigger in stdout, trigger in stderr, second target fail.
+            let mut spawn_err = FakeRunner::default();
+            spawn_err.push_output(Err("spawn".to_owned()));
+            assert_eq!(verus_core(Path::new("/repo"), &mut spawn_err).unwrap_err(), "spawn");
+
+            let mut fail = FakeRunner::default();
+            fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert!(
+                verus_core(Path::new("/repo"), &mut fail)
+                    .unwrap_err()
+                    .contains("cargo-verus failed")
+            );
+
+            let mut trig_out = FakeRunner::default();
+            trig_out.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "automatically chose triggers".to_owned(),
+                stderr: String::new(),
+            }));
+            assert!(verus_core(Path::new("/repo"), &mut trig_out).unwrap_err().contains("trigger"));
+
+            let mut trig_err = FakeRunner::default();
+            trig_err.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            trig_err.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: "automatically chose triggers".to_owned(),
+            }));
+            assert!(verus_core(Path::new("/repo"), &mut trig_err).unwrap_err().contains("trigger"));
+        }
+    }
+
+    mod verus_consumer {
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::verus_consumer;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{CommandOutput, EnvVar, TempDirGuard, TempEntryName};
+
+        #[test]
+        fn verifies_verus_consumer_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            verus_consumer(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(
+                r.output_calls[0].args,
+                vec!["verify", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
+            );
+
+            let name =
+                TempEntryName::try_new(format!("verin_vcons_{}", std::process::id())).unwrap();
+            let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+            let mut env_fail = FakeRunner::default();
+            env_fail.set_env_err(EnvVar::Path, "env");
+            assert_eq!(verus_consumer(dir.path(), &mut env_fail).unwrap_err(), "env");
+
+            let mut fail = FakeRunner::default();
+            fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert!(verus_consumer(Path::new("/repo"), &mut fail).is_err());
+        }
+    }
+
+    mod verus {
+        use std::path::Path;
+
+        use super::super::verus;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn verifies_core_then_consumer_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            verus(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.output_calls.len(), 3);
+
+            let mut fail = FakeRunner::default();
+            fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert!(verus(Path::new("/repo"), &mut fail).is_err());
+        }
+    }
+
+    mod plain_consumers {
+        use std::path::Path;
+
+        use super::super::plain_consumers;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn verifies_plain_and_no_std_consumers_and_enforces_zero_vstd() {
+            let mut r = FakeRunner::default();
+            plain_consumers(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 6);
+            assert_eq!(r.output_calls.len(), 2);
+
+            // Propagates failures across every status call.
+            for step in 0..6 {
+                let mut fail = FakeRunner::default();
+                for _ in 0..step {
+                    fail.push_status(Ok(()));
+                }
+                fail.push_status(Err("pc".to_owned()));
+                assert_eq!(plain_consumers(Path::new("/repo"), &mut fail).unwrap_err(), "pc");
+            }
+
+            // Rejects cargo tree spawn err, non-zero exit, and vstd leakage.
+            let mut spawn = FakeRunner::default();
+            spawn.push_output(Err("tree".to_owned()));
+            assert_eq!(plain_consumers(Path::new("/repo"), &mut spawn).unwrap_err(), "tree");
+
+            let mut bad_tree = FakeRunner::default();
+            bad_tree.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "x".to_owned(),
+            }));
+            assert!(
+                plain_consumers(Path::new("/repo"), &mut bad_tree)
+                    .unwrap_err()
+                    .contains("cargo tree")
+            );
+
+            let mut vstd_leak = FakeRunner::default();
+            vstd_leak.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "ok".to_owned(),
+                stderr: String::new(),
+            }));
+            vstd_leak.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "vstd v0.0.0".to_owned(),
+                stderr: String::new(),
+            }));
+            assert!(
+                plain_consumers(Path::new("/repo"), &mut vstd_leak).unwrap_err().contains("vstd")
+            );
+        }
+    }
+
+    mod consumers {
+        use std::path::Path;
+
+        use super::super::consumers;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_verus_plain_consumers_and_dual_mode_check() {
+            let mut r = FakeRunner::default();
+            consumers(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.output_calls.len(), 5);
+            assert_eq!(r.status_calls.len(), 7);
+            assert_eq!(
+                r.status_calls[6].args,
+                vec!["check", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
+            );
+
+            let mut fail_verus = FakeRunner::default();
+            fail_verus.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert!(consumers(Path::new("/repo"), &mut fail_verus).is_err());
+
+            let mut fail_plain = FakeRunner::default();
+            fail_plain.push_status(Err("p".to_owned()));
+            assert_eq!(consumers(Path::new("/repo"), &mut fail_plain).unwrap_err(), "p");
+
+            let mut fail_dual = FakeRunner::default();
+            for _ in 0..6 {
+                fail_dual.push_status(Ok(()));
+            }
+            fail_dual.push_status(Err("dual".to_owned()));
+            assert_eq!(consumers(Path::new("/repo"), &mut fail_dual).unwrap_err(), "dual");
+        }
+    }
+
+    mod deny {
+        use std::path::Path;
+
+        use super::super::deny;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_cargo_deny_check_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            deny(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls[0].args, vec!["deny", "check"]);
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("d".to_owned()));
+            assert_eq!(deny(Path::new("/repo"), &mut fail).unwrap_err(), "d");
+        }
+    }
+
+    mod msrv {
+        use std::path::Path;
+
+        use super::super::msrv;
+        use crate::cmd::EnvVar;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn tests_plain_consumer_under_msrv_toolchain_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            msrv(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].envs,
+                vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("m".to_owned()));
+            assert_eq!(msrv(Path::new("/repo"), &mut fail).unwrap_err(), "m");
+        }
+    }
+
+    mod kani {
+        use std::path::Path;
+
+        use super::super::kani;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_cargo_kani_for_verin_core_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            kani(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].args,
+                vec![
+                    "kani",
+                    "--features",
+                    "uuid",
+                    "--no-default-features",
+                    "--package",
+                    "verin-core"
+                ]
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("k".to_owned()));
+            assert_eq!(kani(Path::new("/repo"), &mut fail).unwrap_err(), "k");
+        }
+    }
+
+    mod skill_diff {
+        use std::path::Path;
+
+        use super::super::skill_diff;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_skill_diff_clippy_and_tests_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            skill_diff(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
+            assert!(
+                r.status_calls[0]
+                    .args
+                    .contains(&"skills/verin-to-rust/tests/Cargo.toml".to_owned())
+            );
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("sd".to_owned()));
+            assert_eq!(skill_diff(Path::new("/repo"), &mut fail).unwrap_err(), "sd");
+        }
+    }
+
+    mod mutants {
+        use std::fs;
+
+        use super::super::mutants;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+
+        #[test]
+        fn sets_tmpdir_unsets_cargo_target_dir_forwards_args_and_propagates_errors() {
+            let name = TempEntryName::try_new(format!("verin_mut_{}", std::process::id())).unwrap();
+            let repo = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            let extra = ExtraArgs::parse(&["--in-diff".to_owned()]).unwrap();
+            let mut r = FakeRunner::default();
+            mutants(repo.path(), &extra, &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].args,
+                vec!["mutants", "--jobs", "2", "--workspace", "--in-diff"]
+            );
+            assert_eq!(r.status_calls[0].unset_envs, vec![EnvVar::CargoTargetDir]);
+            assert_eq!(r.status_calls[0].envs[0].0, EnvVar::TmpDir);
+
+            // Propagates temp dir creation error when `target` is a file.
+            let blocker_name =
+                TempEntryName::try_new(format!("verin_mut_blk_{}", std::process::id())).unwrap();
+            let blocked = TempDirGuard::create_under(&std::env::temp_dir(), &blocker_name).unwrap();
+            fs::write(blocked.path().join("target"), "file").unwrap();
+            assert!(mutants(blocked.path(), &extra, &mut r).is_err());
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("mut".to_owned()));
+            assert_eq!(mutants(repo.path(), &extra, &mut fail).unwrap_err(), "mut");
+        }
+    }
+
+    mod verus_mutants {
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::verus_mutants;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+
+        #[test]
+        fn runs_consumer_and_core_verus_mutants_with_default_and_override_bins() {
+            let extra = ExtraArgs::parse(&["--jobs".to_owned(), "2".to_owned()]).unwrap();
+            let mut r = FakeRunner::default();
+            verus_mutants(Path::new("/repo"), &extra, &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
+            assert_eq!(r.status_calls[0].program, "cargo-verus-mutants");
+            assert_eq!(
+                r.status_calls[0].cwd.as_deref(),
+                Some(Path::new("/repo/tests/verus_consumer"))
+            );
+            assert!(r.status_calls[1].args.contains(&"--jobs".to_owned()));
+
+            let mut custom = FakeRunner::default();
+            custom.set_env(EnvVar::VerusMutantsBin, "/opt/cvm");
+            verus_mutants(Path::new("/repo"), &extra, &mut custom).unwrap();
+            assert_eq!(custom.status_calls[0].program, "/opt/cvm");
+
+            let mut too_long = FakeRunner::default();
+            too_long.set_env(EnvVar::VerusMutantsBin, &"a".repeat(4097));
+            assert!(verus_mutants(Path::new("/repo"), &extra, &mut too_long).is_err());
+
+            let mut env_err = FakeRunner::default();
+            env_err.set_env_err(EnvVar::VerusMutantsBin, "bin_err");
+            assert_eq!(
+                verus_mutants(Path::new("/repo"), &extra, &mut env_err).unwrap_err(),
+                "bin_err"
+            );
+
+            let name = TempEntryName::try_new(format!("verin_vm_{}", std::process::id())).unwrap();
+            let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+            let mut path_err = FakeRunner::default();
+            path_err.set_env_err(EnvVar::Path, "path_err");
+            assert_eq!(verus_mutants(dir.path(), &extra, &mut path_err).unwrap_err(), "path_err");
+
+            let mut fail1 = FakeRunner::default();
+            fail1.push_status(Err("s1".to_owned()));
+            assert_eq!(verus_mutants(Path::new("/repo"), &extra, &mut fail1).unwrap_err(), "s1");
+        }
+    }
+
+    mod rti {
+        use std::path::Path;
+
+        use super::super::{RtiScope, rti};
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs};
+
+        #[test]
+        fn invokes_rti_for_diff_and_all_functions_scopes_with_override_support() {
+            let extra = ExtraArgs::parse(&["--json".to_owned()]).unwrap();
+            let mut diff = FakeRunner::default();
+            rti(Path::new("/repo"), RtiScope::DiffScoped, &extra, &mut diff).unwrap();
+            assert_eq!(diff.status_calls[0].program, "rti");
+            assert_eq!(diff.status_calls[0].args, vec!["--coverage", "--json"]);
+
+            let mut all = FakeRunner::default();
+            all.set_env(EnvVar::RtiBin, "/tmp/rti");
+            rti(Path::new("/repo"), RtiScope::AllFunctions, &extra, &mut all).unwrap();
+            assert_eq!(all.status_calls[0].program, "/tmp/rti");
+            assert_eq!(all.status_calls[0].args, vec!["--all-functions", "--coverage", "--json"]);
+
+            let mut bad_env = FakeRunner::default();
+            bad_env.set_env_err(EnvVar::RtiBin, "rti_err");
+            assert_eq!(
+                rti(Path::new("/repo"), RtiScope::DiffScoped, &extra, &mut bad_env).unwrap_err(),
+                "rti_err"
+            );
+        }
+    }
+
+    mod fuzz {
+        use std::path::Path;
+
+        use super::super::{DEFAULT_FUZZ_SECONDS, FuzzTarget, FuzzTargetSelection, fuzz};
+        use crate::cmd::EnvVar;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn runs_all_or_single_fuzz_targets_and_propagates_errors() {
+            let mut all = FakeRunner::default();
+            fuzz(Path::new("/repo"), FuzzTargetSelection::All, DEFAULT_FUZZ_SECONDS, &mut all)
+                .unwrap();
+            assert_eq!(all.status_calls.len(), FuzzTarget::members().len());
+            assert_eq!(
+                all.status_calls[0].envs,
+                vec![(EnvVar::RustupToolchain, "nightly-2026-12-09".to_owned())]
+            );
+
+            let mut one = FakeRunner::default();
+            fuzz(
+                Path::new("/repo"),
+                FuzzTargetSelection::Single(FuzzTarget::PathAndUrl),
+                DEFAULT_FUZZ_SECONDS,
+                &mut one,
+            )
+            .unwrap();
+            assert_eq!(one.status_calls.len(), 1);
+            assert!(one.status_calls[0].args.contains(&"fuzz_path_and_url".to_owned()));
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Err("f".to_owned()));
+            assert_eq!(
+                fuzz(Path::new("/repo"), FuzzTargetSelection::All, DEFAULT_FUZZ_SECONDS, &mut fail)
+                    .unwrap_err(),
+                "f"
+            );
+        }
+    }
+
+    mod skill_fuzz {
+        use std::path::Path;
+
+        use super::super::{DEFAULT_FUZZ_SECONDS, skill_fuzz};
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn invokes_skill_fuzz_in_skill_tests_directory() {
+            let mut r = FakeRunner::default();
+            skill_fuzz(Path::new("/repo"), DEFAULT_FUZZ_SECONDS, &mut r).unwrap();
+            assert_eq!(
+                r.status_calls[0].cwd.as_deref(),
+                Some(Path::new("/repo/skills/verin-to-rust/tests"))
+            );
+            assert!(r.status_calls[0].args.contains(&"-max_total_time=15".to_owned()));
+        }
+    }
+
+    mod ci {
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::ci;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
+
+        #[test]
+        fn orchestrates_all_ci_stages_and_propagates_stage_errors() {
+            let repo = create_valid_fixture_repo("verin_ci_unit");
+            let root = repo.path();
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            ci(root, &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 12);
+
+            // Propagates failures across fmt_check, lint, test, examples, doc_build, and docs.
+            for fail_status in [0usize, 2, 5, 8, 10, 11] {
+                let mut f = FakeRunner::default();
+                f.push_output(Ok(CommandOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
+                f.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: "README.md\n".to_owned(),
+                    stderr: String::new(),
+                }));
+                for _ in 0..fail_status {
+                    f.push_status(Ok(()));
+                }
+                f.push_status(Err("ci_err".to_owned()));
+                assert_eq!(ci(root, &mut f).unwrap_err(), "ci_err");
+            }
+            // Also propagates verify, shell_lint, and llms_full failures.
+            let mut bad = FakeRunner::default();
+            assert!(ci(Path::new("/nonexistent/verin-ci-root"), &mut bad).is_err());
+
+            let mut sl_fail = FakeRunner::default();
+            sl_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            sl_fail.push_stdin(Err("sc".to_owned()));
+            assert!(ci(root, &mut sl_fail).is_err());
+
+            fs::write(root.join("llms-full.txt"), "stale\n").unwrap();
+            let mut llms_fail = FakeRunner::default();
+            llms_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            llms_fail.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            assert!(ci(root, &mut llms_fail).is_err());
+        }
+    }
+
+    mod run_coverage {
+        use std::path::Path;
+
+        use super::super::run_coverage;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn delegates_to_coverage_gate() {
+            let mut r = FakeRunner::default();
+            r.push_status(Err("cov".to_owned()));
+            assert_eq!(run_coverage(Path::new("/repo"), &mut r).unwrap_err(), "cov");
         }
     }
 }
@@ -713,64 +1493,847 @@ mod proptests {
                     idx in 0usize..FuzzTarget::members().len(),
                     bogus in "unknown_[a-z0-9]{1,12}",
                 ) {
+                    prop_assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
                     let target = FuzzTarget::members()[idx];
                     prop_assert_eq!(
                         FuzzTargetSelection::parse(target.as_str()),
                         Ok(FuzzTargetSelection::Single(target))
                     );
-                    prop_assert!(FuzzTargetSelection::parse(&bogus).is_err());
+                    let err = FuzzTargetSelection::parse(&bogus).unwrap_err();
+                    prop_assert!(err.contains("invalid fuzz target"));
                 }
             }
         }
     }
 
-    mod fuzz_seconds {
-        mod try_new {
-            use proptest::prelude::*;
-
-            use super::super::super::FuzzSeconds;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_in_range_and_rejects_out_of_range(secs in any::<u32>()) {
-                    let expected = (1..=86_400).contains(&secs);
-                    prop_assert_eq!(FuzzSeconds::try_new(secs).is_ok(), expected);
-                }
-            }
-        }
-    }
-
-    mod parse_tracked_markdown_files {
-        use std::fmt::Write as _;
+    mod check {
+        use std::path::PathBuf;
 
         use proptest::prelude::*;
 
-        use super::super::parse_tracked_markdown_files;
+        use super::super::check;
+        use crate::cmd::test_support::FakeRunner;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
+                cases: 16,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn parses_unique_markdown_paths_and_rejects_duplicates(count in 1usize..=8usize) {
+            fn runs_two_cargo_checks_for_any_repo_root(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                check(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
+                prop_assert_eq!(r.status_calls[0].cwd.as_deref(), Some(root.as_path()));
+                prop_assert_eq!(&r.status_calls[0].args, &vec!["check", "--all-features", "--all-targets", "--workspace"]);
+                prop_assert_eq!(&r.status_calls[1].args, &vec!["check", "--all-targets", "--manifest-path", "xtask/Cargo.toml"]);
+
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(check(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod fmt_check {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::fmt_check;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_two_fmt_checks_for_any_repo_root(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                fmt_check(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
+                prop_assert_eq!(&r.status_calls[0].args, &vec!["fmt", "--all", "--", "--check"]);
+                prop_assert_eq!(&r.status_calls[1].args, &vec!["fmt", "--manifest-path", "xtask/Cargo.toml", "--", "--check"]);
+
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(fmt_check(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod lint {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::lint;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_three_clippy_checks_and_propagates_step_failures(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                lint(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 3);
+                for step in 0..3 {
+                    let mut fail = FakeRunner::default();
+                    for _ in 0..step {
+                        fail.push_status(Ok(()));
+                    }
+                    fail.push_status(Err("e".to_owned()));
+                    prop_assert!(lint(&root, &mut fail).is_err());
+                }
+            }
+        }
+    }
+
+    mod test {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::{TestScope, test};
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_three_test_steps_for_both_scopes(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                for scope in [TestScope::Full, TestScope::SkipUi] {
+                    let mut r = FakeRunner::default();
+                    test(&root, scope, &mut r).unwrap();
+                    prop_assert_eq!(r.status_calls.len(), 3);
+                    for step in 0..3 {
+                        let mut fail = FakeRunner::default();
+                        for _ in 0..step {
+                            fail.push_status(Ok(()));
+                        }
+                        fail.push_status(Err("e".to_owned()));
+                        prop_assert!(test(&root, scope, &mut fail).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    mod ui_tests {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::ui_tests;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn invokes_compile_fail_for_any_root(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                ui_tests(&root, &mut r).unwrap();
+                prop_assert_eq!(&r.status_calls[0].args, &vec!["test", "--all-features", "--test", "compile_fail"]);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(ui_tests(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod docs {
+        use std::fmt::Write as _;
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::docs;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn passes_unique_markdown_paths_to_mado_and_rejects_bad_outputs(count in 1usize..=6usize) {
                 let mut stdout = String::new();
                 for idx in 0..count {
                     let _ = writeln!(stdout, "docs/page_{idx}.md");
                 }
-                let parsed = parse_tracked_markdown_files(&stdout).unwrap();
-                prop_assert_eq!(parsed.as_inner().len(), count);
+                let mut r = FakeRunner::default();
+                r.push_output(Ok(CommandOutput { success: true, stdout, stderr: String::new() }));
+                docs(Path::new("/repo"), &mut r).unwrap();
+                prop_assert_eq!(r.status_calls[0].program.as_str(), "mado");
+                prop_assert_eq!(r.status_calls[0].args.len(), count + 1);
 
-                let dup = "docs/page_0.md\ndocs/page_0.md\n";
-                prop_assert!(parse_tracked_markdown_files(dup).is_err());
+                let mut err_r = FakeRunner::default();
+                err_r.push_output(Err("git".to_owned()));
+                prop_assert!(docs(Path::new("/repo"), &mut err_r).is_err());
+
+                let mut fail_git = FakeRunner::default();
+                fail_git.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "x".to_owned() }));
+                prop_assert!(docs(Path::new("/repo"), &mut fail_git).is_err());
+
+                for bad in ["", "a.md\na.md\n", "../a.md\n"] {
+                    let mut b = FakeRunner::default();
+                    b.push_output(Ok(CommandOutput { success: true, stdout: bad.to_owned(), stderr: String::new() }));
+                    prop_assert!(docs(Path::new("/repo"), &mut b).is_err());
+                }
+            }
+        }
+    }
+
+    mod doc_build {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::doc_build;
+        use crate::cmd::EnvVar;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn denies_warnings_for_any_root(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                doc_build(&root, &mut r).unwrap();
+                prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustdocFlags, "--deny warnings".to_owned())]);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(doc_build(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod verus_core {
+        use std::fs;
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::verus_core;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{CommandOutput, EnvVar, TempDirGuard, TempEntryName};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn checks_both_targets_and_enforces_zero_auto_triggers(id in 0u32..100_000u32) {
+                let mut r = FakeRunner::default();
+                r.push_output(Ok(CommandOutput { success: true, stdout: "ok".to_owned(), stderr: "w".to_owned() }));
+                r.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() }));
+                verus_core(Path::new("/repo"), &mut r).unwrap();
+                prop_assert_eq!(r.output_calls.len(), 2);
+
+                let name = TempEntryName::try_new(format!("verin_pvc_{}_{id}", std::process::id())).unwrap();
+                let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+                let mut env_fail = FakeRunner::default();
+                env_fail.set_env_err(EnvVar::Path, "e");
+                prop_assert!(verus_core(dir.path(), &mut env_fail).is_err());
+
+                let mut spawn = FakeRunner::default();
+                spawn.push_output(Err("e".to_owned()));
+                prop_assert!(verus_core(Path::new("/repo"), &mut spawn).is_err());
+
+                let mut fail = FakeRunner::default();
+                fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert!(verus_core(Path::new("/repo"), &mut fail).is_err());
+
+                let mut t1 = FakeRunner::default();
+                t1.push_output(Ok(CommandOutput { success: true, stdout: "automatically chose triggers".to_owned(), stderr: String::new() }));
+                prop_assert!(verus_core(Path::new("/repo"), &mut t1).is_err());
+
+                let mut t2 = FakeRunner::default();
+                t2.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() }));
+                t2.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: "automatically chose triggers".to_owned() }));
+                prop_assert!(verus_core(Path::new("/repo"), &mut t2).is_err());
+            }
+        }
+    }
+
+    mod verus_consumer {
+        use std::fs;
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::verus_consumer;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{CommandOutput, EnvVar, TempDirGuard, TempEntryName};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn verifies_consumer_and_propagates_errors(id in 0u32..100_000u32) {
+                let mut r = FakeRunner::default();
+                verus_consumer(Path::new("/repo"), &mut r).unwrap();
+                prop_assert_eq!(r.output_calls.len(), 1);
+
+                let name = TempEntryName::try_new(format!("verin_pvcons_{}_{id}", std::process::id())).unwrap();
+                let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+                let mut env_fail = FakeRunner::default();
+                env_fail.set_env_err(EnvVar::Path, "e");
+                prop_assert!(verus_consumer(dir.path(), &mut env_fail).is_err());
+
+                let mut fail = FakeRunner::default();
+                fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert!(verus_consumer(Path::new("/repo"), &mut fail).is_err());
+            }
+        }
+    }
+
+    mod verus {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::verus;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_all_three_verus_invocations(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                verus(&root, &mut r).unwrap();
+                prop_assert_eq!(r.output_calls.len(), 3);
+                let mut fail = FakeRunner::default();
+                fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert!(verus(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod plain_consumers {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::plain_consumers;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn checks_both_plain_consumers_and_zero_vstd(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                plain_consumers(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 6);
+                prop_assert_eq!(r.output_calls.len(), 2);
+
+                for step in 0..6 {
+                    let mut fail = FakeRunner::default();
+                    for _ in 0..step {
+                        fail.push_status(Ok(()));
+                    }
+                    fail.push_status(Err("e".to_owned()));
+                    prop_assert!(plain_consumers(&root, &mut fail).is_err());
+                }
+
+                let mut spawn = FakeRunner::default();
+                spawn.push_output(Err("e".to_owned()));
+                prop_assert!(plain_consumers(&root, &mut spawn).is_err());
+
+                let mut bad_tree = FakeRunner::default();
+                bad_tree.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "x".to_owned() }));
+                prop_assert!(plain_consumers(&root, &mut bad_tree).is_err());
+
+                let mut vstd_leak = FakeRunner::default();
+                vstd_leak.push_output(Ok(CommandOutput { success: true, stdout: "ok".to_owned(), stderr: String::new() }));
+                vstd_leak.push_output(Ok(CommandOutput { success: true, stdout: "vstd".to_owned(), stderr: String::new() }));
+                prop_assert!(plain_consumers(&root, &mut vstd_leak).is_err());
+            }
+        }
+    }
+
+    mod consumers {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::consumers;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_all_consumer_checks(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                consumers(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 7);
+                prop_assert_eq!(r.output_calls.len(), 5);
+
+                let mut fv = FakeRunner::default();
+                fv.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert!(consumers(&root, &mut fv).is_err());
+
+                let mut fp = FakeRunner::default();
+                fp.push_status(Err("p".to_owned()));
+                prop_assert!(consumers(&root, &mut fp).is_err());
+
+                let mut fd = FakeRunner::default();
+                for _ in 0..6 {
+                    fd.push_status(Ok(()));
+                }
+                fd.push_status(Err("d".to_owned()));
+                prop_assert!(consumers(&root, &mut fd).is_err());
+            }
+        }
+    }
+
+    mod deny {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::deny;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn invokes_cargo_deny(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                deny(&root, &mut r).unwrap();
+                prop_assert_eq!(&r.status_calls[0].args, &vec!["deny", "check"]);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(deny(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod msrv {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::msrv;
+        use crate::cmd::EnvVar;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_msrv_toolchain(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                msrv(&root, &mut r).unwrap();
+                prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(msrv(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod kani {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::kani;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_kani_on_verin_core(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                kani(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls[0].args[0].as_str(), "kani");
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(kani(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod skill_diff {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::skill_diff;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_clippy_and_tests_for_skill_diff(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                skill_diff(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(skill_diff(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod mutants {
+        use std::fs;
+
+        use proptest::prelude::*;
+
+        use super::super::mutants;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn forwards_extra_args_and_sets_tmpdir(
+                id in 0u32..100_000u32,
+                arg in "--[a-z-]{1,10}",
+            ) {
+                let name = TempEntryName::try_new(format!("verin_pmut_{}_{id}", std::process::id())).unwrap();
+                let repo = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                let extra = ExtraArgs::parse(std::slice::from_ref(&arg)).unwrap();
+                let mut r = FakeRunner::default();
+                mutants(repo.path(), &extra, &mut r).unwrap();
+                prop_assert!(r.status_calls[0].args.contains(&arg));
+                prop_assert_eq!(&r.status_calls[0].unset_envs, &vec![EnvVar::CargoTargetDir]);
+
+                let bname = TempEntryName::try_new(format!("verin_pmutb_{}_{id}", std::process::id())).unwrap();
+                let blocked = TempDirGuard::create_under(&std::env::temp_dir(), &bname).unwrap();
+                fs::write(blocked.path().join("target"), "file").unwrap();
+                prop_assert!(mutants(blocked.path(), &extra, &mut r).is_err());
+
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(mutants(repo.path(), &extra, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod verus_mutants {
+        use std::fs;
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::verus_mutants;
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs, TempDirGuard, TempEntryName};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_both_verus_mutants_sweeps_and_handles_overrides(
+                id in 0u32..100_000u32,
+                bin in "/[a-z0-9/_-]{1,20}",
+            ) {
+                let extra = ExtraArgs::parse(&["--verbose".to_owned()]).unwrap();
+                let mut r = FakeRunner::default();
+                verus_mutants(Path::new("/repo"), &extra, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
+                prop_assert_eq!(r.status_calls[0].program.as_str(), "cargo-verus-mutants");
+
+                let mut custom = FakeRunner::default();
+                custom.set_env(EnvVar::VerusMutantsBin, &bin);
+                verus_mutants(Path::new("/repo"), &extra, &mut custom).unwrap();
+                prop_assert_eq!(custom.status_calls[0].program.as_str(), bin.as_str());
+
+                let mut bad = FakeRunner::default();
+                bad.set_env(EnvVar::VerusMutantsBin, &"a".repeat(4097));
+                prop_assert!(verus_mutants(Path::new("/repo"), &extra, &mut bad).is_err());
+
+                let mut env_err = FakeRunner::default();
+                env_err.set_env_err(EnvVar::VerusMutantsBin, "e");
+                prop_assert!(verus_mutants(Path::new("/repo"), &extra, &mut env_err).is_err());
+
+                let name = TempEntryName::try_new(format!("verin_pvm_{}_{id}", std::process::id())).unwrap();
+                let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                fs::create_dir_all(dir.path().join(".tools/verus-arm64-macos")).unwrap();
+                let mut pe = FakeRunner::default();
+                pe.set_env_err(EnvVar::Path, "e");
+                prop_assert!(verus_mutants(dir.path(), &extra, &mut pe).is_err());
+
+                let mut fail1 = FakeRunner::default();
+                fail1.push_status(Err("e".to_owned()));
+                prop_assert!(verus_mutants(Path::new("/repo"), &extra, &mut fail1).is_err());
+            }
+        }
+    }
+
+    mod rti {
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::{RtiScope, rti};
+        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::{EnvVar, ExtraArgs};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn invokes_rti_with_scope_flag_and_extra_args(
+                all in any::<bool>(),
+                flag in "--[a-z-]{1,10}",
+            ) {
+                let scope = if all { RtiScope::AllFunctions } else { RtiScope::DiffScoped };
+                let extra = ExtraArgs::parse(std::slice::from_ref(&flag)).unwrap();
+                let mut r = FakeRunner::default();
+                rti(Path::new("/repo"), scope, &extra, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls[0].args.contains(&"--all-functions".to_owned()), all);
+                prop_assert!(r.status_calls[0].args.contains(&"--coverage".to_owned()));
+                prop_assert!(r.status_calls[0].args.contains(&flag));
+
+                let mut err_r = FakeRunner::default();
+                err_r.set_env_err(EnvVar::RtiBin, "e");
+                prop_assert!(rti(Path::new("/repo"), scope, &extra, &mut err_r).is_err());
+            }
+        }
+    }
+
+    mod fuzz {
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, fuzz};
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_expected_targets_for_any_valid_duration(
+                secs in 1u32..=86_400u32,
+                idx in 0usize..FuzzTarget::members().len(),
+            ) {
+                let d = FuzzSeconds::try_new(secs).unwrap();
+                let mut all = FakeRunner::default();
+                fuzz(Path::new("/repo"), FuzzTargetSelection::All, d, &mut all).unwrap();
+                prop_assert_eq!(all.status_calls.len(), FuzzTarget::members().len());
+
+                let target = FuzzTarget::members()[idx];
+                let mut one = FakeRunner::default();
+                fuzz(Path::new("/repo"), FuzzTargetSelection::Single(target), d, &mut one).unwrap();
+                prop_assert_eq!(one.status_calls.len(), 1);
+                let max_time_arg = format!("-max_total_time={secs}");
+                prop_assert!(one.status_calls[0].args.contains(&max_time_arg));
+
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(fuzz(Path::new("/repo"), FuzzTargetSelection::All, d, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod skill_fuzz {
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::{FuzzSeconds, skill_fuzz};
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn passes_max_total_time_to_skill_fuzz(secs in 1u32..=86_400u32) {
+                let d = FuzzSeconds::try_new(secs).unwrap();
+                let mut r = FakeRunner::default();
+                skill_fuzz(Path::new("/repo"), d, &mut r).unwrap();
+                let max_time_arg = format!("-max_total_time={secs}");
+                prop_assert!(r.status_calls[0].args.contains(&max_time_arg));
+            }
+        }
+    }
+
+    mod ci {
+        use std::fs;
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::ci;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 4,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn runs_all_ci_stages_and_propagates_failures(_seed in 0u8..4u8) {
+                let repo = create_valid_fixture_repo("verin_ci_prop");
+                let root = repo.path();
+                let mut r = FakeRunner::default();
+                r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                ci(root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 12);
+
+                for fail_status in [0usize, 2, 5, 8, 10, 11] {
+                    let mut f = FakeRunner::default();
+                    f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                    f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                    for _ in 0..fail_status {
+                        f.push_status(Ok(()));
+                    }
+                    f.push_status(Err("ci_err".to_owned()));
+                    prop_assert!(ci(root, &mut f).is_err());
+                }
+                let mut bad = FakeRunner::default();
+                prop_assert!(ci(Path::new("/nonexistent/verin-ci-root"), &mut bad).is_err());
+
+                let mut sl_fail = FakeRunner::default();
+                sl_fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                sl_fail.push_stdin(Err("sc".to_owned()));
+                prop_assert!(ci(root, &mut sl_fail).is_err());
+
+                fs::write(root.join("llms-full.txt"), "stale\n").unwrap();
+                let mut llms_fail = FakeRunner::default();
+                llms_fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                llms_fail.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                prop_assert!(ci(root, &mut llms_fail).is_err());
+            }
+        }
+    }
+
+    mod run_coverage {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::run_coverage;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn delegates_and_propagates_errors(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                r.push_status(Err("cov".to_owned()));
+                prop_assert!(run_coverage(&root, &mut r).is_err());
             }
         }
     }

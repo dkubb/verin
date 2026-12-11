@@ -10,12 +10,13 @@ mod verify;
 
 use std::env;
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use verin::TotalMap;
 
-use crate::cmd::ExtraArgs;
+use crate::cmd::{CommandRunner, ExtraArgs, SystemRunner};
 use crate::llms_full::LlmsFullMode;
 use crate::tasks::{DEFAULT_FUZZ_SECONDS, FuzzSeconds, FuzzTargetSelection, RtiScope, TestScope};
 
@@ -107,23 +108,15 @@ enum XtaskCommand {
     SkillFuzz,
 }
 
+#[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UsageSection {
+    #[verin(wire = "Core verification & development:")]
     Core,
+    #[verin(wire = "Formal verification & downstream consumers:")]
     Formal,
+    #[verin(wire = "Opt-in deep assurance:")]
     Deep,
-}
-
-impl UsageSection {
-    const ALL: [Self; 3] = [Self::Core, Self::Formal, Self::Deep];
-
-    const fn heading(self) -> &'static str {
-        match self {
-            Self::Core => "Core verification & development:",
-            Self::Formal => "Formal verification & downstream consumers:",
-            Self::Deep => "Opt-in deep assurance:",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -222,8 +215,8 @@ fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
 fn usage_text() -> String {
     let docs = command_docs();
     let mut out = String::from("Usage: cargo xtask <command> [args...]\n");
-    for section in UsageSection::ALL {
-        let _ = write!(out, "\n{}\n", section.heading());
+    for &section in UsageSection::members() {
+        let _ = write!(out, "\n{}\n", section.as_str());
         for &cmd in XtaskCommand::members() {
             let doc = docs[cmd];
             if doc.section == section {
@@ -232,10 +225,6 @@ fn usage_text() -> String {
         }
     }
     out
-}
-
-fn print_usage() {
-    print!("{}", usage_text());
 }
 
 fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String> {
@@ -263,7 +252,7 @@ fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String
             continue;
         }
 
-        let Some(head) = trimmed.split(':').next() else {
+        let Some((head, _)) = trimmed.split_once(':') else {
             return Err(format!("justfile: malformed recipe header `{trimmed}`"));
         };
         let Some(name) = head.split_whitespace().next() else {
@@ -311,8 +300,8 @@ pub(crate) fn verify_justfile_parity(root: &Path) -> Result<(), String> {
     ))
 }
 
-fn repo_root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+fn repo_root_from(manifest_dir: &Path) -> Result<PathBuf, String> {
+    manifest_dir
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| "failed to resolve repository root from CARGO_MANIFEST_DIR".to_owned())
@@ -507,12 +496,17 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, String> {
     }
 }
 
-fn dispatch(root: &Path, args: &[String]) -> Result<(), String> {
+fn dispatch(
+    root: &Path,
+    args: &[String],
+    runner: &mut impl CommandRunner,
+    out: &mut impl io::Write,
+) -> Result<(), String> {
     let req = match parse_cli(args) {
         Ok(req) => req,
         Err(err) => {
             if err.starts_with("unknown xtask command") {
-                print_usage();
+                drop(write!(out, "{}", usage_text()));
             }
             return Err(err);
         }
@@ -520,165 +514,455 @@ fn dispatch(root: &Path, args: &[String]) -> Result<(), String> {
 
     match req {
         CliRequest::Help => {
-            print_usage();
+            drop(write!(out, "{}", usage_text()));
             Ok(())
         }
-        CliRequest::Check => tasks::check(root),
-        CliRequest::FmtCheck => tasks::fmt_check(root),
-        CliRequest::Lint => tasks::lint(root),
-        CliRequest::Test(scope) => tasks::test(root, scope),
-        CliRequest::UiTests => tasks::ui_tests(root),
-        CliRequest::Examples => examples::run(root),
-        CliRequest::Docs => tasks::docs(root),
-        CliRequest::DocBuild => tasks::doc_build(root),
+        CliRequest::Check => tasks::check(root, runner),
+        CliRequest::FmtCheck => tasks::fmt_check(root, runner),
+        CliRequest::Lint => tasks::lint(root, runner),
+        CliRequest::Test(scope) => tasks::test(root, scope, runner),
+        CliRequest::UiTests => tasks::ui_tests(root, runner),
+        CliRequest::Examples => examples::run(root, runner),
+        CliRequest::Docs => tasks::docs(root, runner),
+        CliRequest::DocBuild => tasks::doc_build(root, runner),
         CliRequest::Verify => verify::run(root),
-        CliRequest::ShellLint => shell_lint::run(root),
-        CliRequest::Coverage => tasks::run_coverage(root),
+        CliRequest::ShellLint => shell_lint::run(root, runner),
+        CliRequest::Coverage => tasks::run_coverage(root, runner),
         CliRequest::LlmsFull(mode) => llms_full::run(root, mode),
-        CliRequest::Ci => tasks::ci(root),
-        CliRequest::VerusCore => tasks::verus_core(root),
-        CliRequest::VerusConsumer => tasks::verus_consumer(root),
-        CliRequest::Verus => tasks::verus(root),
-        CliRequest::PlainConsumers => tasks::plain_consumers(root),
-        CliRequest::Consumers => tasks::consumers(root),
-        CliRequest::Deny => tasks::deny(root),
-        CliRequest::Msrv => tasks::msrv(root),
-        CliRequest::Kani => tasks::kani(root),
-        CliRequest::SkillDiff => tasks::skill_diff(root),
-        CliRequest::Mutants(extra) => tasks::mutants(root, &extra),
-        CliRequest::VerusMutants(extra) => tasks::verus_mutants(root, &extra),
-        CliRequest::Rti(scope, extra) => tasks::rti(root, scope, &extra),
-        CliRequest::Fuzz { target, seconds } => tasks::fuzz(root, target, seconds),
-        CliRequest::SkillFuzz(seconds) => tasks::skill_fuzz(root, seconds),
+        CliRequest::Ci => tasks::ci(root, runner),
+        CliRequest::VerusCore => tasks::verus_core(root, runner),
+        CliRequest::VerusConsumer => tasks::verus_consumer(root, runner),
+        CliRequest::Verus => tasks::verus(root, runner),
+        CliRequest::PlainConsumers => tasks::plain_consumers(root, runner),
+        CliRequest::Consumers => tasks::consumers(root, runner),
+        CliRequest::Deny => tasks::deny(root, runner),
+        CliRequest::Msrv => tasks::msrv(root, runner),
+        CliRequest::Kani => tasks::kani(root, runner),
+        CliRequest::SkillDiff => tasks::skill_diff(root, runner),
+        CliRequest::Mutants(extra) => tasks::mutants(root, &extra, runner),
+        CliRequest::VerusMutants(extra) => tasks::verus_mutants(root, &extra, runner),
+        CliRequest::Rti(scope, extra) => tasks::rti(root, scope, &extra, runner),
+        CliRequest::Fuzz { target, seconds } => tasks::fuzz(root, target, seconds, runner),
+        CliRequest::SkillFuzz(seconds) => tasks::skill_fuzz(root, seconds, runner),
     }
 }
 
-fn main() -> ExitCode {
-    let root = match repo_root() {
+fn run_main(
+    manifest_dir: &Path,
+    args: &[String],
+    runner: &mut impl CommandRunner,
+    out: &mut impl io::Write,
+    err_out: &mut impl io::Write,
+) -> ExitCode {
+    let root = match repo_root_from(manifest_dir) {
         Ok(path) => path,
         Err(err) => {
-            eprintln!("xtask error: {err}");
+            drop(writeln!(err_out, "xtask error: {err}"));
             return ExitCode::FAILURE;
         }
     };
-    let args: Vec<String> = env::args().skip(1).collect();
-    match dispatch(&root, &args) {
+    match dispatch(&root, args, runner, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("xtask error: {err}");
+            drop(writeln!(err_out, "xtask error: {err}"));
             ExitCode::FAILURE
         }
     }
 }
 
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    run_main(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &args,
+        &mut SystemRunner,
+        &mut io::stdout(),
+        &mut io::stderr(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn valid_justfile_text() -> String {
+    let docs = command_docs();
+    let mut out = String::from(
+        "set shell := [\"bash\", \"--noprofile\", \"--norc\", \"-o\", \"errexit\", \"-o\", \"errtrace\", \"-o\", \"nounset\", \"-o\", \"pipefail\", \"-c\"]\n\n[private]\ndefault:\n\tjust --list\n\n",
+    );
+    for &cmd in XtaskCommand::members() {
+        let name = cmd.as_str();
+        let summary = docs[cmd].summary;
+        let _ = writeln!(out, "# {summary}\n{name}:\n    cargo xtask {name}\n");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    mod usage_text {
-        use super::super::{XtaskCommand, usage_text};
-
-        #[test]
-        fn documents_every_xtask_command() {
-            let usage = usage_text();
-            for cmd in XtaskCommand::members() {
-                assert!(
-                    usage.contains(cmd.as_str()),
-                    "usage missing command `{}`:\n{usage}",
-                    cmd.as_str()
-                );
-            }
-        }
-    }
-
     mod verify_justfile_parity {
-        use super::super::{repo_root, verify_justfile_parity};
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::{valid_justfile_text, verify_justfile_parity};
+        use crate::cmd::test_support::create_valid_fixture_repo;
 
         #[test]
-        fn matches_repository_justfile_in_order_and_summary() {
-            let root = repo_root().unwrap();
-            verify_justfile_parity(&root).unwrap();
-        }
-    }
+        fn accepts_matching_justfile_and_rejects_missing_malformed_and_drifted_files() {
+            let repo = create_valid_fixture_repo("verin_jfp_unit");
+            verify_justfile_parity(repo.path()).unwrap();
 
-    mod parse_justfile_recipe_docs {
-        use super::super::parse_justfile_recipe_docs;
+            assert!(
+                verify_justfile_parity(Path::new("/nonexistent/verin-justfile"))
+                    .unwrap_err()
+                    .contains("failed to read")
+            );
 
-        #[test]
-        fn parses_documented_recipes_and_rejects_undocumented_ones() {
-            let ok = parse_justfile_recipe_docs(
-                "set shell := [\"bash\", \"-c\"]\n\ndefault:\n    just --list\n\n# Fast check\ncheck:\n    cargo xtask check\n",
+            // Malformed line without colon.
+            fs::write(repo.path().join("justfile"), "no_colon_here\n").unwrap();
+            assert!(
+                verify_justfile_parity(repo.path())
+                    .unwrap_err()
+                    .contains("malformed recipe header")
+            );
+
+            // Empty recipe name before colon.
+            fs::write(repo.path().join("justfile"), ": body\n").unwrap();
+            assert!(verify_justfile_parity(repo.path()).unwrap_err().contains("empty recipe name"));
+
+            // Missing `# <summary>` doc comment (also covers `set ` clearing pending doc).
+            fs::write(
+                repo.path().join("justfile"),
+                "# stale\nset shell := [\"bash\", \"-c\"]\ncheck:\n    cargo xtask check\n",
             )
             .unwrap();
-            assert_eq!(ok, vec![("check".to_owned(), "Fast check".to_owned())]);
+            assert!(
+                verify_justfile_parity(repo.path())
+                    .unwrap_err()
+                    .contains("missing a `# <summary>` doc comment")
+            );
 
-            let err = parse_justfile_recipe_docs("check:\n    cargo xtask check\n").unwrap_err();
-            assert!(err.contains("missing a `# <summary>` doc comment"));
+            // Drifted summary at index 1 while index 0 matches.
+            let drifted = valid_justfile_text().replacen(
+                "Check rustfmt formatting across workspace and xtask",
+                "Wrong summary",
+                1,
+            );
+            fs::write(repo.path().join("justfile"), drifted).unwrap();
+            let diff_err = verify_justfile_parity(repo.path()).unwrap_err();
+            assert!(diff_err.contains("index 1:") && !diff_err.contains("index 0:"));
         }
     }
 
-    mod parse_cli {
-        use super::super::{CliRequest, parse_cli};
-        use crate::llms_full::LlmsFullMode;
-        use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, TestScope};
+    mod run_main {
+        use std::path::Path;
+        use std::process::ExitCode;
+
+        use super::super::{XtaskCommand, command_docs, run_main};
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
         fn args(items: &[&str]) -> Vec<String> {
             items.iter().map(|s| (*s).to_owned()).collect()
         }
 
+        fn call(
+            manifest_dir: &Path,
+            cli: &[&str],
+            runner: &mut FakeRunner,
+        ) -> (ExitCode, String, String) {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_main(manifest_dir, &args(cli), runner, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        }
+
         #[test]
-        fn handles_typed_commands_and_rejects_bad_arguments() {
-            assert_eq!(parse_cli(&[]), Ok(CliRequest::Help));
-            assert_eq!(parse_cli(&args(&["--help"])), Ok(CliRequest::Help));
+        fn handles_help_errors_and_invalid_manifest_dir() {
+            let repo = create_valid_fixture_repo("verin_rm_help");
+            let manifest_dir = repo.path().join("xtask");
+
+            // Invalid manifest_dir with no parent.
+            let mut r = FakeRunner::default();
+            let (code, out, err) = call(Path::new("/"), &["check"], &mut r);
+            assert_eq!(code, ExitCode::FAILURE);
+            assert_eq!(out, "");
+            assert!(err.contains("failed to resolve repository root"));
+
+            // Empty args and all help flags print complete usage text.
+            for cli in [&[][..], &["-h"], &["--help"], &["help"]] {
+                let mut hr = FakeRunner::default();
+                let (c, o, e) = call(&manifest_dir, cli, &mut hr);
+                assert_eq!(c, ExitCode::SUCCESS);
+                assert_eq!(e, "");
+                for heading in [
+                    "Core verification & development:",
+                    "Formal verification & downstream consumers:",
+                    "Opt-in deep assurance:",
+                ] {
+                    assert!(o.contains(heading));
+                }
+                let docs = command_docs();
+                let indented_lines = o.lines().filter(|l| l.starts_with("  ")).count();
+                assert_eq!(indented_lines, XtaskCommand::members().len());
+                for &cmd in XtaskCommand::members() {
+                    assert!(o.contains(docs[cmd].synopsis));
+                    assert!(o.contains(docs[cmd].summary));
+                }
+            }
+
+            // Unknown command prints usage AND stderr error.
+            let mut ur = FakeRunner::default();
+            let (c, o, e) = call(&manifest_dir, &["not-a-cmd"], &mut ur);
+            assert_eq!(c, ExitCode::FAILURE);
+            assert!(o.contains("Usage: cargo xtask"));
+            assert!(e.contains("unknown xtask command `not-a-cmd`"));
+
+            // Extra args on no-arg commands fail WITHOUT printing usage.
+            let no_arg_cmds = [
+                "check",
+                "fmt-check",
+                "lint",
+                "ui-tests",
+                "examples",
+                "docs",
+                "doc-build",
+                "verify",
+                "shell-lint",
+                "coverage",
+                "llms-full-check",
+                "ci",
+                "verus-core",
+                "verus-consumer",
+                "verus",
+                "plain-consumers",
+                "consumers",
+                "deny",
+                "msrv",
+                "kani",
+                "skill-diff",
+            ];
+            for cmd in no_arg_cmds {
+                let mut er = FakeRunner::default();
+                let (c, o, e) = call(&manifest_dir, &[cmd, "extra"], &mut er);
+                assert_eq!(c, ExitCode::FAILURE);
+                assert_eq!(o, "");
+                assert!(e.contains("does not accept extra arguments"));
+            }
+
+            // Invalid flags/args on parameterized commands.
+            for bad in [
+                &["test", "--bogus"][..],
+                &["test", "--skip-ui", "extra"],
+                &["llms-full", "--bogus"],
+                &["llms-full", "--check", "extra"],
+                &["mutants", ""],
+                &["verus-mutants", ""],
+                &["rti", ""],
+                &["rti-all", ""],
+                &["fuzz", "bad_target"],
+                &["fuzz", "bad_target", "10"],
+                &["fuzz", "all", "0"],
+                &["fuzz", "all", "86401"],
+                &["fuzz", "all", "abc"],
+                &["fuzz", "all", "10", "extra"],
+                &["skill-fuzz", "0"],
+                &["skill-fuzz", "abc"],
+                &["skill-fuzz", "10", "extra"],
+            ] {
+                let mut br = FakeRunner::default();
+                let (c, o, e) = call(&manifest_dir, bad, &mut br);
+                assert_eq!(c, ExitCode::FAILURE);
+                assert_eq!(o, "");
+                assert!(e.contains("xtask error:"));
+            }
+        }
+
+        #[test]
+        fn dispatches_every_xtask_command_to_its_exact_handler() {
+            let repo = create_valid_fixture_repo("verin_rm_disp");
+            let manifest_dir = repo.path().join("xtask");
+
+            // Simple status-based commands: verify exit code and exact program/args signature.
+            let cases: &[(&[&str], &str, usize)] = &[
+                (&["check"], "check", 2),
+                (&["fmt-check"], "fmt", 2),
+                (&["lint"], "clippy", 3),
+                (&["test"], "test", 3),
+                (&["test", "--skip-ui"], "--skip", 3),
+                (&["ui-tests"], "compile_fail", 1),
+                (&["examples"], "--example", 2),
+                (&["doc-build"], "doc", 1),
+                (&["deny"], "deny", 1),
+                (&["msrv"], "test", 1),
+                (&["kani"], "kani", 1),
+                (&["skill-diff"], "clippy", 2),
+                (&["mutants", "--list"], "--list", 1),
+                (&["verus-mutants", "--dry"], "--dry", 2),
+                (&["rti", "--flag"], "--flag", 1),
+                (&["rti-all", "--flag"], "--all-functions", 1),
+                (&["fuzz"], "-max_total_time=15", 4),
+                (&["fuzz", "fuzz_path_and_url"], "fuzz_path_and_url", 1),
+                (&["fuzz", "fuzz_path_and_url", "30"], "-max_total_time=30", 1),
+                (&["skill-fuzz"], "-max_total_time=15", 1),
+                (&["skill-fuzz", "42"], "-max_total_time=42", 1),
+            ];
+            for &(cli, expected_arg, expected_calls) in cases {
+                let mut r = FakeRunner::default();
+                let (code, _, err) = call(&manifest_dir, cli, &mut r);
+                assert_eq!(code, ExitCode::SUCCESS, "cmd={cli:?}, err={err}");
+                assert_eq!(r.status_calls.len(), expected_calls, "cmd={cli:?}");
+                assert!(
+                    r.status_calls.iter().any(|c| c.args.iter().any(|a| a == expected_arg)),
+                    "cmd={cli:?} missing `{expected_arg}` in {:?}",
+                    r.status_calls
+                );
+            }
+
+            // Output-based commands: docs, verus-core, verus-consumer, verus, plain-consumers, consumers.
+            let mut docs_r = FakeRunner::default();
+            docs_r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            assert_eq!(call(&manifest_dir, &["docs"], &mut docs_r).0, ExitCode::SUCCESS);
+            assert_eq!(docs_r.status_calls[0].program, "mado");
+
+            let mut vc_r = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["verus-core"], &mut vc_r).0, ExitCode::SUCCESS);
+            assert_eq!(vc_r.output_calls.len(), 2);
+
+            let mut vcon_r = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["verus-consumer"], &mut vcon_r).0, ExitCode::SUCCESS);
+            assert_eq!(vcon_r.output_calls.len(), 1);
+
+            let mut verus_all_r = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["verus"], &mut verus_all_r).0, ExitCode::SUCCESS);
+            assert_eq!(verus_all_r.output_calls.len(), 3);
+
+            let mut pc_r = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["plain-consumers"], &mut pc_r).0, ExitCode::SUCCESS);
+            assert_eq!(pc_r.output_calls.len(), 2);
+
+            let mut con_r = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["consumers"], &mut con_r).0, ExitCode::SUCCESS);
+            assert_eq!(con_r.output_calls.len(), 5);
+
+            // In-process commands: verify, shell-lint, coverage, llms-full, llms-full --check, llms-full-check, ci.
+            let mut vr = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["verify"], &mut vr).0, ExitCode::SUCCESS);
+
+            let mut slr = FakeRunner::default();
+            slr.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert_eq!(call(&manifest_dir, &["shell-lint"], &mut slr).0, ExitCode::SUCCESS);
+            assert_ne!(slr.stdin_calls.len(), 0);
+
+            let mut covr = FakeRunner::default();
+            covr.push_status(Err("cov_fail".to_owned()));
+            let (cov_c, _, cov_e) = call(&manifest_dir, &["coverage"], &mut covr);
+            assert_eq!(cov_c, ExitCode::FAILURE);
+            assert!(cov_e.contains("cov_fail"));
+
+            let mut lr = FakeRunner::default();
+            assert_eq!(call(&manifest_dir, &["llms-full"], &mut lr).0, ExitCode::SUCCESS);
             assert_eq!(
-                parse_cli(&args(&["test", "--skip-ui"])),
-                Ok(CliRequest::Test(TestScope::SkipUi))
+                call(&manifest_dir, &["llms-full", "--check"], &mut lr).0,
+                ExitCode::SUCCESS
             );
-            assert_eq!(
-                parse_cli(&args(&["llms-full", "--check"])),
-                Ok(CliRequest::LlmsFull(LlmsFullMode::Check))
-            );
-            assert_eq!(
-                parse_cli(&args(&["fuzz", "fuzz_path_and_url", "30"])),
-                Ok(CliRequest::Fuzz {
-                    target: FuzzTargetSelection::Single(FuzzTarget::PathAndUrl),
-                    seconds: FuzzSeconds::const_new::<30>(),
-                })
-            );
-            assert!(parse_cli(&args(&["unknown-cmd"])).is_err());
-            assert!(parse_cli(&args(&["check", "extra"])).is_err());
-            assert!(parse_cli(&args(&["test", "--bogus"])).is_err());
-            assert!(parse_cli(&args(&["fuzz", "not_a_target"])).is_err());
-            assert!(parse_cli(&args(&["fuzz", "all", "0"])).is_err());
-            assert!(parse_cli(&args(&["fuzz", "all", "86401"])).is_err());
+            assert_eq!(call(&manifest_dir, &["llms-full-check"], &mut lr).0, ExitCode::SUCCESS);
+
+            let mut cir = FakeRunner::default();
+            cir.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            cir.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "README.md\n".to_owned(),
+                stderr: String::new(),
+            }));
+            assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
+            assert_eq!(cir.status_calls.len(), 12);
         }
     }
 }
 
 #[cfg(test)]
 mod proptests {
-    mod usage_text {
+    mod verify_justfile_parity {
+        use std::fs;
+        use std::path::Path;
+
         use proptest::prelude::*;
 
-        use super::super::{XtaskCommand, usage_text};
+        use super::super::{valid_justfile_text, verify_justfile_parity};
+        use crate::cmd::test_support::create_valid_fixture_repo;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
+                cases: 16,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn always_mentions_every_command_wire_name(idx in 0usize..XtaskCommand::members().len()) {
-                let cmd = XtaskCommand::members()[idx];
-                prop_assert!(usage_text().contains(cmd.as_str()));
+            fn verifies_parity_and_reports_all_parse_and_drift_failures(
+                bad_summary in "[A-Za-z0-9]{1,20}",
+                bad_line in "[a-z]{1,12}",
+            ) {
+                let repo = create_valid_fixture_repo("verin_jfp_prop");
+                prop_assert!(verify_justfile_parity(repo.path()).is_ok());
+                prop_assert!(verify_justfile_parity(Path::new("/nonexistent/verin-jfp")).is_err());
+
+                fs::write(repo.path().join("justfile"), format!("{bad_line}\n")).unwrap();
+                prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains("malformed"));
+
+                fs::write(repo.path().join("justfile"), ": body\n").unwrap();
+                prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains("empty recipe name"));
+
+                fs::write(
+                    repo.path().join("justfile"),
+                    "# stale\nset shell := [\"bash\", \"-c\"]\ncheck:\n    echo ok\n",
+                )
+                .unwrap();
+                prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains("missing a `# <summary>`"));
+
+                let drifted = valid_justfile_text().replacen(
+                    "Check rustfmt formatting across workspace and xtask",
+                    &bad_summary,
+                    1,
+                );
+                fs::write(repo.path().join("justfile"), drifted).unwrap();
+                let err = verify_justfile_parity(repo.path()).unwrap_err();
+                prop_assert!(err.contains("index 1:") && !err.contains("index 0:"));
             }
         }
     }
 
-    mod verify_justfile_parity {
+    mod run_main {
+        use std::path::Path;
+        use std::process::ExitCode;
+
         use proptest::prelude::*;
 
-        use super::super::{repo_root, verify_justfile_parity};
+        use super::super::{XtaskCommand, command_docs, run_main};
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
+        use crate::tasks::FuzzTarget;
+
+        fn call(
+            manifest_dir: &Path,
+            cli: &[String],
+            runner: &mut FakeRunner,
+        ) -> (ExitCode, String, String) {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_main(manifest_dir, cli, runner, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -688,75 +972,188 @@ mod proptests {
             })]
 
             #[test]
-            fn repository_justfile_parity_always_holds(_seed in 0u8..8u8) {
-                let root = repo_root().unwrap();
-                prop_assert!(verify_justfile_parity(&root).is_ok());
-            }
-        }
-    }
-
-    mod parse_justfile_recipe_docs {
-        use proptest::prelude::*;
-
-        use super::super::parse_justfile_recipe_docs;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn extracts_recipe_name_and_summary_comment(
-                name in "[a-z][a-z0-9-]{0,16}",
-                summary in "[A-Za-z0-9][A-Za-z0-9 _-]{0,32}",
-            ) {
-                prop_assume!(name != "default");
-                let summary_trimmed = summary.trim().to_owned();
-                prop_assume!(!summary_trimmed.is_empty());
-                let src = format!("# {summary_trimmed}\n{name}:\n    cargo xtask {name}\n");
-                let parsed = parse_justfile_recipe_docs(&src).unwrap();
-                prop_assert_eq!(parsed, vec![(name, summary_trimmed)]);
-            }
-        }
-    }
-
-    mod parse_cli {
-        use proptest::prelude::*;
-
-        use super::super::{CliRequest, parse_cli};
-        use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection};
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn accepts_valid_fuzz_seconds_and_rejects_out_of_range(
-                valid in 1u32..=86_400u32,
+            fn routes_all_commands_help_and_errors_for_any_valid_parameters(
+                secs in 1u32..=86_400u32,
                 too_big in 86_401u32..=200_000u32,
                 target_idx in 0usize..FuzzTarget::members().len(),
+                unknown in "zzz_[a-z]{1,10}",
             ) {
-                let target = FuzzTarget::members()[target_idx];
-                let ok_args = vec![
-                    "fuzz".to_owned(),
-                    target.as_str().to_owned(),
-                    valid.to_string(),
-                ];
-                prop_assert_eq!(
-                    parse_cli(&ok_args),
-                    Ok(CliRequest::Fuzz {
-                        target: FuzzTargetSelection::Single(target),
-                        seconds: FuzzSeconds::try_new(valid).unwrap(),
-                    })
-                );
+                let repo = create_valid_fixture_repo("verin_rm_prop");
+                let manifest_dir = repo.path().join("xtask");
 
-                let bad_args = vec!["fuzz".to_owned(), "all".to_owned(), too_big.to_string()];
-                prop_assert!(parse_cli(&bad_args).is_err());
+                let mut r0 = FakeRunner::default();
+                let (c0, o0, e0) = call(Path::new("/"), &["check".to_owned()], &mut r0);
+                prop_assert_eq!(c0, ExitCode::FAILURE);
+                prop_assert_eq!(o0, "");
+                prop_assert!(e0.contains("failed to resolve repository root"));
+
+                for help in [vec![], vec!["-h".to_owned()], vec!["--help".to_owned()], vec!["help".to_owned()]] {
+                    let mut hr = FakeRunner::default();
+                    let (c, o, e) = call(&manifest_dir, &help, &mut hr);
+                    prop_assert_eq!(c, ExitCode::SUCCESS);
+                    prop_assert_eq!(e, "");
+                    for heading in [
+                        "Core verification & development:",
+                        "Formal verification & downstream consumers:",
+                        "Opt-in deep assurance:",
+                    ] {
+                        prop_assert!(o.contains(heading));
+                    }
+                    let docs = command_docs();
+                    let indented_lines = o.lines().filter(|l| l.starts_with("  ")).count();
+                    prop_assert_eq!(indented_lines, XtaskCommand::members().len());
+                    for &cmd in XtaskCommand::members() {
+                        prop_assert!(o.contains(docs[cmd].synopsis));
+                        prop_assert!(o.contains(docs[cmd].summary));
+                    }
+                }
+
+                let mut ur = FakeRunner::default();
+                let (uc, uo, ue) = call(&manifest_dir, std::slice::from_ref(&unknown), &mut ur);
+                prop_assert_eq!(uc, ExitCode::FAILURE);
+                prop_assert!(uo.contains("Usage: cargo xtask"));
+                prop_assert!(ue.contains("unknown xtask command"));
+
+                // Every no-arg command rejects extra args without printing usage.
+                let no_arg = [
+                    "check", "fmt-check", "lint", "ui-tests", "examples", "docs", "doc-build",
+                    "verify", "shell-lint", "coverage", "llms-full-check", "ci", "verus-core",
+                    "verus-consumer", "verus", "plain-consumers", "consumers", "deny", "msrv",
+                    "kani", "skill-diff",
+                ];
+                for cmd in no_arg {
+                    let mut er = FakeRunner::default();
+                    let (c, o, e) = call(&manifest_dir, &[cmd.to_owned(), "x".to_owned()], &mut er);
+                    prop_assert_eq!(c, ExitCode::FAILURE);
+                    prop_assert_eq!(o, "");
+                    prop_assert!(e.contains("does not accept extra arguments"));
+                }
+
+                // Invalid parameterized invocations.
+                let too_big_s = too_big.to_string();
+                let target = FuzzTarget::members()[target_idx].as_str().to_owned();
+                let secs_s = secs.to_string();
+                for bad in [
+                    vec!["test".to_owned(), "--bad".to_owned()],
+                    vec!["llms-full".to_owned(), "--bad".to_owned()],
+                    vec!["mutants".to_owned(), String::new()],
+                    vec!["verus-mutants".to_owned(), String::new()],
+                    vec!["rti".to_owned(), String::new()],
+                    vec!["rti-all".to_owned(), String::new()],
+                    vec!["fuzz".to_owned(), "bad".to_owned()],
+                    vec!["fuzz".to_owned(), "bad".to_owned(), secs_s.clone()],
+                    vec!["fuzz".to_owned(), target.clone(), too_big_s.clone()],
+                    vec!["fuzz".to_owned(), target.clone(), "abc".to_owned()],
+                    vec!["fuzz".to_owned(), target.clone(), secs_s.clone(), "x".to_owned()],
+                    vec!["skill-fuzz".to_owned(), too_big_s],
+                    vec!["skill-fuzz".to_owned(), "abc".to_owned()],
+                    vec!["skill-fuzz".to_owned(), secs_s.clone(), "x".to_owned()],
+                ] {
+                    let mut br = FakeRunner::default();
+                    let (c, o, _) = call(&manifest_dir, &bad, &mut br);
+                    prop_assert_eq!(c, ExitCode::FAILURE);
+                    prop_assert_eq!(o, "");
+                }
+
+                // Dispatch every single command cleanly.
+                let status_cmds: &[(&[&str], &str, usize)] = &[
+                    (&["check"], "check", 2),
+                    (&["fmt-check"], "fmt", 2),
+                    (&["lint"], "clippy", 3),
+                    (&["test"], "test", 3),
+                    (&["test", "--skip-ui"], "--skip", 3),
+                    (&["ui-tests"], "compile_fail", 1),
+                    (&["examples"], "--example", 2),
+                    (&["doc-build"], "doc", 1),
+                    (&["deny"], "deny", 1),
+                    (&["msrv"], "test", 1),
+                    (&["kani"], "kani", 1),
+                    (&["skill-diff"], "clippy", 2),
+                    (&["mutants", "--list"], "--list", 1),
+                    (&["verus-mutants", "--dry"], "--dry", 2),
+                    (&["rti", "--flag"], "--flag", 1),
+                    (&["rti-all", "--flag"], "--all-functions", 1),
+                    (&["fuzz"], "-max_total_time=15", 4),
+                    (&["skill-fuzz"], "-max_total_time=15", 1),
+                ];
+                for &(cli, expected_arg, expected_calls) in status_cmds {
+                    let owned: Vec<String> = cli.iter().map(|s| (*s).to_owned()).collect();
+                    let mut r = FakeRunner::default();
+                    let (c, _, _) = call(&manifest_dir, &owned, &mut r);
+                    prop_assert_eq!(c, ExitCode::SUCCESS);
+                    prop_assert_eq!(r.status_calls.len(), expected_calls);
+                    prop_assert!(r.status_calls.iter().any(|x| x.args.iter().any(|a| a == expected_arg)));
+                }
+
+                let mut f1 = FakeRunner::default();
+                prop_assert_eq!(
+                    call(&manifest_dir, &["fuzz".to_owned(), target.clone()], &mut f1).0,
+                    ExitCode::SUCCESS
+                );
+                prop_assert_eq!(f1.status_calls.len(), 1);
+
+                let mut f2 = FakeRunner::default();
+                prop_assert_eq!(
+                    call(&manifest_dir, &["fuzz".to_owned(), target, secs_s.clone()], &mut f2).0,
+                    ExitCode::SUCCESS
+                );
+                let expected_time = format!("-max_total_time={secs}");
+                prop_assert!(f2.status_calls[0].args.contains(&expected_time));
+
+                let mut sf = FakeRunner::default();
+                prop_assert_eq!(
+                    call(&manifest_dir, &["skill-fuzz".to_owned(), secs_s], &mut sf).0,
+                    ExitCode::SUCCESS
+                );
+                prop_assert!(sf.status_calls[0].args.contains(&expected_time));
+
+                let mut dr = FakeRunner::default();
+                dr.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                prop_assert_eq!(call(&manifest_dir, &["docs".to_owned()], &mut dr).0, ExitCode::SUCCESS);
+                prop_assert_eq!(dr.status_calls[0].program.as_str(), "mado");
+
+                let mut vc = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["verus-core".to_owned()], &mut vc).0, ExitCode::SUCCESS);
+                prop_assert_eq!(vc.output_calls.len(), 2);
+
+                let mut vcon = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["verus-consumer".to_owned()], &mut vcon).0, ExitCode::SUCCESS);
+                prop_assert_eq!(vcon.output_calls.len(), 1);
+
+                let mut v = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["verus".to_owned()], &mut v).0, ExitCode::SUCCESS);
+                prop_assert_eq!(v.output_calls.len(), 3);
+
+                let mut pc = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["plain-consumers".to_owned()], &mut pc).0, ExitCode::SUCCESS);
+                prop_assert_eq!(pc.output_calls.len(), 2);
+
+                let mut con = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["consumers".to_owned()], &mut con).0, ExitCode::SUCCESS);
+                prop_assert_eq!(con.output_calls.len(), 5);
+
+                let mut vr = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["verify".to_owned()], &mut vr).0, ExitCode::SUCCESS);
+
+                let mut slr = FakeRunner::default();
+                slr.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert_eq!(call(&manifest_dir, &["shell-lint".to_owned()], &mut slr).0, ExitCode::SUCCESS);
+                prop_assert!(!slr.stdin_calls.is_empty());
+
+                let mut covr = FakeRunner::default();
+                covr.push_status(Err("cov".to_owned()));
+                prop_assert_eq!(call(&manifest_dir, &["coverage".to_owned()], &mut covr).0, ExitCode::FAILURE);
+
+                let mut lr = FakeRunner::default();
+                prop_assert_eq!(call(&manifest_dir, &["llms-full".to_owned()], &mut lr).0, ExitCode::SUCCESS);
+                prop_assert_eq!(call(&manifest_dir, &["llms-full".to_owned(), "--check".to_owned()], &mut lr).0, ExitCode::SUCCESS);
+                prop_assert_eq!(call(&manifest_dir, &["llms-full-check".to_owned()], &mut lr).0, ExitCode::SUCCESS);
+
+                let mut cir = FakeRunner::default();
+                cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
+                prop_assert_eq!(cir.status_calls.len(), 12);
             }
         }
     }

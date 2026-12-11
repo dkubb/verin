@@ -6,6 +6,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Repo-relative normalized path (`1..=256` bytes, no leading `/`, `.`, `..`,
 /// `\`, `:`, or control characters).
@@ -74,16 +77,51 @@ pub enum Tool {
     Cargo,
     #[verin(wire = "cargo-verus")]
     CargoVerus,
+    #[verin(wire = "cargo-verus-mutants")]
+    CargoVerusMutants,
     #[verin(wire = "git")]
     Git,
     #[verin(wire = "mado")]
     Mado,
     #[verin(wire = "just")]
     Just,
+    #[verin(wire = "rti")]
+    Rti,
     #[verin(wire = "shellcheck")]
     Shellcheck,
     #[verin(wire = "shfmt")]
     Shfmt,
+}
+
+/// Closed set of compile-time static environment values used by `xtask`.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticEnvValue {
+    #[verin(wire = "--deny warnings")]
+    RustdocDenyWarnings,
+    #[verin(wire = "1.85.0")]
+    MsrvToolchain,
+    #[verin(wire = "nightly-2026-12-09")]
+    NightlyToolchain,
+}
+
+/// Typed environment value passed to [`CommandRunner`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvArg {
+    Static(StaticEnvValue),
+    Owned(EnvValue),
+    Dir(PathBuf),
+}
+
+impl EnvArg {
+    /// Returns the string representation for subprocess environment wiring.
+    pub fn as_str(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Static(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            Self::Owned(v) => std::borrow::Cow::Borrowed(v.as_inner().as_str()),
+            Self::Dir(p) => p.to_string_lossy(),
+        }
+    }
 }
 
 /// Executable target for subprocess helpers (closed standard tool or bounded override).
@@ -161,11 +199,14 @@ pub fn parse_repo_rel_path(repo_root: &Path, path: &Path) -> Result<RepoRelPath,
         .map_err(|e| format!("invalid repository-relative path `{}`: {e}", rel.display()))
 }
 
-/// Reads a bounded environment override for `var`, returning `None` when unset or empty.
-pub fn read_env_value(var: EnvVar) -> Result<Option<EnvValue>, String> {
-    match env::var(var.as_str()) {
-        Ok(raw) if raw.is_empty() => Ok(None),
-        Ok(raw) => EnvValue::try_new(raw)
+/// Parses a raw `std::env::var` outcome into a bounded optional [`EnvValue`].
+pub fn parse_env_var_result(
+    var: EnvVar,
+    raw: Result<String, env::VarError>,
+) -> Result<Option<EnvValue>, String> {
+    match raw {
+        Ok(val) if val.is_empty() => Ok(None),
+        Ok(val) => EnvValue::try_new(val)
             .map(Some)
             .map_err(|e| format!("invalid value for `{}`: {e}", var.as_str())),
         Err(env::VarError::NotPresent) => Ok(None),
@@ -175,6 +216,168 @@ pub fn read_env_value(var: EnvVar) -> Result<Option<EnvValue>, String> {
     }
 }
 
+/// Subprocess and environment boundary injected into `xtask` commands so
+/// every task is deterministically testable and mutation-testable.
+pub trait CommandRunner {
+    /// Reads a bounded environment override for `var`, returning `None` when unset or empty.
+    fn read_env(&self, var: EnvVar) -> Result<Option<EnvValue>, String>;
+
+    /// Runs `program` with configured stdio and returns an error on non-zero exit.
+    fn run_status(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        envs: &[(EnvVar, EnvArg)],
+        unset_envs: &[EnvVar],
+        stdin: StdinMode,
+        cwd: Option<&Path>,
+    ) -> Result<(), String>;
+
+    /// Runs `program` and captures stdout and stderr into a named [`CommandOutput`].
+    fn run_output(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        envs: &[(EnvVar, EnvArg)],
+        cwd: Option<&Path>,
+    ) -> Result<CommandOutput, String>;
+
+    /// Runs `program` with piped `stdin_data` and returns an error with combined output on failure.
+    fn run_stdin_program(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        stdin_data: &str,
+    ) -> Result<(), String>;
+}
+
+/// Production [`CommandRunner`] backed by `std::env` and `std::process::Command`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemRunner;
+
+fn format_failed_output(stdout: &str, stderr: &str) -> String {
+    let mut msg = String::new();
+    if !stdout.trim().is_empty() {
+        msg.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        if !msg.is_empty() {
+            msg.push('\n');
+        }
+        msg.push_str(stderr.trim_end());
+    }
+    msg
+}
+
+fn spawn_with_stdin(
+    name: &str,
+    args: &[&str],
+    stdin_data: &str,
+) -> std::io::Result<std::process::Output> {
+    let mut child = Command::new(name)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(child.stdin.take().map(|mut stdin| stdin.write_all(stdin_data.as_bytes())));
+    child.wait_with_output()
+}
+
+impl CommandRunner for SystemRunner {
+    fn read_env(&self, var: EnvVar) -> Result<Option<EnvValue>, String> {
+        parse_env_var_result(var, env::var(var.as_str()))
+    }
+
+    fn run_status(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        envs: &[(EnvVar, EnvArg)],
+        unset_envs: &[EnvVar],
+        stdin: StdinMode,
+        cwd: Option<&Path>,
+    ) -> Result<(), String> {
+        let name = program.as_str();
+        let mut cmd = Command::new(name);
+        cmd.args(args);
+        for key in unset_envs {
+            cmd.env_remove(key.as_str());
+        }
+        for (k, v) in envs {
+            cmd.env(k.as_str(), v.as_str().as_ref());
+        }
+        if matches!(stdin, StdinMode::Null) {
+            cmd.stdin(Stdio::null());
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        let status = cmd.status().map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
+        if status.success() { Ok(()) } else { Err(format!("`{name}` exited with status {status}")) }
+    }
+
+    fn run_output(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        envs: &[(EnvVar, EnvArg)],
+        cwd: Option<&Path>,
+    ) -> Result<CommandOutput, String> {
+        let name = program.as_str();
+        let mut cmd = Command::new(name);
+        cmd.args(args);
+        for (k, v) in envs {
+            cmd.env(k.as_str(), v.as_str().as_ref());
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        let output = cmd.output().map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
+        Ok(CommandOutput {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn run_stdin_program(
+        &mut self,
+        program: &Program,
+        args: &[&str],
+        stdin_data: &str,
+    ) -> Result<(), String> {
+        let name = program.as_str();
+        let output = spawn_with_stdin(name, args, stdin_data)
+            .map_err(|e| format!("failed to run `{name}`: {e}"))?;
+
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format_failed_output(
+                &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
+            ))
+        }
+    }
+}
+
+/// Closed set of safe single-segment temp file prefixes for PID-scoped files.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempFilePrefix {
+    #[verin(wire = "verin-llvm-cov")]
+    LlvmCov,
+}
+
+/// Closed set of safe single-segment temp directory prefixes for PID-scoped dirs.
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempDirPrefix {
+    #[verin(wire = "mutants-tmp")]
+    MutantsTmp,
+}
+
 /// RAII cleanup guard for a single temporary file inside `std::env::temp_dir()`.
 pub struct TempFileGuard {
     path: PathBuf,
@@ -182,8 +385,16 @@ pub struct TempFileGuard {
 
 impl TempFileGuard {
     /// Creates a guard for a validated single-segment entry inside `std::env::temp_dir()`.
+    #[cfg(test)]
     pub fn in_system_temp(name: &TempEntryName) -> Self {
         Self { path: env::temp_dir().join(name.as_inner()) }
+    }
+
+    /// Creates a PID-scoped `.json` temp file guard from a closed prefix set.
+    pub fn in_system_temp_pid_json(prefix: TempFilePrefix) -> Self {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let filename = format!("{}-{}-{seq}.json", prefix.as_str(), std::process::id());
+        Self { path: env::temp_dir().join(filename) }
     }
 
     /// Returns the guarded path.
@@ -205,8 +416,18 @@ pub struct TempDirGuard {
 
 impl TempDirGuard {
     /// Creates `base/<name>` and removes only that child directory on drop.
+    #[cfg(test)]
     pub fn create_under(base: &Path, name: &TempEntryName) -> Result<Self, String> {
         let path = base.join(name.as_inner());
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("failed to create temp dir {}: {e}", path.display()))?;
+        Ok(Self { path })
+    }
+
+    /// Creates a PID-scoped temp directory `base/<prefix>-<pid>-<seq>` from a closed prefix set.
+    pub fn create_under_pid(base: &Path, prefix: TempDirPrefix) -> Result<Self, String> {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("{}-{}-{seq}", prefix.as_str(), std::process::id()));
         fs::create_dir_all(&path)
             .map_err(|e| format!("failed to create temp dir {}: {e}", path.display()))?;
         Ok(Self { path })
@@ -224,129 +445,244 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Runs `program` with configured stdio and returns an error on non-zero exit.
-pub fn run_status<S: AsRef<str>>(
-    program: &Program,
-    args: &[S],
-    envs: &[(EnvVar, EnvValue)],
-    unset_envs: &[EnvVar],
-    stdin: StdinMode,
-    cwd: Option<&Path>,
-) -> Result<(), String> {
-    let name = program.as_str();
-    let mut cmd = Command::new(name);
-    for arg in args {
-        cmd.arg(arg.as_ref());
-    }
-    for key in unset_envs {
-        cmd.env_remove(key.as_str());
-    }
-    for (k, v) in envs {
-        cmd.env(k.as_str(), v.as_inner());
-    }
-    if matches!(stdin, StdinMode::Null) {
-        cmd.stdin(Stdio::null());
-    }
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    let status = cmd.status().map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("`{name}` exited with status {status}")) }
-}
-
-/// Runs `program` and captures stdout and stderr into a named [`CommandOutput`].
-pub fn run_output<S: AsRef<str>>(
-    program: &Program,
-    args: &[S],
-    envs: &[(EnvVar, EnvValue)],
-    cwd: Option<&Path>,
-) -> Result<CommandOutput, String> {
-    let name = program.as_str();
-    let mut cmd = Command::new(name);
-    for arg in args {
-        cmd.arg(arg.as_ref());
-    }
-    for (k, v) in envs {
-        cmd.env(k.as_str(), v.as_inner());
-    }
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    let output = cmd.output().map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
-    Ok(CommandOutput {
-        success: output.status.success(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
-}
-
-/// Runs `tool` with piped `stdin_data` and returns an error with combined output on failure.
-pub fn run_stdin_tool(tool: Tool, args: &[&str], stdin_data: &str) -> Result<(), String> {
-    let name = tool.as_str();
-    let mut child = Command::new(name)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_data.as_bytes())
-            .map_err(|e| format!("failed writing stdin to `{name}`: {e}"))?;
-    }
-
-    let output =
-        child.wait_with_output().map_err(|e| format!("failed waiting for `{name}`: {e}"))?;
-
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let mut msg = String::new();
-        if !stdout.trim().is_empty() {
-            msg.push_str(stdout.trim_end());
-        }
-        if !stderr.trim().is_empty() {
-            if !msg.is_empty() {
-                msg.push('\n');
-            }
-            msg.push_str(stderr.trim_end());
-        }
-        Err(msg)
-    }
-}
-
 /// Returns environment overrides prepending a local `.tools/verus-*` directory
 /// (if present) and setting `VERUS_Z3_PATH`.
-pub fn verus_env(repo_root: &Path) -> Result<Vec<(EnvVar, EnvValue)>, String> {
+pub fn verus_env(
+    repo_root: &Path,
+    runner: &impl CommandRunner,
+) -> Result<Vec<(EnvVar, EnvArg)>, String> {
     let Some(dir) =
         VerusToolDir::members().iter().map(|d| repo_root.join(d.as_str())).find(|p| p.is_dir())
     else {
         return Ok(Vec::new());
     };
 
-    let mut envs = Vec::new();
-    let current_path = env::var(EnvVar::Path.as_str()).unwrap_or_default();
-    let new_path = if current_path.is_empty() {
-        dir.display().to_string()
-    } else {
-        format!("{}:{current_path}", dir.display())
+    let new_path = match runner.read_env(EnvVar::Path)? {
+        Some(existing) => format!("{}:{}", dir.display(), existing.as_inner()),
+        None => dir.display().to_string(),
     };
-    envs.push((
-        EnvVar::Path,
-        EnvValue::try_new(new_path).map_err(|e| format!("invalid PATH override: {e}"))?,
-    ));
+    let z3_res = match runner.read_env(EnvVar::VerusZ3Path)? {
+        Some(existing) => Ok(existing),
+        None => EnvValue::try_new(dir.join("z3").display().to_string()),
+    };
+    EnvValue::try_new(new_path)
+        .and_then(|path_val| {
+            z3_res.map(|z3_val| {
+                vec![
+                    (EnvVar::Path, EnvArg::Owned(path_val)),
+                    (EnvVar::VerusZ3Path, EnvArg::Owned(z3_val)),
+                ]
+            })
+        })
+        .map_err(|err| format!("invalid environment override: {err}"))
+}
 
-    let z3 = match read_env_value(EnvVar::VerusZ3Path)? {
-        Some(existing) => existing,
-        None => EnvValue::try_new(dir.join("z3").display().to_string())
-            .map_err(|e| format!("invalid VERUS_Z3_PATH: {e}"))?,
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod test_support {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        CommandOutput, CommandRunner, EnvArg, EnvValue, EnvVar, Program, StdinMode, TEMP_SEQ,
+        TempDirGuard, TempEntryName,
     };
-    envs.push((EnvVar::VerusZ3Path, z3));
-    Ok(envs)
+
+    pub(crate) fn write_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    pub(crate) fn verus_directives(body: usize, trait_spec: usize, type_spec: usize) -> String {
+        let mut out = String::from("verus! {\n");
+        for i in 0..body {
+            let _ = writeln!(out, "#[verifier::external_body] fn b{i}() {{}}");
+        }
+        for i in 0..trait_spec {
+            let _ = writeln!(out, "#[verifier::external_trait_specification] trait Tr{i} {{}}");
+        }
+        for i in 0..type_spec {
+            let _ = writeln!(out, "#[verifier::external_type_specification] struct Ty{i};");
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// Creates a self-contained minimal repository passing `verify`, `shell_lint`,
+    /// `llms_full --check`, `examples`, and `verify_justfile_parity`.
+    pub(crate) fn create_valid_fixture_repo(prefix: &str) -> TempDirGuard {
+        let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name =
+            TempEntryName::try_new(format!("{prefix}_{}_{seq}", std::process::id())).unwrap();
+        let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+        let r = dir.path();
+
+        write_file(r, "Cargo.toml", "[[example]]\nname = \"demo\"\n");
+        write_file(r, "README.md", "# verin\n");
+        write_file(r, "skills/verin/SKILL.md", "# skill\n");
+        write_file(r, "examples/demo.rs", "fn main() {}\n");
+
+        write_file(r, "src/lib.rs", "pub fn ok() {}\n");
+        write_file(r, "crates/verin-core/src/kernel/carrier.rs", &verus_directives(3, 0, 0));
+        write_file(r, "crates/verin-core/src/kernel/traits.rs", &verus_directives(1, 0, 0));
+        write_file(r, "crates/verin-core/src/verus_proofs.rs", &verus_directives(7, 6, 47));
+        write_file(r, "crates/verin-macros-impl/src/verus_emit.rs", &verus_directives(0, 0, 5));
+        write_file(r, "tests/verus_consumer/src/lib.rs", "pub fn ok() {}\n");
+        write_file(r, "tests/plain_consumer/src/lib.rs", "pub fn ok() {}\n");
+        write_file(r, "tests/no_std_consumer/src/lib.rs", "pub fn ok() {}\n");
+        write_file(r, "xtask/src/lib.rs", "pub fn ok() {}\n");
+
+        write_file(r, "justfile", &crate::valid_justfile_text());
+        write_file(
+            r,
+            ".github/workflows/ci.yml",
+            concat!(
+                "name: CI\n",
+                "defaults:\n",
+                "  run:\n",
+                "    shell: bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail {0}\n",
+                "jobs:\n",
+                "  check:\n",
+                "    steps:\n",
+                "      - name: Check\n",
+                "        run: echo ok\n",
+            ),
+        );
+        crate::llms_full::run(r, crate::llms_full::LlmsFullMode::Write).unwrap();
+        dir
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct RecordedStatus {
+        pub(crate) program: String,
+        pub(crate) args: Vec<String>,
+        pub(crate) envs: Vec<(EnvVar, String)>,
+        pub(crate) unset_envs: Vec<EnvVar>,
+        pub(crate) stdin: StdinMode,
+        pub(crate) cwd: Option<PathBuf>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct RecordedOutput {
+        pub(crate) program: String,
+        pub(crate) args: Vec<String>,
+        pub(crate) envs: Vec<(EnvVar, String)>,
+        pub(crate) cwd: Option<PathBuf>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct RecordedStdin {
+        pub(crate) program: String,
+        pub(crate) args: Vec<String>,
+        pub(crate) stdin_data: String,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FakeRunner {
+        pub(crate) envs: BTreeMap<String, Result<Option<EnvValue>, String>>,
+        pub(crate) status_results: VecDeque<Result<(), String>>,
+        pub(crate) output_results: VecDeque<Result<CommandOutput, String>>,
+        pub(crate) stdin_results: VecDeque<Result<(), String>>,
+        pub(crate) write_output_path: Option<String>,
+        pub(crate) status_calls: Vec<RecordedStatus>,
+        pub(crate) output_calls: Vec<RecordedOutput>,
+        pub(crate) stdin_calls: Vec<RecordedStdin>,
+    }
+
+    impl FakeRunner {
+        pub(crate) fn set_env(&mut self, var: EnvVar, value: &str) {
+            self.envs.insert(
+                var.as_str().to_owned(),
+                Ok(Some(EnvValue::try_new(value.to_owned()).unwrap())),
+            );
+        }
+
+        pub(crate) fn set_env_err(&mut self, var: EnvVar, err: &str) {
+            self.envs.insert(var.as_str().to_owned(), Err(err.to_owned()));
+        }
+
+        pub(crate) fn push_status(&mut self, res: Result<(), String>) {
+            self.status_results.push_back(res);
+        }
+
+        pub(crate) fn push_output(&mut self, res: Result<CommandOutput, String>) {
+            self.output_results.push_back(res);
+        }
+
+        pub(crate) fn push_stdin(&mut self, res: Result<(), String>) {
+            self.stdin_results.push_back(res);
+        }
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn read_env(&self, var: EnvVar) -> Result<Option<EnvValue>, String> {
+            self.envs.get(var.as_str()).cloned().unwrap_or(Ok(None))
+        }
+
+        fn run_status(
+            &mut self,
+            program: &Program,
+            args: &[&str],
+            envs: &[(EnvVar, EnvArg)],
+            unset_envs: &[EnvVar],
+            stdin: StdinMode,
+            cwd: Option<&Path>,
+        ) -> Result<(), String> {
+            if let Some(payload) = &self.write_output_path {
+                for pair in args.windows(2) {
+                    if pair[0] == "--output-path" {
+                        drop(fs::write(pair[1], payload));
+                    }
+                }
+            }
+            self.status_calls.push(RecordedStatus {
+                program: program.as_str().to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                envs: envs.iter().map(|(k, v)| (*k, v.as_str().into_owned())).collect(),
+                unset_envs: unset_envs.to_vec(),
+                stdin,
+                cwd: cwd.map(Path::to_path_buf),
+            });
+            self.status_results.pop_front().unwrap_or(Ok(()))
+        }
+
+        fn run_output(
+            &mut self,
+            program: &Program,
+            args: &[&str],
+            envs: &[(EnvVar, EnvArg)],
+            cwd: Option<&Path>,
+        ) -> Result<CommandOutput, String> {
+            self.output_calls.push(RecordedOutput {
+                program: program.as_str().to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                envs: envs.iter().map(|(k, v)| (*k, v.as_str().into_owned())).collect(),
+                cwd: cwd.map(Path::to_path_buf),
+            });
+            self.output_results.pop_front().unwrap_or_else(|| {
+                Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() })
+            })
+        }
+
+        fn run_stdin_program(
+            &mut self,
+            program: &Program,
+            args: &[&str],
+            stdin_data: &str,
+        ) -> Result<(), String> {
+            self.stdin_calls.push(RecordedStdin {
+                program: program.as_str().to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                stdin_data: stdin_data.to_owned(),
+            });
+            self.stdin_results.pop_front().unwrap_or(Ok(()))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +717,24 @@ mod tests {
         }
     }
 
+    mod env_arg {
+        mod as_str {
+            use std::path::PathBuf;
+
+            use super::super::super::{EnvArg, EnvValue, StaticEnvValue};
+
+            #[test]
+            fn formats_static_owned_and_dir_variants() {
+                for &member in StaticEnvValue::members() {
+                    assert_eq!(EnvArg::Static(member).as_str().as_ref(), member.as_str());
+                }
+                let owned = EnvValue::try_new("custom".to_owned()).unwrap();
+                assert_eq!(EnvArg::Owned(owned).as_str().as_ref(), "custom");
+                assert_eq!(EnvArg::Dir(PathBuf::from("/tmp/x")).as_str().as_ref(), "/tmp/x");
+            }
+        }
+    }
+
     mod program {
         mod as_str {
             use super::super::super::{ExecutablePath, Program, Tool};
@@ -400,13 +754,237 @@ mod tests {
         use super::super::{RepoRelPath, parse_repo_rel_path};
 
         #[test]
-        fn accepts_descendant_paths_and_rejects_outside_paths() {
+        fn accepts_descendant_paths_and_rejects_outside_or_empty_paths() {
             let root = Path::new("/repo");
             assert_eq!(
                 parse_repo_rel_path(root, Path::new("/repo/src/lib.rs")).unwrap(),
                 RepoRelPath::try_new("src/lib.rs".to_owned()).unwrap()
             );
-            assert!(parse_repo_rel_path(root, Path::new("/other/src/lib.rs")).is_err());
+            let outside = parse_repo_rel_path(root, Path::new("/other/src/lib.rs")).unwrap_err();
+            assert!(outside.contains("outside repository root"));
+            let invalid = parse_repo_rel_path(root, root).unwrap_err();
+            assert!(invalid.contains("invalid repository-relative path"));
+        }
+    }
+
+    mod parse_env_var_result {
+        use std::env::VarError;
+        use std::ffi::OsString;
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStringExt;
+
+        use super::super::{EnvValue, EnvVar, parse_env_var_result};
+
+        #[test]
+        fn handles_present_empty_oversized_absent_and_non_utf8_values() {
+            assert_eq!(parse_env_var_result(EnvVar::Path, Ok(String::new())), Ok(None));
+            assert_eq!(
+                parse_env_var_result(EnvVar::Path, Ok("/usr/bin".to_owned())),
+                Ok(Some(EnvValue::try_new("/usr/bin".to_owned()).unwrap()))
+            );
+            let oversized = "x".repeat(65_537);
+            let err = parse_env_var_result(EnvVar::Path, Ok(oversized)).unwrap_err();
+            assert!(err.contains("invalid value for `PATH`"));
+            assert_eq!(parse_env_var_result(EnvVar::Path, Err(VarError::NotPresent)), Ok(None));
+            #[cfg(unix)]
+            let non_utf8 = OsString::from_vec(vec![0xff]);
+            #[cfg(not(unix))]
+            let non_utf8 = OsString::from("bad");
+            let utf8_err = parse_env_var_result(EnvVar::Path, Err(VarError::NotUnicode(non_utf8)))
+                .unwrap_err();
+            assert!(utf8_err.contains("not valid UTF-8"));
+        }
+    }
+
+    mod system_runner {
+        mod command_runner {
+            mod read_env {
+                use super::super::super::super::{CommandRunner, EnvVar, SystemRunner};
+
+                #[test]
+                fn reads_process_environment_without_error() {
+                    let runner = SystemRunner;
+                    assert!(runner.read_env(EnvVar::Path).unwrap().is_some());
+                }
+            }
+
+            mod run_status {
+                use std::path::Path;
+
+                use super::super::super::super::{
+                    CommandRunner, EnvArg, EnvValue, EnvVar, ExecutablePath, Program, StdinMode,
+                    SystemRunner,
+                };
+
+                #[test]
+                fn handles_success_failure_env_stdin_cwd_and_spawn_error() {
+                    let mut runner = SystemRunner;
+                    let sh =
+                        Program::Custom(ExecutablePath::try_new("/bin/sh".to_owned()).unwrap());
+                    let val = EnvArg::Owned(EnvValue::try_new("hello".to_owned()).unwrap());
+                    runner
+                        .run_status(
+                            &sh,
+                            &["-c", "test \"$RUSTDOCFLAGS\" = hello && test -z \"${TMPDIR:-}\""],
+                            &[(EnvVar::RustdocFlags, val)],
+                            &[EnvVar::TmpDir],
+                            StdinMode::Null,
+                            Some(Path::new("/tmp")),
+                        )
+                        .unwrap();
+                    runner
+                        .run_status(&sh, &["-c", "exit 0"], &[], &[], StdinMode::Inherit, None)
+                        .unwrap();
+
+                    let fail = runner
+                        .run_status(&sh, &["-c", "exit 1"], &[], &[], StdinMode::Null, None)
+                        .unwrap_err();
+                    assert!(fail.contains("exited with status"));
+
+                    let missing = Program::Custom(
+                        ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                            .unwrap(),
+                    );
+                    let spawn_err = runner
+                        .run_status(&missing, &[], &[], &[], StdinMode::Null, None)
+                        .unwrap_err();
+                    assert!(spawn_err.contains("failed to spawn"));
+                }
+            }
+
+            mod run_output {
+                use std::path::Path;
+
+                use super::super::super::super::{
+                    CommandRunner, EnvArg, EnvValue, EnvVar, ExecutablePath, Program, SystemRunner,
+                };
+
+                #[test]
+                fn captures_stdout_stderr_status_env_cwd_and_spawn_error() {
+                    let mut runner = SystemRunner;
+                    let sh =
+                        Program::Custom(ExecutablePath::try_new("/bin/sh".to_owned()).unwrap());
+                    let val = EnvArg::Owned(EnvValue::try_new("verin_out".to_owned()).unwrap());
+                    let ok = runner
+                        .run_output(
+                            &sh,
+                            &["-c", "printf '%s' \"$RUSTDOCFLAGS\"; printf 'err' >&2"],
+                            &[(EnvVar::RustdocFlags, val)],
+                            Some(Path::new("/tmp")),
+                        )
+                        .unwrap();
+                    assert!(ok.success);
+                    assert_eq!(ok.stdout, "verin_out");
+                    assert_eq!(ok.stderr, "err");
+
+                    let bad = runner.run_output(&sh, &["-c", "exit 1"], &[], None).unwrap();
+                    assert!(!bad.success);
+
+                    let missing = Program::Custom(
+                        ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                            .unwrap(),
+                    );
+                    let err = runner.run_output(&missing, &[], &[], None).unwrap_err();
+                    assert!(err.contains("failed to spawn"));
+                }
+            }
+
+            mod run_stdin_program {
+                use super::super::super::super::{
+                    CommandRunner, ExecutablePath, Program, SystemRunner,
+                };
+
+                #[test]
+                fn pipes_stdin_and_formats_all_failure_output_combinations() {
+                    let mut runner = SystemRunner;
+                    let sh =
+                        Program::Custom(ExecutablePath::try_new("/bin/sh".to_owned()).unwrap());
+                    runner.run_stdin_program(&sh, &["-c", "test \"$(cat)\" = ok"], "ok").unwrap();
+
+                    let out_only = runner
+                        .run_stdin_program(&sh, &["-c", "printf 'out_msg\\n'; exit 1"], "")
+                        .unwrap_err();
+                    assert_eq!(out_only, "out_msg");
+
+                    let err_only = runner
+                        .run_stdin_program(&sh, &["-c", "printf 'err_msg\\n' >&2; exit 1"], "")
+                        .unwrap_err();
+                    assert_eq!(err_only, "err_msg");
+
+                    let both = runner
+                        .run_stdin_program(
+                            &sh,
+                            &["-c", "printf 'out\\n'; printf 'err\\n' >&2; exit 1"],
+                            "",
+                        )
+                        .unwrap_err();
+                    assert_eq!(both, "out\nerr");
+
+                    let empty = runner.run_stdin_program(&sh, &["-c", "exit 1"], "").unwrap_err();
+                    assert_eq!(empty, "");
+
+                    let missing = Program::Custom(
+                        ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                            .unwrap(),
+                    );
+                    let spawn_err = runner.run_stdin_program(&missing, &[], "").unwrap_err();
+                    assert_ne!(spawn_err, "");
+                }
+            }
+        }
+    }
+
+    mod verus_env {
+        use std::fs;
+
+        use super::super::test_support::FakeRunner;
+        use super::super::{EnvVar, TempDirGuard, TempEntryName, verus_env};
+
+        #[test]
+        fn discovers_verus_dir_and_merges_path_and_z3_overrides() {
+            let name =
+                TempEntryName::try_new(format!("verin_verus_env_test_{}", std::process::id()))
+                    .unwrap();
+            let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+            let mut runner = FakeRunner::default();
+            assert_eq!(verus_env(dir.path(), &runner).unwrap(), Vec::new());
+
+            let verus_dir = dir.path().join(".tools/verus-arm64-macos");
+            fs::create_dir_all(&verus_dir).unwrap();
+
+            // Neither PATH nor VERUS_Z3_PATH set.
+            let envs_empty = verus_env(dir.path(), &runner).unwrap();
+            assert_eq!(envs_empty.len(), 2);
+            assert_eq!(envs_empty[0].0, EnvVar::Path);
+            assert_eq!(envs_empty[0].1.as_str().as_ref(), verus_dir.display().to_string());
+            assert_eq!(envs_empty[1].0, EnvVar::VerusZ3Path);
+            assert_eq!(
+                envs_empty[1].1.as_str().as_ref(),
+                verus_dir.join("z3").display().to_string()
+            );
+
+            // Both PATH and VERUS_Z3_PATH set.
+            runner.set_env(EnvVar::Path, "/usr/bin");
+            runner.set_env(EnvVar::VerusZ3Path, "/custom/z3");
+            let envs_set = verus_env(dir.path(), &runner).unwrap();
+            assert_eq!(
+                envs_set[0].1.as_str().as_ref(),
+                format!("{}:/usr/bin", verus_dir.display())
+            );
+            assert_eq!(envs_set[1].1.as_str().as_ref(), "/custom/z3");
+
+            // Propagates env errors and oversized PATH override.
+            runner.set_env(EnvVar::Path, &"a".repeat(65_536));
+            assert!(
+                verus_env(dir.path(), &runner)
+                    .unwrap_err()
+                    .contains("invalid environment override")
+            );
+            runner.set_env_err(EnvVar::Path, "bad path env");
+            assert_eq!(verus_env(dir.path(), &runner).unwrap_err(), "bad path env");
+            runner.set_env(EnvVar::Path, "/usr/bin");
+            runner.set_env_err(EnvVar::VerusZ3Path, "bad z3 env");
+            assert_eq!(verus_env(dir.path(), &runner).unwrap_err(), "bad z3 env");
         }
     }
 
@@ -478,14 +1056,55 @@ mod tests {
                 assert!(!path.exists());
             }
         }
+        mod in_system_temp_pid_json {
+            use super::super::super::{TempFileGuard, TempFilePrefix};
+
+            #[test]
+            fn anchors_pid_json_under_system_temp_and_cleans_up() {
+                let path = {
+                    let guard = TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov);
+                    assert_eq!(guard.path().parent(), Some(std::env::temp_dir().as_path()));
+                    assert!(guard.path().to_string_lossy().ends_with(".json"));
+                    std::fs::write(guard.path(), "{}").unwrap();
+                    guard.path().to_path_buf()
+                };
+                assert!(!path.exists());
+            }
+        }
     }
 
     mod temp_dir_guard {
+        mod create_under_pid {
+            use super::super::super::{TempDirGuard, TempDirPrefix};
+
+            #[test]
+            fn creates_pid_dir_and_cleans_up_on_drop_and_fails_on_file_parent() {
+                let path = {
+                    let guard = TempDirGuard::create_under_pid(
+                        &std::env::temp_dir(),
+                        TempDirPrefix::MutantsTmp,
+                    )
+                    .unwrap();
+                    assert!(guard.path().is_dir());
+                    guard.path().to_path_buf()
+                };
+                assert!(!path.exists());
+
+                let blocker = std::env::temp_dir()
+                    .join(format!("verin_cmd_pid_blocker_{}", std::process::id()));
+                std::fs::write(&blocker, "file").unwrap();
+                let err = TempDirGuard::create_under_pid(&blocker, TempDirPrefix::MutantsTmp)
+                    .err()
+                    .unwrap();
+                drop(std::fs::remove_file(&blocker));
+                assert!(err.contains("failed to create temp dir"));
+            }
+        }
         mod create_under {
             use super::super::super::{TempDirGuard, TempEntryName};
 
             #[test]
-            fn creates_directory_under_parent_and_removes_on_drop() {
+            fn creates_directory_under_parent_removes_on_drop_and_fails_on_file_parent() {
                 let name =
                     TempEntryName::try_new(format!("verin_cmd_test_dir_{}", std::process::id()))
                         .unwrap();
@@ -496,6 +1115,13 @@ mod tests {
                     guard.path().to_path_buf()
                 };
                 assert!(!path.exists());
+
+                let blocker =
+                    std::env::temp_dir().join(format!("verin_cmd_blocker_{}", std::process::id()));
+                std::fs::write(&blocker, "file").unwrap();
+                let err = TempDirGuard::create_under(&blocker, &name).err().unwrap();
+                drop(std::fs::remove_file(&blocker));
+                assert!(err.contains("failed to create temp dir"));
             }
         }
     }
@@ -524,6 +1150,8 @@ mod proptests {
                     let mut out = Vec::new();
                     parsed.extend_strings(&mut out);
                     prop_assert_eq!(out, items);
+                    prop_assert!(ExtraArgs::parse(&[String::new()]).is_err());
+                    prop_assert!(ExtraArgs::parse(&vec!["x".to_owned(); 129]).is_err());
                 }
             }
         }
@@ -551,6 +1179,43 @@ mod proptests {
                     let mut expected = prefix;
                     expected.extend(extra);
                     prop_assert_eq!(out, expected);
+                }
+            }
+        }
+    }
+
+    mod env_arg {
+        mod as_str {
+            use std::path::PathBuf;
+
+            use proptest::prelude::*;
+
+            use super::super::super::{EnvArg, EnvValue, StaticEnvValue};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn formats_static_owned_and_dir_variants(
+                    raw in "[a-zA-Z0-9._/-]{1,32}",
+                    dir in "/[a-z0-9_-]{1,16}/[a-z0-9_-]{1,16}",
+                ) {
+                    for &member in StaticEnvValue::members() {
+                        let static_arg = EnvArg::Static(member);
+                        let static_str = static_arg.as_str();
+                        prop_assert_eq!(static_str.as_ref(), member.as_str());
+                    }
+                    let owned = EnvValue::try_new(raw.clone()).unwrap();
+                    let owned_arg = EnvArg::Owned(owned);
+                    let owned_str = owned_arg.as_str();
+                    prop_assert_eq!(owned_str.as_ref(), raw.as_str());
+                    let dir_arg = EnvArg::Dir(PathBuf::from(&dir));
+                    let dir_str = dir_arg.as_str();
+                    prop_assert_eq!(dir_str.as_ref(), dir.as_str());
                 }
             }
         }
@@ -598,7 +1263,7 @@ mod proptests {
             })]
 
             #[test]
-            fn accepts_clean_descendants_and_rejects_external_paths(
+            fn accepts_clean_descendants_and_rejects_external_or_empty_paths(
                 dir in "[a-z][a-z0-9_-]{0,12}",
                 file in "[a-z][a-z0-9_-]{0,12}\\.rs",
             ) {
@@ -608,7 +1273,292 @@ mod proptests {
                 prop_assert_eq!(rel.as_inner(), &format!("{dir}/{file}"));
 
                 let outside = Path::new("/other").join(&dir).join(&file);
-                prop_assert!(parse_repo_rel_path(root, &outside).is_err());
+                prop_assert!(parse_repo_rel_path(root, &outside).unwrap_err().contains("outside"));
+                prop_assert!(parse_repo_rel_path(root, root).unwrap_err().contains("invalid"));
+            }
+        }
+    }
+
+    mod parse_env_var_result {
+        use std::env::VarError;
+        use std::ffi::OsString;
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStringExt;
+
+        use proptest::prelude::*;
+
+        use super::super::{EnvVar, parse_env_var_result};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn classifies_all_env_var_outcomes(
+                var_idx in 0usize..EnvVar::members().len(),
+                val in "[a-zA-Z0-9/_:-]{1,32}",
+            ) {
+                let var = EnvVar::members()[var_idx];
+                prop_assert_eq!(parse_env_var_result(var, Ok(String::new())), Ok(None));
+                let ok = parse_env_var_result(var, Ok(val.clone())).unwrap().unwrap();
+                prop_assert_eq!(ok.as_inner(), &val);
+                prop_assert!(parse_env_var_result(var, Ok("a".repeat(65_537))).is_err());
+                prop_assert_eq!(parse_env_var_result(var, Err(VarError::NotPresent)), Ok(None));
+                #[cfg(unix)]
+                let bad = OsString::from_vec(vec![0xff]);
+                #[cfg(not(unix))]
+                let bad = OsString::from("bad");
+                prop_assert!(parse_env_var_result(var, Err(VarError::NotUnicode(bad))).is_err());
+            }
+        }
+    }
+
+    mod system_runner {
+        mod command_runner {
+            mod read_env {
+                use proptest::prelude::*;
+
+                use super::super::super::super::{CommandRunner, EnvVar, SystemRunner};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 8,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn reads_path_successfully(_seed in 0u8..8u8) {
+                        let runner = SystemRunner;
+                        prop_assert!(runner.read_env(EnvVar::Path).unwrap().is_some());
+                    }
+                }
+            }
+
+            mod run_status {
+                use std::path::Path;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::{
+                    CommandRunner, EnvArg, EnvValue, EnvVar, ExecutablePath, Program, StdinMode,
+                    SystemRunner,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 8,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn honors_env_unset_stdin_cwd_exit_code_and_spawn_errors(
+                        val in "[a-z0-9]{1,12}",
+                    ) {
+                        let mut runner = SystemRunner;
+                        let sh = Program::Custom(
+                            ExecutablePath::try_new("/bin/sh".to_owned()).unwrap(),
+                        );
+                        let env_v = EnvArg::Owned(EnvValue::try_new(val.clone()).unwrap());
+                        let script = format!(
+                            "test \"$RUSTDOCFLAGS\" = {val} && test -z \"${{TMPDIR:-}}\""
+                        );
+                        prop_assert!(
+                            runner
+                                .run_status(
+                                    &sh,
+                                    &["-c", &script],
+                                    &[(EnvVar::RustdocFlags, env_v)],
+                                    &[EnvVar::TmpDir],
+                                    StdinMode::Null,
+                                    Some(Path::new("/tmp")),
+                                )
+                                .is_ok()
+                        );
+                        prop_assert!(
+                            runner
+                                .run_status(&sh, &["-c", "exit 0"], &[], &[], StdinMode::Inherit, None)
+                                .is_ok()
+                        );
+                        prop_assert!(
+                            runner
+                                .run_status(&sh, &["-c", "exit 1"], &[], &[], StdinMode::Null, None)
+                                .unwrap_err()
+                                .contains("exited with status")
+                        );
+                        let missing = Program::Custom(
+                            ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                                .unwrap(),
+                        );
+                        prop_assert!(
+                            runner
+                                .run_status(&missing, &[], &[], &[], StdinMode::Null, None)
+                                .unwrap_err()
+                                .contains("failed to spawn")
+                        );
+                    }
+                }
+            }
+
+            mod run_output {
+                use std::path::Path;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::{
+                    CommandRunner, EnvArg, EnvValue, EnvVar, ExecutablePath, Program, SystemRunner,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 8,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn captures_stdout_stderr_and_spawn_errors(val in "[a-z0-9]{1,12}") {
+                        let mut runner = SystemRunner;
+                        let sh = Program::Custom(
+                            ExecutablePath::try_new("/bin/sh".to_owned()).unwrap(),
+                        );
+                        let env_v = EnvArg::Owned(EnvValue::try_new(val.clone()).unwrap());
+                        let ok = runner
+                            .run_output(
+                                &sh,
+                                &["-c", "printf '%s' \"$RUSTDOCFLAGS\"; printf 'e' >&2"],
+                                &[(EnvVar::RustdocFlags, env_v)],
+                                Some(Path::new("/tmp")),
+                            )
+                            .unwrap();
+                        prop_assert!(ok.success);
+                        prop_assert_eq!(ok.stdout, val);
+                        prop_assert_eq!(ok.stderr, "e");
+
+                        let fail = runner.run_output(&sh, &["-c", "exit 1"], &[], None).unwrap();
+                        prop_assert!(!fail.success);
+
+                        let missing = Program::Custom(
+                            ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                                .unwrap(),
+                        );
+                        prop_assert!(runner.run_output(&missing, &[], &[], None).is_err());
+                    }
+                }
+            }
+
+            mod run_stdin_program {
+                use proptest::prelude::*;
+
+                use super::super::super::super::{
+                    CommandRunner, ExecutablePath, Program, SystemRunner,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 8,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn pipes_stdin_and_combines_failure_streams(payload in "[a-z0-9]{1,12}") {
+                        let mut runner = SystemRunner;
+                        let sh = Program::Custom(
+                            ExecutablePath::try_new("/bin/sh".to_owned()).unwrap(),
+                        );
+                        let check = format!("test \"$(cat)\" = {payload}");
+                        prop_assert!(runner.run_stdin_program(&sh, &["-c", &check], &payload).is_ok());
+
+                        let out_only = runner
+                            .run_stdin_program(&sh, &["-c", "printf 'o\\n'; exit 1"], "")
+                            .unwrap_err();
+                        prop_assert_eq!(out_only, "o");
+                        let err_only = runner
+                            .run_stdin_program(&sh, &["-c", "printf 'e\\n' >&2; exit 1"], "")
+                            .unwrap_err();
+                        prop_assert_eq!(err_only, "e");
+                        let both = runner
+                            .run_stdin_program(
+                                &sh,
+                                &["-c", "printf 'o\\n'; printf 'e\\n' >&2; exit 1"],
+                                "",
+                            )
+                            .unwrap_err();
+                        prop_assert_eq!(both, "o\ne");
+                        let empty =
+                            runner.run_stdin_program(&sh, &["-c", "exit 1"], "").unwrap_err();
+                        prop_assert_eq!(empty, "");
+
+                        let missing = Program::Custom(
+                            ExecutablePath::try_new("/nonexistent/verin-missing-bin".to_owned())
+                                .unwrap(),
+                        );
+                        prop_assert!(runner.run_stdin_program(&missing, &[], "").is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    mod verus_env {
+        use std::fs;
+
+        use proptest::prelude::*;
+
+        use super::super::test_support::FakeRunner;
+        use super::super::{EnvVar, TempDirGuard, TempEntryName, verus_env};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn resolves_verus_env_with_all_path_and_z3_combinations(
+                id in 0u32..100_000u32,
+                use_linux in any::<bool>(),
+            ) {
+                let name = TempEntryName::try_new(format!(
+                    "verin_prop_verus_env_{}_{id}",
+                    std::process::id()
+                ))
+                .unwrap();
+                let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
+                let mut runner = FakeRunner::default();
+                prop_assert!(verus_env(dir.path(), &runner).unwrap().is_empty());
+
+                let rel = if use_linux { ".tools/verus-x86-linux" } else { ".tools/verus-arm64-macos" };
+                let vdir = dir.path().join(rel);
+                fs::create_dir_all(&vdir).unwrap();
+
+                let empty_env = verus_env(dir.path(), &runner).unwrap();
+                let empty_path = empty_env[0].1.as_str();
+                let empty_z3 = empty_env[1].1.as_str();
+                prop_assert_eq!(empty_path.as_ref(), vdir.display().to_string());
+                prop_assert_eq!(empty_z3.as_ref(), vdir.join("z3").display().to_string());
+
+                runner.set_env(EnvVar::Path, "/bin");
+                runner.set_env(EnvVar::VerusZ3Path, "/opt/z3");
+                let set_env = verus_env(dir.path(), &runner).unwrap();
+                let set_path = set_env[0].1.as_str();
+                let set_z3 = set_env[1].1.as_str();
+                prop_assert_eq!(set_path.as_ref(), format!("{}:/bin", vdir.display()));
+                prop_assert_eq!(set_z3.as_ref(), "/opt/z3");
+
+                runner.set_env(EnvVar::Path, &"a".repeat(65_536));
+                prop_assert!(verus_env(dir.path(), &runner).is_err());
+                runner.set_env_err(EnvVar::Path, "err");
+                prop_assert!(verus_env(dir.path(), &runner).is_err());
+                runner.set_env(EnvVar::Path, "/bin");
+                runner.set_env_err(EnvVar::VerusZ3Path, "err");
+                prop_assert!(verus_env(dir.path(), &runner).is_err());
             }
         }
     }
@@ -721,9 +1671,71 @@ mod proptests {
                 }
             }
         }
+
+        mod in_system_temp_pid_json {
+            use proptest::prelude::*;
+
+            use super::super::super::{TempFileGuard, TempFilePrefix};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 8,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn anchors_pid_json_for_any_prefix(idx in 0usize..TempFilePrefix::members().len()) {
+                    let prefix = TempFilePrefix::members()[idx];
+                    let temp_dir = std::env::temp_dir();
+                    let path = {
+                        let guard = TempFileGuard::in_system_temp_pid_json(prefix);
+                        prop_assert_eq!(guard.path().parent(), Some(temp_dir.as_path()));
+                        std::fs::write(guard.path(), "{}").unwrap();
+                        guard.path().to_path_buf()
+                    };
+                    prop_assert!(!path.exists());
+                }
+            }
+        }
     }
 
     mod temp_dir_guard {
+        mod create_under_pid {
+            use proptest::prelude::*;
+
+            use super::super::super::{TempDirGuard, TempDirPrefix};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 8,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn creates_pid_dir_for_any_prefix_and_rejects_file_parent(
+                    idx in 0usize..TempDirPrefix::members().len(),
+                    id in 0u32..100_000u32,
+                ) {
+                    let prefix = TempDirPrefix::members()[idx];
+                    let path = {
+                        let guard =
+                            TempDirGuard::create_under_pid(&std::env::temp_dir(), prefix).unwrap();
+                        prop_assert!(guard.path().is_dir());
+                        guard.path().to_path_buf()
+                    };
+                    prop_assert!(!path.exists());
+
+                    let blocker = std::env::temp_dir()
+                        .join(format!("verin_prop_pid_blocker_{}_{id}", std::process::id()));
+                    std::fs::write(&blocker, "file").unwrap();
+                    let res = TempDirGuard::create_under_pid(&blocker, prefix);
+                    drop(std::fs::remove_file(&blocker));
+                    prop_assert!(res.is_err());
+                }
+            }
+        }
         mod create_under {
             use proptest::prelude::*;
 
@@ -737,7 +1749,7 @@ mod proptests {
                 })]
 
                 #[test]
-                fn creates_and_cleans_up_temp_directory(id in 0u32..100_000u32) {
+                fn creates_cleans_up_and_rejects_file_parent(id in 0u32..100_000u32) {
                     let name = TempEntryName::try_new(format!(
                         "verin_prop_dir_{}_{id}",
                         std::process::id()
@@ -750,6 +1762,13 @@ mod proptests {
                         guard.path().to_path_buf()
                     };
                     prop_assert!(!path.exists());
+
+                    let blocker = std::env::temp_dir()
+                        .join(format!("verin_prop_blocker_{}_{id}", std::process::id()));
+                    std::fs::write(&blocker, "file").unwrap();
+                    let res = TempDirGuard::create_under(&blocker, &name);
+                    drop(std::fs::remove_file(&blocker));
+                    prop_assert!(res.is_err());
                 }
             }
         }

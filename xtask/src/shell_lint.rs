@@ -13,6 +13,7 @@
 //! 4. Runs `shfmt --binary-next-line --case-indent --diff --indent 4
 //!    --language-dialect bash --simplify --space-redirects` on every block.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -21,9 +22,7 @@ use serde_json::Value;
 use walkdir::WalkDir;
 use yaml_rust2::{Yaml, YamlLoader};
 
-use crate::cmd::{
-    Program, TempEntryName, TempFileGuard, Tool, parse_repo_rel_path, run_output, run_stdin_tool,
-};
+use crate::cmd::{CommandRunner, Program, RepoRelPath, Tool, parse_repo_rel_path};
 
 const STRICT_SHELL: &[&str] = &[
     "bash",
@@ -142,6 +141,31 @@ impl fmt::Display for ShellLintViolation {
     }
 }
 
+#[derive(Debug)]
+enum ScriptLabel {
+    Recipe(RecipeName),
+    ThinRecipe(ThinRecipeName),
+    Script(RepoRelPath),
+    Workflow(BlockLabel),
+}
+
+impl ScriptLabel {
+    fn render(&self) -> Cow<'_, str> {
+        match self {
+            Self::Recipe(name) => Cow::Owned(format!("justfile::{}", name.as_inner())),
+            Self::ThinRecipe(name) => Cow::Owned(format!("justfile::{}", name.as_inner())),
+            Self::Script(rel) => Cow::Borrowed(rel.as_inner()),
+            Self::Workflow(label) => Cow::Borrowed(label.as_inner()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ScriptBlock {
+    label: ScriptLabel,
+    body: ShellBlock,
+}
+
 struct StrictShellSpec {
     interp: Vec<String>,
     shebang: String,
@@ -155,19 +179,22 @@ fn strict_workflow_shell() -> String {
     format!("{} {{0}}", STRICT_SHELL.join(" "))
 }
 
-fn has_just_cli() -> bool {
-    run_output(&Program::Tool(Tool::Just), &["--version"], &[], None).is_ok_and(|out| out.success)
+fn has_just_cli(runner: &mut impl CommandRunner) -> bool {
+    runner
+        .run_output(&Program::Tool(Tool::Just), &["--version"], &[], None)
+        .is_ok_and(|out| out.success)
 }
 
-fn dump_justfile_json(path: &Path) -> Result<Value, String> {
+fn dump_justfile_json(path: &Path, runner: &mut impl CommandRunner) -> Result<Value, String> {
     let path_str = path.to_string_lossy();
-    let output = run_output(
-        &Program::Tool(Tool::Just),
-        &["--dump", "--dump-format", "json", "--justfile", path_str.as_ref()],
-        &[],
-        None,
-    )
-    .map_err(|e| format!("failed to run `just --dump`: {e}"))?;
+    let output = runner
+        .run_output(
+            &Program::Tool(Tool::Just),
+            &["--dump", "--dump-format", "json", "--justfile", path_str.as_ref()],
+            &[],
+            None,
+        )
+        .map_err(|e| format!("failed to run `just --dump`: {e}"))?;
     if !output.success {
         return Err(format!(
             "`just --dump` failed on {}: {}",
@@ -226,12 +253,6 @@ fn parse_interpreter_spec(spec: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-#[derive(Debug)]
-struct RecipeBlock {
-    name: RecipeName,
-    body: ShellBlock,
-}
-
 #[allow(clippy::too_many_lines)]
 fn extract_justfile_recipes_json(
     doc: &Value,
@@ -239,7 +260,7 @@ fn extract_justfile_recipes_json(
     strict_interp: &[String],
     expected_shebang: &str,
     errors: &mut Vec<ShellLintViolation>,
-) -> Vec<RecipeBlock> {
+) -> Vec<ScriptBlock> {
     let mut blocks = Vec::new();
     let default_script_interp = doc
         .get("settings")
@@ -282,10 +303,6 @@ fn extract_justfile_recipes_json(
             let Some(body_lines) = recipe.get("body").and_then(Value::as_array) else {
                 continue;
             };
-            if body_lines.is_empty() {
-                continue;
-            }
-
             let is_shebang = recipe.get("shebang").and_then(Value::as_bool).unwrap_or(false);
             let mut has_interpolation = false;
             let mut raw_lines = Vec::with_capacity(body_lines.len());
@@ -303,6 +320,9 @@ fn extract_justfile_recipes_json(
                 }
                 raw_lines.push(rendered);
             }
+            let Some((first_line, _)) = raw_lines.split_first() else {
+                continue;
+            };
 
             if is_shebang && has_interpolation {
                 errors.push(ShellLintViolation::new(
@@ -314,11 +334,10 @@ fn extract_justfile_recipes_json(
             }
 
             let body = if is_shebang && !is_script_attr {
-                let first = raw_lines.first().map_or("", String::as_str);
-                if first != expected_shebang {
+                if first_line != expected_shebang {
                     errors.push(ShellLintViolation::new(
                         ShellLintTag::Shebang,
-                        format!("{label}: expected `{expected_shebang}`, found `{first}`"),
+                        format!("{label}: expected `{expected_shebang}`, found `{first_line}`"),
                     ));
                 }
                 let mut text = raw_lines.join("\n");
@@ -351,7 +370,10 @@ fn extract_justfile_recipes_json(
                 }
             };
             match ShellBlock::try_new(body) {
-                Ok(block) => blocks.push(RecipeBlock { name: recipe_name, body: block }),
+                Ok(block) => {
+                    blocks
+                        .push(ScriptBlock { label: ScriptLabel::Recipe(recipe_name), body: block });
+                }
                 Err(err) => errors.push(ShellLintViolation::new(
                     ShellLintTag::ShellLint,
                     format!("{label}: shell block out of bounds: {err}"),
@@ -428,8 +450,9 @@ fn contains_script_attr(attr_line: &str) -> Result<bool, String> {
 
     for part in parts {
         let trimmed = part.trim();
-        let name =
-            trimmed.split(|c: char| c == '(' || c == ':' || c.is_whitespace()).next().unwrap_or("");
+        let name = trimmed
+            .split_once(|c: char| c == '(' || c == ':' || c.is_whitespace())
+            .map_or(trimmed, |(head, _)| head);
         if name == "script" {
             return Ok(true);
         }
@@ -443,7 +466,7 @@ fn extract_thin_justfile_recipes(
     content: &str,
     expected_shebang: &str,
     errors: &mut Vec<ShellLintViolation>,
-) -> Vec<RecipeBlock> {
+) -> Vec<ScriptBlock> {
     let mut blocks = Vec::new();
     let mut saw_set_shell = false;
     let mut current_recipe: Option<ThinRecipeName> = None;
@@ -451,7 +474,7 @@ fn extract_thin_justfile_recipes(
 
     let flush = |name: &mut Option<ThinRecipeName>,
                  lines: &mut Vec<String>,
-                 out: &mut Vec<RecipeBlock>,
+                 out: &mut Vec<ScriptBlock>,
                  errs: &mut Vec<ShellLintViolation>| {
         if let Some(thin_name) = name.take()
             && !lines.is_empty()
@@ -462,18 +485,16 @@ fn extract_thin_justfile_recipes(
                 body.push_str(&line);
                 body.push('\n');
             }
-            let raw_name = thin_name.into_inner();
-            match (RecipeName::try_new(raw_name.clone()), ShellBlock::try_new(body)) {
-                (Ok(recipe_name), Ok(block)) => {
-                    out.push(RecipeBlock { name: recipe_name, body: block });
+            match ShellBlock::try_new(body) {
+                Ok(block) => {
+                    out.push(ScriptBlock {
+                        label: ScriptLabel::ThinRecipe(thin_name),
+                        body: block,
+                    });
                 }
-                (Err(err), _) => errs.push(ShellLintViolation::new(
-                    ShellLintTag::JustSyntax,
-                    format!("justfile::{raw_name}: invalid recipe name: {err}"),
-                )),
-                (_, Err(err)) => errs.push(ShellLintViolation::new(
+                Err(err) => errs.push(ShellLintViolation::new(
                     ShellLintTag::ShellLint,
-                    format!("justfile::{raw_name}: shell block out of bounds: {err}"),
+                    format!("justfile::{}: shell block out of bounds: {err}", thin_name.as_inner()),
                 )),
             }
         } else {
@@ -607,20 +628,14 @@ fn parse_shell_shebang(first_line: &str) -> Option<ShellInterpreter> {
     let rest = first_line.strip_prefix("#!")?;
     let mut tokens = rest.split_whitespace();
     let first = tokens.next()?;
-    let first_base = first.rsplit('/').next().unwrap_or(first);
+    let first_base = first.rsplit_once('/').map_or(first, |(_, base)| base);
     let interp = if first_base == "env" {
         let cmd = tokens.find(|tok| !tok.starts_with('-') && !tok.contains('='))?;
-        cmd.rsplit('/').next().unwrap_or(cmd)
+        cmd.rsplit_once('/').map_or(cmd, |(_, base)| base)
     } else {
         first_base
     };
     ShellInterpreter::parse(interp).ok()
-}
-
-#[derive(Debug)]
-struct WorkflowBlock {
-    label: BlockLabel,
-    body: ShellBlock,
 }
 
 fn yaml_get_ci<'a>(
@@ -661,7 +676,7 @@ fn extract_workflow_runs(
     expected_shebang: &str,
     expected_workflow_shell: &str,
     errors: &mut Vec<ShellLintViolation>,
-) -> Vec<WorkflowBlock> {
+) -> Vec<ScriptBlock> {
     let mut blocks = Vec::new();
     let docs = match YamlLoader::load_from_str(yaml) {
         Ok(docs) => docs,
@@ -799,7 +814,10 @@ fn extract_workflow_runs(
                         let body = format!("{expected_shebang}\n{}\n", cmd.trim_end_matches('\n'));
                         match (BlockLabel::try_new(raw_label.clone()), ShellBlock::try_new(body)) {
                             (Ok(label), Ok(block)) => {
-                                blocks.push(WorkflowBlock { label, body: block });
+                                blocks.push(ScriptBlock {
+                                    label: ScriptLabel::Workflow(label),
+                                    body: block,
+                                });
                             }
                             (Err(err), _) => errors.push(ShellLintViolation::new(
                                 ShellLintTag::WorkflowYaml,
@@ -831,11 +849,17 @@ fn extract_workflow_runs(
     blocks
 }
 
-fn check_script(label: &BlockLabel, content: &ShellBlock, errors: &mut Vec<ShellLintViolation>) {
-    let label_str = label.as_inner();
-    let body = content.as_inner();
-    if let Err(err) = run_stdin_tool(
-        Tool::Shellcheck,
+fn check_script(
+    block: &ScriptBlock,
+    checked_blocks: &mut usize,
+    errors: &mut Vec<ShellLintViolation>,
+    runner: &mut impl CommandRunner,
+) {
+    let label_cow = block.label.render();
+    let label_str = label_cow.as_ref();
+    let body = block.body.as_inner();
+    if let Err(err) = runner.run_stdin_program(
+        &Program::Tool(Tool::Shellcheck),
         &["--enable=all", "--severity=style", "--shell=bash", "-"],
         body,
     ) {
@@ -845,8 +869,8 @@ fn check_script(label: &BlockLabel, content: &ShellBlock, errors: &mut Vec<Shell
         ));
     }
 
-    if let Err(err) = run_stdin_tool(
-        Tool::Shfmt,
+    if let Err(err) = runner.run_stdin_program(
+        &Program::Tool(Tool::Shfmt),
         &[
             "--binary-next-line",
             "--case-indent",
@@ -865,309 +889,41 @@ fn check_script(label: &BlockLabel, content: &ShellBlock, errors: &mut Vec<Shell
     ) {
         errors.push(ShellLintViolation::new(ShellLintTag::Shfmt, format!("{label_str}:\n{err}")));
     }
+
+    *checked_blocks += 1;
 }
 
-#[allow(clippy::too_many_lines)]
-fn run_self_tests(
-    strict_interp: &[String],
-    expected_shebang: &str,
-    expected_workflow_shell: &str,
-    check_just_json: bool,
-) -> Result<(), Vec<String>> {
-    let mut failures = Vec::new();
-
-    let valid_yaml = format!(
-        "name: Test\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  build:\n    steps:\n      - name: LiteralPlus\n        run: |+\n          echo one\n      - name: FoldedPlain\n        run: >\n          echo\n          two\n      - name: FoldedStrip\n        run: >-\n          echo\n          three\n      - name: FoldedKeep\n        run: >+\n          echo\n          four\n      - name: ExplicitIndent\n        run: |2\n            if true; then\n              echo five\n            fi\n      - name: ActionWithShell\n        uses: example/action@deadbeef\n        with:\n          shell: sh\n"
-    );
-    let mut errs = Vec::new();
-    let blocks = extract_workflow_runs(
-        "self-test-valid.yml",
-        &valid_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut errs,
-    );
-    if !errs.is_empty() {
-        failures.push(format!("self-test `valid_yaml` failed: {errs:?}"));
-    }
-    if blocks.len() == 5 {
-        if !blocks[0].body.as_inner().ends_with("echo one\n") {
-            failures.push(format!("self-test `|+` unexpected body: {:?}", blocks[0].body));
+fn read_repo_file(
+    repo_root: &Path,
+    path: &Path,
+    errors: &mut Vec<ShellLintViolation>,
+) -> Option<(RepoRelPath, String)> {
+    let rel = match parse_repo_rel_path(repo_root, path) {
+        Ok(r) => r,
+        Err(err) => {
+            errors.push(ShellLintViolation::new(ShellLintTag::Io, err));
+            return None;
         }
-        if !blocks[1].body.as_inner().ends_with("echo two\n") {
-            failures.push(format!("self-test `>` unexpected body: {:?}", blocks[1].body));
-        }
-        if !blocks[2].body.as_inner().ends_with("echo three\n") {
-            failures.push(format!("self-test `>-` unexpected body: {:?}", blocks[2].body));
-        }
-        if !blocks[3].body.as_inner().ends_with("echo four\n") {
-            failures.push(format!("self-test `>+` unexpected body: {:?}", blocks[3].body));
-        }
-        if !blocks[4].body.as_inner().contains("if true; then\n") {
-            failures.push(format!("self-test `|2` unexpected body: {:?}", blocks[4].body));
-        }
-    } else {
-        failures.push(format!(
-            "self-test `block_scalars` failed: expected 5 run blocks, got {}",
-            blocks.len()
-        ));
-    }
-
-    let nested_only_yaml = format!(
-        "name: Test\njobs:\n  build:\n    defaults:\n      run:\n        shell: {expected_workflow_shell}\n    steps:\n      - name: Run\n        run: echo ok\n"
-    );
-    let mut nested_errs = Vec::new();
-    drop(extract_workflow_runs(
-        "self-test-nested.yml",
-        &nested_only_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut nested_errs,
-    ));
-    if !nested_errs.iter().any(|e| {
-        e.tag == ShellLintTag::WorkflowShell
-            && e.message.contains("missing top-level `defaults.run.shell")
-    }) {
-        failures.push(format!(
-            "self-test `nested_only_defaults` failed: expected missing top-level error, got {nested_errs:?}"
-        ));
-    }
-
-    let adversarial_yaml = format!(
-        "name: Adversarial\ndefaults:\n  run:\n    shell: {expected_workflow_shell}\njobs:\n  j1:\n    defaults:\n      run:\n        shell: sh\n    steps:\n      - name: SpaceBeforeColon\n        shell : sh\n        run : echo s1\n      - name: CommentBeforePlain\n        run: # harmless comment\n          echo s2\n      - name: EscapedDoubleQuoted\n        \"sh\\x65ll\": sh\n        \"r\\x75n\": \"# note\\necho s3\"\n      - name: ExplicitKey\n        ? shell\n        : sh\n        ? run\n        : echo s4\n      -   run: |\n            echo s5\n          shell: sh\n  j2:\n    steps: [{{ name: FlowSeq, shell: sh, run: \"echo s6\" }}]\n  j3:\n    steps:\n      - &s {{ name: AnchoredFlow, shell: sh, run: \"echo s7\" }}\n"
-    );
-    let mut adv_errs = Vec::new();
-    let adv_blocks = extract_workflow_runs(
-        "self-test-adversarial.yml",
-        &adversarial_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut adv_errs,
-    );
-    let override_count = adv_errs
-        .iter()
-        .filter(|e| {
-            e.tag == ShellLintTag::WorkflowShell
-                && e.message.contains("forbidden")
-                && e.message.contains("shell override")
-        })
-        .count();
-    if override_count != 7 {
-        failures.push(format!(
-            "self-test `adversarial_overrides` failed: expected 7 shell override errors, got {override_count}: {adv_errs:?}"
-        ));
-    }
-    if adv_blocks.len() == 7 {
-        if adv_blocks[1].body.as_inner().contains("harmless")
-            || !adv_blocks[1].body.as_inner().ends_with("echo s2\n")
-        {
-            failures
-                .push(format!("self-test `comment_before_plain` failed: {:?}", adv_blocks[1].body));
-        }
-        if !adv_blocks[2].body.as_inner().ends_with("# note\necho s3\n") {
-            failures
-                .push(format!("self-test `escaped_newline_run` failed: {:?}", adv_blocks[2].body));
-        }
-    } else {
-        failures.push(format!(
-            "self-test `adversarial_runs` failed: expected 7 extracted run blocks, got {}: {adv_blocks:?}",
-            adv_blocks.len()
-        ));
-    }
-
-    if check_just_json {
-        let test_justfile = format!(
-            concat!(
-                "set shell := [\"bash\", \"--noprofile\", \"--norc\", \"-o\", \"errexit\", \"-o\", \"errtrace\", \"-o\", \"nounset\", \"-o\", \"pipefail\", \"-c\"]\n\n",
-                "bar:\n    echo bar\n\n",
-                "two-space:\n  echo two\n\n",
-                "tabbed:\n\t{shebang}\n\techo tab\n\n",
-                "ws-blank:\n    echo before\n  \n    echo after\n\n",
-                "multiline-dep: \\\n    bar\n  #!/usr/bin/env sh\n  echo bad\n\n",
-                "multiline-param \\\n  arg=\"a:=b\":\n    #!/usr/bin/env sh\n    echo {{{{arg}}}}\n\n",
-                "[script(\"sh\")]\nscript-weak:\n    echo weak\n\n",
-                "[script]\nscript-default:\n    echo default\n",
-            ),
-            shebang = expected_shebang,
-        );
-        match TempEntryName::try_new(format!(
-            "verin_check_shell_selftest_{}.just",
-            std::process::id()
-        )) {
-            Err(err) => failures.push(format!("self-test `justfile_temp_name` failed: {err}")),
-            Ok(temp_name) => {
-                let guard = TempFileGuard::in_system_temp(&temp_name);
-                if let Err(err) = fs::write(guard.path(), &test_justfile) {
-                    failures.push(format!("self-test `justfile_write` failed: {err}"));
-                } else {
-                    match dump_justfile_json(guard.path()) {
-                        Err(err) => {
-                            failures.push(format!("self-test `justfile_dump` failed: {err}"));
-                        }
-                        Ok(doc) => {
-                            let mut j_errs = Vec::new();
-                            let recs = extract_justfile_recipes_json(
-                                &doc,
-                                "",
-                                strict_interp,
-                                expected_shebang,
-                                &mut j_errs,
-                            );
-                            if recs.len() != 8 {
-                                failures.push(format!(
-                                    "self-test `justfile_count` failed: expected 8 recipes, got {}",
-                                    recs.len()
-                                ));
-                            }
-                            let shebang_errs =
-                                j_errs.iter().filter(|e| e.tag == ShellLintTag::Shebang).count();
-                            let script_errs =
-                                j_errs.iter().filter(|e| e.tag == ShellLintTag::ScriptAttr).count();
-                            let tmpl_errs =
-                                j_errs.iter().filter(|e| e.tag == ShellLintTag::Template).count();
-                            if shebang_errs != 2 || script_errs != 2 || tmpl_errs != 1 {
-                                failures.push(format!(
-                                    "self-test `justfile_bypasses` failed: expected (2 shebang, 2 script-attr, 1 template), got ({shebang_errs}, {script_errs}, {tmpl_errs}): {j_errs:?}"
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for (line, expected) in [
-        ("#!/bin/sh", ShellInterpreter::Sh),
-        ("#!/bin/sh -e", ShellInterpreter::Sh),
-        ("#!/bin/sh ", ShellInterpreter::Sh),
-        ("#!/usr/bin/env -S sh -eu", ShellInterpreter::Sh),
-        ("#!/usr/bin/env bash", ShellInterpreter::Bash),
-        ("#!/bin/dash", ShellInterpreter::Dash),
-        ("#!/bin/ksh", ShellInterpreter::Ksh),
-        ("#!/bin/zsh", ShellInterpreter::Zsh),
-    ] {
-        if parse_shell_shebang(line) != Some(expected) {
-            failures.push(format!(
-                "self-test `parse_shell_shebang` failed: expected {expected:?} for `{line}`"
+    };
+    match fs::read_to_string(path) {
+        Ok(content) => Some((rel, content)),
+        Err(err) => {
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::Io,
+                format!("{}: failed to read file: {err}", rel.as_inner()),
             ));
+            None
         }
     }
-    for should_skip in
-        ["#!/usr/bin/env rust-script", "#!/usr/bin/env -S python3 -u", "not a shebang"]
-    {
-        if parse_shell_shebang(should_skip).is_some() {
-            failures.push(format!(
-                "self-test `parse_shell_shebang` failed: expected None for `{should_skip}`"
-            ));
-        }
-    }
-
-    // Unconditional thin-justfile fallback self-tests (always active in CI without `just`).
-    let thin_bad = format!(
-        concat!(
-            "{set_shell}\n\n",
-            "set shell := [\"sh\", \"-c\"]\n",
-            "import \"other.just\"\n",
-            "mod sub\n",
-            "wrapped \\\n",
-            "  arg=\"a\":\n",
-            "    echo $BAD\n",
-            "[private, script(\"sh\")]\n",
-            "s1:\n",
-            "    echo weak\n",
-            "[ script ]\n",
-            "s2:\n",
-            "    echo weak2\n",
-            "ok:\n",
-            "    cargo xtask check\n",
-        ),
-        set_shell = EXPECTED_SET_SHELL_LINE,
-    );
-    let mut thin_errs = Vec::new();
-    let thin_blocks = extract_thin_justfile_recipes(&thin_bad, expected_shebang, &mut thin_errs);
-    let thin_script_errs = thin_errs.iter().filter(|e| e.tag == ShellLintTag::ScriptAttr).count();
-    let thin_syntax_errs = thin_errs.iter().filter(|e| e.tag == ShellLintTag::JustSyntax).count();
-    if thin_script_errs != 2 || thin_syntax_errs < 5 {
-        failures.push(format!(
-            "self-test `thin_justfile_fail_closed` failed: expected (2 script-attr, >=5 syntax), got ({thin_script_errs}, {thin_syntax_errs}): {thin_errs:?}"
-        ));
-    }
-    if !thin_blocks.iter().any(|b| b.name.as_inner() == "ok") {
-        failures.push(format!(
-            "self-test `thin_justfile_valid_recipe` failed: missing `ok` recipe in {thin_blocks:?}"
-        ));
-    }
-
-    // Case-insensitive GitHub Actions YAML keys (`Shell:`, `Run:`) must be audited.
-    let mixed_case_yaml = format!(
-        "Name: Mixed\nDefaults:\n  Run:\n    Shell: {expected_workflow_shell}\nJobs:\n  Build:\n    Steps:\n      - Name: MixedStep\n        Shell: sh\n        Run: echo mixed\n"
-    );
-    let mut mixed_errs = Vec::new();
-    let mixed_blocks = extract_workflow_runs(
-        "self-test-mixed-case.yml",
-        &mixed_case_yaml,
-        expected_shebang,
-        expected_workflow_shell,
-        &mut mixed_errs,
-    );
-    if !mixed_errs.iter().any(|e| {
-        e.tag == ShellLintTag::WorkflowShell && e.message.contains("forbidden step shell override")
-    }) || mixed_blocks.len() != 1
-    {
-        failures.push(format!(
-            "self-test `mixed_case_yaml` failed: errs={mixed_errs:?}, blocks={mixed_blocks:?}"
-        ));
-    }
-
-    // Submodule with missing `set shell` in `just --dump` JSON must be rejected.
-    let submod_json = serde_json::json!({
-        "recipes": {},
-        "settings": { "shell": null },
-        "modules": {
-            "sub": {
-                "recipes": {
-                    "weak": { "body": [["echo hi"]], "shebang": false, "attributes": [] }
-                },
-                "settings": { "shell": null },
-                "modules": {}
-            }
-        }
-    });
-    let mut submod_errs = Vec::new();
-    drop(extract_justfile_recipes_json(
-        &submod_json,
-        "",
-        strict_interp,
-        expected_shebang,
-        &mut submod_errs,
-    ));
-    if !submod_errs
-        .iter()
-        .any(|e| e.tag == ShellLintTag::SetShell && e.message.starts_with("justfile::sub:"))
-    {
-        failures.push(format!(
-            "self-test `submodule_set_shell` failed: expected submodule set-shell error, got {submod_errs:?}"
-        ));
-    }
-
-    if failures.is_empty() { Ok(()) } else { Err(failures) }
 }
 
 /// Runs shellcheck, shfmt, and strict-shell parity checks across `justfile`,
 /// `scripts/` (if present), and `.github/workflows/*.yml`.
 #[allow(clippy::too_many_lines)]
-pub fn run(repo_root: &Path) -> Result<(), String> {
-    let strict_interp: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
+pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let expected_shebang = strict_shebang();
     let expected_workflow_shell = strict_workflow_shell();
-    let use_just = has_just_cli();
-
-    if let Err(failures) =
-        run_self_tests(&strict_interp, &expected_shebang, &expected_workflow_shell, use_just)
-    {
-        return Err(format!("shell-lint self-test failures:\n{}", failures.join("\n")));
-    }
+    let use_just = has_just_cli(runner);
 
     let mut errors = Vec::new();
     let mut checked_blocks = 0_usize;
@@ -1175,7 +931,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
     let justfile_path = repo_root.join("justfile");
     if justfile_path.exists() {
         let recipes = if use_just {
-            let doc = dump_justfile_json(&justfile_path)?;
+            let doc = dump_justfile_json(&justfile_path, runner)?;
             let spec = parse_set_shell_json(&doc)?;
             extract_justfile_recipes_json(&doc, "", &spec.interp, &spec.shebang, &mut errors)
         } else {
@@ -1184,17 +940,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
             extract_thin_justfile_recipes(&content, &expected_shebang, &mut errors)
         };
         for recipe in &recipes {
-            let raw_label = format!("justfile::{}", recipe.name.as_inner());
-            match BlockLabel::try_new(raw_label.clone()) {
-                Ok(label) => {
-                    check_script(&label, &recipe.body, &mut errors);
-                    checked_blocks += 1;
-                }
-                Err(err) => errors.push(ShellLintViolation::new(
-                    ShellLintTag::JustSyntax,
-                    format!("{raw_label}: invalid recipe block label: {err}"),
-                )),
-            }
+            check_script(recipe, &mut checked_blocks, &mut errors, runner);
         }
     }
 
@@ -1213,23 +959,8 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         }
         paths.sort();
         for path in paths {
-            let rel = match parse_repo_rel_path(repo_root, &path) {
-                Ok(r) => r,
-                Err(err) => {
-                    errors.push(ShellLintViolation::new(ShellLintTag::Io, err));
-                    continue;
-                }
-            };
-            let label_str = rel.as_inner();
-            let content = match fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(err) => {
-                    errors.push(ShellLintViolation::new(
-                        ShellLintTag::Io,
-                        format!("{label_str}: failed to read file: {err}"),
-                    ));
-                    continue;
-                }
+            let Some((rel, content)) = read_repo_file(repo_root, &path, &mut errors) else {
+                continue;
             };
             let first_line = content.lines().next().unwrap_or("");
             if parse_shell_shebang(first_line).is_none() {
@@ -1238,81 +969,55 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
             if first_line != expected_shebang {
                 errors.push(ShellLintViolation::new(
                     ShellLintTag::Shebang,
-                    format!("{label_str}: expected `{expected_shebang}`, found `{first_line}`"),
+                    format!(
+                        "{}: expected `{expected_shebang}`, found `{first_line}`",
+                        rel.as_inner()
+                    ),
                 ));
             }
-            match (BlockLabel::try_new(label_str.clone()), ShellBlock::try_new(content)) {
-                (Ok(label), Ok(block)) => {
-                    check_script(&label, &block, &mut errors);
-                    checked_blocks += 1;
+            match ShellBlock::try_new(content) {
+                Ok(body) => {
+                    let block = ScriptBlock { label: ScriptLabel::Script(rel), body };
+                    check_script(&block, &mut checked_blocks, &mut errors, runner);
                 }
-                (Err(err), _) => errors.push(ShellLintViolation::new(
-                    ShellLintTag::Io,
-                    format!("{label_str}: invalid script label: {err}"),
-                )),
-                (_, Err(err)) => errors.push(ShellLintViolation::new(
+                Err(err) => errors.push(ShellLintViolation::new(
                     ShellLintTag::ShellLint,
-                    format!("{label_str}: shell script out of bounds: {err}"),
+                    format!("{}: shell script out of bounds: {err}", rel.as_inner()),
                 )),
             }
         }
     }
 
     let workflows_dir = repo_root.join(".github/workflows");
-    match fs::read_dir(&workflows_dir) {
-        Err(err) => errors.push(ShellLintViolation::new(
-            ShellLintTag::Io,
-            format!("failed to read .github/workflows: {err}"),
-        )),
-        Ok(entries) => {
-            let mut paths = Vec::new();
-            for entry in entries {
-                match entry {
-                    Ok(e) => paths.push(e.path()),
-                    Err(err) => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::Io,
-                            format!("failed reading .github/workflows entry: {err}"),
-                        ));
-                    }
-                }
-            }
-            paths.sort();
-            for path in paths {
-                let ext = path.extension().and_then(|e| e.to_str());
-                if !path.is_file() || !matches!(ext, Some("yml" | "yaml")) {
-                    continue;
-                }
-                let rel = match parse_repo_rel_path(repo_root, &path) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        errors.push(ShellLintViolation::new(ShellLintTag::Io, err));
-                        continue;
-                    }
-                };
-                let path_label = rel.as_inner();
-                let yaml = match fs::read_to_string(&path) {
-                    Ok(y) => y,
-                    Err(err) => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::Io,
-                            format!("{path_label}: failed to read workflow: {err}"),
-                        ));
-                        continue;
-                    }
-                };
-                let blocks = extract_workflow_runs(
-                    path_label,
-                    &yaml,
-                    &expected_shebang,
-                    &expected_workflow_shell,
-                    &mut errors,
-                );
-                for block in &blocks {
-                    check_script(&block.label, &block.body, &mut errors);
-                    checked_blocks += 1;
-                }
-            }
+    let mut workflow_paths = Vec::new();
+    for entry in WalkDir::new(&workflows_dir).max_depth(1) {
+        match entry {
+            Ok(e) if e.file_type().is_file() => workflow_paths.push(e.into_path()),
+            Ok(_) => {}
+            Err(err) => errors.push(ShellLintViolation::new(
+                ShellLintTag::Io,
+                format!("failed to read .github/workflows: {err}"),
+            )),
+        }
+    }
+    workflow_paths.sort();
+    for path in workflow_paths {
+        let ext = path.extension().and_then(|e| e.to_str());
+        if !matches!(ext, Some("yml" | "yaml")) {
+            continue;
+        }
+        let Some((rel, yaml)) = read_repo_file(repo_root, &path, &mut errors) else {
+            continue;
+        };
+        let blocks = extract_workflow_runs(
+            rel.as_inner(),
+            &yaml,
+            &expected_shebang,
+            &expected_workflow_shell,
+            &mut errors,
+        );
+        for block in &blocks {
+            check_script(block, &mut checked_blocks, &mut errors, runner);
         }
     }
 
@@ -1331,10 +1036,12 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         }
     };
 
-    if errors.is_empty() {
+    if let Some(count) = checked
+        && errors.is_empty()
+    {
         println!(
             "shell-lint: {} shell blocks checked (shebang parity + shellcheck --enable=all + shfmt) — 0 violations",
-            checked.map_or(0, |c| *c.as_inner())
+            count.as_inner()
         );
         Ok(())
     } else {
@@ -1349,66 +1056,491 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    mod run_self_tests {
-        use super::super::{
-            STRICT_SHELL, has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
-        };
+    mod run {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use serde_json::json;
+
+        use super::super::{EXPECTED_SET_SHELL_LINE, STRICT_SHELL, run};
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo, write_file};
+
+        fn strict_shebang_literal() -> String {
+            format!("#!/usr/bin/env -S {}", STRICT_SHELL.join(" "))
+        }
+
+        fn strict_workflow_shell_literal() -> String {
+            format!("{} {{0}}", STRICT_SHELL.join(" "))
+        }
+
+        fn strict_shell_json() -> serde_json::Value {
+            let mut args: Vec<&str> = STRICT_SHELL[1..].to_vec();
+            args.push("-c");
+            json!({ "command": STRICT_SHELL[0], "arguments": args })
+        }
+
+        fn runner_no_just() -> FakeRunner {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            r
+        }
+
+        fn runner_with_just_json(doc: &serde_json::Value) -> FakeRunner {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "just 1.40.0\n".to_owned(),
+                stderr: String::new(),
+            }));
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: doc.to_string(),
+                stderr: String::new(),
+            }));
+            r
+        }
 
         #[test]
-        fn workflow_and_shebang_self_tests_pass() {
-            let strict: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
-            run_self_tests(&strict, &strict_shebang(), &strict_workflow_shell(), has_just_cli())
-                .unwrap();
-        }
-    }
+        fn passes_in_thin_and_json_modes_with_scripts_and_all_valid_yaml_forms() {
+            let repo = create_valid_fixture_repo("verin_sl_ok");
+            let shebang = strict_shebang_literal();
+            let wf_shell = strict_workflow_shell_literal();
 
-    mod extract_thin_justfile_recipes {
-        use super::super::{ShellLintTag, extract_thin_justfile_recipes, strict_shebang};
+            // Clean shell script, non-shell script, and empty script under scripts/.
+            write_file(repo.path(), "scripts/ok.sh", &format!("{shebang}\necho ok\n"));
+            write_file(repo.path(), "scripts/tool.rs", "#!/usr/bin/env rust-script\nfn main(){}\n");
+            write_file(repo.path(), "scripts/empty.txt", "");
+            write_file(repo.path(), ".github/workflows/README.md", "ignored\n");
+            fs::create_dir_all(repo.path().join(".github/workflows/subdir.yml")).unwrap();
+            write_file(
+                repo.path(),
+                "justfile",
+                &crate::valid_justfile_text().replacen(
+                    "check:\n",
+                    "[doc(\"a, script \"), doc(x, script, y), doc(\")\", y, script, z)]\ncheck:\n",
+                    1,
+                ),
+            );
+            write_file(
+                repo.path(),
+                ".github/workflows/ci.yml",
+                &format!(
+                    concat!(
+                        "name: Valid\n",
+                        "defaults:\n  run:\n    shell: {wf_shell}\n",
+                        "jobs:\n",
+                        "  build:\n",
+                        "    defaults:\n      run:\n        shell: {wf_shell}\n",
+                        "    steps:\n",
+                        "      - name: LitPlus\n        shell: {wf_shell}\n        run: |+\n          echo one\n",
+                        "      - name: Folded\n        run: >\n          echo\n          two\n",
+                        "      - name: ActionWithShell\n        uses: example/action@deadbeef\n        with:\n          shell: sh\n",
+                        "      - run: echo unnamed\n",
+                        "  no_steps:\n",
+                        "    uses: org/repo/.github/workflows/reusable.yml@main\n",
+                    ),
+                    wf_shell = wf_shell,
+                ),
+            );
+
+            // Thin mode (no `just`).
+            let mut thin_r = runner_no_just();
+            run(repo.path(), &mut thin_r).unwrap();
+            assert!(
+                thin_r.stdin_calls.iter().any(|c| c.args.contains(&"scripts/ok.sh".to_owned()))
+            );
+            assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang)));
+            assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo one\n")));
+            assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo two\n")));
+
+            // JSON mode (`just --dump`) with valid shebang, [script], @/- prefixes, empty body,
+            // non-script attr, and nested submodule with valid set shell.
+            let doc = json!({
+                "settings": {
+                    "shell": strict_shell_json(),
+                    "script_interpreter": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] }
+                },
+                "recipes": {
+                    "at-cmd": { "body": [["@echo a"], ["-echo b"]], "shebang": false, "attributes": ["private", { "doc": "hi" }] },
+                    "no-attrs": { "body": [["echo na"]], "shebang": false },
+                    "shebang-ok": { "body": [[&shebang], ["echo sb"]], "shebang": true, "attributes": [] },
+                    "script-default": { "body": [["echo sd"]], "shebang": true, "attributes": [{ "script": null }] },
+                    "script-explicit": {
+                        "body": [["echo se"]],
+                        "shebang": false,
+                        "attributes": [{ "script": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] } }]
+                    },
+                    "empty-body": { "body": [], "shebang": false, "attributes": [] },
+                    "no-body": { "shebang": false, "attributes": [] }
+                },
+                "modules": {
+                    "empty_mod": { "settings": { "shell": strict_shell_json() } },
+                    "sub": {
+                        "settings": { "shell": strict_shell_json() },
+                        "recipes": {
+                            "nested": { "body": [["echo sub"]], "shebang": false, "attributes": [] }
+                        },
+                        "modules": {
+                            "deep": {
+                                "settings": { "shell": strict_shell_json() },
+                                "recipes": {
+                                    "leaf": { "body": [["echo deep"]], "shebang": false, "attributes": [] }
+                                },
+                                "modules": {}
+                            }
+                        }
+                    }
+                }
+            });
+            let mut json_r = runner_with_just_json(&doc);
+            run(repo.path(), &mut json_r).unwrap();
+            assert!(
+                json_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.args.contains(&"justfile::sub::deep::leaf".to_owned()))
+            );
+            assert!(json_r.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n")));
+        }
 
         #[test]
-        fn rejects_shebangs_and_missing_set_shell() {
-            let mut errs = Vec::new();
-            let bad = "foo:\n    #!/bin/sh\n    echo hi\n";
-            drop(extract_thin_justfile_recipes(bad, &strict_shebang(), &mut errs));
-            assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
-            assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
-        }
-    }
+        fn rejects_just_dump_and_set_shell_and_json_recipe_violations() {
+            let repo = create_valid_fixture_repo("verin_sl_json_err");
 
-    mod parse_shell_shebang {
-        use super::super::{ShellInterpreter, parse_shell_shebang};
+            // `just --dump` spawn error, non-zero exit, invalid JSON.
+            let mut spawn_err = FakeRunner::default();
+            spawn_err.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "just\n".to_owned(),
+                stderr: String::new(),
+            }));
+            spawn_err.push_output(Err("boom".to_owned()));
+            assert!(
+                run(repo.path(), &mut spawn_err)
+                    .unwrap_err()
+                    .contains("failed to run `just --dump`")
+            );
 
-        #[test]
-        fn recognizes_shell_interpreters_and_ignores_non_shell_shebangs() {
-            assert_eq!(parse_shell_shebang("#!/usr/bin/env bash"), Some(ShellInterpreter::Bash));
-            assert_eq!(parse_shell_shebang("#!/bin/sh"), Some(ShellInterpreter::Sh));
-            assert_eq!(parse_shell_shebang("#!/usr/bin/env python3"), None);
-            assert_eq!(parse_shell_shebang("echo hi"), None);
-        }
-    }
+            let mut dump_fail = FakeRunner::default();
+            dump_fail.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "just\n".to_owned(),
+                stderr: String::new(),
+            }));
+            dump_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "bad syntax\n".to_owned(),
+            }));
+            assert!(run(repo.path(), &mut dump_fail).unwrap_err().contains("`just --dump` failed"));
 
-    mod shell_block {
-        mod try_new {
-            use super::super::super::ShellBlock;
+            let mut bad_json = FakeRunner::default();
+            bad_json.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "just\n".to_owned(),
+                stderr: String::new(),
+            }));
+            bad_json.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "{not json".to_owned(),
+                stderr: String::new(),
+            }));
+            assert!(
+                run(repo.path(), &mut bad_json)
+                    .unwrap_err()
+                    .contains("failed to parse `just --dump` JSON")
+            );
 
-            #[test]
-            fn rejects_empty_and_oversized_blocks() {
-                assert!(ShellBlock::try_new(String::new()).is_err());
-                assert!(ShellBlock::try_new("a".repeat(262_145)).is_err());
-                assert!(ShellBlock::try_new("echo ok\n".to_owned()).is_ok());
+            // Bad `set shell` variants.
+            for (doc, needle) in [
+                (json!({ "settings": {} }), "missing `set shell"),
+                (json!({ "settings": { "shell": { "arguments": ["-c"] } } }), "missing command"),
+                (json!({ "settings": { "shell": { "command": "bash" } } }), "missing arguments"),
+                (
+                    json!({ "settings": { "shell": { "command": "bash", "arguments": [123, "-c"] } } }),
+                    "non-string token",
+                ),
+                (
+                    json!({ "settings": { "shell": { "command": "bash", "arguments": ["-e"] } } }),
+                    "end with `\"-c\"`",
+                ),
+                (
+                    json!({ "settings": { "shell": { "command": "sh", "arguments": ["-c"] } } }),
+                    "does not match canonical strict shell",
+                ),
+            ] {
+                let mut r = runner_with_just_json(&doc);
+                assert!(run(repo.path(), &mut r).unwrap_err().contains(needle));
             }
         }
-    }
 
-    mod block_label {
-        mod try_new {
-            use super::super::super::BlockLabel;
+        #[test]
+        fn rejects_json_recipe_and_submodule_violations() {
+            let repo = create_valid_fixture_repo("verin_sl_json_rec");
+            let huge = "a".repeat(262_200);
+            let bad_recipes = json!({
+                "settings": { "shell": strict_shell_json() },
+                "recipes": {
+                    "weak-script": {
+                        "body": [["echo 1"]],
+                        "shebang": false,
+                        "attributes": [{ "script": { "command": "sh", "arguments": [] } }]
+                    },
+                    "script-bad-spec": {
+                        "body": [["echo 2"]],
+                        "shebang": false,
+                        "attributes": [{ "script": { "command": "sh", "arguments": [1] } }]
+                    },
+                    "script-no-args": {
+                        "body": [["echo 3"]],
+                        "shebang": false,
+                        "attributes": [{ "script": { "command": "sh" } }]
+                    },
+                    "script-non-obj": {
+                        "body": [["echo 5"]],
+                        "shebang": false,
+                        "attributes": [{ "script": 42 }]
+                    },
+                    "script-no-cmd": {
+                        "body": [["echo 6"]],
+                        "shebang": false,
+                        "attributes": [{ "script": {} }]
+                    },
+                    "script-bad-cmd": {
+                        "body": [["echo 7"]],
+                        "shebang": false,
+                        "attributes": [{ "script": { "command": 42 } }]
+                    },
+                    "shebang-interp": {
+                        "body": [["#!/bin/sh"], ["echo ", ["arg"]], 99],
+                        "shebang": true,
+                        "attributes": []
+                    },
+                    "bad name!": { "body": [["echo 4"]], "shebang": false, "attributes": [] },
+                    "too-big": { "body": [[huge]], "shebang": false, "attributes": [] }
+                },
+                "modules": {
+                    "weakmod": {
+                        "settings": { "shell": null },
+                        "recipes": { "r": { "body": [["echo w"]], "shebang": false, "attributes": [] } },
+                        "modules": {}
+                    }
+                }
+            });
+            let mut r = runner_with_just_json(&bad_recipes);
+            let err = run(repo.path(), &mut r).unwrap_err();
+            assert!(err.contains("[script-attr]"));
+            assert!(err.contains("[template]"));
+            assert!(err.contains("[shebang]"));
+            assert!(err.contains("invalid recipe name"));
+            assert!(err.contains("shell block out of bounds"));
+            assert!(err.contains("[set-shell] justfile::weakmod:"));
+        }
 
-            #[test]
-            fn rejects_multiline_and_oversized_labels() {
-                assert!(BlockLabel::try_new("bad\nlabel".to_owned()).is_err());
-                assert!(BlockLabel::try_new("a".repeat(257)).is_err());
-                assert!(BlockLabel::try_new("justfile::check".to_owned()).is_ok());
+        #[test]
+        fn rejects_thin_justfile_scripts_workflow_and_tool_violations() {
+            // Thin justfile violations (every single rule + line numbers).
+            let repo = create_valid_fixture_repo("verin_sl_thin");
+            let big = "a".repeat(262_200);
+            let bad_thin = format!(
+                concat!(
+                    "    orphan_indent\n",
+                    "{set_shell}\n",
+                    "{set_shell}\n",
+                    "# comment\n",
+                    "set positional-arguments\n",
+                    "import \"x.just\"\n",
+                    "mod sub\n",
+                    "alias a := b\n",
+                    "x := \"1\"\n",
+                    "cont \\\n",
+                    "[unclosed\n",
+                    "[private, doc(\"(\"), script(\"sh\")]\n",
+                    "[script:foo]\n",
+                    "[script foo]\n",
+                    "[private, doc(\"ok\")]\n",
+                    "empty_rec:\n",
+                    "bad_rec:\n",
+                    "    #!/bin/sh\n",
+                    "\techo {{{{arg}}}}\n",
+                    "    @echo at\n",
+                    "    -echo dash\n",
+                    "big_rec:\n",
+                    "    {big}\n",
+                    "bad!name:\n",
+                    "unrecognized_line\n",
+                ),
+                set_shell = EXPECTED_SET_SHELL_LINE,
+                big = big,
+            );
+            write_file(repo.path(), "justfile", &bad_thin);
+            let mut r1 = runner_no_just();
+            let e1 = run(repo.path(), &mut r1).unwrap_err();
+            for needle in [
+                "line 1: unexpected indented line",
+                "line 3: duplicate `set shell`",
+                "unsupported directive `set positional-arguments`",
+                "unsupported directive `import",
+                "unsupported directive `mod sub`",
+                "unsupported directive `alias a := b`",
+                "unsupported directive `x := \"1\"`",
+                "line continuation",
+                "unclosed or multi-line attribute",
+                "line 12: `[script]`",
+                "line 13: `[script]`",
+                "line 14: `[script]`",
+                "[shebang]",
+                "[template]",
+                "shell block out of bounds",
+                "invalid recipe header",
+                "unrecognized top-level justfile line",
+            ] {
+                assert!(e1.contains(needle), "missing `{needle}` in:\n{e1}");
+            }
+
+            // Missing set shell + missing justfile + unreadable justfile + vacuous 0 blocks.
+            let repo_empty = create_valid_fixture_repo("verin_sl_empty");
+            write_file(repo_empty.path(), "justfile", "ok:\n    echo ok\n");
+            let mut r_noshell = runner_no_just();
+            assert!(run(repo_empty.path(), &mut r_noshell).unwrap_err().contains("missing exact"));
+
+            fs::remove_file(repo_empty.path().join("justfile")).unwrap();
+            fs::remove_dir_all(repo_empty.path().join(".github/workflows")).unwrap();
+            let mut r_vac = runner_no_just();
+            let e_vac = run(repo_empty.path(), &mut r_vac).unwrap_err();
+            assert!(e_vac.contains("failed to read .github/workflows"));
+            assert!(e_vac.contains("vacuous or excessive shell-lint run (0 blocks)"));
+
+            fs::create_dir_all(repo_empty.path().join("justfile")).unwrap();
+            let mut r_jdir = runner_no_just();
+            assert!(
+                run(repo_empty.path(), &mut r_jdir)
+                    .unwrap_err()
+                    .contains("failed to read justfile")
+            );
+        }
+
+        #[test]
+        fn rejects_script_shebang_io_and_tool_violations() {
+            let repo_sc = create_valid_fixture_repo("verin_sl_sc");
+            write_file(repo_sc.path(), "scripts/a.sh", "#!/bin/sh\necho a\n");
+            write_file(repo_sc.path(), "scripts/b.sh", "#!bash\necho b\n");
+            write_file(
+                repo_sc.path(),
+                "scripts/c.sh",
+                "#!/usr/bin/env -S FOO=1 /bin/dash\necho c\n",
+            );
+            write_file(repo_sc.path(), "scripts/d.sh", "#!/usr/bin/env zsh\necho d\n");
+            write_file(repo_sc.path(), "scripts/e.sh", "#!\necho e\n");
+            write_file(repo_sc.path(), "scripts/f.sh", "#!/usr/bin/env -S\necho f\n");
+            write_file(
+                repo_sc.path(),
+                "scripts/big.sh",
+                &format!("{}\n{}\n", strict_shebang_literal(), "a".repeat(262_200)),
+            );
+            let long_sc =
+                format!("scripts/{}/{}/{}.sh", "a".repeat(200), "b".repeat(200), "c".repeat(120));
+            write_file(repo_sc.path(), &long_sc, "#!/bin/sh\necho x\n");
+            let unreadable_sc = repo_sc.path().join("scripts/unreadable.sh");
+            fs::write(&unreadable_sc, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&unreadable_sc, fs::Permissions::from_mode(0o000)).unwrap();
+            let locked_sc = repo_sc.path().join("scripts/locked_dir");
+            fs::create_dir_all(&locked_sc).unwrap();
+            fs::set_permissions(&locked_sc, fs::Permissions::from_mode(0o000)).unwrap();
+
+            let mut r_sc = runner_no_just();
+            r_sc.push_stdin(Err("sc_err".to_owned()));
+            r_sc.push_stdin(Err("shfmt_err".to_owned()));
+            let e_sc = run(repo_sc.path(), &mut r_sc).unwrap_err();
+            fs::set_permissions(&unreadable_sc, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::set_permissions(&locked_sc, fs::Permissions::from_mode(0o755)).unwrap();
+            for needle in [
+                "[shebang] scripts/a.sh",
+                "[shebang] scripts/b.sh",
+                "[shebang] scripts/c.sh",
+                "[shebang] scripts/d.sh",
+                "shell script out of bounds",
+                "invalid repository-relative path",
+                "failed to read file",
+                "failed walking scripts/",
+                "[shellcheck]",
+                "[shfmt]",
+            ] {
+                assert!(e_sc.contains(needle), "missing `{needle}` in:\n{e_sc}");
+            }
+            assert!(!e_sc.contains("scripts/e.sh") && !e_sc.contains("scripts/f.sh"));
+        }
+
+        #[test]
+        fn rejects_workflow_yaml_and_shell_override_violations() {
+            let repo_wf = create_valid_fixture_repo("verin_sl_wf");
+            let wf_shell = strict_workflow_shell_literal();
+            write_file(repo_wf.path(), ".github/workflows/01_bad.yml", ":\n  - [unclosed");
+            write_file(repo_wf.path(), ".github/workflows/02_empty.yml", "");
+            write_file(repo_wf.path(), ".github/workflows/03_multi.yml", "---\na: 1\n---\nb: 2\n");
+            write_file(repo_wf.path(), ".github/workflows/04_seq.yml", "- a\n- b\n");
+            write_file(
+                repo_wf.path(),
+                ".github/workflows/05_bad_top.yml",
+                "defaults:\n  run:\n    shell: sh\n",
+            );
+            write_file(
+                repo_wf.path(),
+                ".github/workflows/06_no_top.yml",
+                "defaults: 42\n99: non_str_key\njobs: not_a_map\n",
+            );
+            write_file(
+                repo_wf.path(),
+                ".github/workflows/07_adv.yaml",
+                &format!(
+                    concat!(
+                        "defaults:\n  run:\n    shell: {wf_shell}\n",
+                        "jobs:\n",
+                        "  123:\n    steps: not_a_seq\n",
+                        "  j_bad_job:\n    defaults:\n      run:\n        shell: sh\n        Shell: sh\n    steps:\n      - not_a_map\n",
+                        "  j_non_str:\n    defaults:\n      run:\n        shell: 42\n    steps:\n",
+                        "      - name: BadStep\n        shell: sh\n        run: echo 1\n",
+                        "      - name: NonStrShell\n        shell: 42\n        run: \"   \"\n",
+                        "      - name: NonStrRun\n        run: 42\n",
+                        "      - name: \"bad\\nlabel\"\n        run: echo 2\n",
+                        "      - name: BigRun\n        run: {big}\n",
+                    ),
+                    wf_shell = wf_shell,
+                    big = "x".repeat(262_200),
+                ),
+            );
+            let unreadable_wf = repo_wf.path().join(".github/workflows/08_unreadable.yml");
+            fs::write(&unreadable_wf, "a: 1\n").unwrap();
+            fs::set_permissions(&unreadable_wf, fs::Permissions::from_mode(0o000)).unwrap();
+            let mut r_wf = runner_no_just();
+            let e_wf = run(repo_wf.path(), &mut r_wf).unwrap_err();
+            fs::set_permissions(&unreadable_wf, fs::Permissions::from_mode(0o644)).unwrap();
+            for needle in [
+                "failed to parse YAML",
+                "empty YAML document",
+                "single top-level YAML mapping",
+                "top-level `defaults.run.shell` is `sh`",
+                "missing top-level `defaults.run.shell",
+                "`jobs` must be a YAML mapping",
+                "`steps` must be a YAML sequence",
+                "duplicate case-colliding YAML key",
+                "forbidden job shell override",
+                "non-string job `defaults.run.shell`",
+                "must be a YAML mapping",
+                "forbidden step shell override",
+                "non-string step `shell`",
+                "empty `run:` command",
+                "non-string `run:` value",
+                "invalid step label",
+                "shell block out of bounds",
+                "failed to read file",
+            ] {
+                assert!(e_wf.contains(needle), "missing `{needle}` in:\n{e_wf}");
             }
         }
     }
@@ -1416,129 +1548,307 @@ mod tests {
 
 #[cfg(test)]
 mod proptests {
-    mod run_self_tests {
+    mod run {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
         use proptest::prelude::*;
+        use serde_json::json;
 
-        use super::super::{
-            STRICT_SHELL, has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
-        };
+        use super::super::{EXPECTED_SET_SHELL_LINE, STRICT_SHELL, ShellInterpreter, run};
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo, write_file};
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 4,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn self_tests_pass_deterministically(_seed in 0u8..4u8) {
-                let strict: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
-                prop_assert!(
-                    run_self_tests(
-                        &strict,
-                        &strict_shebang(),
-                        &strict_workflow_shell(),
-                        has_just_cli(),
-                    )
-                    .is_ok()
-                );
-            }
+        fn strict_shebang_literal() -> String {
+            format!("#!/usr/bin/env -S {}", STRICT_SHELL.join(" "))
         }
-    }
 
-    mod extract_thin_justfile_recipes {
-        use proptest::prelude::*;
+        fn strict_workflow_shell_literal() -> String {
+            format!("{} {{0}}", STRICT_SHELL.join(" "))
+        }
 
-        use super::super::{ShellLintTag, extract_thin_justfile_recipes, strict_shebang};
+        fn strict_shell_json() -> serde_json::Value {
+            let mut args: Vec<&str> = STRICT_SHELL[1..].to_vec();
+            args.push("-c");
+            json!({ "command": STRICT_SHELL[0], "arguments": args })
+        }
+
+        fn runner_no_just() -> FakeRunner {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            r
+        }
+
+        fn runner_with_just_json(doc: &serde_json::Value) -> FakeRunner {
+            let mut r = FakeRunner::default();
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "just 1.40.0\n".to_owned(),
+                stderr: String::new(),
+            }));
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: doc.to_string(),
+                stderr: String::new(),
+            }));
+            r
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
+                cases: 6,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn flags_missing_set_shell_and_non_strict_shebang_for_any_recipe(
-                name in "[a-z][a-z0-9_-]{0,16}",
+            fn enforces_strict_shell_across_thin_json_scripts_and_workflows(
+                interp_idx in 0usize..ShellInterpreter::members().len(),
+                rec_name in "[a-z][a-z0-9_-]{1,10}",
+                step_cmd in "[a-z0-9]{1,12}",
             ) {
-                let mut errs = Vec::new();
-                let bad = format!("{name}:\n    #!/bin/sh\n    echo ok\n");
-                drop(extract_thin_justfile_recipes(&bad, &strict_shebang(), &mut errs));
-                prop_assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
-                prop_assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
-            }
-        }
-    }
+                let shebang = strict_shebang_literal();
+                let wf_shell = strict_workflow_shell_literal();
+                let interp = ShellInterpreter::members()[interp_idx].as_str();
 
-    mod parse_shell_shebang {
-        use proptest::prelude::*;
+                // Clean repo in both thin & JSON modes.
+                let ok_repo = create_valid_fixture_repo("verin_slp_ok");
+                write_file(ok_repo.path(), "scripts/ok.sh", &format!("{shebang}\necho {step_cmd}\n"));
+                write_file(ok_repo.path(), "scripts/rs.rs", "#!/usr/bin/env rust-script\nfn main(){}\n");
+                write_file(ok_repo.path(), "scripts/empty.txt", "");
+                write_file(ok_repo.path(), ".github/workflows/README.md", "ignored\n");
+                fs::create_dir_all(ok_repo.path().join(".github/workflows/subdir.yml")).unwrap();
+                write_file(
+                    ok_repo.path(),
+                    "justfile",
+                    &crate::valid_justfile_text().replacen(
+                        "check:\n",
+                        "[doc(\"a, script \"), doc(x, script, y), doc(\")\", y, script, z)]\ncheck:\n",
+                        1,
+                    ),
+                );
+                write_file(
+                    ok_repo.path(),
+                    ".github/workflows/ci.yml",
+                    &format!(
+                        "name: Valid\ndefaults:\n  run:\n    shell: {wf_shell}\njobs:\n  build:\n    defaults:\n      run:\n        shell: {wf_shell}\n    steps:\n      - name: S1\n        shell: {wf_shell}\n        run: |+\n          echo {step_cmd}\n      - name: Act\n        uses: example/action@v1\n      - run: echo unnamed\n  reusable:\n    uses: org/repo/.github/workflows/r.yml@main\n",
+                    ),
+                );
+                let mut thin_r = runner_no_just();
+                prop_assert!(run(ok_repo.path(), &mut thin_r).is_ok());
+                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.args.contains(&"justfile::check".to_owned())));
+                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang)));
+                let expected_echo = format!("echo {step_cmd}\n");
+                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with(&expected_echo)));
 
-        use super::super::{ShellInterpreter, parse_shell_shebang};
+                let ok_doc = json!({
+                    "settings": {
+                        "shell": strict_shell_json(),
+                        "script_interpreter": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] }
+                    },
+                    "recipes": {
+                        rec_name.clone(): { "body": [["@echo a"], ["-echo b"]], "shebang": false, "attributes": ["private", { "doc": "hi" }] },
+                        "no-attrs": { "body": [["echo na"]], "shebang": false },
+                        "sb": { "body": [[&shebang], ["echo sb"]], "shebang": true, "attributes": [] },
+                        "sd": { "body": [["echo sd"]], "shebang": true, "attributes": [{ "script": null }] },
+                        "se": {
+                            "body": [["echo se"]],
+                            "shebang": false,
+                            "attributes": [{ "script": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] } }]
+                        },
+                        "empty": { "body": [], "shebang": false, "attributes": [] },
+                        "nobody": { "shebang": false, "attributes": [] }
+                    },
+                    "modules": {
+                        "empty_mod": { "settings": { "shell": strict_shell_json() } },
+                        "sub": {
+                            "settings": { "shell": strict_shell_json() },
+                            "recipes": { "r": { "body": [["echo sub"]], "shebang": false, "attributes": [] } },
+                            "modules": {
+                                "deep": {
+                                    "settings": { "shell": strict_shell_json() },
+                                    "recipes": { "leaf": { "body": [["echo deep"]], "shebang": false, "attributes": [] } },
+                                    "modules": {}
+                                }
+                            }
+                        }
+                    }
+                });
+                let mut json_r = runner_with_just_json(&ok_doc);
+                prop_assert!(run(ok_repo.path(), &mut json_r).is_ok());
+                prop_assert!(json_r.stdin_calls.iter().any(|c| c.args.contains(&"justfile::sub::deep::leaf".to_owned())));
+                prop_assert!(json_r.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n")));
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
+                // JSON mode failures (`just --dump` spawn/exit/parse + bad set shell + bad recipes).
+                let mut sp_err = FakeRunner::default();
+                sp_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
+                sp_err.push_output(Err("e".to_owned()));
+                prop_assert!(run(ok_repo.path(), &mut sp_err).unwrap_err().contains("failed to run"));
 
-            #[test]
-            fn parses_every_shell_interpreter_member(idx in 0usize..ShellInterpreter::members().len()) {
-                let interp = ShellInterpreter::members()[idx];
-                let direct = format!("#!/bin/{}", interp.as_str());
-                let via_env = format!("#!/usr/bin/env -S {} -e", interp.as_str());
-                prop_assert_eq!(parse_shell_shebang(&direct), Some(interp));
-                prop_assert_eq!(parse_shell_shebang(&via_env), Some(interp));
-            }
-        }
-    }
+                let mut ex_err = FakeRunner::default();
+                ex_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
+                ex_err.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "bad".to_owned() }));
+                prop_assert!(run(ok_repo.path(), &mut ex_err).unwrap_err().contains("`just --dump` failed"));
 
-    mod shell_block {
-        mod try_new {
-            use proptest::prelude::*;
+                let mut pj_err = FakeRunner::default();
+                pj_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
+                pj_err.push_output(Ok(CommandOutput { success: true, stdout: "{".to_owned(), stderr: String::new() }));
+                prop_assert!(run(ok_repo.path(), &mut pj_err).unwrap_err().contains("failed to parse"));
 
-            use super::super::super::ShellBlock;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_non_empty_bounded_blocks(script in "[a-zA-Z0-9 _./=\n-]{1,128}") {
-                    let block = ShellBlock::try_new(script.clone()).unwrap();
-                    prop_assert_eq!(block.as_inner(), &script);
+                for (doc, needle) in [
+                    (json!({ "settings": {} }), "missing `set shell"),
+                    (json!({ "settings": { "shell": { "arguments": ["-c"] } } }), "missing command"),
+                    (json!({ "settings": { "shell": { "command": "bash" } } }), "missing arguments"),
+                    (json!({ "settings": { "shell": { "command": "bash", "arguments": [1, "-c"] } } }), "non-string"),
+                    (json!({ "settings": { "shell": { "command": "bash", "arguments": ["-e"] } } }), "end with"),
+                    (json!({ "settings": { "shell": { "command": "sh", "arguments": ["-c"] } } }), "canonical strict shell"),
+                ] {
+                    let mut r = runner_with_just_json(&doc);
+                    prop_assert!(run(ok_repo.path(), &mut r).unwrap_err().contains(needle));
                 }
-            }
-        }
-    }
 
-    mod block_label {
-        mod try_new {
-            use proptest::prelude::*;
+                let bad_doc = json!({
+                    "settings": { "shell": strict_shell_json() },
+                    "recipes": {
+                        "w1": { "body": [["echo 1"]], "shebang": false, "attributes": [{ "script": { "command": "sh", "arguments": [] } }] },
+                        "w2": { "body": [["echo 2"]], "shebang": false, "attributes": [{ "script": { "command": "sh", "arguments": [1] } }] },
+                        "w3": { "body": [["echo 3"]], "shebang": false, "attributes": [{ "script": { "command": "sh" } }] },
+                        "w4": { "body": [["echo 5"]], "shebang": false, "attributes": [{ "script": 42 }] },
+                        "w5": { "body": [["echo 6"]], "shebang": false, "attributes": [{ "script": {} }] },
+                        "w6": { "body": [["echo 7"]], "shebang": false, "attributes": [{ "script": { "command": 42 } }] },
+                        "si": { "body": [["#!/bin/sh"], ["echo ", ["a"]], 1], "shebang": true, "attributes": [] },
+                        "bad!": { "body": [["echo 4"]], "shebang": false, "attributes": [] },
+                        "big": { "body": [["a".repeat(262_200)]], "shebang": false, "attributes": [] }
+                    },
+                    "modules": {
+                        "wm": {
+                            "settings": { "shell": null },
+                            "recipes": { "r": { "body": [["echo w"]], "shebang": false, "attributes": [] } },
+                            "modules": {}
+                        }
+                    }
+                });
+                let mut br = runner_with_just_json(&bad_doc);
+                let berr = run(ok_repo.path(), &mut br).unwrap_err();
+                prop_assert!(berr.contains("[script-attr]") && berr.contains("[template]") && berr.contains("[shebang]") && berr.contains("invalid recipe name") && berr.contains("out of bounds") && berr.contains("[set-shell]"));
 
-            use super::super::super::BlockLabel;
+                // Thin mode + scripts + workflows + tool errors + vacuous check.
+                let bad_repo = create_valid_fixture_repo("verin_slp_bad");
+                let bad_thin = format!(
+                    "    orphan\n{EXPECTED_SET_SHELL_LINE}\n{EXPECTED_SET_SHELL_LINE}\n# c\nset x\nimport \"a\"\nmod m\nalias a := b\nv := \"1\"\nc \\\n[open\n[p, doc(\"(\"), script(\"sh\")]\n[script:foo]\n[script foo]\n[p, doc(\"ok\")]\nemp:\n{rec_name}:\n    #!/bin/sh\n\techo {{{{a}}}}\n    @echo 1\n    -echo 2\nbig:\n    {}\nbad!:\nunrec\n",
+                    "a".repeat(262_200),
+                );
+                write_file(bad_repo.path(), "justfile", &bad_thin);
+                write_file(bad_repo.path(), "scripts/i1.sh", &format!("#!/bin/{interp}\necho 1\n"));
+                write_file(bad_repo.path(), "scripts/i2.sh", &format!("#!{interp}\necho 2\n"));
+                write_file(bad_repo.path(), "scripts/i3.sh", &format!("#!/usr/bin/env -S K=1 /bin/{interp}\necho 3\n"));
+                write_file(bad_repo.path(), "scripts/i4.sh", &format!("#!/usr/bin/env {interp}\necho 4\n"));
+                write_file(bad_repo.path(), "scripts/i5.sh", "#!\necho 5\n");
+                write_file(bad_repo.path(), "scripts/i6.sh", "#!/usr/bin/env -S\necho 6\n");
+                write_file(bad_repo.path(), "scripts/big.sh", &format!("{shebang}\n{}\n", "a".repeat(262_200)));
+                let long_sc = format!("scripts/{}/{}/{}.sh", "a".repeat(200), "b".repeat(200), "c".repeat(120));
+                write_file(bad_repo.path(), &long_sc, "#!/bin/sh\n");
+                let unr_sc = bad_repo.path().join("scripts/unr.sh");
+                fs::write(&unr_sc, "#!/bin/sh\n").unwrap();
+                fs::set_permissions(&unr_sc, fs::Permissions::from_mode(0o000)).unwrap();
+                let lock_sc = bad_repo.path().join("scripts/lock");
+                fs::create_dir_all(&lock_sc).unwrap();
+                fs::set_permissions(&lock_sc, fs::Permissions::from_mode(0o000)).unwrap();
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
+                write_file(bad_repo.path(), ".github/workflows/01.yml", ":\n  - [");
+                write_file(bad_repo.path(), ".github/workflows/02.yml", "");
+                write_file(bad_repo.path(), ".github/workflows/03.yml", "---\na: 1\n---\nb: 2\n");
+                write_file(bad_repo.path(), ".github/workflows/04.yml", "- a\n");
+                write_file(bad_repo.path(), ".github/workflows/05.yml", "defaults:\n  run:\n    shell: sh\n");
+                write_file(bad_repo.path(), ".github/workflows/06.yml", "defaults: 42\n99: x\njobs: 1\n");
+                write_file(
+                    bad_repo.path(),
+                    ".github/workflows/07.yaml",
+                    &format!(
+                        "defaults:\n  run:\n    shell: {wf_shell}\njobs:\n  1:\n    steps: 1\n  j1:\n    defaults:\n      run:\n        shell: sh\n        Shell: sh\n    steps:\n      - 1\n  j2:\n    defaults:\n      run:\n        shell: 1\n    steps:\n      - name: A\n        shell: sh\n        run: echo 1\n      - name: B\n        shell: 1\n        run: \"  \"\n      - name: C\n        run: 1\n      - name: \"a\\nb\"\n        run: echo 2\n      - name: D\n        run: {}\n",
+                        "x".repeat(262_200),
+                    ),
+                );
+                let unr_wf = bad_repo.path().join(".github/workflows/08.yml");
+                fs::write(&unr_wf, "a: 1\n").unwrap();
+                fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o000)).unwrap();
 
-                #[test]
-                fn accepts_printable_single_line_labels_and_rejects_newlines(
-                    left in "[a-zA-Z0-9_.:/-]{1,32}",
-                    right in "[a-zA-Z0-9_.:/-]{1,32}",
-                ) {
-                    let good = format!("{left}::{right}");
-                    prop_assert!(BlockLabel::try_new(good).is_ok());
-                    let bad = format!("{left}\n{right}");
-                    prop_assert!(BlockLabel::try_new(bad).is_err());
+                let mut rb = runner_no_just();
+                rb.push_stdin(Err("sc".to_owned()));
+                rb.push_stdin(Err("fmt".to_owned()));
+                let eb = run(bad_repo.path(), &mut rb).unwrap_err();
+                fs::set_permissions(&unr_sc, fs::Permissions::from_mode(0o644)).unwrap();
+                fs::set_permissions(&lock_sc, fs::Permissions::from_mode(0o755)).unwrap();
+                fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o644)).unwrap();
+
+                for needle in [
+                    "line 1: unexpected indented line",
+                    "line 3: duplicate `set shell`",
+                    "unsupported directive `set x`",
+                    "unsupported directive `import",
+                    "unsupported directive `mod m`",
+                    "unsupported directive `alias",
+                    "unsupported directive `v := \"1\"`",
+                    "line continuation",
+                    "unclosed or multi-line attribute",
+                    "line 12: `[script]`",
+                    "line 13: `[script]`",
+                    "line 14: `[script]`",
+                    "[shebang] scripts/i1.sh",
+                    "[shebang] scripts/i2.sh",
+                    "[shebang] scripts/i3.sh",
+                    "[shebang] scripts/i4.sh",
+                    "shell script out of bounds",
+                    "invalid repository-relative path",
+                    "failed to read file",
+                    "failed walking scripts/",
+                    "[shellcheck]",
+                    "[shfmt]",
+                    "failed to parse YAML",
+                    "empty YAML document",
+                    "single top-level YAML mapping",
+                    "top-level `defaults.run.shell` is `sh`",
+                    "missing top-level `defaults.run.shell",
+                    "`jobs` must be a YAML mapping",
+                    "`steps` must be a YAML sequence",
+                    "duplicate case-colliding YAML key",
+                    "forbidden job shell override",
+                    "non-string job `defaults.run.shell`",
+                    "must be a YAML mapping",
+                    "forbidden step shell override",
+                    "non-string step `shell`",
+                    "empty `run:` command",
+                    "non-string `run:` value",
+                    "invalid step label",
+                    "shell block out of bounds",
+                    "failed to read file",
+                    "invalid recipe header",
+                    "unrecognized top-level justfile line",
+                ] {
+                    prop_assert!(eb.contains(needle), "missing `{needle}` in:\n{eb}");
                 }
+                prop_assert!(!eb.contains("scripts/i5.sh") && !eb.contains("scripts/i6.sh"));
+
+                // Missing set shell, vacuous 0 blocks, unreadable justfile.
+                let emp = create_valid_fixture_repo("verin_slp_emp");
+                write_file(emp.path(), "justfile", "ok:\n    echo ok\n");
+                let mut rn = runner_no_just();
+                prop_assert!(run(emp.path(), &mut rn).unwrap_err().contains("missing exact"));
+
+                fs::remove_file(emp.path().join("justfile")).unwrap();
+                fs::remove_dir_all(emp.path().join(".github/workflows")).unwrap();
+                let mut rv = runner_no_just();
+                let ev = run(emp.path(), &mut rv).unwrap_err();
+                prop_assert!(ev.contains("failed to read .github/workflows"));
+                prop_assert!(ev.contains("vacuous or excessive shell-lint run (0 blocks)"));
+
+                fs::create_dir_all(emp.path().join("justfile")).unwrap();
+                let mut rj = runner_no_just();
+                prop_assert!(run(emp.path(), &mut rj).unwrap_err().contains("failed to read justfile"));
             }
         }
     }
