@@ -114,36 +114,83 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::Path;
+    mod parse_examples {
+        use std::fs;
+        use std::path::Path;
 
-    use super::parse_examples;
+        use super::super::parse_examples;
 
-    #[test]
-    fn parses_all_registered_workspace_examples() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let raw = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        let examples = parse_examples(&raw).unwrap();
-        assert_eq!(examples.as_inner().len(), 17);
-        assert_eq!(examples.first().name.as_inner(), "01_discount_rate");
-        assert!(examples.first().required_features.is_none());
-        assert_eq!(examples.last().name.as_inner(), "17_entity_uuid");
-        assert_eq!(examples.last().required_features.as_ref().unwrap().first().as_inner(), "uuid");
-    }
-
-    #[test]
-    fn rejects_invalid_duplicate_and_oversized_examples() {
-        for bad in [
-            "[[example]]\nname = \"\"\n",
-            "[[example]]\nname = \"bad/name\"\n",
-            "[[example]]\nname = \"ok\"\nrequired-features = [\"a,b\"]\n",
-            "[[example]]\nname = \"ok\"\nrequired-features = []\n",
-            "[[example]]\nname = \"ok\"\nrequired-features = [\"uuid\", \"uuid\"]\n",
-            "[[example]]\nname = \"dup\"\n[[example]]\nname = \"dup\"\n",
-        ] {
-            assert!(parse_examples(bad).is_err(), "should reject:\n{bad}");
+        #[test]
+        fn parses_all_registered_workspace_examples() {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let raw = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+            let examples = parse_examples(&raw).unwrap();
+            assert_eq!(examples.as_inner().len(), 17);
+            assert_eq!(examples.first().name.as_inner(), "01_discount_rate");
+            assert!(examples.first().required_features.is_none());
+            assert_eq!(examples.last().name.as_inner(), "17_entity_uuid");
+            assert_eq!(
+                examples.last().required_features.as_ref().unwrap().first().as_inner(),
+                "uuid"
+            );
         }
-        let too_long = format!("[[example]]\nname = \"{}\"\n", "a".repeat(129));
-        assert!(parse_examples(&too_long).is_err());
+
+        #[test]
+        fn rejects_invalid_duplicate_and_oversized_examples() {
+            for bad in [
+                "[[example]]\nname = \"\"\n",
+                "[[example]]\nname = \"bad/name\"\n",
+                "[[example]]\nname = \"ok\"\nrequired-features = [\"a,b\"]\n",
+                "[[example]]\nname = \"ok\"\nrequired-features = []\n",
+                "[[example]]\nname = \"ok\"\nrequired-features = [\"uuid\", \"uuid\"]\n",
+                "[[example]]\nname = \"dup\"\n[[example]]\nname = \"dup\"\n",
+            ] {
+                assert!(parse_examples(bad).is_err(), "should reject:\n{bad}");
+            }
+            let too_long = format!("[[example]]\nname = \"{}\"\n", "a".repeat(129));
+            assert!(parse_examples(&too_long).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod parse_examples {
+        use std::fmt::Write as _;
+
+        use proptest::prelude::*;
+
+        use super::super::parse_examples;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_unique_valid_examples_and_rejects_duplicates(
+                count in 1usize..=8usize,
+                feat in "[a-z][a-z0-9_-]{0,12}",
+            ) {
+                let mut toml = String::new();
+                for idx in 0..count {
+                    let _ = writeln!(
+                        toml,
+                        "[[example]]\nname = \"ex_{idx}\"\nrequired-features = [\"{feat}\"]\n"
+                    );
+                }
+                let parsed = parse_examples(&toml).unwrap();
+                prop_assert_eq!(parsed.as_inner().len(), count);
+                prop_assert_eq!(
+                    parsed.first().required_features.as_ref().unwrap().first().as_inner(),
+                    &feat
+                );
+
+                let dup = "[[example]]\nname = \"ex_0\"\n[[example]]\nname = \"ex_0\"\n";
+                prop_assert!(parse_examples(dup).is_err());
+            }
+        }
     }
 }

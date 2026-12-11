@@ -1349,32 +1349,197 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BlockLabel, STRICT_SHELL, ShellBlock, ShellLintTag, extract_thin_justfile_recipes,
-        has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
-    };
+    mod run_self_tests {
+        use super::super::{
+            STRICT_SHELL, has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
+        };
 
-    #[test]
-    fn workflow_and_shebang_self_tests_pass() {
-        let strict: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
-        run_self_tests(&strict, &strict_shebang(), &strict_workflow_shell(), has_just_cli())
-            .unwrap();
+        #[test]
+        fn workflow_and_shebang_self_tests_pass() {
+            let strict: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
+            run_self_tests(&strict, &strict_shebang(), &strict_workflow_shell(), has_just_cli())
+                .unwrap();
+        }
     }
 
-    #[test]
-    fn thin_justfile_fallback_rejects_shebangs_and_missing_set_shell() {
-        let mut errs = Vec::new();
-        let bad = "foo:\n    #!/bin/sh\n    echo hi\n";
-        drop(extract_thin_justfile_recipes(bad, &strict_shebang(), &mut errs));
-        assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
-        assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
+    mod extract_thin_justfile_recipes {
+        use super::super::{ShellLintTag, extract_thin_justfile_recipes, strict_shebang};
+
+        #[test]
+        fn rejects_shebangs_and_missing_set_shell() {
+            let mut errs = Vec::new();
+            let bad = "foo:\n    #!/bin/sh\n    echo hi\n";
+            drop(extract_thin_justfile_recipes(bad, &strict_shebang(), &mut errs));
+            assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
+            assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
+        }
     }
 
-    #[test]
-    fn shell_block_and_label_enforce_bounds() {
-        assert!(ShellBlock::try_new(String::new()).is_err());
-        assert!(ShellBlock::try_new("a".repeat(262_145)).is_err());
-        assert!(BlockLabel::try_new("bad\nlabel".to_owned()).is_err());
-        assert!(BlockLabel::try_new("a".repeat(257)).is_err());
+    mod parse_shell_shebang {
+        use super::super::{ShellInterpreter, parse_shell_shebang};
+
+        #[test]
+        fn recognizes_shell_interpreters_and_ignores_non_shell_shebangs() {
+            assert_eq!(parse_shell_shebang("#!/usr/bin/env bash"), Some(ShellInterpreter::Bash));
+            assert_eq!(parse_shell_shebang("#!/bin/sh"), Some(ShellInterpreter::Sh));
+            assert_eq!(parse_shell_shebang("#!/usr/bin/env python3"), None);
+            assert_eq!(parse_shell_shebang("echo hi"), None);
+        }
+    }
+
+    mod shell_block {
+        mod try_new {
+            use super::super::super::ShellBlock;
+
+            #[test]
+            fn rejects_empty_and_oversized_blocks() {
+                assert!(ShellBlock::try_new(String::new()).is_err());
+                assert!(ShellBlock::try_new("a".repeat(262_145)).is_err());
+                assert!(ShellBlock::try_new("echo ok\n".to_owned()).is_ok());
+            }
+        }
+    }
+
+    mod block_label {
+        mod try_new {
+            use super::super::super::BlockLabel;
+
+            #[test]
+            fn rejects_multiline_and_oversized_labels() {
+                assert!(BlockLabel::try_new("bad\nlabel".to_owned()).is_err());
+                assert!(BlockLabel::try_new("a".repeat(257)).is_err());
+                assert!(BlockLabel::try_new("justfile::check".to_owned()).is_ok());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod run_self_tests {
+        use proptest::prelude::*;
+
+        use super::super::{
+            STRICT_SHELL, has_just_cli, run_self_tests, strict_shebang, strict_workflow_shell,
+        };
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 4,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn self_tests_pass_deterministically(_seed in 0u8..4u8) {
+                let strict: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
+                prop_assert!(
+                    run_self_tests(
+                        &strict,
+                        &strict_shebang(),
+                        &strict_workflow_shell(),
+                        has_just_cli(),
+                    )
+                    .is_ok()
+                );
+            }
+        }
+    }
+
+    mod extract_thin_justfile_recipes {
+        use proptest::prelude::*;
+
+        use super::super::{ShellLintTag, extract_thin_justfile_recipes, strict_shebang};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn flags_missing_set_shell_and_non_strict_shebang_for_any_recipe(
+                name in "[a-z][a-z0-9_-]{0,16}",
+            ) {
+                let mut errs = Vec::new();
+                let bad = format!("{name}:\n    #!/bin/sh\n    echo ok\n");
+                drop(extract_thin_justfile_recipes(&bad, &strict_shebang(), &mut errs));
+                prop_assert!(errs.iter().any(|e| e.tag == ShellLintTag::Shebang));
+                prop_assert!(errs.iter().any(|e| e.tag == ShellLintTag::SetShell));
+            }
+        }
+    }
+
+    mod parse_shell_shebang {
+        use proptest::prelude::*;
+
+        use super::super::{ShellInterpreter, parse_shell_shebang};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_every_shell_interpreter_member(idx in 0usize..ShellInterpreter::members().len()) {
+                let interp = ShellInterpreter::members()[idx];
+                let direct = format!("#!/bin/{}", interp.as_str());
+                let via_env = format!("#!/usr/bin/env -S {} -e", interp.as_str());
+                prop_assert_eq!(parse_shell_shebang(&direct), Some(interp));
+                prop_assert_eq!(parse_shell_shebang(&via_env), Some(interp));
+            }
+        }
+    }
+
+    mod shell_block {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::ShellBlock;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_non_empty_bounded_blocks(script in "[a-zA-Z0-9 _./=\n-]{1,128}") {
+                    let block = ShellBlock::try_new(script.clone()).unwrap();
+                    prop_assert_eq!(block.as_inner(), &script);
+                }
+            }
+        }
+    }
+
+    mod block_label {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::BlockLabel;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_printable_single_line_labels_and_rejects_newlines(
+                    left in "[a-zA-Z0-9_.:/-]{1,32}",
+                    right in "[a-zA-Z0-9_.:/-]{1,32}",
+                ) {
+                    let good = format!("{left}::{right}");
+                    prop_assert!(BlockLabel::try_new(good).is_ok());
+                    let bad = format!("{left}\n{right}");
+                    prop_assert!(BlockLabel::try_new(bad).is_err());
+                }
+            }
+        }
     }
 }

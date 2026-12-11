@@ -295,100 +295,181 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_coverage_json;
+    mod parse_coverage_json {
+        use super::super::parse_coverage_json;
 
-    const PASSING_JSON: &str = r#"{
-        "type": "llvm.coverage.json.export",
-        "version": "3.1.0",
-        "data": [{
-            "files": [{
-                "filename": "crates/verin-core/src/lib.rs",
-                "summary": {
-                    "regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100.0 },
-                    "functions": { "count": 20,  "covered": 20,  "percent": 100.0 },
-                    "lines":     { "count": 80,  "covered": 80,  "percent": 100.0 },
-                    "branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }
+        const PASSING_JSON: &str = r#"{
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [{
+                    "filename": "crates/verin-core/src/lib.rs",
+                    "summary": {
+                        "regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100.0 },
+                        "functions": { "count": 20,  "covered": 20,  "percent": 100.0 },
+                        "lines":     { "count": 80,  "covered": 80,  "percent": 100.0 },
+                        "branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }
+                    }
+                }],
+                "totals": {
+                    "regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100 },
+                    "functions": { "count": 20,  "covered": 20,  "percent": 100 },
+                    "lines":     { "count": 80,  "covered": 80,  "percent": 100 },
+                    "branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }
                 }
-            }],
-            "totals": {
-                "regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100 },
-                "functions": { "count": 20,  "covered": 20,  "percent": 100 },
-                "lines":     { "count": 80,  "covered": 80,  "percent": 100 },
-                "branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }
-            }
-        }]
-    }"#;
+            }]
+        }"#;
 
-    #[test]
-    fn accepts_exact_100_percent_four_axis_report() {
-        let totals = parse_coverage_json(PASSING_JSON).unwrap();
-        assert_eq!(*totals.regions.count().as_inner(), 100);
-        assert_eq!(*totals.functions.count().as_inner(), 20);
-        assert_eq!(*totals.lines.count().as_inner(), 80);
-        assert_eq!(*totals.branches.count().as_inner(), 12);
-    }
+        #[test]
+        fn accepts_exact_100_percent_four_axis_report() {
+            let totals = parse_coverage_json(PASSING_JSON).unwrap();
+            assert_eq!(*totals.regions.count().as_inner(), 100);
+            assert_eq!(*totals.functions.count().as_inner(), 20);
+            assert_eq!(*totals.lines.count().as_inner(), 80);
+            assert_eq!(*totals.branches.count().as_inner(), 12);
+        }
 
-    #[test]
-    fn rejects_missed_branch_and_names_offending_file() {
-        let missed = PASSING_JSON
-            .replace(
-                r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }"#,
-                r#""branches":  { "count": 12,  "covered": 11,  "notcovered": 1, "percent": 91.67 }"#,
-            )
-            .replace(
+        #[test]
+        fn rejects_missed_branch_and_names_offending_file() {
+            let missed = PASSING_JSON
+                .replace(
+                    r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }"#,
+                    r#""branches":  { "count": 12,  "covered": 11,  "notcovered": 1, "percent": 91.67 }"#,
+                )
+                .replace(
+                    r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
+                    r#""branches":  { "count": 12,  "covered": 11,  "notcovered": 1, "percent": 91.67 }"#,
+                );
+            let err = parse_coverage_json(&missed).unwrap_err();
+            assert!(err.contains("branches:"), "{err}");
+            assert!(err.contains("crates/verin-core/src/lib.rs"), "{err}");
+        }
+
+        #[test]
+        fn rejects_vacuous_zero_count_axis() {
+            let vacuous = PASSING_JSON.replace(
                 r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
-                r#""branches":  { "count": 12,  "covered": 11,  "notcovered": 1, "percent": 91.67 }"#,
+                r#""branches":  { "count": 0,   "covered": 0,   "notcovered": 0, "percent": 0 }"#,
             );
-        let err = parse_coverage_json(&missed).unwrap_err();
-        assert!(err.contains("branches:"), "{err}");
-        assert!(err.contains("crates/verin-core/src/lib.rs"), "{err}");
+            let err = parse_coverage_json(&vacuous).unwrap_err();
+            assert!(err.contains("vacuous total count"), "{err}");
+        }
+
+        #[test]
+        fn rejects_inconsistent_counts_and_duplicate_files() {
+            let covered_gt_count = PASSING_JSON.replace(
+                r#""functions": { "count": 20,  "covered": 20,  "percent": 100 }"#,
+                r#""functions": { "count": 20,  "covered": 21,  "percent": 100 }"#,
+            );
+            assert!(parse_coverage_json(&covered_gt_count).is_err());
+
+            let inconsistent_tracked = PASSING_JSON.replace(
+                r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
+                r#""branches":  { "count": 12,  "covered": 10,  "notcovered": 0, "percent": 100 }"#,
+            );
+            assert!(parse_coverage_json(&inconsistent_tracked).is_err());
+
+            let dup_files = PASSING_JSON.replace(
+                r#""files": [{"#,
+                r#""files": [{
+                    "filename": "crates/verin-core/src/lib.rs",
+                    "summary": {
+                        "regions":   { "count": 1, "covered": 1, "notcovered": 0, "percent": 100.0 },
+                        "functions": { "count": 1, "covered": 1, "percent": 100.0 },
+                        "lines":     { "count": 1, "covered": 1, "percent": 100.0 },
+                        "branches":  { "count": 1, "covered": 1, "notcovered": 0, "percent": 100.0 }
+                    }
+                }, {"#,
+            );
+            assert!(parse_coverage_json(&dup_files).is_err());
+        }
+
+        #[test]
+        fn rejects_wrong_export_type_and_empty_data() {
+            let bad_type = PASSING_JSON.replace("llvm.coverage.json.export", "other.format");
+            assert!(parse_coverage_json(&bad_type).is_err());
+
+            let empty_data = r#"{"type":"llvm.coverage.json.export","data":[]}"#;
+            assert!(parse_coverage_json(empty_data).is_err());
+        }
     }
+}
 
-    #[test]
-    fn rejects_vacuous_zero_count_axis() {
-        let vacuous = PASSING_JSON.replace(
-            r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
-            r#""branches":  { "count": 0,   "covered": 0,   "notcovered": 0, "percent": 0 }"#,
-        );
-        let err = parse_coverage_json(&vacuous).unwrap_err();
-        assert!(err.contains("vacuous total count"), "{err}");
-    }
+#[cfg(test)]
+mod proptests {
+    mod parse_coverage_json {
+        use proptest::prelude::*;
 
-    #[test]
-    fn rejects_inconsistent_counts_and_duplicate_files() {
-        let covered_gt_count = PASSING_JSON.replace(
-            r#""functions": { "count": 20,  "covered": 20,  "percent": 100 }"#,
-            r#""functions": { "count": 20,  "covered": 21,  "percent": 100 }"#,
-        );
-        assert!(parse_coverage_json(&covered_gt_count).is_err());
+        use super::super::parse_coverage_json;
 
-        let inconsistent_tracked = PASSING_JSON.replace(
-            r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
-            r#""branches":  { "count": 12,  "covered": 10,  "notcovered": 0, "percent": 100 }"#,
-        );
-        assert!(parse_coverage_json(&inconsistent_tracked).is_err());
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
 
-        let dup_files = PASSING_JSON.replace(
-            r#""files": [{"#,
-            r#""files": [{
-                "filename": "crates/verin-core/src/lib.rs",
-                "summary": {
-                    "regions":   { "count": 1, "covered": 1, "notcovered": 0, "percent": 100.0 },
-                    "functions": { "count": 1, "covered": 1, "percent": 100.0 },
-                    "lines":     { "count": 1, "covered": 1, "percent": 100.0 },
-                    "branches":  { "count": 1, "covered": 1, "notcovered": 0, "percent": 100.0 }
-                }
-            }, {"#,
-        );
-        assert!(parse_coverage_json(&dup_files).is_err());
-    }
+            #[test]
+            fn accepts_100_percent_counts_and_rejects_any_missed_branch(
+                regions in 1u64..=100_000u64,
+                functions in 1u64..=10_000u64,
+                lines in 1u64..=100_000u64,
+                branches in 1u64..=10_000u64,
+                missed in 1u64..=10u64,
+            ) {
+                let passing = format!(
+                    r#"{{
+                        "type": "llvm.coverage.json.export",
+                        "data": [{{
+                            "files": [{{
+                                "filename": "crates/verin-core/src/lib.rs",
+                                "summary": {{
+                                    "regions":   {{ "count": {regions}, "covered": {regions}, "notcovered": 0, "percent": 100.0 }},
+                                    "functions": {{ "count": {functions}, "covered": {functions}, "percent": 100.0 }},
+                                    "lines":     {{ "count": {lines}, "covered": {lines}, "percent": 100.0 }},
+                                    "branches":  {{ "count": {branches}, "covered": {branches}, "notcovered": 0, "percent": 100.0 }}
+                                }}
+                            }}],
+                            "totals": {{
+                                "regions":   {{ "count": {regions}, "covered": {regions}, "notcovered": 0, "percent": 100.0 }},
+                                "functions": {{ "count": {functions}, "covered": {functions}, "percent": 100.0 }},
+                                "lines":     {{ "count": {lines}, "covered": {lines}, "percent": 100.0 }},
+                                "branches":  {{ "count": {branches}, "covered": {branches}, "notcovered": 0, "percent": 100.0 }}
+                            }}
+                        }}]
+                    }}"#
+                );
+                let parsed = parse_coverage_json(&passing).unwrap();
+                prop_assert_eq!(*parsed.regions.count().as_inner(), regions);
+                prop_assert_eq!(*parsed.functions.count().as_inner(), functions);
+                prop_assert_eq!(*parsed.lines.count().as_inner(), lines);
+                prop_assert_eq!(*parsed.branches.count().as_inner(), branches);
 
-    #[test]
-    fn rejects_wrong_export_type_and_empty_data() {
-        let bad_type = PASSING_JSON.replace("llvm.coverage.json.export", "other.format");
-        assert!(parse_coverage_json(&bad_type).is_err());
-
-        let empty_data = r#"{"type":"llvm.coverage.json.export","data":[]}"#;
-        assert!(parse_coverage_json(empty_data).is_err());
+                let total_b = branches + missed;
+                let failing = format!(
+                    r#"{{
+                        "type": "llvm.coverage.json.export",
+                        "data": [{{
+                            "files": [{{
+                                "filename": "crates/verin-core/src/lib.rs",
+                                "summary": {{
+                                    "regions":   {{ "count": {regions}, "covered": {regions}, "notcovered": 0, "percent": 100.0 }},
+                                    "functions": {{ "count": {functions}, "covered": {functions}, "percent": 100.0 }},
+                                    "lines":     {{ "count": {lines}, "covered": {lines}, "percent": 100.0 }},
+                                    "branches":  {{ "count": {total_b}, "covered": {branches}, "notcovered": {missed}, "percent": 50.0 }}
+                                }}
+                            }}],
+                            "totals": {{
+                                "regions":   {{ "count": {regions}, "covered": {regions}, "notcovered": 0, "percent": 100.0 }},
+                                "functions": {{ "count": {functions}, "covered": {functions}, "percent": 100.0 }},
+                                "lines":     {{ "count": {lines}, "covered": {lines}, "percent": 100.0 }},
+                                "branches":  {{ "count": {total_b}, "covered": {branches}, "notcovered": {missed}, "percent": 50.0 }}
+                            }}
+                        }}]
+                    }}"#
+                );
+                prop_assert!(parse_coverage_json(&failing).is_err());
+            }
+        }
     }
 }

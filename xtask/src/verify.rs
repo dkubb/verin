@@ -1455,24 +1455,86 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ManifestEntry, PinnedSiteCount, TCB_MANIFEST, TcbDirective, TcbFile, TcbManifest,
-        run_self_tests,
-    };
+    mod run_self_tests {
+        use super::super::run_self_tests;
 
-    #[test]
-    fn hygiene_and_tcb_self_tests_pass() {
-        run_self_tests().unwrap();
+        #[test]
+        fn hygiene_and_tcb_self_tests_pass() {
+            run_self_tests().unwrap();
+        }
     }
 
-    #[test]
-    fn tcb_manifest_accepts_canonical_and_rejects_duplicates() {
-        assert!(TcbManifest::try_new(TCB_MANIFEST.to_vec()).is_ok());
-        let dup = ManifestEntry::new(
-            TcbFile::KernelTraits,
-            TcbDirective::Body,
-            PinnedSiteCount::const_new::<1>(),
-        );
-        assert!(TcbManifest::try_new(vec![dup, dup]).is_err());
+    mod tcb_manifest {
+        mod try_new {
+            use super::super::super::{
+                ManifestEntry, PinnedSiteCount, TCB_MANIFEST, TcbDirective, TcbFile, TcbManifest,
+            };
+
+            #[test]
+            fn accepts_canonical_and_rejects_duplicates() {
+                assert!(TcbManifest::try_new(TCB_MANIFEST.to_vec()).is_ok());
+                let dup = ManifestEntry::new(
+                    TcbFile::KernelTraits,
+                    TcbDirective::Body,
+                    PinnedSiteCount::const_new::<1>(),
+                );
+                assert!(TcbManifest::try_new(vec![dup, dup]).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod run_self_tests {
+        use proptest::prelude::*;
+
+        use super::super::run_self_tests;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 4,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn hygiene_self_tests_pass_deterministically(_seed in 0u8..4u8) {
+                prop_assert!(run_self_tests().is_ok());
+            }
+        }
+    }
+
+    mod tcb_manifest {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::{
+                ManifestEntry, PinnedSiteCount, TcbDirective, TcbFile, TcbManifest,
+            };
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_single_entry_and_rejects_duplicate_key(
+                    file_idx in 0usize..TcbFile::members().len(),
+                    dir_idx in 0usize..TcbDirective::members().len(),
+                    count in 1usize..=1024usize,
+                ) {
+                    let entry = ManifestEntry::new(
+                        TcbFile::members()[file_idx],
+                        TcbDirective::members()[dir_idx],
+                        PinnedSiteCount::try_new(count).unwrap(),
+                    );
+                    prop_assert!(TcbManifest::try_new(vec![entry]).is_ok());
+                    prop_assert!(TcbManifest::try_new(vec![entry, entry]).is_err());
+                }
+            }
+        }
     }
 }

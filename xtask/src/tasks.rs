@@ -650,27 +650,128 @@ pub fn run_coverage(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, parse_tracked_markdown_files};
+    mod fuzz_target_selection {
+        mod parse {
+            use super::super::super::{FuzzTarget, FuzzTargetSelection};
 
-    #[test]
-    fn fuzz_target_and_seconds_enforce_closed_sets_and_bounds() {
-        assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
-        assert_eq!(
-            FuzzTargetSelection::parse("fuzz_schema_oracle"),
-            Ok(FuzzTargetSelection::Single(FuzzTarget::SchemaOracle))
-        );
-        assert!(FuzzTargetSelection::parse("--help").is_err());
-        assert!(FuzzSeconds::try_new(0).is_err());
-        assert!(FuzzSeconds::try_new(86_401).is_err());
-        assert!(FuzzSeconds::try_new(15).is_ok());
+            #[test]
+            fn parses_all_and_known_targets_and_rejects_unknown_inputs() {
+                assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
+                assert_eq!(
+                    FuzzTargetSelection::parse("fuzz_schema_oracle"),
+                    Ok(FuzzTargetSelection::Single(FuzzTarget::SchemaOracle))
+                );
+                assert!(FuzzTargetSelection::parse("--help").is_err());
+            }
+        }
     }
 
-    #[test]
-    fn tracked_markdown_files_reject_empty_duplicates_and_traversal() {
-        let ok = parse_tracked_markdown_files("README.md\ndocs/DESIGN.md\n").unwrap();
-        assert_eq!(ok.as_inner().len(), 2);
-        assert!(parse_tracked_markdown_files("").is_err());
-        assert!(parse_tracked_markdown_files("README.md\nREADME.md\n").is_err());
-        assert!(parse_tracked_markdown_files("../escape.md\n").is_err());
+    mod fuzz_seconds {
+        mod try_new {
+            use super::super::super::FuzzSeconds;
+
+            #[test]
+            fn enforces_inclusive_day_bounds() {
+                assert!(FuzzSeconds::try_new(0).is_err());
+                assert!(FuzzSeconds::try_new(86_401).is_err());
+                assert!(FuzzSeconds::try_new(15).is_ok());
+            }
+        }
+    }
+
+    mod parse_tracked_markdown_files {
+        use super::super::parse_tracked_markdown_files;
+
+        #[test]
+        fn rejects_empty_duplicates_and_traversal() {
+            let ok = parse_tracked_markdown_files("README.md\ndocs/DESIGN.md\n").unwrap();
+            assert_eq!(ok.as_inner().len(), 2);
+            assert!(parse_tracked_markdown_files("").is_err());
+            assert!(parse_tracked_markdown_files("README.md\nREADME.md\n").is_err());
+            assert!(parse_tracked_markdown_files("../escape.md\n").is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod fuzz_target_selection {
+        mod parse {
+            use proptest::prelude::*;
+
+            use super::super::super::{FuzzTarget, FuzzTargetSelection};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn roundtrips_all_targets_and_rejects_unknown_names(
+                    idx in 0usize..FuzzTarget::members().len(),
+                    bogus in "unknown_[a-z0-9]{1,12}",
+                ) {
+                    let target = FuzzTarget::members()[idx];
+                    prop_assert_eq!(
+                        FuzzTargetSelection::parse(target.as_str()),
+                        Ok(FuzzTargetSelection::Single(target))
+                    );
+                    prop_assert!(FuzzTargetSelection::parse(&bogus).is_err());
+                }
+            }
+        }
+    }
+
+    mod fuzz_seconds {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::FuzzSeconds;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_in_range_and_rejects_out_of_range(secs in any::<u32>()) {
+                    let expected = (1..=86_400).contains(&secs);
+                    prop_assert_eq!(FuzzSeconds::try_new(secs).is_ok(), expected);
+                }
+            }
+        }
+    }
+
+    mod parse_tracked_markdown_files {
+        use std::fmt::Write as _;
+
+        use proptest::prelude::*;
+
+        use super::super::parse_tracked_markdown_files;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_unique_markdown_paths_and_rejects_duplicates(count in 1usize..=8usize) {
+                let mut stdout = String::new();
+                for idx in 0..count {
+                    let _ = writeln!(stdout, "docs/page_{idx}.md");
+                }
+                let parsed = parse_tracked_markdown_files(&stdout).unwrap();
+                prop_assert_eq!(parsed.as_inner().len(), count);
+
+                let dup = "docs/page_0.md\ndocs/page_0.md\n";
+                prop_assert!(parse_tracked_markdown_files(dup).is_err());
+            }
+        }
     }
 }

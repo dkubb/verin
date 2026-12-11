@@ -119,26 +119,192 @@ pub fn run(repo_root: &Path, mode: LlmsFullMode) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    mod build_bundle {
+        use std::path::Path;
 
-    use super::{ExamplePaths, ExampleRelPath, LlmsBundle, SourceDocText, build_bundle};
+        use super::super::build_bundle;
 
-    #[test]
-    fn builds_bounded_bundle_covering_docs_and_examples() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let bundle = build_bundle(root).unwrap();
-        let text = bundle.as_inner();
-        assert!(text.contains("<!-- BEGIN README.md -->"));
-        assert!(text.contains("<!-- BEGIN skills/verin/SKILL.md -->"));
-        assert!(text.contains("### `examples/17_entity_uuid.rs`"));
+        #[test]
+        fn builds_bounded_bundle_covering_docs_and_examples() {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let bundle = build_bundle(root).unwrap();
+            let text = bundle.as_inner();
+            assert!(text.contains("<!-- BEGIN README.md -->"));
+            assert!(text.contains("<!-- BEGIN skills/verin/SKILL.md -->"));
+            assert!(text.contains("### `examples/17_entity_uuid.rs`"));
+        }
     }
 
-    #[test]
-    fn enforces_llms_full_domain_bounds() {
-        assert!(SourceDocText::try_new(String::new()).is_err());
-        assert!(LlmsBundle::try_new(String::new()).is_err());
-        assert!(ExampleRelPath::try_new("../escape.rs".to_owned()).is_err());
-        let p = ExampleRelPath::try_new("examples/01.rs".to_owned()).unwrap();
-        assert!(ExamplePaths::try_new(vec![p.clone(), p]).is_err());
+    mod source_doc_text {
+        mod try_new {
+            use super::super::super::SourceDocText;
+
+            #[test]
+            fn rejects_empty_and_accepts_bounded_docs() {
+                assert!(SourceDocText::try_new(String::new()).is_err());
+                assert!(SourceDocText::try_new("# Title\n".to_owned()).is_ok());
+            }
+        }
+    }
+
+    mod llms_bundle {
+        mod try_new {
+            use super::super::super::LlmsBundle;
+
+            #[test]
+            fn rejects_empty_and_accepts_bounded_bundle() {
+                assert!(LlmsBundle::try_new(String::new()).is_err());
+                assert!(LlmsBundle::try_new("bundle".to_owned()).is_ok());
+            }
+        }
+    }
+
+    mod example_rel_path {
+        mod try_new {
+            use super::super::super::ExampleRelPath;
+
+            #[test]
+            fn rejects_traversal_and_accepts_normal_paths() {
+                assert!(ExampleRelPath::try_new("../escape.rs".to_owned()).is_err());
+                assert!(ExampleRelPath::try_new("examples/01.rs".to_owned()).is_ok());
+            }
+        }
+    }
+
+    mod example_paths {
+        mod try_new {
+            use super::super::super::{ExamplePaths, ExampleRelPath};
+
+            #[test]
+            fn rejects_duplicates_and_accepts_distinct_paths() {
+                let p = ExampleRelPath::try_new("examples/01.rs".to_owned()).unwrap();
+                let q = ExampleRelPath::try_new("examples/02.rs".to_owned()).unwrap();
+                assert!(ExamplePaths::try_new(vec![p.clone(), p.clone()]).is_err());
+                assert!(ExamplePaths::try_new(vec![p, q]).is_ok());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod build_bundle {
+        use std::path::Path;
+
+        use proptest::prelude::*;
+
+        use super::super::build_bundle;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn bundle_is_deterministic_across_runs(_seed in 0u8..8u8) {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+                let a = build_bundle(root).unwrap();
+                let b = build_bundle(root).unwrap();
+                prop_assert_eq!(a, b);
+            }
+        }
+    }
+
+    mod source_doc_text {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::SourceDocText;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_non_empty_bounded_text(s in "[a-zA-Z0-9 \n#_-]{1,128}") {
+                    let doc = SourceDocText::try_new(s.clone()).unwrap();
+                    prop_assert_eq!(doc.as_inner(), &s);
+                }
+            }
+        }
+    }
+
+    mod llms_bundle {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::LlmsBundle;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_non_empty_bounded_bundle(s in "[a-zA-Z0-9 \n#_-]{1,128}") {
+                    let bundle = LlmsBundle::try_new(s.clone()).unwrap();
+                    prop_assert_eq!(bundle.as_inner(), &s);
+                }
+            }
+        }
+    }
+
+    mod example_rel_path {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::ExampleRelPath;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_normal_example_paths_and_rejects_parent_traversal(
+                    stem in "[a-z0-9_]{1,20}",
+                ) {
+                    let good = format!("examples/{stem}.rs");
+                    prop_assert!(ExampleRelPath::try_new(good).is_ok());
+                    let bad = format!("../{stem}.rs");
+                    prop_assert!(ExampleRelPath::try_new(bad).is_err());
+                }
+            }
+        }
+    }
+
+    mod example_paths {
+        mod try_new {
+            use proptest::prelude::*;
+
+            use super::super::super::{ExamplePaths, ExampleRelPath};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn accepts_distinct_paths_and_rejects_repeated_entries(count in 1usize..=8usize) {
+                    let paths: Vec<ExampleRelPath> = (0..count)
+                        .map(|i| ExampleRelPath::try_new(format!("examples/{i:02}.rs")).unwrap())
+                        .collect();
+                    prop_assert!(ExamplePaths::try_new(paths.clone()).is_ok());
+                    let first = paths[0].clone();
+                    prop_assert!(ExamplePaths::try_new(vec![first.clone(), first]).is_err());
+                }
+            }
+        }
     }
 }

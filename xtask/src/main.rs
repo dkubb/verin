@@ -573,61 +573,191 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CliRequest, XtaskCommand, parse_cli, parse_justfile_recipe_docs, repo_root, usage_text,
-        verify_justfile_parity,
-    };
-    use crate::llms_full::LlmsFullMode;
-    use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, TestScope};
+    mod usage_text {
+        use super::super::{XtaskCommand, usage_text};
 
-    fn args(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn usage_documents_every_xtask_command() {
-        let usage = usage_text();
-        for cmd in XtaskCommand::members() {
-            assert!(
-                usage.contains(cmd.as_str()),
-                "usage missing command `{}`:\n{usage}",
-                cmd.as_str()
-            );
+        #[test]
+        fn documents_every_xtask_command() {
+            let usage = usage_text();
+            for cmd in XtaskCommand::members() {
+                assert!(
+                    usage.contains(cmd.as_str()),
+                    "usage missing command `{}`:\n{usage}",
+                    cmd.as_str()
+                );
+            }
         }
     }
 
-    #[test]
-    fn justfile_recipes_match_xtask_commands_in_order_and_summary() {
-        let root = repo_root().unwrap();
-        verify_justfile_parity(&root).unwrap();
-        let err = parse_justfile_recipe_docs("check:\n    cargo xtask check\n").unwrap_err();
-        assert!(err.contains("missing a `# <summary>` doc comment"));
+    mod verify_justfile_parity {
+        use super::super::{repo_root, verify_justfile_parity};
+
+        #[test]
+        fn matches_repository_justfile_in_order_and_summary() {
+            let root = repo_root().unwrap();
+            verify_justfile_parity(&root).unwrap();
+        }
     }
 
-    #[test]
-    fn parse_cli_handles_typed_commands_and_rejects_bad_arguments() {
-        assert_eq!(parse_cli(&[]), Ok(CliRequest::Help));
-        assert_eq!(parse_cli(&args(&["--help"])), Ok(CliRequest::Help));
-        assert_eq!(
-            parse_cli(&args(&["test", "--skip-ui"])),
-            Ok(CliRequest::Test(TestScope::SkipUi))
-        );
-        assert_eq!(
-            parse_cli(&args(&["llms-full", "--check"])),
-            Ok(CliRequest::LlmsFull(LlmsFullMode::Check))
-        );
-        assert_eq!(
-            parse_cli(&args(&["fuzz", "fuzz_path_and_url", "30"])),
-            Ok(CliRequest::Fuzz {
-                target: FuzzTargetSelection::Single(FuzzTarget::PathAndUrl),
-                seconds: FuzzSeconds::const_new::<30>(),
-            })
-        );
-        assert!(parse_cli(&args(&["unknown-cmd"])).is_err());
-        assert!(parse_cli(&args(&["check", "extra"])).is_err());
-        assert!(parse_cli(&args(&["test", "--bogus"])).is_err());
-        assert!(parse_cli(&args(&["fuzz", "not_a_target"])).is_err());
-        assert!(parse_cli(&args(&["fuzz", "all", "0"])).is_err());
-        assert!(parse_cli(&args(&["fuzz", "all", "86401"])).is_err());
+    mod parse_justfile_recipe_docs {
+        use super::super::parse_justfile_recipe_docs;
+
+        #[test]
+        fn parses_documented_recipes_and_rejects_undocumented_ones() {
+            let ok = parse_justfile_recipe_docs(
+                "set shell := [\"bash\", \"-c\"]\n\ndefault:\n    just --list\n\n# Fast check\ncheck:\n    cargo xtask check\n",
+            )
+            .unwrap();
+            assert_eq!(ok, vec![("check".to_owned(), "Fast check".to_owned())]);
+
+            let err = parse_justfile_recipe_docs("check:\n    cargo xtask check\n").unwrap_err();
+            assert!(err.contains("missing a `# <summary>` doc comment"));
+        }
+    }
+
+    mod parse_cli {
+        use super::super::{CliRequest, parse_cli};
+        use crate::llms_full::LlmsFullMode;
+        use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, TestScope};
+
+        fn args(items: &[&str]) -> Vec<String> {
+            items.iter().map(|s| (*s).to_owned()).collect()
+        }
+
+        #[test]
+        fn handles_typed_commands_and_rejects_bad_arguments() {
+            assert_eq!(parse_cli(&[]), Ok(CliRequest::Help));
+            assert_eq!(parse_cli(&args(&["--help"])), Ok(CliRequest::Help));
+            assert_eq!(
+                parse_cli(&args(&["test", "--skip-ui"])),
+                Ok(CliRequest::Test(TestScope::SkipUi))
+            );
+            assert_eq!(
+                parse_cli(&args(&["llms-full", "--check"])),
+                Ok(CliRequest::LlmsFull(LlmsFullMode::Check))
+            );
+            assert_eq!(
+                parse_cli(&args(&["fuzz", "fuzz_path_and_url", "30"])),
+                Ok(CliRequest::Fuzz {
+                    target: FuzzTargetSelection::Single(FuzzTarget::PathAndUrl),
+                    seconds: FuzzSeconds::const_new::<30>(),
+                })
+            );
+            assert!(parse_cli(&args(&["unknown-cmd"])).is_err());
+            assert!(parse_cli(&args(&["check", "extra"])).is_err());
+            assert!(parse_cli(&args(&["test", "--bogus"])).is_err());
+            assert!(parse_cli(&args(&["fuzz", "not_a_target"])).is_err());
+            assert!(parse_cli(&args(&["fuzz", "all", "0"])).is_err());
+            assert!(parse_cli(&args(&["fuzz", "all", "86401"])).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod usage_text {
+        use proptest::prelude::*;
+
+        use super::super::{XtaskCommand, usage_text};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_mentions_every_command_wire_name(idx in 0usize..XtaskCommand::members().len()) {
+                let cmd = XtaskCommand::members()[idx];
+                prop_assert!(usage_text().contains(cmd.as_str()));
+            }
+        }
+    }
+
+    mod verify_justfile_parity {
+        use proptest::prelude::*;
+
+        use super::super::{repo_root, verify_justfile_parity};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn repository_justfile_parity_always_holds(_seed in 0u8..8u8) {
+                let root = repo_root().unwrap();
+                prop_assert!(verify_justfile_parity(&root).is_ok());
+            }
+        }
+    }
+
+    mod parse_justfile_recipe_docs {
+        use proptest::prelude::*;
+
+        use super::super::parse_justfile_recipe_docs;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn extracts_recipe_name_and_summary_comment(
+                name in "[a-z][a-z0-9-]{0,16}",
+                summary in "[A-Za-z0-9][A-Za-z0-9 _-]{0,32}",
+            ) {
+                prop_assume!(name != "default");
+                let summary_trimmed = summary.trim().to_owned();
+                prop_assume!(!summary_trimmed.is_empty());
+                let src = format!("# {summary_trimmed}\n{name}:\n    cargo xtask {name}\n");
+                let parsed = parse_justfile_recipe_docs(&src).unwrap();
+                prop_assert_eq!(parsed, vec![(name, summary_trimmed)]);
+            }
+        }
+    }
+
+    mod parse_cli {
+        use proptest::prelude::*;
+
+        use super::super::{CliRequest, parse_cli};
+        use crate::tasks::{FuzzSeconds, FuzzTarget, FuzzTargetSelection};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn accepts_valid_fuzz_seconds_and_rejects_out_of_range(
+                valid in 1u32..=86_400u32,
+                too_big in 86_401u32..=200_000u32,
+                target_idx in 0usize..FuzzTarget::members().len(),
+            ) {
+                let target = FuzzTarget::members()[target_idx];
+                let ok_args = vec![
+                    "fuzz".to_owned(),
+                    target.as_str().to_owned(),
+                    valid.to_string(),
+                ];
+                prop_assert_eq!(
+                    parse_cli(&ok_args),
+                    Ok(CliRequest::Fuzz {
+                        target: FuzzTargetSelection::Single(target),
+                        seconds: FuzzSeconds::try_new(valid).unwrap(),
+                    })
+                );
+
+                let bad_args = vec!["fuzz".to_owned(), "all".to_owned(), too_big.to_string()];
+                prop_assert!(parse_cli(&bad_args).is_err());
+            }
+        }
     }
 }
