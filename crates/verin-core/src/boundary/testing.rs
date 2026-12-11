@@ -15,10 +15,10 @@ use proptest::arbitrary::Arbitrary;
 use proptest::prelude::{BoxedStrategy, Strategy};
 use proptest::test_runner::{Config, TestRunner};
 
-use crate::algebra::{CharSet, Schema};
+use crate::algebra::{CharSet, PredicateSchema, Schema};
 use crate::boundary::float::{FloatCarrier, f32_inward_bounds};
 use crate::kernel::sealed::Sealed;
-use crate::kernel::{DomainType, Value};
+use crate::kernel::{DomainType, Predicate, Refined, Value};
 use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
 
 const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
@@ -127,13 +127,8 @@ pub fn bounded_str_strategy(
         .boxed()
 }
 
-/// Boundary-biased constructive `proptest` strategy for any string
-/// [`DomainType`] whose [`Schema`] is a non-opaque `Schema::Str`.
-pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
-where
-    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
-{
-    let (lo, raw_hi, pool) = str_spec_from_schema(&D::schema());
+fn raw_str_schema_strategy(schema: &Schema) -> BoxedStrategy<String> {
+    let (lo, raw_hi, pool) = str_spec_from_schema(schema);
     let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
     let mid = lo.midpoint(hi);
     let len_strat = proptest::prop_oneof![
@@ -144,10 +139,18 @@ where
         .prop_flat_map(move |len| {
             proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
         })
-        .prop_filter_map("admissible string", |chars| {
-            let s: String = chars.into_iter().collect();
-            D::try_new(s).ok()
-        })
+        .prop_map(|chars| chars.into_iter().collect::<String>())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any string
+/// [`DomainType`] whose [`Schema`] is a non-opaque `Schema::Str`.
+pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    raw_str_schema_strategy(&D::schema())
+        .prop_filter_map("admissible string", |s| D::try_new(s).ok())
         .boxed()
 }
 
@@ -688,6 +691,98 @@ where
                 Self::try_new(K::members().iter().copied().zip(vals)).ok()
             })
             .boxed()
+    }
+}
+
+/// Sealed helper providing constructive `proptest` strategies for
+/// [`Refined<Self, P>`] from [`PredicateSchema<Self>`].
+pub trait RefinedSample: Sealed + Value + core::fmt::Debug + Sized + 'static {
+    /// Construct a boundary-biased `proptest` strategy for [`Refined<Self, P>`].
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static;
+}
+
+fn refined_int_strategy<T, P>() -> BoxedStrategy<Refined<T, P>>
+where
+    T: Numeric + core::fmt::Debug + 'static,
+    P: Predicate<T> + PredicateSchema<T> + 'static,
+{
+    let (lo, hi) = int_bounds_from_schema(&P::schema(), T::MIN_I128, T::MAX_I128);
+    bounded_int_strategy::<T>(lo, hi)
+        .prop_filter_map("admissible refined integer", |raw| Refined::<T, P>::try_new(raw).ok())
+        .boxed()
+}
+
+macro_rules! impl_int_refined_sample {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl RefinedSample for $ty {
+                fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+                where
+                    P: Predicate<Self> + PredicateSchema<Self> + 'static,
+                {
+                    refined_int_strategy::<Self, P>()
+                }
+            }
+        )*
+    };
+}
+
+impl_int_refined_sample!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+
+impl RefinedSample for String {
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        raw_str_schema_strategy(&P::schema())
+            .prop_filter_map("admissible refined string", |s| Refined::<Self, P>::try_new(s).ok())
+            .boxed()
+    }
+}
+
+fn seq_bounds_from_schema(schema: &Schema) -> (usize, usize) {
+    match *schema {
+        Schema::Seq { min_items, max_items, .. } => (
+            min_items,
+            match max_items {
+                Some(mx) => mx,
+                None => min_items.saturating_add(MAX_COLLECTION_SAMPLE_SPAN),
+            },
+        ),
+        _ => (0, MAX_COLLECTION_SAMPLE_SPAN),
+    }
+}
+
+impl<T> Sealed for Vec<T> {}
+
+impl<T> RefinedSample for Vec<T>
+where
+    T: Arbitrary + Value + core::fmt::Debug + 'static,
+{
+    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        let (min_len, max_len) = seq_bounds_from_schema(&P::schema());
+        bounded_vec_strategy::<T>(min_len, max_len)
+            .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
+            .boxed()
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<T, P> Arbitrary for Refined<T, P>
+where
+    T: RefinedSample,
+    P: Predicate<T> + PredicateSchema<T> + 'static,
+{
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        T::refined_strategy::<P>()
     }
 }
 
@@ -1479,6 +1574,35 @@ mod tests {
                 }
             }
         }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::string::String;
+
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::RefinedSample;
+                use crate::primitive::{LenBytes, NonEmpty, StrRule};
+
+                #[test]
+                fn generates_admissible_refined_strings() {
+                    let cfg =
+                        || Config { cases: 16, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg())
+                        .run(&String::refined_strategy::<StrRule<NonEmpty>>(), |s| {
+                            assert_ne!(s.as_inner(), "");
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&String::refined_strategy::<StrRule<LenBytes<2, 5>>>(), |s| {
+                            assert!((2..=5).contains(&s.as_inner().len()));
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
     }
 
     mod assert_boundaries {
@@ -2100,6 +2224,110 @@ mod tests {
             }
         }
     }
+
+    mod vec {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::vec::Vec;
+
+                use proptest::test_runner::{Config, TestRunner};
+
+                use super::super::super::super::RefinedSample;
+                use crate::algebra::{PredicateSchema, Schema};
+                use crate::kernel::Predicate;
+                use crate::primitive::{Distinct, LenItems};
+
+                struct OpaqueVecPred;
+                impl Predicate<Vec<u8>> for OpaqueVecPred {
+                    type Error = ();
+                    fn check(_value: &Vec<u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<Vec<u8>> for OpaqueVecPred {
+                    fn schema() -> Schema {
+                        Schema::Opaque
+                    }
+                }
+
+                #[test]
+                fn generates_admissible_refined_vecs_for_bounded_unbounded_and_opaque_schemas() {
+                    let cfg =
+                        || Config { cases: 16, failure_persistence: None, ..Config::default() };
+                    TestRunner::new(cfg())
+                        .run(&Vec::<u8>::refined_strategy::<LenItems<1, 4>>(), |v| {
+                            assert!((1..=4).contains(&v.as_inner().len()));
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&Vec::<u8>::refined_strategy::<Distinct>(), |v| {
+                            assert!(Distinct::check(v.as_inner()).is_ok());
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&Vec::<u8>::refined_strategy::<OpaqueVecPred>(), |v| {
+                            assert!(v.as_inner().len() <= 16);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    mod refined {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use alloc::string::String;
+                use alloc::vec::Vec;
+
+                use proptest::arbitrary::Arbitrary;
+                use proptest::test_runner::{Config, TestRunner};
+
+                use crate::kernel::Refined;
+                use crate::primitive::{IndexBelow, LenItems, NonEmpty, StrRule, Within};
+
+                #[test]
+                fn generates_admissible_refined_values_for_all_supported_carriers() {
+                    let cfg =
+                        || Config { cases: 8, failure_persistence: None, ..Config::default() };
+                    macro_rules! check_int {
+                        ($($ty:ty),* $(,)?) => {
+                            $(
+                                TestRunner::new(cfg())
+                                    .run(&Refined::<$ty, Within<1, 10>>::arbitrary_with(()), |v| {
+                                        assert!((1..=10).contains(v.as_inner()));
+                                        Ok(())
+                                    })
+                                    .unwrap();
+                            )*
+                        };
+                    }
+                    check_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+                    TestRunner::new(cfg())
+                        .run(&Refined::<usize, IndexBelow<8>>::arbitrary_with(()), |idx| {
+                            assert!(*idx.as_inner() < 8);
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&Refined::<String, StrRule<NonEmpty>>::arbitrary_with(()), |s| {
+                            assert_ne!(s.as_inner(), "");
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&Refined::<Vec<u8>, LenItems<1, 4>>::arbitrary_with(()), |v| {
+                            assert!((1..=4).contains(&v.as_inner().len()));
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2477,6 +2705,34 @@ mod proptests {
                     String::assert_domain_boundaries::<
                         TestDom<String, AcceptsOverMaxPropPred, PredSchema>,
                     >();
+                }
+            }
+        }
+
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::string::String;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::RefinedSample;
+                use crate::primitive::{LenBytes, NonEmpty, StrRule};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_strings(
+                        non_empty in String::refined_strategy::<StrRule<NonEmpty>>(),
+                        bounded in String::refined_strategy::<StrRule<LenBytes<2, 5>>>(),
+                    ) {
+                        prop_assert!(!non_empty.as_inner().is_empty());
+                        prop_assert!((2..=5).contains(&bounded.as_inner().len()));
+                    }
                 }
             }
         }
@@ -3287,6 +3543,113 @@ mod proptests {
                     fn generates_complete_total_maps(map in any::<TotalMap<TestTier, u16>>()) {
                         prop_assert_eq!(map.get(TestTier::Free), &map[TestTier::Free]);
                         prop_assert_eq!(map.get(TestTier::Pro), &map[TestTier::Pro]);
+                    }
+                }
+            }
+        }
+    }
+
+    mod vec {
+        pub mod refined_sample {
+            pub mod refined_strategy {
+                use alloc::vec::Vec;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::RefinedSample;
+                use crate::algebra::{PredicateSchema, Schema};
+                use crate::kernel::Predicate;
+                use crate::primitive::{Distinct, LenItems};
+
+                struct OpaqueVecPropPred;
+                impl Predicate<Vec<u8>> for OpaqueVecPropPred {
+                    type Error = ();
+                    fn check(_value: &Vec<u8>) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+                impl PredicateSchema<Vec<u8>> for OpaqueVecPropPred {
+                    fn schema() -> Schema {
+                        Schema::Opaque
+                    }
+                }
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn samples_valid_refined_vecs(
+                        bounded in Vec::<u8>::refined_strategy::<LenItems<1, 4>>(),
+                        distinct in Vec::<u8>::refined_strategy::<Distinct>(),
+                        opaque in Vec::<u8>::refined_strategy::<OpaqueVecPropPred>(),
+                    ) {
+                        prop_assert!((1..=4).contains(&bounded.as_inner().len()));
+                        prop_assert!(Distinct::check(distinct.as_inner()).is_ok());
+                        prop_assert!(opaque.as_inner().len() <= 16);
+                    }
+                }
+            }
+        }
+    }
+
+    mod refined {
+        pub mod arbitrary {
+            pub mod arbitrary_with {
+                use alloc::string::String;
+                use alloc::vec::Vec;
+
+                use proptest::prelude::*;
+
+                use crate::kernel::Refined;
+                use crate::primitive::{IndexBelow, LenItems, NonEmpty, StrRule, Within};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn generates_valid_refined_signed_integers(
+                        a in any::<Refined<i8, Within<1, 10>>>(),
+                        b in any::<Refined<i16, Within<1, 10>>>(),
+                        c in any::<Refined<i32, Within<1, 10>>>(),
+                        d in any::<Refined<i64, Within<1, 10>>>(),
+                        e in any::<Refined<i128, Within<1, 10>>>(),
+                        f in any::<Refined<isize, Within<1, 10>>>(),
+                    ) {
+                        prop_assert!((1..=10).contains(a.as_inner()));
+                        prop_assert!((1..=10).contains(b.as_inner()));
+                        prop_assert!((1..=10).contains(c.as_inner()));
+                        prop_assert!((1..=10).contains(d.as_inner()));
+                        prop_assert!((1..=10).contains(e.as_inner()));
+                        prop_assert!((1..=10).contains(f.as_inner()));
+                    }
+
+                    #[test]
+                    fn generates_valid_refined_unsigned_and_collection_carriers(
+                        g in any::<Refined<u8, Within<1, 10>>>(),
+                        h in any::<Refined<u16, Within<1, 10>>>(),
+                        i in any::<Refined<u32, Within<1, 10>>>(),
+                        j in any::<Refined<u64, Within<1, 10>>>(),
+                        k in any::<Refined<usize, Within<1, 10>>>(),
+                        idx in any::<Refined<usize, IndexBelow<8>>>(),
+                        s in any::<Refined<String, StrRule<NonEmpty>>>(),
+                        v in any::<Refined<Vec<u8>, LenItems<1, 4>>>(),
+                    ) {
+                        prop_assert!((1..=10).contains(g.as_inner()));
+                        prop_assert!((1..=10).contains(h.as_inner()));
+                        prop_assert!((1..=10).contains(i.as_inner()));
+                        prop_assert!((1..=10).contains(j.as_inner()));
+                        prop_assert!((1..=10).contains(k.as_inner()));
+                        prop_assert!(*idx.as_inner() < 8);
+                        prop_assert!(!s.as_inner().is_empty());
+                        prop_assert!((1..=4).contains(&v.as_inner().len()));
                     }
                 }
             }
