@@ -1264,3 +1264,25 @@ fn f32_non_dyadic_range_inward_bounds_match_runtime_jsonschema_and_proptest() {
         assert!(f64::from(*v.as_inner()) >= 0.0 && f64::from(*v.as_inner()) <= 0.1);
     });
 }
+
+#[test]
+fn assert_boundaries_and_proptest_handle_trimmed_printable_and_multibyte_utf8() {
+    #[verin::domain(normalize(trim), chars(1..=80), printable_line)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedTitle(String);
+
+    assert_boundaries::<TrimmedTitle>();
+    prop_total(proptest::prelude::any::<TrimmedTitle>(), |t| {
+        assert!((1..=80).contains(&t.as_inner().chars().count()));
+    });
+
+    #[verin::domain(chars(1..=2), bytes(3..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MultiByteTag(String);
+
+    assert_boundaries::<MultiByteTag>();
+    prop_total(proptest::prelude::any::<MultiByteTag>(), |t| {
+        assert!((1..=2).contains(&t.as_inner().chars().count()));
+        assert!((3..=8).contains(&t.as_inner().len()));
+    });
+}

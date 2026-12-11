@@ -54,6 +54,12 @@ fn int_bounds_from_schema(schema: &Schema, carrier_min: i128, carrier_max: i128)
 fn str_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>) {
     match schema {
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
+            if let Some(mc) = *max_chars {
+                if charset.allow_non_ascii && *min_bytes > mc {
+                    let lo = (*min_chars).max(min_bytes.div_ceil(4));
+                    return (lo, mc.max(lo), alloc::vec!['é', '中', '🦀']);
+                }
+            }
             let lo = (*min_chars).max(*min_bytes);
             let hi =
                 effective_str_max(*max_chars, *max_bytes).unwrap_or_else(|| lo.saturating_add(16));
@@ -699,38 +705,85 @@ macro_rules! impl_int_boundary_probe {
 
 impl_int_boundary_probe!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
 
+fn synthesize_utf8_str(char_count: usize, min_bytes: usize, filler: char) -> String {
+    let mut extra = min_bytes.saturating_sub(char_count);
+    let mut out = String::with_capacity(min_bytes.max(char_count));
+    for _ in 0..char_count {
+        if extra >= 3 {
+            out.push('🦀');
+            extra -= 3;
+        } else if extra == 2 {
+            out.push('中');
+            extra -= 2;
+        } else if extra == 1 {
+            out.push('é');
+            extra -= 1;
+        } else {
+            out.push(filler);
+        }
+    }
+    out
+}
+
 fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) -> bool) {
     if let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque } = *schema {
         if opaque {
             return;
         }
         let alphabet = charset.ascii_chars();
-        if let Some(&good) = alphabet.first() {
-            let lo = min_chars.max(min_bytes);
-            let min_str: String = core::iter::repeat_n(good, lo).collect();
-            assert!(try_ok(min_str.clone()), "schema min string must be accepted");
-            assert!(schema.denotes_str(&min_str));
+        let probe = alphabet
+            .iter()
+            .copied()
+            .find(|c| !c.is_ascii_whitespace())
+            .or_else(|| alphabet.first().copied());
+        if let Some(good) = probe {
+            let multibyte_max =
+                if charset.allow_non_ascii { max_chars.filter(|&mc| min_bytes > mc) } else { None };
+            if let Some(mc) = multibyte_max {
+                let lo_chars = min_chars.max(min_bytes.div_ceil(4));
+                let min_str = synthesize_utf8_str(lo_chars, min_bytes, good);
+                assert!(try_ok(min_str.clone()), "schema min string must be accepted");
+                assert!(schema.denotes_str(&min_str));
 
-            if lo > 0 {
-                let too_short: String = core::iter::repeat_n(good, lo - 1).collect();
+                let too_short = synthesize_utf8_str(lo_chars, min_bytes - 1, good);
                 assert!(!try_ok(too_short.clone()), "min - 1 must be rejected");
                 assert!(!schema.denotes_str(&too_short));
-            }
 
-            if let Some(hi) = effective_str_max(max_chars, max_bytes) {
-                let max_str: String = core::iter::repeat_n(good, hi).collect();
+                let max_str = synthesize_utf8_str(mc, min_bytes, good);
                 assert!(try_ok(max_str.clone()), "schema max string must be accepted");
                 assert!(schema.denotes_str(&max_str));
 
-                let too_long: String = core::iter::repeat_n(good, hi + 1).collect();
+                let too_long = synthesize_utf8_str(mc + 1, min_bytes, good);
                 assert!(!try_ok(too_long.clone()), "max + 1 must be rejected");
                 assert!(!schema.denotes_str(&too_long));
+            } else {
+                let lo = min_chars.max(min_bytes);
+                let min_str: String = core::iter::repeat_n(good, lo).collect();
+                assert!(try_ok(min_str.clone()), "schema min string must be accepted");
+                assert!(schema.denotes_str(&min_str));
+
+                if lo > 0 {
+                    let too_short: String = core::iter::repeat_n(good, lo - 1).collect();
+                    assert!(!try_ok(too_short.clone()), "min - 1 must be rejected");
+                    assert!(!schema.denotes_str(&too_short));
+                }
+
+                if let Some(hi) = effective_str_max(max_chars, max_bytes) {
+                    let max_str: String = core::iter::repeat_n(good, hi).collect();
+                    assert!(try_ok(max_str.clone()), "schema max string must be accepted");
+                    assert!(schema.denotes_str(&max_str));
+
+                    let too_long: String = core::iter::repeat_n(good, hi + 1).collect();
+                    assert!(!try_ok(too_long.clone()), "max + 1 must be rejected");
+                    assert!(!schema.denotes_str(&too_long));
+                }
             }
 
             if let Some(bad) =
                 ['\0', '\x01', '!', '@', '#'].into_iter().find(|&ch| !charset.contains(ch))
             {
-                let bad_str: String = core::iter::repeat_n(bad, lo.max(1)).collect();
+                let bad_str: String =
+                    core::iter::repeat_n(bad, min_chars.max(min_bytes).max(1)).collect();
                 assert!(!try_ok(bad_str.clone()), "excluded char must be rejected");
                 assert!(!schema.denotes_str(&bad_str));
             }
@@ -939,6 +992,16 @@ mod test_support {
         PredSchema,
     >;
     pub type UnboundedNonEmptyStr = TestDom<String, StrRule<NonEmpty>, PredSchema>;
+    pub type Utf8DenseStr =
+        TestDom<String, StrRule<And<LenChars<1, 2>, LenBytes<3, 8>>>, PredSchema>;
+    pub type Utf8WideStr =
+        TestDom<String, StrRule<And<LenChars<1, 2>, LenBytes<5, 8>>>, PredSchema>;
+    pub type Utf8NormalStr = TestDom<String, StrRule<LenChars<1, 4>>, PredSchema>;
+    pub type SpaceOnlyStr = TestDom<
+        String,
+        StrRule<And<LenChars<1, 3>, EachChar<crate::primitive::AsciiByte<b' '>>>>,
+        PredSchema,
+    >;
     pub type EmptyCharsetStr = TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema>;
     pub type RelPathStr = TestDom<String, StrRule<NormalRelativePath>, PredSchema>;
     pub type OpaqueSchemaStr = TestDom<String, StrRule<NonEmpty>, OpaqueSchema>;
@@ -1053,13 +1116,20 @@ mod tests {
         use super::super::str_domain_strategy;
         use super::super::test_support::{
             AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr, OpaqueSchemaStr,
-            UnboundedNonEmptyStr,
+            UnboundedNonEmptyStr, Utf8DenseStr,
         };
         use crate::kernel::DomainType;
 
         #[test]
         fn generates_admissible_strings_across_all_schema_shapes() {
             let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<Utf8DenseStr>(), |s| {
+                    assert!((1..=2).contains(&s.as_inner().chars().count()));
+                    assert!((3..=8).contains(&s.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
             TestRunner::new(cfg())
                 .run(&str_domain_strategy::<AsciiBoundedStr>(), |s| {
                     assert!((2..=4).contains(&s.as_inner().len()));
@@ -1090,6 +1160,12 @@ mod tests {
                     let r = EmptyCharsetStr::from_refined(s.into_refined());
                     assert_eq!(r.as_refined().as_inner(), "");
                     assert_eq!(r.into_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&str_domain_strategy::<super::super::test_support::Utf8NormalStr>(), |s| {
+                    assert!((1..=4).contains(&s.as_inner().chars().count()));
                     Ok(())
                 })
                 .unwrap();
@@ -1139,12 +1215,8 @@ mod tests {
 
         #[test]
         fn generates_valid_normal_relative_paths() {
-            let mut runner = TestRunner::new(Config {
-                cases: 16,
-                failure_persistence: None,
-                ..Config::default()
-            });
-            runner
+            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            TestRunner::new(cfg())
                 .run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
                     let s = path.as_inner();
                     assert_ne!(s, "");
@@ -1397,6 +1469,9 @@ mod tests {
             assert_boundaries::<MaxCeilU8>();
             assert_boundaries::<OpaqueIntU8>();
             assert_boundaries::<AsciiBoundedStr>();
+            assert_boundaries::<super::super::test_support::Utf8DenseStr>();
+            assert_boundaries::<super::super::test_support::Utf8WideStr>();
+            assert_boundaries::<super::super::test_support::SpaceOnlyStr>();
         }
     }
 
@@ -1972,7 +2047,7 @@ mod proptests {
         use super::super::str_domain_strategy;
         use super::super::test_support::{
             AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr, OpaqueSchemaStr,
-            UnboundedNonEmptyStr,
+            UnboundedNonEmptyStr, Utf8DenseStr,
         };
         use crate::kernel::DomainType;
 
@@ -1990,6 +2065,11 @@ mod proptests {
                     failure_persistence: None,
                     ..Config::default()
                 };
+                TestRunner::new(cfg()).run(&str_domain_strategy::<Utf8DenseStr>(), |s| {
+                    prop_assert!((1..=2).contains(&s.as_inner().chars().count()));
+                    prop_assert!((3..=8).contains(&s.as_inner().len()));
+                    Ok(())
+                }).unwrap();
                 TestRunner::new(cfg()).run(&str_domain_strategy::<AsciiBoundedStr>(), |s| {
                     prop_assert!((2..=4).contains(&s.as_inner().len()));
                     Ok(())
@@ -2008,6 +2088,10 @@ mod proptests {
                 }).unwrap();
                 TestRunner::new(cfg()).run(&str_domain_strategy::<EmptyCharsetStr>(), |s| {
                     prop_assert!(s.as_inner().is_empty());
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&str_domain_strategy::<super::super::test_support::Utf8NormalStr>(), |s| {
+                    prop_assert!((1..=4).contains(&s.as_inner().chars().count()));
                     Ok(())
                 }).unwrap();
                 TestRunner::new(cfg()).run(&str_domain_strategy::<OpaqueSchemaStr>(), |s| {
@@ -2077,8 +2161,8 @@ mod proptests {
                     cases,
                     failure_persistence: None,
                     ..Config::default()
-                });
-                runner.run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
+                };
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
                     let s = path.as_inner();
                     prop_assert!(!s.is_empty());
                     prop_assert!(!s.starts_with('/'));
@@ -2363,6 +2447,9 @@ mod proptests {
                 assert_boundaries::<MaxCeilU8>();
                 assert_boundaries::<OpaqueIntU8>();
                 assert_boundaries::<AsciiBoundedStr>();
+                assert_boundaries::<super::super::test_support::Utf8DenseStr>();
+                assert_boundaries::<super::super::test_support::Utf8WideStr>();
+                assert_boundaries::<super::super::test_support::SpaceOnlyStr>();
             }
         }
     }
