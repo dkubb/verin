@@ -8,9 +8,11 @@ use crate::kernel::{Gate, Predicate, force_gate};
 use crate::primitive::{AboveMax, BelowMin, RangeError};
 
 /// Maximum representable `Duration` expressed in nanoseconds (`u64::MAX * 1e9 + 999_999_999`).
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000 + 999_999_999;
 
 /// Compile-time gate validating `MIN_NANOS <= MAX_NANOS <= DURATION_MAX_NANOS`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct DurationRangeGate<const MIN_NANOS: u128, const MAX_NANOS: u128>;
 
 impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Sealed
@@ -31,6 +33,7 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Gate
 }
 
 /// Compile-time gate validating `BOUND_NANOS <= DURATION_MAX_NANOS`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct DurationBoundGate<const BOUND_NANOS: u128>;
 
 impl<const BOUND_NANOS: u128> Sealed for DurationBoundGate<BOUND_NANOS> {}
@@ -40,6 +43,147 @@ impl<const BOUND_NANOS: u128> Gate for DurationBoundGate<BOUND_NANOS> {
         assert!(BOUND_NANOS <= DURATION_MAX_NANOS, "Duration bound exceeds Duration::MAX");
     };
 }
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DurationRangeCheck {
+    Ok,
+    BelowMin,
+    AboveMax,
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[inline]
+const fn check_duration_in_range_nanos<const MIN_NANOS: u128, const MAX_NANOS: u128>(
+    nanos: u128,
+) -> DurationRangeCheck {
+    force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
+    if nanos < MIN_NANOS {
+        DurationRangeCheck::BelowMin
+    } else if nanos > MAX_NANOS {
+        DurationRangeCheck::AboveMax
+    } else {
+        DurationRangeCheck::Ok
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[inline]
+const fn check_duration_at_least_nanos<const MIN_NANOS: u128>(nanos: u128) -> bool {
+    force_gate::<DurationBoundGate<MIN_NANOS>>();
+    nanos >= MIN_NANOS
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[inline]
+const fn check_duration_at_most_nanos<const MAX_NANOS: u128>(nanos: u128) -> bool {
+    force_gate::<DurationBoundGate<MAX_NANOS>>();
+    nanos <= MAX_NANOS
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+#[allow(missing_docs)]
+mod verus_duration {
+    use vstd::prelude::*;
+
+    use crate::kernel::force_gate;
+
+    verus! {
+        /// Maximum representable `Duration` expressed in nanoseconds (`u64::MAX * 1e9 + 999_999_999`).
+        pub const DURATION_MAX_NANOS: u128 = (u64::MAX as u128) * 1_000_000_000u128 + 999_999_999u128;
+
+        /// Compile-time gate validating `MIN_NANOS <= MAX_NANOS <= DURATION_MAX_NANOS`.
+        pub struct DurationRangeGate<const MIN_NANOS: u128, const MAX_NANOS: u128>;
+
+        /// Compile-time gate validating `BOUND_NANOS <= DURATION_MAX_NANOS`.
+        pub struct DurationBoundGate<const BOUND_NANOS: u128>;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(super) enum DurationRangeCheck {
+            Ok,
+            BelowMin,
+            AboveMax,
+        }
+
+        /// Mathematical specification of `Duration::as_nanos` for `(secs, subsec_nanos)`.
+        pub open spec fn spec_duration_nanos(secs: u64, subsec_nanos: u32) -> int {
+            (secs as int) * 1_000_000_000 + (subsec_nanos as int)
+        }
+
+        /// Proof that every valid `Duration` `(secs, subsec_nanos < 1_000_000_000)`
+        /// fits within `0..=DURATION_MAX_NANOS`, with exact maximum at
+        /// `(u64::MAX, 999_999_999)`.
+        pub proof fn lemma_duration_max_nanos_sound(secs: u64, subsec_nanos: u32)
+            requires
+                subsec_nanos < 1_000_000_000u32,
+            ensures
+                0 <= spec_duration_nanos(secs, subsec_nanos),
+                spec_duration_nanos(secs, subsec_nanos) <= (DURATION_MAX_NANOS as int),
+                spec_duration_nanos(u64::MAX, 999_999_999u32) == (DURATION_MAX_NANOS as int),
+        {
+        }
+
+        /// Pure Verus-verified `u128` nanosecond range classifier.
+        #[inline]
+        pub(super) const fn check_duration_in_range_nanos<
+            const MIN_NANOS: u128,
+            const MAX_NANOS: u128,
+        >(
+            nanos: u128,
+        ) -> (out: DurationRangeCheck)
+            requires
+                MIN_NANOS <= MAX_NANOS,
+            ensures
+                (out == DurationRangeCheck::Ok) <==> (MIN_NANOS <= nanos && nanos <= MAX_NANOS),
+                (out == DurationRangeCheck::BelowMin) <==> (nanos < MIN_NANOS),
+                (out == DurationRangeCheck::AboveMax) <==> (nanos > MAX_NANOS),
+        {
+            force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
+            if nanos < MIN_NANOS {
+                DurationRangeCheck::BelowMin
+            } else if nanos > MAX_NANOS {
+                DurationRangeCheck::AboveMax
+            } else {
+                DurationRangeCheck::Ok
+            }
+        }
+
+        /// Pure Verus-verified `u128` lower-bound nanosecond predicate.
+        #[inline]
+        pub(super) const fn check_duration_at_least_nanos<const MIN_NANOS: u128>(
+            nanos: u128,
+        ) -> (out: bool)
+            ensures
+                out <==> (nanos >= MIN_NANOS),
+        {
+            force_gate::<DurationBoundGate<MIN_NANOS>>();
+            nanos >= MIN_NANOS
+        }
+
+        /// Pure Verus-verified `u128` upper-bound nanosecond predicate.
+        #[inline]
+        pub(super) const fn check_duration_at_most_nanos<const MAX_NANOS: u128>(
+            nanos: u128,
+        ) -> (out: bool)
+            ensures
+                out <==> (nanos <= MAX_NANOS),
+        {
+            force_gate::<DurationBoundGate<MAX_NANOS>>();
+            nanos <= MAX_NANOS
+        }
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+pub use verus_duration::{
+    DURATION_MAX_NANOS, DurationBoundGate, DurationRangeGate, lemma_duration_max_nanos_sound,
+    spec_duration_nanos,
+};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use verus_duration::{
+    DurationRangeCheck, check_duration_at_least_nanos, check_duration_at_most_nanos,
+    check_duration_in_range_nanos,
+};
 
 /// Inclusive duration range predicate `MIN_NANOS..=MAX_NANOS`.
 pub struct DurationInRange<const MIN_NANOS: u128, const MAX_NANOS: u128>;
@@ -51,14 +195,10 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Predicate<Duration>
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
-        force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
-        let nanos = value.as_nanos();
-        if nanos < MIN_NANOS {
-            Err(RangeError::BelowMin { value: *value })
-        } else if nanos > MAX_NANOS {
-            Err(RangeError::AboveMax { value: *value })
-        } else {
-            Ok(())
+        match check_duration_in_range_nanos::<MIN_NANOS, MAX_NANOS>(value.as_nanos()) {
+            DurationRangeCheck::Ok => Ok(()),
+            DurationRangeCheck::BelowMin => Err(RangeError::BelowMin { value: *value }),
+            DurationRangeCheck::AboveMax => Err(RangeError::AboveMax { value: *value }),
         }
     }
 }
@@ -71,8 +211,11 @@ impl<const MIN_NANOS: u128> Predicate<Duration> for DurationAtLeast<MIN_NANOS> {
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
-        force_gate::<DurationBoundGate<MIN_NANOS>>();
-        if value.as_nanos() < MIN_NANOS { Err(BelowMin { value: *value }) } else { Ok(()) }
+        if check_duration_at_least_nanos::<MIN_NANOS>(value.as_nanos()) {
+            Ok(())
+        } else {
+            Err(BelowMin { value: *value })
+        }
     }
 }
 
@@ -84,8 +227,11 @@ impl<const MAX_NANOS: u128> Predicate<Duration> for DurationAtMost<MAX_NANOS> {
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
-        force_gate::<DurationBoundGate<MAX_NANOS>>();
-        if value.as_nanos() > MAX_NANOS { Err(AboveMax { value: *value }) } else { Ok(()) }
+        if check_duration_at_most_nanos::<MAX_NANOS>(value.as_nanos()) {
+            Ok(())
+        } else {
+            Err(AboveMax { value: *value })
+        }
     }
 }
 
