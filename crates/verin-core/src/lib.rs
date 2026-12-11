@@ -77,8 +77,8 @@ pub const DECIMAL_MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
 /// Maximum fractional scale supported by `rust_decimal::Decimal` (`28`).
 pub const DECIMAL_MAX_SCALE: u32 = 28;
 pub use boundary::float::{
-    Finite, FiniteError, FloatCarrier, FloatCarrierRangeGate, FloatInRange, FloatRangeError,
-    FloatRangeGate, f32_inward_bounds,
+    DecimalRationalError, Finite, FiniteError, FloatCarrier, FloatCarrierRangeGate, FloatInRange,
+    FloatRangeError, FloatRangeGate, f32_inward_bounds, reduce_decimal_to_rational,
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};

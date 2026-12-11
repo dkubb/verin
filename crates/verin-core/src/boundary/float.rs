@@ -6,9 +6,12 @@
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::marker::PhantomData;
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use vstd::prelude::*;
 
 use crate::kernel::sealed::Sealed;
-use crate::kernel::{Gate, Predicate, force_gate};
+use crate::kernel::{Gate, Predicate, Refined, force_gate};
+use crate::primitive::AtMost;
 
 const fn f32_next_up(x: f32) -> f32 {
     let bits = x.to_bits();
@@ -48,6 +51,297 @@ pub const fn f32_inward_bounds(min: f64, max: f64) -> (f32, f32) {
         hi = f32_next_down(hi);
     }
     (lo, hi)
+}
+
+/// Failure reason when reducing a base-10 decimal bound `(mantissa, scale)`
+/// into a compile-time rational `(i64, u64)` for [`FloatInRange`].
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecimalRationalError {
+    /// Reduced numerator exceeded `i64` range.
+    NumeratorOverflow,
+    /// Reduced denominator exceeded `u64` range.
+    DenominatorOverflow,
+}
+
+/// Reduce a base-10 decimal bound `(mantissa, scale)` (`scale <= 28`) by
+/// stripping shared factors of 10 into an exact `(i64, u64)` rational pair.
+///
+/// # Errors
+///
+/// Returns [`DecimalRationalError::NumeratorOverflow`] when the reduced
+/// numerator exceeds `i64`, or [`DecimalRationalError::DenominatorOverflow`]
+/// when the reduced denominator exceeds `u64`.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+pub fn reduce_decimal_to_rational(
+    mantissa: i128,
+    scale: Refined<u32, AtMost<28>>,
+) -> Result<(i64, u64), DecimalRationalError> {
+    let mut num = mantissa;
+    let mut den: u128 = 10_u128.pow(*scale.as_inner());
+    while den > 1 && num % 10 == 0 {
+        num /= 10;
+        den /= 10;
+    }
+    let num_i64 = i64::try_from(num).map_err(|_| DecimalRationalError::NumeratorOverflow)?;
+    let den_u64 = u64::try_from(den).map_err(|_| DecimalRationalError::DenominatorOverflow)?;
+    Ok((num_i64, den_u64))
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Failure reason when reducing a base-10 decimal bound `(mantissa, scale)`
+    /// into a compile-time rational `(i64, u64)` for [`FloatInRange`].
+    #[allow(missing_docs)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum DecimalRationalError {
+        /// Reduced numerator exceeded `i64` range.
+        NumeratorOverflow,
+        /// Reduced denominator exceeded `u64` range.
+        DenominatorOverflow,
+    }
+
+    /// Exact power of ten `10^k` in mathematical integers.
+    pub open spec fn spec_pow10_int(k: nat) -> int
+        decreases k,
+    {
+        if k == 0 {
+            1
+        } else {
+            10 * spec_pow10_int((k - 1) as nat)
+        }
+    }
+
+    proof fn lemma_pow10_bound(k: nat)
+        requires
+            k <= 28,
+        ensures
+            spec_pow10_int(k) >= 1,
+            spec_pow10_int(k) <= 10_000_000_000_000_000_000_000_000_000int,
+    {
+        lemma_pow10_le_step(k);
+    }
+
+    proof fn lemma_pow10_le_step(k: nat)
+        requires
+            k <= 28,
+        ensures
+            spec_pow10_int(k) >= 1,
+            k == 0 ==> spec_pow10_int(k) == 1,
+            k <= 27 ==> spec_pow10_int(k) * 10 <= 10_000_000_000_000_000_000_000_000_000int,
+            k <= 28 ==> spec_pow10_int(k) <= 10_000_000_000_000_000_000_000_000_000int,
+        decreases k,
+    {
+        if k > 0 {
+            lemma_pow10_le_step((k - 1) as nat);
+            if k == 28 {
+                assert(spec_pow10_int(27) * 10 <= 10_000_000_000_000_000_000_000_000_000int);
+            } else {
+                lemma_pow10_monotone(k, 27);
+                lemma_pow10_27();
+            }
+        }
+    }
+
+    proof fn lemma_pow10_monotone(a: nat, b: nat)
+        requires
+            a <= b,
+        ensures
+            spec_pow10_int(a) >= 1,
+            spec_pow10_int(a) <= spec_pow10_int(b),
+        decreases b,
+    {
+        if a < b {
+            lemma_pow10_monotone(a, (b - 1) as nat);
+        } else if a > 0 {
+            lemma_pow10_monotone((a - 1) as nat, (a - 1) as nat);
+        }
+    }
+
+    proof fn lemma_pow10_27()
+        ensures
+            spec_pow10_int(27) == 1_000_000_000_000_000_000_000_000_000int,
+    {
+        assert(spec_pow10_int(0) == 1);
+        assert(spec_pow10_int(1) == 10);
+        assert(spec_pow10_int(2) == 100);
+        assert(spec_pow10_int(3) == 1_000);
+        assert(spec_pow10_int(4) == 10_000);
+        assert(spec_pow10_int(5) == 100_000);
+        assert(spec_pow10_int(6) == 1_000_000);
+        assert(spec_pow10_int(7) == 10_000_000);
+        assert(spec_pow10_int(8) == 100_000_000);
+        assert(spec_pow10_int(9) == 1_000_000_000);
+        assert(spec_pow10_int(10) == 10_000_000_000);
+        assert(spec_pow10_int(11) == 100_000_000_000);
+        assert(spec_pow10_int(12) == 1_000_000_000_000);
+        assert(spec_pow10_int(13) == 10_000_000_000_000);
+        assert(spec_pow10_int(14) == 100_000_000_000_000);
+        assert(spec_pow10_int(15) == 1_000_000_000_000_000);
+        assert(spec_pow10_int(16) == 10_000_000_000_000_000);
+        assert(spec_pow10_int(17) == 100_000_000_000_000_000);
+        assert(spec_pow10_int(18) == 1_000_000_000_000_000_000);
+        assert(spec_pow10_int(19) == 10_000_000_000_000_000_000);
+        assert(spec_pow10_int(20) == 100_000_000_000_000_000_000);
+        assert(spec_pow10_int(21) == 1_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(22) == 10_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(23) == 100_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(24) == 1_000_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(25) == 10_000_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(26) == 100_000_000_000_000_000_000_000_000);
+        assert(spec_pow10_int(27) == 1_000_000_000_000_000_000_000_000_000);
+    }
+
+    fn verus_pow10_u128(k: u32) -> (out: u128)
+        requires
+            k <= 28,
+        ensures
+            out as int == spec_pow10_int(k as nat),
+            out >= 1,
+    {
+        let mut acc: u128 = 1;
+        let mut i: u32 = 0;
+        while i < k
+            invariant
+                0 <= i <= k <= 28,
+                acc as int == spec_pow10_int(i as nat),
+            decreases k - i,
+        {
+            proof {
+                lemma_pow10_le_step(i as nat);
+            }
+            acc = acc * 10;
+            i += 1;
+        }
+        proof {
+            lemma_pow10_bound(k as nat);
+        }
+        acc
+    }
+
+    /// Deterministic specification of base-10 reduction of `(mantissa, scale)`
+    /// stripping shared factors of 10.
+    pub open spec fn spec_reduce_decimal(mantissa: int, scale: nat) -> (int, int)
+        decreases scale,
+    {
+        if scale > 0 && mantissa % 10 == 0 {
+            spec_reduce_decimal(mantissa / 10, (scale - 1) as nat)
+        } else {
+            (mantissa, spec_pow10_int(scale))
+        }
+    }
+
+    proof fn lemma_reduce_decimal_invariants(mantissa: int, scale: nat)
+        ensures
+            spec_reduce_decimal(mantissa, scale).1 >= 1,
+            spec_reduce_decimal(mantissa, scale).0 * spec_pow10_int(scale)
+                == mantissa * spec_reduce_decimal(mantissa, scale).1,
+            spec_reduce_decimal(mantissa, scale).1 == 1
+                || spec_reduce_decimal(mantissa, scale).0 % 10 != 0,
+        decreases scale,
+    {
+        if scale > 0 && mantissa % 10 == 0 {
+            lemma_reduce_decimal_invariants(mantissa / 10, (scale - 1) as nat);
+            let (r_num, r_den) = spec_reduce_decimal(mantissa / 10, (scale - 1) as nat);
+            assert(r_num * spec_pow10_int((scale - 1) as nat) == (mantissa / 10) * r_den);
+            assert(spec_pow10_int(scale) == 10 * spec_pow10_int((scale - 1) as nat));
+            assert((mantissa / 10) * 10 == mantissa);
+            assert(r_num * spec_pow10_int(scale) == mantissa * r_den) by (nonlinear_arith)
+                requires
+                    r_num * spec_pow10_int((scale - 1) as nat) == (mantissa / 10) * r_den,
+                    spec_pow10_int(scale) == 10 * spec_pow10_int((scale - 1) as nat),
+                    (mantissa / 10) * 10 == mantissa,
+            ;
+        } else {
+            lemma_pow10_monotone(0, scale);
+        }
+    }
+
+    /// Verus-verified base-10 decimal-to-rational reducer proving exact value
+    /// preservation (`num * 10^scale == mantissa * den`), denominator positivity,
+    /// base-10 irreducibility (`den == 1 || num % 10 != 0`), and exact overflow errors.
+    pub fn reduce_decimal_to_rational(
+        mantissa: i128,
+        scale: Refined<u32, AtMost<28>>,
+    ) -> (out: Result<(i64, u64), DecimalRationalError>)
+        requires
+            scale.spec_inner() <= 28,
+        ensures
+            out matches Ok((num, den)) ==> (
+                (num as int, den as int) == spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat)
+                && den >= 1
+                && (num as int) * spec_pow10_int(scale.spec_inner() as nat)
+                    == (mantissa as int) * (den as int)
+                && (den == 1 || (num as int) % 10 != 0)
+            ),
+            out matches Err(DecimalRationalError::NumeratorOverflow) ==> (
+                spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 < (i64::MIN as int)
+                || spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 > (i64::MAX as int)
+            ),
+            out matches Err(DecimalRationalError::DenominatorOverflow) ==> (
+                (i64::MIN as int) <= spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0
+                && spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 <= (i64::MAX as int)
+                && spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).1 > (u64::MAX as int)
+            ),
+    {
+        let s = *scale.as_inner();
+        let mut num = mantissa;
+        let mut rem_scale: u32 = s;
+        let mut den: u128 = verus_pow10_u128(s);
+        while rem_scale > 0 && num % 10 == 0
+            invariant
+                0 <= rem_scale <= s <= 28,
+                den as int == spec_pow10_int(rem_scale as nat),
+                den >= 1,
+                spec_reduce_decimal(num as int, rem_scale as nat)
+                    == spec_reduce_decimal(mantissa as int, s as nat),
+            decreases rem_scale,
+        {
+            proof {
+                let old_num = num as int;
+                let old_den = den as int;
+                let prev_pow = spec_pow10_int((rem_scale - 1) as nat);
+                assert(old_den == 10 * prev_pow);
+                lemma_pow10_bound((rem_scale - 1) as nat);
+                assert(prev_pow >= 1);
+                assert((num / 10) as int * 10 == old_num && old_num % 10 == 0 && (num / 10) as int == old_num / 10)
+                    by (nonlinear_arith)
+                    requires
+                        num % 10 == 0,
+                        old_num == num as int,
+                ;
+                assert((den / 10) as int == prev_pow) by (nonlinear_arith)
+                    requires
+                        old_den == 10 * prev_pow,
+                        old_den == den as int,
+                        prev_pow >= 1,
+                ;
+            }
+            num = num / 10;
+            den = den / 10;
+            rem_scale = rem_scale - 1;
+        }
+        proof {
+            if rem_scale > 0 {
+                assert(num % 10 != 0);
+                assert((num as int) % 10 != 0) by (nonlinear_arith)
+                    requires
+                        num % 10 != 0,
+                ;
+            }
+            assert(spec_reduce_decimal(num as int, rem_scale as nat) == (num as int, den as int));
+            lemma_reduce_decimal_invariants(mantissa as int, s as nat);
+        }
+        if num < (i64::MIN as i128) || num > (i64::MAX as i128) {
+            return Err(DecimalRationalError::NumeratorOverflow);
+        }
+        let num_i64 = num as i64;
+        if den > (u64::MAX as u128) {
+            return Err(DecimalRationalError::DenominatorOverflow);
+        }
+        let den_u64 = den as u64;
+        Ok((num_i64, den_u64))
+    }
 }
 
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
@@ -317,6 +611,33 @@ impl<
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod reduce_decimal_to_rational {
+        use crate::boundary::float::{DecimalRationalError, reduce_decimal_to_rational};
+        use crate::kernel::Refined;
+        use crate::primitive::AtMost;
+
+        fn scale(n: u32) -> Refined<u32, AtMost<28>> {
+            Refined::<u32, AtMost<28>>::const_try_new(n).unwrap()
+        }
+
+        #[test]
+        fn reduces_decimals_and_reports_numerator_and_denominator_overflow() {
+            assert_eq!(reduce_decimal_to_rational(0, scale(2)), Ok((0, 1)));
+            assert_eq!(reduce_decimal_to_rational(150, scale(2)), Ok((15, 10)));
+            assert_eq!(reduce_decimal_to_rational(-250, scale(2)), Ok((-25, 10)));
+            assert_eq!(reduce_decimal_to_rational(25, scale(2)), Ok((25, 100)));
+            assert_eq!(reduce_decimal_to_rational(-20, scale(0)), Ok((-20, 1)));
+            assert_eq!(
+                reduce_decimal_to_rational(i128::from(i64::MAX) + 1, scale(0)),
+                Err(DecimalRationalError::NumeratorOverflow)
+            );
+            assert_eq!(
+                reduce_decimal_to_rational(1, scale(20)),
+                Err(DecimalRationalError::DenominatorOverflow)
+            );
+        }
+    }
+
     mod f32_inward_bounds {
         use crate::boundary::float::f32_inward_bounds;
 
@@ -611,6 +932,48 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod reduce_decimal_to_rational {
+        use proptest::prelude::*;
+
+        use crate::boundary::float::{DecimalRationalError, reduce_decimal_to_rational};
+        use crate::kernel::Refined;
+        use crate::primitive::AtMost;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_exact_rational_value_and_minimality_and_detects_overflow(
+                mantissa in -1_000_000_i128..=1_000_000_i128,
+                scale_u32 in 0_u32..=18_u32,
+            ) {
+                let scale = Refined::<u32, AtMost<28>>::const_try_new(scale_u32).unwrap();
+                let (num, den) = reduce_decimal_to_rational(mantissa, scale).unwrap();
+                prop_assert!(den >= 1);
+                prop_assert!(den == 1 || num % 10 != 0);
+                prop_assert_eq!(
+                    i128::from(num) * 10_i128.pow(scale_u32),
+                    mantissa * i128::from(den)
+                );
+
+                let s0 = Refined::<u32, AtMost<28>>::const_try_new(0).unwrap();
+                prop_assert_eq!(
+                    reduce_decimal_to_rational(i128::from(i64::MAX) + 1, s0),
+                    Err(DecimalRationalError::NumeratorOverflow)
+                );
+                let s20 = Refined::<u32, AtMost<28>>::const_try_new(20).unwrap();
+                prop_assert_eq!(
+                    reduce_decimal_to_rational(1, s20),
+                    Err(DecimalRationalError::DenominatorOverflow)
+                );
+            }
+        }
+    }
+
     mod f32_inward_bounds {
         use proptest::prelude::*;
 

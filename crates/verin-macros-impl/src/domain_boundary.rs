@@ -174,17 +174,14 @@ fn is_f32_type(ty: &Type) -> bool {
 }
 
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
-    let mut num = lit.mantissa;
-    let mut den: u128 = 10_u128.pow(*lit.scale.as_inner());
-    while den > 1 && num % 10 == 0 {
-        num /= 10;
-        den /= 10;
-    }
-    let num_i64 = i64::try_from(num)
-        .map_err(|_| syn::Error::new(span, "float bound numerator exceeds `i64`"))?;
-    let den_u64 = u64::try_from(den)
-        .map_err(|_| syn::Error::new(span, "float bound denominator exceeds `u64`"))?;
-    Ok((num_i64, den_u64))
+    verin_core::reduce_decimal_to_rational(lit.mantissa, lit.scale).map_err(|err| match err {
+        verin_core::DecimalRationalError::NumeratorOverflow => {
+            syn::Error::new(span, "float bound numerator exceeds `i64`")
+        }
+        verin_core::DecimalRationalError::DenominatorOverflow => {
+            syn::Error::new(span, "float bound denominator exceeds `u64`")
+        }
+    })
 }
 
 #[allow(clippy::too_many_lines)]
