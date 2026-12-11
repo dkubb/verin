@@ -177,33 +177,75 @@ where
         .boxed()
 }
 
+fn path_spec_from_schema(schema: &Schema) -> (usize, usize, Vec<char>, bool) {
+    let default_chars = || {
+        let mut out: Vec<char> = ('a'..='z').collect();
+        out.extend('0'..='9');
+        out.push('_');
+        out.push('-');
+        out
+    };
+    match schema {
+        Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
+            let lo = (*min_chars).max(*min_bytes).max(1);
+            let raw_hi = effective_str_max(*max_chars, *max_bytes)
+                .unwrap_or_else(|| lo.saturating_add(31))
+                .max(lo);
+            let hi = raw_hi.min(lo.saturating_add(64));
+            let ascii = charset.ascii_chars();
+            let safe: Vec<char> = ascii
+                .into_iter()
+                .filter(|c| matches!(c, ' '..='-' | '0'..='9' | ';'..='[' | ']'..='~'))
+                .collect();
+            let pool = if safe.is_empty() { default_chars() } else { safe };
+            (lo, hi, pool, charset.contains('/'))
+        }
+        _ => (1, 32, default_chars(), true),
+    }
+}
+
+fn normal_relative_path_raw_strategy(
+    lo: usize,
+    hi: usize,
+    seg_chars: Vec<char>,
+    allow_slash: bool,
+) -> BoxedStrategy<String> {
+    let mid = lo.midpoint(hi);
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    let slash_mode = proptest::prop_oneof![
+        2 => proptest::strategy::Just(0_u8),
+        3 => proptest::strategy::Just(1_u8),
+        3 => proptest::strategy::Just(2_u8),
+    ];
+    (len_strat, slash_mode)
+        .prop_flat_map(move |(len, slashes)| {
+            proptest::collection::vec(proptest::sample::select(seg_chars.clone()), len..=len)
+                .prop_map(move |mut chars| {
+                    if allow_slash && len >= 3 && slashes >= 1 {
+                        chars[len / 2] = '/';
+                        if slashes >= 2 && len >= 6 {
+                            chars[len / 4] = '/';
+                        }
+                    }
+                    chars.into_iter().collect::<String>()
+                })
+        })
+        .boxed()
+}
+
 /// Boundary-biased constructive `proptest` strategy for
-/// [`crate::primitive::NormalRelativePath`] domains, synthesizing 1..=4 valid
-/// relative path segments directly with zero rejections.
+/// [`crate::primitive::NormalRelativePath`] domains, honoring length and
+/// character-set bounds from [`DomainType::schema`] with zero rejections.
 pub fn normal_relative_path_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    let mut seg_chars: Vec<char> = ('a'..='z').collect();
-    seg_chars.extend('0'..='9');
-    seg_chars.push('_');
-    seg_chars.push('-');
-    let seg_len = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![1_usize, 8_usize]),
-        6 => 1_usize..=8_usize,
-    ];
-    let segment = seg_len
-        .prop_flat_map(move |len| {
-            proptest::collection::vec(proptest::sample::select(seg_chars.clone()), len..=len)
-        })
-        .prop_map(|chars| chars.into_iter().collect::<String>());
-    let seg_count = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![1_usize, 4_usize]),
-        6 => 1_usize..=4_usize,
-    ];
-    seg_count
-        .prop_flat_map(move |count| proptest::collection::vec(segment.clone(), count..=count))
-        .prop_filter_map("admissible normal relative path", |segs| D::try_new(segs.join("/")).ok())
+    let (lo, hi, seg_chars, allow_slash) = path_spec_from_schema(&D::schema());
+    normal_relative_path_raw_strategy(lo, hi, seg_chars, allow_slash)
+        .prop_filter_map("admissible normal relative path", |path| D::try_new(path).ok())
         .boxed()
 }
 
@@ -930,10 +972,10 @@ mod test_support {
         }
     }
 
-    impl DomainType for TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema> {
+    impl<Pred: Predicate<String>> DomainType for TestDom<String, Pred, EmptyCharsetSchema> {
         type Raw = String;
-        type Predicate = StrRule<LenChars<0, 0>>;
-        type Error = <StrRule<LenChars<0, 0>> as Predicate<String>>::Error;
+        type Predicate = Pred;
+        type Error = Pred::Error;
 
         fn try_new(raw: String) -> Result<Self, Self::Error> {
             Refined::try_new(raw).map(|r| Self(r, PhantomData))
@@ -1004,6 +1046,27 @@ mod test_support {
     >;
     pub type EmptyCharsetStr = TestDom<String, StrRule<LenChars<0, 0>>, EmptyCharsetSchema>;
     pub type RelPathStr = TestDom<String, StrRule<NormalRelativePath>, PredSchema>;
+    pub type ShortRelPathStr =
+        TestDom<String, StrRule<And<NormalRelativePath, LenBytes<1, 5>>>, PredSchema>;
+    pub type LongRelPathStr =
+        TestDom<String, StrRule<And<NormalRelativePath, LenBytes<40, 80>>>, PredSchema>;
+    pub type UpperRelPathStr = TestDom<
+        String,
+        StrRule<
+            And<
+                NormalRelativePath,
+                EachChar<
+                    crate::primitive::CharOr<AsciiUppercase, crate::primitive::AsciiByte<b'/'>>,
+                >,
+            >,
+        >,
+        PredSchema,
+    >;
+    pub type NoSlashRelPathStr =
+        TestDom<String, StrRule<And<NormalRelativePath, EachChar<AsciiLowercase>>>, PredSchema>;
+    pub type OpaqueRelPathStr = TestDom<String, StrRule<NormalRelativePath>, OpaqueSchema>;
+    pub type EmptyCharsetRelPathStr =
+        TestDom<String, StrRule<NormalRelativePath>, EmptyCharsetSchema>;
     pub type OpaqueSchemaStr = TestDom<String, StrRule<NonEmpty>, OpaqueSchema>;
     pub type DurDom = TestDom<Duration, DurationInRange<1_000_000, 5_000_000_000>, PredSchema>;
     pub type SubsecDurDom = TestDom<Duration, DurationInRange<1_000_000, 999_999_999>, PredSchema>;
@@ -1210,7 +1273,10 @@ mod tests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::normal_relative_path_strategy;
-        use super::super::test_support::RelPathStr;
+        use super::super::test_support::{
+            EmptyCharsetRelPathStr, LongRelPathStr, NoSlashRelPathStr, OpaqueRelPathStr,
+            RelPathStr, ShortRelPathStr, UpperRelPathStr,
+        };
         use crate::kernel::DomainType;
 
         #[test]
@@ -1222,6 +1288,42 @@ mod tests {
                     assert_ne!(s, "");
                     assert!(!s.starts_with('/'));
                     assert!(!s.contains(".."));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<ShortRelPathStr>(), |path| {
+                    assert!((1..=5).contains(&path.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<LongRelPathStr>(), |path| {
+                    assert!((40..=80).contains(&path.as_inner().len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<UpperRelPathStr>(), |path| {
+                    assert!(path.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<NoSlashRelPathStr>(), |path| {
+                    assert!(path.as_inner().chars().all(|c| c.is_ascii_lowercase()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<OpaqueRelPathStr>(), |path| {
+                    assert_ne!(path.as_inner(), "");
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&normal_relative_path_strategy::<EmptyCharsetRelPathStr>(), |path| {
+                    assert_ne!(path.as_inner(), "");
                     Ok(())
                 })
                 .unwrap();
@@ -2145,7 +2247,10 @@ mod proptests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::normal_relative_path_strategy;
-        use super::super::test_support::RelPathStr;
+        use super::super::test_support::{
+            EmptyCharsetRelPathStr, LongRelPathStr, NoSlashRelPathStr, OpaqueRelPathStr,
+            RelPathStr, ShortRelPathStr, UpperRelPathStr,
+        };
         use crate::kernel::DomainType;
 
         proptest! {
@@ -2156,8 +2261,8 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_paths_are_non_empty_and_relative(cases in 1_u32..=2_u32) {
-                let mut runner = TestRunner::new(Config {
+            fn sampled_paths_are_non_empty_and_relative(cases in 2_u32..=4_u32) {
+                let cfg = || Config {
                     cases,
                     failure_persistence: None,
                     ..Config::default()
@@ -2166,6 +2271,30 @@ mod proptests {
                     let s = path.as_inner();
                     prop_assert!(!s.is_empty());
                     prop_assert!(!s.starts_with('/'));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<ShortRelPathStr>(), |path| {
+                    prop_assert!((1..=5).contains(&path.as_inner().len()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<LongRelPathStr>(), |path| {
+                    prop_assert!((40..=80).contains(&path.as_inner().len()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<UpperRelPathStr>(), |path| {
+                    prop_assert!(path.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<NoSlashRelPathStr>(), |path| {
+                    prop_assert!(path.as_inner().chars().all(|c| c.is_ascii_lowercase()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<OpaqueRelPathStr>(), |path| {
+                    prop_assert!(!path.as_inner().is_empty());
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(cfg()).run(&normal_relative_path_strategy::<EmptyCharsetRelPathStr>(), |path| {
+                    prop_assert!(!path.as_inner().is_empty());
                     Ok(())
                 }).unwrap();
             }

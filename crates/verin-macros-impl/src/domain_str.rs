@@ -669,6 +669,32 @@ pub fn expand_string_domain(
             StrPredSpec::PrintableLine => acc.intersect(verin_core::CharSet::PRINTABLE_LINE),
             _ => acc,
         });
+    let requires_non_empty = args.predicates.iter().any(|pred| match *pred {
+        StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
+        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
+        StrPredSpec::BytesEither(a, b) => a.min(b) > 0,
+        _ => false,
+    });
+    if combined_charset.is_empty() && requires_non_empty {
+        return syn::Error::new(
+            name.span(),
+            "combined `each_char` clauses leave an empty character set for a non-empty string domain",
+        )
+        .into_compile_error();
+    }
+    if is_path_domain
+        && !combined_charset.allow_non_ascii
+        && !combined_charset
+            .ascii_chars()
+            .into_iter()
+            .any(|c| matches!(c, ' '..='-' | '0'..='9' | ';'..='[' | ']'..='~'))
+    {
+        return syn::Error::new(
+            name.span(),
+            "`normal_relative_path` combined with `each_char` leaves no valid path segment characters",
+        )
+        .into_compile_error();
+    }
     let has_non_ascii_only_each_char =
         combined_charset.ascii_mask == 0 && combined_charset.allow_non_ascii;
     let arb_impls = if args.no_proptest || has_non_ascii_only_each_char {
@@ -1551,6 +1577,107 @@ mod tests {
         }
 
         #[test]
+        fn rejects_uninhabited_each_char_and_path_domains() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let uninhabited_disjoint = expand_string_domain(
+                &vis,
+                &format_ident!("EmptyBad"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Chars(1, 5),
+                        StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(uninhabited_disjoint.contains("compile_error"));
+
+            let uninhabited_either = expand_string_domain(
+                &vis,
+                &format_ident!("EmptyEither"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::BytesEither(2, 4),
+                        StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(uninhabited_either.contains("compile_error"));
+
+            let uninhabited_path = expand_string_domain(
+                &vis,
+                &format_ident!("SlashOnlyPath"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::NormalRelativePath,
+                        StrPredSpec::EachChar(CharAtom::Literal('/'), vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(uninhabited_path.contains("compile_error"));
+
+            let empty_allowed = expand_string_domain(
+                &vis,
+                &format_ident!("EmptyOnly"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Bytes(0, 5),
+                        StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!empty_allowed.contains("compile_error"));
+
+            let plain_path = expand_string_domain(
+                &vis,
+                &format_ident!("PlainRelPath"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![StrPredSpec::NormalRelativePath],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!plain_path.contains("compile_error"));
+        }
+
+        #[test]
         fn emits_verus_block_only_for_verus_eligible_string_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Token");
@@ -2238,6 +2365,81 @@ mod proptests {
                         expand_string_domain(&vis, &name, &[], &str_ty, &ineligible).to_string();
                     prop_assert!(!out.contains(&expected_verus_mod));
                 }
+
+                for bad_uninhabited in [
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Chars(min, max_bytes),
+                            StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                            StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::BytesEither(min, max_bytes),
+                            StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                            StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                    StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::NormalRelativePath,
+                            StrPredSpec::EachChar(CharAtom::Literal('/'), vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                ] {
+                    let out =
+                        expand_string_domain(&vis, &name, &[], &str_ty, &bad_uninhabited)
+                            .to_string();
+                    prop_assert!(out.contains("compile_error"));
+                }
+                let empty_ok = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Bytes(0, max_bytes),
+                            StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
+                            StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!empty_ok.contains("compile_error"));
+
+                let plain_path = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![StrPredSpec::NormalRelativePath],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!plain_path.contains("compile_error"));
             }
         }
     }

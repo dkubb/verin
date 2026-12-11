@@ -1285,4 +1285,20 @@ fn assert_boundaries_and_proptest_handle_trimmed_printable_and_multibyte_utf8() 
         assert!((1..=2).contains(&t.as_inner().chars().count()));
         assert!((3..=8).contains(&t.as_inner().len()));
     });
+
+    #[verin::domain(normal_relative_path, bytes(40..=80))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LongUploadPath(String);
+
+    prop_total(proptest::prelude::any::<LongUploadPath>(), |p| {
+        assert!((40..=80).contains(&p.as_inner().len()));
+    });
+
+    #[verin::domain(normal_relative_path, each_char(ascii_uppercase | '/'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UpperUploadPath(String);
+
+    prop_total(proptest::prelude::any::<UpperUploadPath>(), |p| {
+        assert!(p.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
+    });
 }
