@@ -6,11 +6,14 @@ error[E0277]: the trait bound `NonEmpty: verin_core::kernel::sealed::SealedImpli
    |
    = help: the following other types implement trait `verin_core::kernel::sealed::SealedImplies<T, W>`:
              `AtLeast<A>` implements `verin_core::kernel::sealed::SealedImplies<T, AtLeast<C>>`
+             `AtLeast<A>` implements `verin_core::kernel::sealed::SealedImplies<T, AtMost<D>>`
+             `AtLeast<A>` implements `verin_core::kernel::sealed::SealedImplies<T, Within<C, D>>`
+             `AtMost<B>` implements `verin_core::kernel::sealed::SealedImplies<T, AtLeast<C>>`
              `AtMost<B>` implements `verin_core::kernel::sealed::SealedImplies<T, AtMost<D>>`
-             `IndexBelow<N>` implements `verin_core::kernel::sealed::SealedImplies<usize, IndexBelow<M>>`
-             `Within<A, B>` implements `verin_core::kernel::sealed::SealedImplies<T, AtLeast<C>>`
-             `Within<A, B>` implements `verin_core::kernel::sealed::SealedImplies<T, AtMost<D>>`
-             `Within<A, B>` implements `verin_core::kernel::sealed::SealedImplies<T, Within<C, D>>`
+             `AtMost<B>` implements `verin_core::kernel::sealed::SealedImplies<T, Within<C, D>>`
+             `AtMost<B>` implements `verin_core::kernel::sealed::SealedImplies<usize, IndexBelow<M>>`
+             `IndexBelow<N>` implements `verin_core::kernel::sealed::SealedImplies<usize, AtLeast<C>>`
+           and $N others
 note: required by a bound in `verin::__private::Implies`
   --> crates/verin-core/src/kernel/traits.rs
    |
@@ -21,6 +24,9 @@ note: required by a bound in `verin::__private::Implies`
              verin::Within<A, B>
              verin::Within<A, B>
              verin::Within<A, B>
+             verin::Within<A, B>
+             verin::AtLeast<A>
+             verin::AtLeast<A>
              verin::AtLeast<A>
              verin::AtMost<B>
-             verin::IndexBelow<N>
+           and $N others
