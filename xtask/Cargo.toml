@@ -17,6 +17,9 @@ verus_syn   = { version = "=0.0.0-2026-12-06-0432", features = ["full", "visit"]
 walkdir     = "2.5"
 yaml-rust2  = { version = "0.10", default-features = false }
 
+[dev-dependencies]
+proptest = { version = "1.6", default-features = false, features = ["std"] }
+
 [lints.rust]
 unsafe_code             = "forbid"
 warnings                = "deny"
