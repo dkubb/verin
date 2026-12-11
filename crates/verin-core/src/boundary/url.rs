@@ -391,7 +391,20 @@ mod proptests {
                     use url::Url;
 
                     use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError};
-                    use crate::kernel::Predicate;
+                    use crate::composition::And;
+                    use crate::kernel::{Predicate, Refined};
+                    use crate::primitive::{
+                        AsciiDigit, AsciiLowercase, CharOr, EachChar, LenChars, StrRule,
+                    };
+
+                    type LowerCred = Refined<
+                        alloc::string::String,
+                        StrRule<And<LenChars<1, 8>, EachChar<AsciiLowercase>>>,
+                    >;
+                    type LowerAlnumFrag = Refined<
+                        alloc::string::String,
+                        StrRule<And<LenChars<1, 8>, EachChar<CharOr<AsciiLowercase, AsciiDigit>>>>,
+                    >;
 
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
@@ -403,11 +416,14 @@ mod proptests {
                         #[test]
                         fn enforces_length_scheme_userinfo_and_fragment_policy(
                             path in "[a-z0-9/_-]{1,24}",
-                            user in "[a-z]{1,8}",
-                            pass in "[a-z]{1,8}",
-                            frag in "[a-z0-9]{1,8}",
+                            user in any::<LowerCred>(),
+                            pass in any::<LowerCred>(),
+                            frag in any::<LowerAlnumFrag>(),
                             extra in 1_usize..=64_usize,
                         ) {
+                            let user = user.into_inner();
+                            let pass = pass.into_inner();
+                            let frag = frag.into_inner();
                             let plain_http =
                                 Url::parse(&format!("http://example.com/{path}")).unwrap();
                             let secure_https =

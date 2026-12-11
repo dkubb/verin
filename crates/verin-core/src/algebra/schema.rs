@@ -4712,10 +4712,7 @@ mod proptests {
                         })]
                         #[test]
                         fn always_returns_unique_seq_schema(
-                            items in proptest::collection::vec(
-                                proptest::prelude::any::<u8>(),
-                                0..=4,
-                            ),
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 4),
                         ) {
                             drop(items);
                             proptest::prop_assert_eq!(
@@ -4755,10 +4752,7 @@ mod proptests {
                         })]
                         #[test]
                         fn always_returns_unique_seq_schema(
-                            items in proptest::collection::vec(
-                                proptest::prelude::any::<u8>(),
-                                0..=4,
-                            ),
+                            items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 4),
                         ) {
                             let _ = SelfKey::check_distinct(&items);
                             proptest::prop_assert_eq!(
@@ -5025,7 +5019,20 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn always_returns_opaque_str_schema(s in "[0-9]{1,8}") {
+                    fn always_returns_opaque_str_schema(
+                        s in proptest::prelude::any::<
+                            crate::kernel::Refined<
+                                alloc::string::String,
+                                crate::primitive::StrRule<
+                                    crate::composition::And<
+                                        crate::primitive::LenChars<1, 8>,
+                                        crate::primitive::EachChar<crate::primitive::AsciiDigit>,
+                                    >,
+                                >,
+                            >,
+                        >(),
+                    ) {
+                        let s = s.into_inner();
                         proptest::prop_assert!(DigitsRe::regex().is_match(&s));
                         proptest::prop_assert_eq!(
                             <MatchesRegex<DigitsRe> as StrSchemaOf>::str_schema(),

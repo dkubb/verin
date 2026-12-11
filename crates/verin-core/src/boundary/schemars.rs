@@ -834,6 +834,8 @@ mod proptests {
         use serde_json::Value;
 
         use super::super::uuid_version_schemars;
+        use crate::kernel::Refined;
+        use crate::primitive::IndexBelow;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -843,7 +845,9 @@ mod proptests {
             })]
 
             #[test]
-            fn emits_uuid_format_and_exact_version_pattern(idx in 0_usize..7_usize) {
+            fn emits_uuid_format_and_exact_version_pattern(
+                idx in any::<Refined<usize, IndexBelow<7>>>(),
+            ) {
                 const BUILDERS: [(u8, fn() -> JsonSchemaVal); 7] = [
                     (1, uuid_version_schemars::<1>),
                     (3, uuid_version_schemars::<3>),
@@ -853,7 +857,7 @@ mod proptests {
                     (7, uuid_version_schemars::<7>),
                     (8, uuid_version_schemars::<8>),
                 ];
-                let (v, build) = BUILDERS[idx];
+                let (v, build) = *idx.get_from(&BUILDERS);
                 let val = Value::from(build());
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));

@@ -1425,9 +1425,8 @@ mod proptests {
             #[test]
             fn emits_uuid_strategy_for_any_ident_and_version(
                 suffix in 1u32..500u32,
-                idx in 0usize..Rfc9562Version::ALL.len(),
+                v in any::<Rfc9562Version>(),
             ) {
-                let v = Rfc9562Version::ALL[idx];
                 let name = format_ident!("Uuid{suffix}");
                 let rendered = emit_uuid_arbitrary(&name, v).to_string();
                 #[cfg(feature = "proptest")]

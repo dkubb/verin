@@ -153,9 +153,20 @@ mod proptests {
 
                         #[test]
                         fn accepts_digit_strings_and_rejects_non_digit_strings(
-                            digits in "[0-9]{1,12}",
+                            digits in any::<
+                                crate::kernel::Refined<
+                                    alloc::string::String,
+                                    crate::primitive::StrRule<
+                                        crate::composition::And<
+                                            crate::primitive::LenChars<1, 12>,
+                                            crate::primitive::EachChar<crate::primitive::AsciiDigit>,
+                                        >,
+                                    >,
+                                >,
+                            >(),
                             non_digit in "[a-zA-Z_-]{1,6}",
                         ) {
+                            let digits = digits.into_inner();
                             prop_assert!(MatchesRegex::<DigitsOnly>::check(&digits).is_ok());
                             let mixed = format!("{digits}{non_digit}");
                             prop_assert_eq!(

@@ -16,6 +16,7 @@ fn adversarial_string() -> impl Strategy<Value = String> {
         any::<verin_ref::CarrierCode>().prop_map(|c| c.as_ref().to_owned()),
         any::<verin_ref::GitTreeId>().prop_map(|g| g.as_ref().to_owned()),
         any::<verin_ref::SourcePath>().prop_map(|p| p.as_ref().to_owned()),
+        any::<verin_ref::FareTier>().prop_map(|t| t.as_str().to_owned()),
         // Known-bad / near-boundary edge cases:
         prop::sample::select(vec![
             String::new(),
@@ -36,9 +37,6 @@ fn adversarial_string() -> impl Strategy<Value = String> {
             "C:foo".to_owned(),
             "a\x00b".to_owned(),
             "a\x7fb".to_owned(),
-            "economy".to_owned(),
-            "business".to_owned(),
-            "first".to_owned(),
             "Economy".to_owned(),
         ]),
         // Fully arbitrary Unicode strings:

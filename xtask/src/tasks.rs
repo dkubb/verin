@@ -68,6 +68,17 @@ pub enum RtiScope {
     AllFunctions,
 }
 
+#[cfg(test)]
+impl proptest::arbitrary::Arbitrary for RtiScope {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy;
+        proptest::sample::select(vec![Self::DiffScoped, Self::AllFunctions]).boxed()
+    }
+}
+
 #[verin::domain(len(1..=512), distinct)]
 #[derive(Debug, Clone)]
 struct TrackedMarkdownFiles(Vec<RepoRelPath>);
@@ -2176,10 +2187,10 @@ mod proptests {
 
             #[test]
             fn invokes_rti_with_scope_flag_and_extra_args(
-                all in any::<bool>(),
+                scope in any::<RtiScope>(),
                 flag in any::<CliArg>(),
             ) {
-                let scope = if all { RtiScope::AllFunctions } else { RtiScope::DiffScoped };
+                let all = scope == RtiScope::AllFunctions;
                 let extra = ExtraArgs::parse(std::slice::from_ref(flag.as_inner())).unwrap();
                 let mut r = FakeRunner::default();
                 rti(Path::new("/repo"), scope, &extra, &mut r).unwrap();

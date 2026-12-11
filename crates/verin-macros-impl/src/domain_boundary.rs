@@ -55,6 +55,17 @@ impl Rfc9562Version {
     }
 }
 
+#[cfg(test)]
+impl proptest::arbitrary::Arbitrary for Rfc9562Version {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy;
+        proptest::sample::select(Self::ALL.to_vec()).boxed()
+    }
+}
+
 /// Fractional decimal scale proven `<= 28` (`DECIMAL_MAX_SCALE`).
 pub type DecimalScale =
     verin_core::Refined<u32, verin_core::AtMost<{ verin_core::DECIMAL_MAX_SCALE as i128 }>>;
@@ -1636,10 +1647,9 @@ mod proptests {
 
                 #[test]
                 fn roundtrips_valid_clauses_and_rejects_unknown_suffixes(
-                    idx in 0usize..Rfc9562Version::ALL.len(),
+                    v in any::<Rfc9562Version>(),
                     bad in "[a-z0-9_]{0,12}",
                 ) {
-                    let v = Rfc9562Version::ALL[idx];
                     let clause = format!("uuid_v{}", v.as_u8());
                     prop_assert_eq!(Rfc9562Version::from_clause(&clause), Some(v));
                     if !matches!(
@@ -1656,15 +1666,6 @@ mod proptests {
             use proptest::prelude::*;
 
             use super::super::super::Rfc9562Version;
-
-            impl Arbitrary for Rfc9562Version {
-                type Parameters = ();
-                type Strategy = BoxedStrategy<Self>;
-
-                fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-                    proptest::sample::select(Self::ALL.to_vec()).boxed()
-                }
-            }
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {

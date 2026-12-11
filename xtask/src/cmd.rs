@@ -1163,7 +1163,7 @@ mod proptests {
         mod extend_strings {
             use proptest::prelude::*;
 
-            use super::super::super::ExtraArgs;
+            use super::super::super::{CliArg, ExtraArgs};
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -1174,9 +1174,11 @@ mod proptests {
 
                 #[test]
                 fn preserves_existing_prefix_and_appends_parsed_args(
-                    prefix in prop::collection::vec("[a-z0-9-]{1,12}", 0..=4),
+                    prefix in verin::testing::bounded_vec_strategy::<CliArg>(0, 4),
                     parsed in any::<ExtraArgs>(),
                 ) {
+                    let prefix: Vec<String> =
+                        prefix.into_iter().map(CliArg::into_inner).collect();
                     let mut out = prefix.clone();
                     parsed.extend_strings(&mut out);
                     let mut expected = prefix;
@@ -1193,7 +1195,9 @@ mod proptests {
 
             use proptest::prelude::*;
 
-            use super::super::super::{EnvArg, EnvValue, StaticEnvValue, ToolchainName};
+            use super::super::super::{
+                EnvArg, EnvValue, RepoRelPath, StaticEnvValue, ToolchainName,
+            };
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -1207,8 +1211,9 @@ mod proptests {
                     member in any::<StaticEnvValue>(),
                     owned in any::<EnvValue>(),
                     tc in any::<ToolchainName>(),
-                    dir in "/[a-z0-9_-]{1,16}/[a-z0-9_-]{1,16}",
+                    rel in any::<RepoRelPath>(),
                 ) {
+                    let dir = format!("/{}", rel.as_inner());
                     let static_arg = EnvArg::Static(member);
                     let static_str = static_arg.as_str();
                     prop_assert_eq!(static_str.as_ref(), member.as_str());

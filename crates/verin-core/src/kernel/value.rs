@@ -200,6 +200,12 @@ mod proptests {
             use super::*;
 
             proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
                 #[test]
                 fn always_zero_sized_and_equal(_seed in any::<u64>()) {
                     let a = ModelSeal::new();
@@ -218,6 +224,12 @@ mod proptests {
                 use super::*;
 
                 proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
                     #[test]
                     fn always_formats_consistently(_n in 0u8..8u8) {
                         prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");

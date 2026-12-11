@@ -670,8 +670,11 @@ mod proptests {
     mod expand {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
+        use verin_core::{And, AsciiLowercase, EachChar, LenChars, Refined, StrRule};
 
         use super::super::expand;
+
+        type LowerWire = Refined<String, StrRule<And<LenChars<1, 6>, EachChar<AsciiLowercase>>>>;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -684,9 +687,11 @@ mod proptests {
             fn valid_sets_emit_closed_set_and_duplicate_wires_fail(
                 suffix in 1u32..500u32,
                 is_pub in any::<bool>(),
-                wire_a in "[a-z]{1,6}",
-                wire_b in "[a-z]{1,6}",
+                wire_a in any::<LowerWire>(),
+                wire_b in any::<LowerWire>(),
             ) {
+                let wire_a = wire_a.into_inner();
+                let wire_b = wire_b.into_inner();
                 let name = format_ident!("Set{suffix}");
                 let vis = if is_pub { quote!(pub) } else { quote!() };
 

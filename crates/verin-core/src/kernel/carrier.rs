@@ -908,8 +908,16 @@ mod proptests {
 
             use proptest::prelude::*;
 
+            use crate::composition::And;
             use crate::kernel::Refined;
-            use crate::primitive::{EmptyError, NonEmpty, StrRule, Trim};
+            use crate::primitive::{
+                AsciiAlphanumeric, EachChar, EmptyError, LenChars, NonEmpty, StrRule, Trim,
+            };
+
+            type CoreAlnum = Refined<
+                alloc::string::String,
+                StrRule<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>,
+            >;
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -921,10 +929,11 @@ mod proptests {
                 #[test]
                 fn trims_then_checks_for_both_non_empty_and_blank_inputs(
                     pad_left in "[ \t]{0,4}",
-                    core_str in "[a-zA-Z0-9]{1,8}",
+                    core_str in any::<CoreAlnum>(),
                     pad_right in "[ \t]{0,4}",
                     blank in "[ \t\n]{0,6}",
                 ) {
+                    let core_str = core_str.into_inner();
                     let padded = format!("{pad_left}{core_str}{pad_right}");
                     let ok =
                         Refined::<alloc::string::String, StrRule<NonEmpty>>::try_new_normalized::<

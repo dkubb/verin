@@ -603,7 +603,7 @@ mod proptests {
                 #[test]
                 fn returns_none_iff_no_errors_pushed(
                     limit in 0_usize..6,
-                    items in proptest::collection::vec(any::<u8>(), 1..8),
+                    items in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 7),
                 ) {
                     let empty = ValidationCollector::<ItemErr>::with_limit(limit);
                     prop_assert!(empty.into_report().is_none());
@@ -657,7 +657,7 @@ mod proptests {
                 #[test]
                 fn caps_stored_errors_and_sets_truncated_on_overflow(
                     limit in 1_usize..4,
-                    values in proptest::collection::vec(any::<u8>(), 5..9),
+                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(5, 8),
                 ) {
                     let mut exact = ValidationCollector::<ItemErr>::with_limit(limit);
                     for &v in values.iter().take(limit) {
@@ -809,7 +809,7 @@ mod proptests {
 
                 #[test]
                 fn returns_prefix_matching_push_order(
-                    values in proptest::collection::vec(any::<u8>(), 1..6),
+                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 5),
                 ) {
                     let mut collector = ValidationCollector::<ItemErr>::with_limit(8);
                     for &v in &values {
@@ -836,7 +836,7 @@ mod proptests {
 
                 #[test]
                 fn consumes_into_identical_error_vector(
-                    values in proptest::collection::vec(any::<u8>(), 1..6),
+                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 5),
                 ) {
                     let mut collector = ValidationCollector::<ItemErr>::with_limit(8);
                     for &v in &values {

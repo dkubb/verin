@@ -138,7 +138,14 @@ mod proptests {
                 use proptest::prelude::*;
 
                 use crate::boundary::unicode::{IsNfc, NormalizeNfc};
-                use crate::kernel::{Normalize, Predicate};
+                use crate::composition::And;
+                use crate::kernel::{Normalize, Predicate, Refined};
+                use crate::primitive::{AsciiAlphanumeric, EachChar, LenChars, StrRule};
+
+                type AlnumPad = Refined<
+                    alloc::string::String,
+                    StrRule<And<LenChars<0, 8>, EachChar<AsciiAlphanumeric>>>,
+                >;
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -149,9 +156,11 @@ mod proptests {
 
                     #[test]
                     fn is_idempotent_and_handles_both_nfc_and_nfd_inputs(
-                        prefix in "[a-zA-Z0-9]{0,8}",
-                        suffix in "[a-zA-Z0-9]{0,8}",
+                        prefix in any::<AlnumPad>(),
+                        suffix in any::<AlnumPad>(),
                     ) {
+                        let prefix = prefix.as_inner();
+                        let suffix = suffix.as_inner();
                         let already_nfc = format!("{prefix}\u{00e9}{suffix}");
                         let decomposed = format!("{prefix}e\u{0301}{suffix}");
 
@@ -177,7 +186,14 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use crate::boundary::unicode::{IsNfc, NotNfcError};
-                    use crate::kernel::Predicate;
+                    use crate::composition::And;
+                    use crate::kernel::{Predicate, Refined};
+                    use crate::primitive::{AsciiAlphanumeric, EachChar, LenChars, StrRule};
+
+                    type AlnumPad = Refined<
+                        alloc::string::String,
+                        StrRule<And<LenChars<0, 8>, EachChar<AsciiAlphanumeric>>>,
+                    >;
 
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
@@ -188,9 +204,11 @@ mod proptests {
 
                         #[test]
                         fn accepts_composed_and_rejects_decomposed_sequences(
-                            prefix in "[a-zA-Z0-9]{0,8}",
-                            suffix in "[a-zA-Z0-9]{0,8}",
+                            prefix in any::<AlnumPad>(),
+                            suffix in any::<AlnumPad>(),
                         ) {
+                            let prefix = prefix.as_inner();
+                            let suffix = suffix.as_inner();
                             let composed = format!("{prefix}\u{00e9}{suffix}");
                             let decomposed = format!("{prefix}e\u{0301}{suffix}");
                             prop_assert!(IsNfc::check(&composed).is_ok());
