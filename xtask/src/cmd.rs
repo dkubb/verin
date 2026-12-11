@@ -17,6 +17,11 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TempEntryName(String);
 
+/// Bounded Rustup toolchain channel name (e.g. `1.85.0`, `nightly-2026-12-09`).
+#[verin::domain(bytes(1..=128), each_char(ascii_alphanumeric | '-' | '_' | '.'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainName(String);
+
 /// Bounded custom executable path or binary name (`1..=4096` bytes).
 #[verin::domain(bytes(1..=4096))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,7 +307,7 @@ pub fn verus_env(repo_root: &Path) -> Result<Vec<(EnvVar, EnvValue)>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EnvValue, TempDirGuard, TempEntryName, TempFileGuard};
+    use super::{EnvValue, TempDirGuard, TempEntryName, TempFileGuard, ToolchainName};
 
     #[test]
     fn temp_entry_name_rejects_traversal_and_separators() {
@@ -312,6 +317,10 @@ mod tests {
             assert!(TempEntryName::try_new(bad.to_owned()).is_err(), "should reject `{bad}`");
         }
         assert!(TempEntryName::try_new("a".repeat(129)).is_err());
+        assert!(ToolchainName::try_new("nightly-2026-12-09".to_owned()).is_ok());
+        assert!(ToolchainName::try_new("1.85.0".to_owned()).is_ok());
+        assert!(ToolchainName::try_new("bad toolchain".to_owned()).is_err());
+        assert!(ToolchainName::try_new(String::new()).is_err());
         assert!(EnvValue::try_new(String::new()).is_err());
     }
 
