@@ -9,13 +9,20 @@
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream verbatim to `::verin::__private::verus! { ... }`.
 
-use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::quote;
 
 fn is_verus_clause(ident: &str) -> bool {
     matches!(
         ident,
-        "requires" | "ensures" | "decreases" | "recommends" | "opens_invariants" | "no_unwind"
+        "requires"
+            | "ensures"
+            | "returns"
+            | "default_ensures"
+            | "decreases"
+            | "recommends"
+            | "opens_invariants"
+            | "no_unwind"
     )
 }
 
@@ -34,7 +41,9 @@ fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
     match (inner.first(), inner.get(1)) {
         (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon)))
-            if colon.as_char() == ':' && colon.spacing() == Spacing::Alone =>
+            if colon.as_char() == ':'
+                && inner.len() > 2
+                && !matches!(inner.get(2), Some(TokenTree::Punct(p)) if p.as_char() == ':') =>
         {
             Some(inner[2..].to_vec())
         }
@@ -135,7 +144,7 @@ fn is_clause_continuation(next: Option<&TokenTree>) -> bool {
         Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
         Some(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            s == "else" || s == "as" || is_verus_clause(&s)
+            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_clause(&s)
         }
         _ => false,
     }
@@ -351,6 +360,10 @@ mod tests {
                     pub fn with_clause_arith_and_cast(a: u64) -> (out: u64)
                         ensures { out }.wrapping_add(0) == { out } as u64 && { out } * 1 == { out } / 1 && { out } % 2 == 0
                     { a }
+                    pub fn with_matches_is_and_returns(a: Option<u64>) -> (out: Option<u64>)
+                        returns a,
+                        default_ensures { out } is Some || { out } matches None,
+                    { a }
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
@@ -370,12 +383,22 @@ mod tests {
                         pub fn with_impl_ret() -> impl Copy { 0u8 }
                         pub fn with_ensures_eof(a: u64) -> u64 { a }
                         pub fn with_clause_arith_and_cast(a: u64) -> u64 { a }
+                        pub fn with_matches_is_and_returns(a: Option<u64>) -> Option<u64> { a }
                     }
                 }
             }
             .to_string();
             assert_eq!(plain_part.trim(), expected_plain);
             assert!(verus_part.contains(&input.to_string()));
+
+            let tight_ref: proc_macro2::TokenStream =
+                "pub fn tight(x: &u64) -> (out:&u64) { x }".parse().unwrap();
+            let tight_out = expand(&tight_ref).unwrap().to_string();
+            assert!(tight_out.contains("pub fn tight (x : & u64) -> & u64 { x }"));
+            let degenerate_colon: proc_macro2::TokenStream =
+                "pub fn degen() -> (out:) {}".parse().unwrap();
+            let degen_out = expand(&degenerate_colon).unwrap().to_string();
+            assert!(degen_out.contains("-> (out :)"));
         }
 
         #[test]
@@ -478,6 +501,10 @@ mod proptests {
                         pub fn clause_arith_and_cast(a: u64) -> (out: u64)
                             ensures { out }.wrapping_add(0) == { out } as u64 && { out } * 1 == { out } / 1 && { out } % 2 == 0
                         { a }
+                        pub fn matches_is_returns(a: Option<u64>) -> (out: Option<u64>)
+                            returns a,
+                            default_ensures { out } is Some || { out } matches None,
+                        { a }
                     }
                 };
                 let rendered = expand(&input).unwrap().to_string();
@@ -515,12 +542,23 @@ mod proptests {
                             pub fn impl_ret() -> impl Copy { 0u8 }
                             pub fn ensures_eof(a: u64) -> u64 { a }
                             pub fn clause_arith_and_cast(a: u64) -> u64 { a }
+                            pub fn matches_is_returns(a: Option<u64>) -> Option<u64> { a }
                         }
                     }
                 }
                 .to_string();
                 prop_assert_eq!(plain_part.trim(), expected_plain);
                 prop_assert!(verus_part.contains(&input.to_string()));
+
+                let tight_src = format!("pub fn tight_{suffix}(x: &u64) -> (out:&u64) {{ x }}");
+                let tight_ts: proc_macro2::TokenStream = tight_src.parse().unwrap();
+                let expected_tight = format!("pub fn tight_{suffix} (x : & u64) -> & u64 {{ x }}");
+                let tight_out = expand(&tight_ts).unwrap().to_string();
+                prop_assert!(tight_out.contains(&expected_tight));
+                let degen_src = format!("pub fn degen_{suffix}() -> (out:) {{}}");
+                let degen_ts: proc_macro2::TokenStream = degen_src.parse().unwrap();
+                let degen_out = expand(&degen_ts).unwrap().to_string();
+                prop_assert!(degen_out.contains("-> (out :)"));
 
                 for bad in [
                     quote!(),
