@@ -13,7 +13,7 @@ impl Value for Url {}
 
 /// Maximum allowed byte length for both raw input and canonical serialized
 /// HTTP/HTTPS URLs.
-pub const HTTP_URL_MAX_LEN: usize = 2_048;
+pub use crate::HTTP_URL_MAX_LEN;
 
 /// Error returned when parsing or validating an [`HttpUrl`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

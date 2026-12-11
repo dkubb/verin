@@ -26,10 +26,13 @@ fn i128_to_json_bound(v: i128) -> Value {
     }
 }
 
+fn saturating_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 /// Translate a canonical `verin` [`Schema`] into a `schemars` JSON Schema
 /// object (draft 2020-12 / `OpenAPI` 3.1 compatible).
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
     match schema {
         Schema::Empty => JsonSchemaVal::from(false),
@@ -60,15 +63,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             };
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("string"));
-            obj.insert(
-                String::from("minLength"),
-                Value::from(eff_min.min(u32::MAX as usize) as u32),
-            );
+            obj.insert(String::from("minLength"), Value::from(saturating_u32(eff_min)));
             if let Some(max_len) = eff_max {
-                obj.insert(
-                    String::from("maxLength"),
-                    Value::from(max_len.min(u32::MAX as usize) as u32),
-                );
+                obj.insert(String::from("maxLength"), Value::from(saturating_u32(max_len)));
             }
             if let Some(pattern) = charset.to_regex_pattern() {
                 obj.insert(String::from("pattern"), Value::from(pattern));
@@ -86,15 +83,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::Seq { min_items, max_items, unique_items } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("array"));
-            obj.insert(
-                String::from("minItems"),
-                Value::from((*min_items).min(u32::MAX as usize) as u32),
-            );
+            obj.insert(String::from("minItems"), Value::from(saturating_u32(*min_items)));
             if let Some(max_i) = max_items {
-                obj.insert(
-                    String::from("maxItems"),
-                    Value::from((*max_i).min(u32::MAX as usize) as u32),
-                );
+                obj.insert(String::from("maxItems"), Value::from(saturating_u32(*max_i)));
             }
             if *unique_items {
                 obj.insert(String::from("uniqueItems"), Value::from(true));
@@ -104,15 +95,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::Map { min_entries, max_entries } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("object"));
-            obj.insert(
-                String::from("minProperties"),
-                Value::from((*min_entries).min(u32::MAX as usize) as u32),
-            );
+            obj.insert(String::from("minProperties"), Value::from(saturating_u32(*min_entries)));
             if let Some(max_e) = max_entries {
-                obj.insert(
-                    String::from("maxProperties"),
-                    Value::from((*max_e).min(u32::MAX as usize) as u32),
-                );
+                obj.insert(String::from("maxProperties"), Value::from(saturating_u32(*max_e)));
             }
             JsonSchemaVal::from(obj)
         }
@@ -149,13 +134,11 @@ pub fn date_field_schemars() -> JsonSchemaVal {
 /// Build an HTTP/HTTPS URL JSON Schema (`{"type": "string", "format": "uri", "minLength": 1, "maxLength": 2048}`).
 #[must_use]
 pub fn http_url_schemars() -> JsonSchemaVal {
-    #[cfg(feature = "url")]
-    const _: () = assert!(crate::boundary::url::HTTP_URL_MAX_LEN == 2048);
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("uri"));
     obj.insert(String::from("minLength"), Value::from(1_u32));
-    obj.insert(String::from("maxLength"), Value::from(2048_u32));
+    obj.insert(String::from("maxLength"), Value::from(saturating_u32(crate::HTTP_URL_MAX_LEN)));
     JsonSchemaVal::from(obj)
 }
 
@@ -168,11 +151,12 @@ pub fn http_url_schemars() -> JsonSchemaVal {
 #[must_use]
 pub fn uuid_version_schemars<const V: u8>() -> JsonSchemaVal {
     crate::kernel::force_gate::<crate::boundary::uuid::UuidVersionGate<V>>();
+    let uuid_len = saturating_u32(crate::boundary::uuid::UUID_STR_LEN);
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("uuid"));
-    obj.insert(String::from("minLength"), Value::from(36_u32));
-    obj.insert(String::from("maxLength"), Value::from(36_u32));
+    obj.insert(String::from("minLength"), Value::from(uuid_len));
+    obj.insert(String::from("maxLength"), Value::from(uuid_len));
     obj.insert(
         String::from("pattern"),
         Value::from(alloc::format!(
@@ -185,7 +169,6 @@ pub fn uuid_version_schemars<const V: u8>() -> JsonSchemaVal {
 /// Build a JSON Schema array object carrying optional `maxItems`, optional
 /// `uniqueItems`, and an explicit `items` subschema.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn domain_seq_schemars(
     min_items: usize,
     max_items: Option<usize>,
@@ -194,9 +177,9 @@ pub fn domain_seq_schemars(
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("array"));
-    obj.insert(String::from("minItems"), Value::from(min_items.min(u32::MAX as usize) as u32));
+    obj.insert(String::from("minItems"), Value::from(saturating_u32(min_items)));
     if let Some(max_i) = max_items {
-        obj.insert(String::from("maxItems"), Value::from(max_i.min(u32::MAX as usize) as u32));
+        obj.insert(String::from("maxItems"), Value::from(saturating_u32(max_i)));
     }
     if unique_items {
         obj.insert(String::from("uniqueItems"), Value::from(true));
@@ -217,7 +200,6 @@ pub fn model_seq_schemars(
 
 /// Build a bounded JSON Schema object map carrying an explicit `additionalProperties` value subschema.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn model_map_schemars(
     min_entries: usize,
     max_entries: usize,
@@ -225,14 +207,8 @@ pub fn model_map_schemars(
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("object"));
-    obj.insert(
-        String::from("minProperties"),
-        Value::from(min_entries.min(u32::MAX as usize) as u32),
-    );
-    obj.insert(
-        String::from("maxProperties"),
-        Value::from(max_entries.min(u32::MAX as usize) as u32),
-    );
+    obj.insert(String::from("minProperties"), Value::from(saturating_u32(min_entries)));
+    obj.insert(String::from("maxProperties"), Value::from(saturating_u32(max_entries)));
     obj.insert(String::from("additionalProperties"), Value::from(values));
     JsonSchemaVal::from(obj)
 }

@@ -76,6 +76,9 @@ pub use boundary::decimal::{
 pub const DECIMAL_MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
 /// Maximum fractional scale supported by `rust_decimal::Decimal` (`28`).
 pub const DECIMAL_MAX_SCALE: u32 = 28;
+/// Maximum allowed byte length for both raw input and canonical serialized
+/// HTTP/HTTPS URLs.
+pub const HTTP_URL_MAX_LEN: usize = 2_048;
 pub use boundary::float::{
     DecimalRationalError, Finite, FiniteError, FloatCarrier, FloatCarrierRangeGate, FloatInRange,
     FloatRangeError, FloatRangeGate, f32_inward_bounds, reduce_decimal_to_rational,
@@ -113,7 +116,7 @@ pub use boundary::testing::{
 #[cfg(feature = "unicode")]
 pub use boundary::unicode::{IsNfc, NormalizeNfc, NotNfcError};
 #[cfg(feature = "url")]
-pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
+pub use boundary::url::{HttpUrl, HttpUrlError, parse_http_url};
 #[cfg(feature = "uuid")]
 pub use boundary::uuid::{
     UUID_STR_LEN, UuidVersion, UuidVersionError, UuidVersionGate, check_uuid_version_bytes,
