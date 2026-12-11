@@ -271,6 +271,7 @@ pub fn expand_duration_domain(
 
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
     let carrier_check = quote! {
+        #[allow(clippy::implicit_return)]
         const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
     };
 

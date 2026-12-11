@@ -593,6 +593,20 @@ fn compile_pred_list(
     }
 }
 
+fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
+    match atom {
+        CharAtom::AsciiUppercase => verin_core::CharSet::ASCII_UPPERCASE,
+        CharAtom::AsciiLowercase => verin_core::CharSet::ASCII_LOWERCASE,
+        CharAtom::AsciiDigit => verin_core::CharSet::ASCII_DIGIT,
+        CharAtom::AsciiAlphabetic => verin_core::CharSet::ASCII_ALPHABETIC,
+        CharAtom::AsciiAlphanumeric => verin_core::CharSet::ASCII_ALPHANUMERIC,
+        CharAtom::AsciiHexDigit => verin_core::CharSet::ASCII_HEX_DIGIT,
+        CharAtom::AsciiHexLower => verin_core::CharSet::ASCII_HEX_LOWER,
+        CharAtom::AsciiHexUpper => verin_core::CharSet::ASCII_HEX_UPPER,
+        CharAtom::Literal(c) => verin_core::CharSet::literal(*c),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn expand_string_domain(
     vis: &Visibility,
@@ -644,12 +658,19 @@ pub fn expand_string_domain(
     });
     let is_path_domain =
         args.predicates.iter().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
-    let has_non_ascii_only_each_char = args.predicates.iter().any(|p| match p {
-        StrPredSpec::EachChar(first, rest) => core::iter::once(first)
-            .chain(rest)
-            .all(|atom| matches!(atom, CharAtom::Literal(c) if !c.is_ascii())),
-        _ => false,
-    });
+    let combined_charset =
+        args.predicates.iter().fold(verin_core::CharSet::ANY, |acc, pred| match pred {
+            StrPredSpec::EachChar(first, rest) => {
+                let clause_cs = core::iter::once(first)
+                    .chain(rest)
+                    .fold(verin_core::CharSet::EMPTY, |cs, atom| cs.union(char_atom_charset(atom)));
+                acc.intersect(clause_cs)
+            }
+            StrPredSpec::PrintableLine => acc.intersect(verin_core::CharSet::PRINTABLE_LINE),
+            _ => acc,
+        });
+    let has_non_ascii_only_each_char =
+        combined_charset.ascii_mask == 0 && combined_charset.allow_non_ascii;
     let arb_impls = if args.no_proptest || has_non_ascii_only_each_char {
         TokenStream::new()
     } else if let Some((a, b)) = bytes_either_lens {
@@ -937,6 +958,7 @@ pub fn expand_string_domain(
 
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
     let carrier_check = quote! {
+        #[allow(clippy::implicit_return)]
         const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
     };
 
@@ -1506,6 +1528,26 @@ mod tests {
             assert!(mixed.contains("IS_EXACT"));
             #[cfg(feature = "proptest")]
             assert!(mixed.contains("Arbitrary for Accent"));
+
+            let disjoint_ascii_with_non_ascii = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    predicates: vec![
+                        StrPredSpec::Chars(1, 4),
+                        StrPredSpec::EachChar(CharAtom::Literal('a'), vec![CharAtom::Literal('é')]),
+                        StrPredSpec::EachChar(CharAtom::Literal('b'), vec![CharAtom::Literal('é')]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!disjoint_ascii_with_non_ascii.contains("Arbitrary for Accent"));
         }
 
         #[test]
@@ -2073,6 +2115,32 @@ mod proptests {
                 prop_assert!(mixed_lit.contains("IS_EXACT"));
                 #[cfg(feature = "proptest")]
                 prop_assert!(mixed_lit.contains("Arbitrary for"));
+
+                let disjoint_ascii = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        predicates: vec![
+                            StrPredSpec::Chars(1, 4),
+                            StrPredSpec::EachChar(
+                                CharAtom::Literal('a'),
+                                vec![CharAtom::Literal('é')],
+                            ),
+                            StrPredSpec::EachChar(
+                                CharAtom::Literal('b'),
+                                vec![CharAtom::Literal('é')],
+                            ),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!disjoint_ascii.contains("Arbitrary for"));
                 prop_assert!(!plain.contains("as_domain_ref"));
                 prop_assert!(plain.contains(&copy_err));
                 #[cfg(feature = "serde")]
