@@ -221,13 +221,9 @@ pub fn parse_uuid_version<const V: u8>(
     raw: &str,
 ) -> Result<Refined<Uuid, UuidVersion<V>>, UuidVersionError> {
     force_gate::<UuidVersionGate<V>>();
-    let bytes = raw.as_bytes();
-    if bytes.len() != UUID_STR_LEN
-        || bytes[8] != b'-'
-        || bytes[13] != b'-'
-        || bytes[18] != b'-'
-        || bytes[23] != b'-'
-    {
+    let bytes: &[u8; UUID_STR_LEN] =
+        raw.as_bytes().try_into().map_err(|_| UuidVersionError::InvalidFormat)?;
+    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
         return Err(UuidVersionError::InvalidFormat);
     }
     let parsed = Uuid::try_parse(raw).map_err(|_| UuidVersionError::InvalidFormat)?;
