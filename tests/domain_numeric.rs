@@ -171,3 +171,78 @@ fn index_below_domain_and_derive_value() {
         ImmutableState::Indexed { slot: idx },
     );
 }
+
+#[verin::domain(0..=10)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SmallUsize(usize);
+
+#[verin::domain(0..)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnyUsize(usize);
+
+#[verin::domain(index_below(4), widens_to(SmallUsize, AnyUsize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QuadIndex(usize);
+
+#[verin::domain(0..=3, widens_to(QuadIndex))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZeroToThree(usize);
+
+#[verin::domain(1..=3, widens_to(QuadIndex))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OneToThree(usize);
+
+#[verin::domain(0..)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NonNegByte(u8);
+
+#[verin::domain(0..=50, widens_to(NonNegByte))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HalfCentury(u8);
+
+#[verin::domain(..=255)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnyByteAtMost(u8);
+
+#[verin::domain(10.., widens_to(AnyByteAtMost))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AtLeastTenByte(u8);
+
+#[test]
+fn complete_numeric_implies_widening_lattice() {
+    use verin::{AtLeast, AtMost, IndexBelow, Refined, Within};
+
+    // IndexBelow<4> -> AtMost<10>, AtLeast<0>, Within<0, 10>
+    let q = QuadIndex::const_new::<3>();
+    let small: SmallUsize = q.widen();
+    let any: AnyUsize = q.widen();
+    assert_eq!(*small.as_inner(), 3);
+    assert_eq!(*any.as_inner(), 3);
+    let q_within: Refined<usize, Within<0, 10>> =
+        Refined::<usize, IndexBelow<4>>::try_new(3).unwrap().weaken();
+    assert_eq!(*q_within.as_inner(), 3);
+
+    // AtMost<3> -> IndexBelow<4> and Within<1, 3> -> IndexBelow<4>
+    let z = ZeroToThree::const_new::<3>();
+    let z_idx: QuadIndex = z.widen();
+    assert_eq!(*z_idx.as_inner(), 3);
+    let o = OneToThree::const_new::<2>();
+    let o_idx: QuadIndex = o.widen();
+    assert_eq!(*o_idx.as_inner(), 2);
+
+    // AtMost<50> -> AtLeast<0> and AtMost<50> -> Within<0, 100>
+    let hc = HalfCentury::const_new::<42>();
+    let nn: NonNegByte = hc.widen();
+    assert_eq!(*nn.as_inner(), 42);
+    let hc_within: Refined<u8, Within<0, 100>> =
+        Refined::<u8, AtMost<50>>::try_new(42).unwrap().weaken();
+    assert_eq!(*hc_within.as_inner(), 42);
+
+    // AtLeast<10> -> AtMost<255> and AtLeast<10> -> Within<0, 255>
+    let ten = AtLeastTenByte::const_new::<200>();
+    let any_b: AnyByteAtMost = ten.widen();
+    assert_eq!(*any_b.as_inner(), 200);
+    let ten_within: Refined<u8, Within<0, 255>> =
+        Refined::<u8, AtLeast<10>>::try_new(200).unwrap().weaken();
+    assert_eq!(*ten_within.as_inner(), 200);
+}

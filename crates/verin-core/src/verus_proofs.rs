@@ -666,6 +666,97 @@ pub proof fn lemma_implies_index_at_most(n: int, max: int, x: int)
 {
 }
 
+/// Soundness of `IndexBelow<N> => AtLeast<MIN>` widening edge (`MIN <= 0`).
+pub proof fn lemma_implies_index_at_least(n: int, min: int, x: int)
+    requires
+        min <= 0,
+        spec_index_below(n, x),
+    ensures
+        spec_at_least(min, x),
+{
+}
+
+/// Soundness of `IndexBelow<N> => Within<MIN, MAX>` widening edge (`MIN <= 0`, `N - 1 <= MAX`).
+pub proof fn lemma_implies_index_within(n: int, min: int, max: int, x: int)
+    requires
+        min <= 0,
+        n - 1 <= max,
+        spec_index_below(n, x),
+    ensures
+        spec_within(min, max, x),
+{
+}
+
+/// Soundness of `Within<A, B> => IndexBelow<M>` widening edge on `usize` (`0 <= A`, `B < M`).
+pub proof fn lemma_implies_within_index(a: int, b: int, m: int, x: int)
+    requires
+        0 <= a,
+        b < m,
+        spec_within(a, b, x),
+    ensures
+        0 < m,
+        spec_index_below(m, x),
+{
+}
+
+/// Soundness of `AtMost<B> => AtLeast<C>` widening edge (`C <= T::MIN <= x`).
+pub proof fn lemma_implies_at_most_at_least(t_min: int, b: int, c: int, x: int)
+    requires
+        t_min <= x,
+        c <= t_min,
+        spec_at_most(b, x),
+    ensures
+        spec_at_least(c, x),
+{
+}
+
+/// Soundness of `AtMost<B> => Within<C, D>` widening edge (`C <= T::MIN <= x`, `B <= D`).
+pub proof fn lemma_implies_at_most_within(t_min: int, b: int, c: int, d: int, x: int)
+    requires
+        t_min <= x,
+        c <= t_min,
+        b <= d,
+        spec_at_most(b, x),
+    ensures
+        spec_within(c, d, x),
+{
+}
+
+/// Soundness of `AtMost<B> => IndexBelow<M>` widening edge on `usize` (`0 <= x`, `B < M`).
+pub proof fn lemma_implies_at_most_index(b: int, m: int, x: int)
+    requires
+        0 <= x,
+        b < m,
+        spec_at_most(b, x),
+    ensures
+        0 < m,
+        spec_index_below(m, x),
+{
+}
+
+/// Soundness of `AtLeast<A> => Within<C, D>` widening edge (`x <= T::MAX <= D`, `C <= A`).
+pub proof fn lemma_implies_at_least_within(t_max: int, a: int, c: int, d: int, x: int)
+    requires
+        x <= t_max,
+        c <= a,
+        t_max <= d,
+        spec_at_least(a, x),
+    ensures
+        spec_within(c, d, x),
+{
+}
+
+/// Soundness of `AtLeast<A> => AtMost<D>` widening edge (`x <= T::MAX <= D`).
+pub proof fn lemma_implies_at_least_at_most(t_max: int, a: int, d: int, x: int)
+    requires
+        x <= t_max,
+        t_max <= d,
+        spec_at_least(a, x),
+    ensures
+        spec_at_most(d, x),
+{
+}
+
 /// Soundness of `DurationInRange` / `DurationAtLeast` / `DurationAtMost` widening edges.
 pub proof fn lemma_implies_duration_range(
     min1: int,
