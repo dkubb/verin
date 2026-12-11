@@ -202,6 +202,35 @@ impl Parse for FieldConstraint {
     }
 }
 
+fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
+    if !attr.path().is_ident("derive") {
+        return Ok(());
+    }
+    if let Ok(paths) =
+        attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated)
+    {
+        for path in paths {
+            let ident = path.segments.last().map(|seg| seg.ident.to_string());
+            match ident.as_deref() {
+                Some("Default") => {
+                    return Err(syn::Error::new(
+                        path.span(),
+                        "`#[derive(Default)]` is forbidden on `#[verin::model]` because default field values can bypass model invariants",
+                    ));
+                }
+                Some("Deserialize") => {
+                    return Err(syn::Error::new(
+                        path.span(),
+                        "`#[derive(Deserialize)]` is forbidden on `#[verin::model]` because derived deserialization bypasses model invariants and DoS caps; enable `verin`'s `serde` feature instead",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_verin_check_attr(attr: &Attribute) -> bool {
     let segs: Vec<String> = attr.path().segments.iter().map(|s| s.ident.to_string()).collect();
     matches!(segs.as_slice(), [a, b] if a == "verin" && b == "check")
@@ -647,6 +676,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         if is_verin_check_attr(attr) {
             checks.push(attr.parse_args::<CheckSpec>()?);
         } else {
+            reject_forbidden_model_derive(attr)?;
             struct_attrs.push(attr.clone());
         }
     }
@@ -1507,6 +1537,7 @@ mod tests {
             let non_path = expand(
                 &quote!(no_proptest),
                 quote!(
+                    #[derive(123)]
                     pub struct NonPathField {
                         #[verin(1..=2)]
                         arr: [u8; 1],
@@ -1637,6 +1668,26 @@ mod tests {
                     quote!(
                         pub struct BadFieldClause {
                             #[verin(bogus)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[derive(Debug, Default)]
+                        pub struct BadDefault {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        #[derive(serde::Deserialize)]
+                        pub struct BadDeserialize {
+                            #[verin(1..=2)]
                             x: u8,
                         }
                     ),
@@ -2240,6 +2291,8 @@ mod proptests {
                 let ok_non_path = expand(
                     &quote!(no_proptest),
                     quote!(
+                        #[derive(123)]
+                        #[derive(Debug)]
                         pub struct #name {
                             #[verin(1..=2)]
                             arr: [u8; 1],
@@ -2315,6 +2368,20 @@ mod proptests {
                         quote!(
                             #[verin::check(A, "a", exec = Self::a, spec = Self::sa)]
                             pub struct #name { #[verin(2025-01-01..=2035-12-31)] a: NaiveDate }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[derive(Debug, Default)]
+                            pub struct #name { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[derive(serde::Deserialize)]
+                            pub struct #name { #[verin(1..=2)] x: u8 }
                         ),
                     ),
                 ] {
