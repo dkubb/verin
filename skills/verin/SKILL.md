@@ -40,8 +40,9 @@ verified functions with `verin`.
     `BTreeMap<K, V>`. When `min >= 1`, `.first()` and `.last()` return `&T`
     without `Option`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
-    inline `#[verin(...)]` constraints, and struct-level cross-field checks
-    `#[verin::check(Variant, "message", Self::predicate_fn)]` (or
+    inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
+    such as `#[verin(2025-01-01..=2035-12-31)]`), and struct-level cross-field
+    checks `#[verin::check(Variant, "message", Self::predicate_fn)]` (or
     `#[verin::check(Variant, "message", exec = Self::check_fn, spec = Self::spec_fn)]`
     for Z3-verified `#[verifier::type_invariant]` models).
     - Call `try_new(...)` for fail-fast construction.
@@ -50,26 +51,33 @@ verified functions with `verin`.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
     `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
-    `uuid_v8` (`uuid::Uuid`), and `DateInRange` / `DateAtLeast` / `DateAtMost`
-    (`chrono::NaiveDate`).
+    `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
+    (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),
+    `RegexPattern` / `MatchesRegex` (`regex` feature), and `NormalizeNfc` /
+    `IsNfc` (`unicode` feature).
 
 ## 2. Boundary & Ecosystem Integrations
 
-- **DoS-capped `serde`:** Enable `features = ["serde"]`. Built-in string,
-    collection, and `#[verin::model]` deserializers abort streaming at
-    `MAX + 1` bytes or items and reject unknown or duplicate keys. Note that
-    `MAX + 1` wire payloads return the ingress cap error (e.g.
+- **DoS-capped `serde`:** Enable `features = ["serde"]` (plus companion
+    `chrono-serde`, `decimal-serde`, `url-serde`, or `uuid-serde` when using
+    those foreign carriers with `serde`). Built-in string, collection, and
+    `#[verin::model]` deserializers abort streaming at `MAX + 1` bytes or items
+    and reject unknown or duplicate keys. Note that `MAX + 1` wire payloads
+    return the ingress cap error (e.g.
     `"string byte length exceeds ingress cap"`) before domain `try_new` runs.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
-- **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Every numeric,
-    string, and closed-set domain type implements `schemars::JsonSchema`
-    directly from `DomainType::schema()`.
-- **Constructive property testing:** Enable `features = ["proptest"]`. Use
-    `verin::testing::assert_boundaries::<MyDomain>()` and
-    `verin::testing::prop_total(...)` to sample directly from `Schema` with
-    zero rejection loops (`bytes(A | B)` and `normal_relative_path` use
-    dedicated 0%-rejection strategies; use `no_proptest` when supplying a
-    custom `Arbitrary`).
+- **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
+    (numeric, string, path, float, decimal, URL, UUID, duration, collection,
+    closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
+    from `DomainType::schema()` (with strict closed objects for models and
+    `format: "uri"` / `"uuid"` where applicable).
+- **Constructive property testing:** Enable `features = ["proptest"]`. All
+    supported domain kinds and `#[verin::model]` structs derive constructive
+    `Arbitrary` impls. Use `verin::testing::assert_boundaries::<MyDomain>()`
+    and `verin::testing::prop_total(...)` to sample directly from `Schema` with
+    zero rejection loops (`bytes(A | B)`, `normal_relative_path`, and RFC 9562
+    UUIDs use dedicated 0%-rejection strategies; use `no_proptest` when
+    supplying a custom `Arbitrary`).
 - **Optional Verus formal verification:** Wrap functions or `impl` blocks with
     `verin::verus! { ... }`. Under plain `cargo`, specs and `proof { ... }`
     blocks are stripped with zero `vstd` dependency. Under `cargo verus verify`
@@ -81,7 +89,11 @@ verified functions with `verin`.
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 
 - Public inner fields on `#[verin::domain]` or `#[verin::model]` structs.
-- Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) via `Value`.
+- Invariant-bypassing `#[derive(Default)]` or `#[derive(Deserialize)]` on
+    `#[verin::model]` (sealed with `ModelSeal`) and `#[derive(Deserialize)]` on
+    `#[verin::closed_set]`.
+- Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) via `Value`, or
+    mismatched carrier types on string/duration domains.
 - Inverted bounds (`10..=5`, `chars(5..=2)`, `index_below(0)`, out-of-width
     literals like `..=300` on `u8`).
 - Normalizers placed inside `And` / `Or` (normalizers are not `Predicate`).
