@@ -397,9 +397,10 @@ pub fn emit_uuid_arbitrary(
 
 /// Distinctness mode for `Vec<T>` `Arbitrary` strategy generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VecDistinctMode {
+pub enum VecDistinctMode<'a> {
     Unrestricted,
     DistinctOrd,
+    DistinctBy(&'a syn::ExprPath),
 }
 
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for `Vec<T>` domains.
@@ -409,11 +410,14 @@ pub fn emit_vec_arbitrary(
     elem_ty: &Type,
     min_len: usize,
     max_len: usize,
-    distinct: VecDistinctMode,
+    distinct: VecDistinctMode<'_>,
 ) -> TokenStream {
     let strat_call = match distinct {
         VecDistinctMode::DistinctOrd => {
             quote! { ::verin::__private::vec_distinct_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
+        }
+        VecDistinctMode::DistinctBy(key_fn) => {
+            quote! { ::verin::__private::vec_distinct_by_domain_strategy::<Self, #elem_ty, _, _>(#min_len, #max_len, #key_fn) }
         }
         VecDistinctMode::Unrestricted => {
             quote! { ::verin::__private::vec_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
@@ -428,7 +432,7 @@ pub fn emit_vec_arbitrary(
     _elem_ty: &Type,
     _min_len: usize,
     _max_len: usize,
-    _distinct: VecDistinctMode,
+    _distinct: VecDistinctMode<'_>,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -892,19 +896,26 @@ mod tests {
         fn emits_plain_and_distinct_vec_arbitrary_according_to_feature() {
             let name = format_ident!("Items");
             let elem: syn::Type = syn::parse_quote!(u16);
+            let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
             let plain =
                 emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::Unrestricted).to_string();
             let distinct =
                 emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::DistinctOrd).to_string();
+            let distinct_by =
+                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::DistinctBy(&key_fn))
+                    .to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(plain.contains("vec_domain_strategy"));
                 assert!(distinct.contains("vec_distinct_domain_strategy"));
+                assert!(distinct_by.contains("vec_distinct_by_domain_strategy"));
+                assert!(distinct_by.contains("Item :: id"));
             }
             #[cfg(not(feature = "proptest"))]
             {
                 assert_eq!(plain, "");
                 assert_eq!(distinct, "");
+                assert_eq!(distinct_by, "");
             }
         }
     }
@@ -1472,21 +1483,32 @@ mod proptests {
             fn emits_plain_and_distinct_vec_strategies(suffix in 1u32..500u32, min in 0usize..4usize) {
                 let name = format_ident!("VecDom{suffix}");
                 let elem: syn::Type = syn::parse_quote!(u8);
+                let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
                 let plain =
                     emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::Unrestricted)
                         .to_string();
                 let distinct =
                     emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::DistinctOrd)
                         .to_string();
+                let distinct_by = emit_vec_arbitrary(
+                    &name,
+                    &elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::DistinctBy(&key_fn),
+                )
+                .to_string();
                 #[cfg(feature = "proptest")]
                 {
                     prop_assert!(plain.contains("vec_domain_strategy"));
                     prop_assert!(distinct.contains("vec_distinct_domain_strategy"));
+                    prop_assert!(distinct_by.contains("vec_distinct_by_domain_strategy"));
                 }
                 #[cfg(not(feature = "proptest"))]
                 {
                     prop_assert!(plain.is_empty());
                     prop_assert!(distinct.is_empty());
+                    prop_assert!(distinct_by.is_empty());
                 }
             }
         }

@@ -588,6 +588,9 @@ where
 
 /// Boundary-biased constructive `proptest` strategy for distinct `Vec<T>`
 /// [`DomainType`]s with `T: Ord` and length in `min_len..=max_len`.
+///
+/// Deduplicates in place while preserving arbitrary insertion order so tests
+/// explore the full permutation space without `btree_set` rejection loops.
 pub fn vec_distinct_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
 where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
@@ -600,12 +603,71 @@ where
         6 => lo..=hi,
     ];
     len_strat
-        .prop_flat_map(|len| {
-            proptest::collection::btree_set(proptest::arbitrary::any::<T>(), len..=len)
+        .prop_flat_map(move |len| {
+            let draw = oversampled_len(lo, len);
+            proptest::collection::vec(proptest::arbitrary::any::<T>(), draw..=draw).prop_map(
+                move |items| {
+                    let mut first_seen: BTreeMap<T, usize> = BTreeMap::new();
+                    for (idx, item) in items.into_iter().enumerate() {
+                        if first_seen.len() == len {
+                            break;
+                        }
+                        first_seen.entry(item).or_insert(idx);
+                    }
+                    let mut ordered: Vec<(usize, T)> =
+                        first_seen.into_iter().map(|(v, i)| (i, v)).collect();
+                    ordered.sort_unstable_by_key(|(i, _)| *i);
+                    ordered.into_iter().map(|(_, v)| v).collect::<Vec<T>>()
+                },
+            )
         })
-        .prop_filter_map("admissible distinct vec domain", |set| {
-            D::try_new(set.into_iter().collect()).ok()
+        .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
+        .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for key-distinct `Vec<T>`
+/// [`DomainType`]s (`distinct_by(key_fn)`) with length in `min_len..=max_len`.
+///
+/// Deduplicates by `key_fn` in place while preserving arbitrary insertion order
+/// without requiring `T: Clone` or `K: Clone`.
+pub fn vec_distinct_by_domain_strategy<D, T, K, F>(
+    min_len: usize,
+    max_len: usize,
+    key_fn: F,
+) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
+    T: Arbitrary + core::fmt::Debug + 'static,
+    K: Ord + ?Sized,
+    F: Fn(&T) -> &K + Clone + 'static,
+{
+    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let mid = lo.midpoint(hi);
+    let len_strat = proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+        6 => lo..=hi,
+    ];
+    len_strat
+        .prop_flat_map(move |len| {
+            let draw = oversampled_len(lo, len);
+            let key_fn = key_fn.clone();
+            proptest::collection::vec(proptest::arbitrary::any::<T>(), draw..=draw).prop_map(
+                move |items| {
+                    let mut first_seen: BTreeMap<&K, usize> = BTreeMap::new();
+                    for (idx, item) in items.iter().enumerate() {
+                        if first_seen.len() == len {
+                            break;
+                        }
+                        first_seen.entry(key_fn(item)).or_insert(idx);
+                    }
+                    let mut keep: Vec<usize> = first_seen.into_values().collect();
+                    keep.sort_unstable();
+                    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+                    keep.into_iter().filter_map(|i| slots[i].take()).collect::<Vec<T>>()
+                },
+            )
         })
+        .prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok())
         .boxed()
 }
 
@@ -2399,7 +2461,13 @@ mod tests {
 
         #[test]
         fn generates_distinct_vec_domains() {
-            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
+            let cfg = Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
             TestRunner::new(cfg)
                 .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
                     let slice = v.as_inner();
@@ -2408,6 +2476,59 @@ mod tests {
                     assert_eq!(unique.len(), slice.len());
                     Ok(())
                 })
+                .unwrap();
+        }
+    }
+
+    mod vec_distinct_by_domain_strategy {
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::{OpaqueSchema, TestDom};
+        use super::super::vec_distinct_by_domain_strategy;
+        use crate::composition::And;
+        use crate::kernel::DomainType;
+        use crate::primitive::{
+            DistinctBy, DistinctChecker, DuplicateError, LenItems, check_distinct_by,
+        };
+
+        fn pair_key(pair: &(u16, u8)) -> &u16 {
+            &pair.0
+        }
+
+        struct PairKeyChecker;
+
+        impl DistinctChecker<(u16, u8)> for PairKeyChecker {
+            fn check_distinct(items: &[(u16, u8)]) -> Result<(), DuplicateError> {
+                check_distinct_by(items, pair_key)
+            }
+        }
+
+        type DistinctByPairDom =
+            TestDom<Vec<(u16, u8)>, And<LenItems<1, 4>, DistinctBy<PairKeyChecker>>, OpaqueSchema>;
+
+        #[test]
+        fn generates_distinct_by_vec_domains_with_zero_rejections() {
+            let cfg = Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            TestRunner::new(cfg)
+                .run(
+                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(1, 4, pair_key),
+                    |v| {
+                        let slice = v.as_inner();
+                        assert!((1..=4).contains(&slice.len()));
+                        let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
+                        assert_eq!(unique.len(), slice.len());
+                        Ok(())
+                    },
+                )
                 .unwrap();
         }
     }
@@ -3907,7 +4028,13 @@ mod proptests {
 
             #[test]
             fn produces_admissible_distinct_vec_domains(cases in 2_u32..=4_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
+                let cfg = Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
                 TestRunner::new(cfg)
                     .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
                         let slice = v.as_inner();
@@ -3916,6 +4043,73 @@ mod proptests {
                         prop_assert_eq!(unique.len(), slice.len());
                         Ok(())
                     })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod vec_distinct_by_domain_strategy {
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::test_support::{OpaqueSchema, TestDom};
+        use super::super::vec_distinct_by_domain_strategy;
+        use crate::composition::And;
+        use crate::kernel::DomainType;
+        use crate::primitive::{
+            DistinctBy, DistinctChecker, DuplicateError, LenItems, check_distinct_by,
+        };
+
+        fn pair_key(pair: &(u16, u8)) -> &u16 {
+            &pair.0
+        }
+
+        struct PairKeyPropChecker;
+
+        impl DistinctChecker<(u16, u8)> for PairKeyPropChecker {
+            fn check_distinct(items: &[(u16, u8)]) -> Result<(), DuplicateError> {
+                check_distinct_by(items, pair_key)
+            }
+        }
+
+        type DistinctByPairPropDom = TestDom<
+            Vec<(u16, u8)>,
+            And<LenItems<1, 4>, DistinctBy<PairKeyPropChecker>>,
+            OpaqueSchema,
+        >;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn produces_admissible_distinct_by_vec_domains(cases in 2_u32..=4_u32) {
+                let cfg = Config {
+                    cases,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(cfg)
+                    .run(
+                        &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
+                            1, 4, pair_key,
+                        ),
+                        |v| {
+                            let slice = v.as_inner();
+                            prop_assert!((1..=4).contains(&slice.len()));
+                            let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
+                            prop_assert_eq!(unique.len(), slice.len());
+                            Ok(())
+                        },
+                    )
                     .unwrap();
             }
         }

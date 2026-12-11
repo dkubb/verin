@@ -460,19 +460,18 @@ fn expand_vec_domain(
             VecSpec::Len(min, max, distinct) => (
                 min,
                 max,
-                if matches!(distinct, Some(VecDistinct::Ord)) {
-                    VecDistinctMode::DistinctOrd
-                } else {
-                    VecDistinctMode::Unrestricted
+                match distinct {
+                    Some(VecDistinct::Ord) => VecDistinctMode::DistinctOrd,
+                    Some(VecDistinct::By(key_fn)) => VecDistinctMode::DistinctBy(key_fn),
+                    None => VecDistinctMode::Unrestricted,
                 },
             ),
             VecSpec::DistinctOnly(d) => (
                 0,
                 16,
-                if matches!(d, VecDistinct::Ord) {
-                    VecDistinctMode::DistinctOrd
-                } else {
-                    VecDistinctMode::Unrestricted
+                match d {
+                    VecDistinct::Ord => VecDistinctMode::DistinctOrd,
+                    VecDistinct::By(key_fn) => VecDistinctMode::DistinctBy(key_fn),
                 },
             ),
         };
