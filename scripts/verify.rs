@@ -271,8 +271,8 @@ fn scan_attr_tokens(
                     "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
                 ));
             }
-            TokenTree::Ident(id) if id == "verifier" => {
-                // Path form: `verifier::directive`
+            TokenTree::Ident(id) if id == "verifier" || id == "verus_verify" => {
+                // Path form: `verifier::directive` or `verus_verify::directive`
                 if let (
                     Some(TokenTree::Punct(p1)),
                     Some(TokenTree::Punct(p2)),
@@ -285,7 +285,7 @@ fn scan_attr_tokens(
                         continue;
                     }
                 }
-                // Parenthesized form: `verifier(directive, ...)`
+                // Parenthesized form: `verifier(directive, ...)` or `verus_verify(directive, ...)`
                 if let Some(TokenTree::Group(group)) = tokens.get(i + 1) {
                     if group.delimiter() == Delimiter::Parenthesis {
                         for inner in group.stream() {
@@ -377,6 +377,16 @@ fn scan_code_tokens(
                                 "{file}: forbidden Verus soundness escape `assume(...)`"
                             ));
                         }
+                    }
+                    "assume_" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus soundness escape `assume_`"
+                        ));
+                    }
+                    "fndecl" => {
+                        errors.push(format!(
+                            "{file}: forbidden Verus soundness escape `fndecl!`"
+                        ));
                     }
                     "assume_specification" => {
                         errors.push(format!(
@@ -560,6 +570,26 @@ fn run_self_tests() -> Result<(), Vec<String>> {
             "cfg_attr_verifier_external_body",
             "tests/verus_consumer/src/lib.rs",
             "verus! { #[cfg_attr(verus_keep_ghost, verifier(external_body))] fn f() {} }",
+        ),
+        (
+            "assume_underscore_intrinsic",
+            "tests/verus_consumer/src/lib.rs",
+            "verus! { proof fn f() { assume_(false); } }",
+        ),
+        (
+            "verus_verify_external_body",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_verify(external_body)] fn f() {}",
+        ),
+        (
+            "verus_verify_external",
+            "tests/verus_consumer/src/lib.rs",
+            "#[verus_verify(external)] fn f() {}",
+        ),
+        (
+            "fndecl_macro",
+            "crates/verin-core/src/example.rs",
+            "fndecl!(spec fn magic(x: int) -> int);",
         ),
         (
             "public_glob_reexport_in_root",
