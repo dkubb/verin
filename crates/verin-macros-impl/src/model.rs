@@ -1834,6 +1834,42 @@ mod tests {
             }
         }
     }
+
+    mod reject_forbidden_derive {
+        use syn::Attribute;
+
+        use super::super::reject_forbidden_derive;
+
+        #[test]
+        fn rejects_forbidden_derives_and_allows_safe_or_unparseable_attributes() {
+            let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
+            assert!(reject_forbidden_derive(&derive_default, true, "#[verin::model]").is_err());
+            assert!(reject_forbidden_derive(&derive_default, false, "#[verin::domain]").is_ok());
+
+            let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::Deserialize)]);
+            assert!(reject_forbidden_derive(&derive_deser, true, "#[verin::model]").is_err());
+            assert!(reject_forbidden_derive(&derive_deser, false, "#[verin::domain]").is_err());
+
+            let cfg_default: Attribute = syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
+            assert!(reject_forbidden_derive(&cfg_default, true, "#[verin::model]").is_err());
+            assert!(reject_forbidden_derive(&cfg_default, false, "#[verin::domain]").is_ok());
+
+            let nested_cfg_deser: Attribute =
+                syn::parse_quote!(#[cfg_attr(a, cfg_attr(b, derive(Deserialize)))]);
+            assert!(reject_forbidden_derive(&nested_cfg_deser, true, "#[verin::model]").is_err());
+
+            for ok_attr in [
+                syn::parse_quote!(#[derive(Debug, Clone)]),
+                syn::parse_quote!(#[derive(1 + 2)]),
+                syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
+                syn::parse_quote!(#[cfg_attr(1 + 2)]),
+                syn::parse_quote!(#[allow(dead_code)]),
+                syn::parse_quote!(#[doc = "note"]),
+            ] {
+                assert!(reject_forbidden_derive(&ok_attr, true, "#[verin::model]").is_ok());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2520,6 +2556,65 @@ mod proptests {
                     ),
                 ] {
                     prop_assert!(expand(&attr, item).is_err());
+                }
+            }
+        }
+    }
+
+    mod reject_forbidden_derive {
+        use proptest::prelude::*;
+        use syn::Attribute;
+
+        use super::super::reject_forbidden_derive;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn enforces_forbidden_derive_policy_for_any_macro_label(
+                forbid_default in any::<bool>(),
+                label in "#\\[verin::[a-z_]{1,12}\\]",
+            ) {
+                let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
+                prop_assert_eq!(
+                    reject_forbidden_derive(&derive_default, forbid_default, &label).is_err(),
+                    forbid_default
+                );
+
+                let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::Deserialize)]);
+                let err = reject_forbidden_derive(&derive_deser, forbid_default, &label)
+                    .unwrap_err()
+                    .to_string();
+                prop_assert!(err.contains(&label));
+
+                let cfg_default: Attribute =
+                    syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
+                prop_assert_eq!(
+                    reject_forbidden_derive(&cfg_default, forbid_default, &label).is_err(),
+                    forbid_default
+                );
+
+                let nested_cfg_deser: Attribute =
+                    syn::parse_quote!(#[cfg_attr(a, cfg_attr(b, derive(Deserialize)))]);
+                prop_assert!(
+                    reject_forbidden_derive(&nested_cfg_deser, forbid_default, &label).is_err()
+                );
+
+                for ok_attr in [
+                    syn::parse_quote!(#[derive(Debug, Clone)]),
+                    syn::parse_quote!(#[derive(1 + 2)]),
+                    syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
+                    syn::parse_quote!(#[cfg_attr(1 + 2)]),
+                    syn::parse_quote!(#[allow(dead_code)]),
+                    syn::parse_quote!(#[doc = "note"]),
+                ] {
+                    prop_assert!(
+                        reject_forbidden_derive(&ok_attr, forbid_default, &label).is_ok()
+                    );
                 }
             }
         }
