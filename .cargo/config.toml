@@ -1,0 +1,5 @@
+[deny]
+config = ".cargo/deny.toml"
+
+[env]
+CLIPPY_CONF_DIR = { value = ".cargo", relative = true }
