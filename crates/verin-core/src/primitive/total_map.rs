@@ -300,6 +300,8 @@ vstd::prelude::verus! {
         fn clone(&self) -> (out: Self)
             ensures
                 out@.len() == self@.len(),
+                forall|i: int| 0 <= i && i < self@.len() ==>
+                    vstd::pervasive::cloned(#[trigger] self@[i], out@[i]),
         {
             proof {
                 use_type_invariant(self);
@@ -333,6 +335,16 @@ vstd::prelude::verus! {
                         (#[trigger] pairs@[k]).0.spec_index() < K::spec_count()
                         && tbl@[pairs@[k].0.spec_index() as int] == pairs@[k].1
                     ))
+                ),
+                out matches Err(TotalMapError::DuplicateKey(dup)) ==> (
+                    exists|i: int, j: int|
+                        0 <= i && i < j && j < pairs@.len()
+                        && (#[trigger] pairs@[i]).0.spec_index() == dup.spec_index()
+                        && (#[trigger] pairs@[j]).0.spec_index() == dup.spec_index()
+                ),
+                out matches Err(TotalMapError::MissingKey(miss)) ==> (
+                    forall|i: int| 0 <= i && i < pairs@.len()
+                        ==> (#[trigger] pairs@[i]).0.spec_index() != miss.spec_index()
                 ),
         {
             let count = K::verus_count();
@@ -393,6 +405,10 @@ vstd::prelude::verus! {
                         orig.0.spec_index() < K::spec_count()
                             && slots@[orig.0.spec_index() as int] == Some(orig.1)
                     },
+                    forall|s: int| 0 <= s && s < count && (#[trigger] slots@[s]).is_some() ==> (
+                        exists|j: int| 0 <= j && j < idx_p
+                            && (#[trigger] pairs@[j]).0.spec_index() == s as nat
+                    ),
                 decreases plen - idx_p,
             {
                 let ghost prev_slots = slots@;
@@ -407,6 +423,15 @@ vstd::prelude::verus! {
                     assert(key == pairs@[idx_p as int].0);
                 }
                 if slots[idx].is_some() {
+                    proof {
+                        assert(prev_slots[idx as int].is_some());
+                        let prev_j = choose|j: int|
+                            0 <= j && j < idx_p
+                            && (#[trigger] pairs@[j]).0.spec_index() == (idx as nat);
+                        assert(0 <= prev_j && prev_j < (idx_p as int) && (idx_p as int) < pairs@.len());
+                        assert(pairs@[prev_j].0.spec_index() == key.spec_index());
+                        assert(pairs@[idx_p as int].0.spec_index() == key.spec_index());
+                    }
                     return Err(TotalMapError::DuplicateKey(key));
                 }
                 proof {
@@ -434,6 +459,23 @@ vstd::prelude::verus! {
                             }
                         }
                     };
+                    assert forall|s: int|
+                        0 <= s && s < count && (#[trigger] slots@[s]).is_some()
+                        implies (
+                            exists|j: int| 0 <= j && j < idx_p + 1
+                                && (#[trigger] pairs@[j]).0.spec_index() == s as nat
+                        )
+                    by {
+                        if s == idx as int {
+                            assert(pairs@[idx_p as int].0.spec_index() == s as nat);
+                        } else {
+                            assert(prev_slots[s].is_some());
+                            let prev_j = choose|j: int|
+                                0 <= j && j < idx_p
+                                && (#[trigger] pairs@[j]).0.spec_index() == s as nat;
+                            assert(pairs@[prev_j].0.spec_index() == s as nat);
+                        }
+                    };
                 }
                 idx_p += 1;
             }
@@ -451,13 +493,30 @@ vstd::prelude::verus! {
                     forall|j: int| 0 <= j && j < k ==> Some(#[trigger] values@[j]) == final_slots[j],
                     forall|j: int| 0 <= j && j < k ==> (#[trigger] final_slots[j]).is_some(),
                     forall|j: int| k <= j && j < count ==> #[trigger] slots@[j] == final_slots[j],
+                    forall|j: int| 0 <= j && j < pairs@.len() ==> {
+                        let orig = #[trigger] pairs@[j];
+                        orig.0.spec_index() < K::spec_count()
+                            && final_slots[orig.0.spec_index() as int] == Some(orig.1)
+                    },
                 decreases count - k,
             {
                 let mut tmp_slot: Option<V> = None;
                 slots.set_and_swap(k, &mut tmp_slot);
                 match tmp_slot {
                     Some(v) => values.push(v),
-                    None => return Err(TotalMapError::MissingKey(K::verus_member(k))),
+                    None => {
+                        let miss = K::verus_member(k);
+                        proof {
+                            assert(final_slots[k as int].is_none());
+                            assert forall|p_idx: int| 0 <= p_idx && p_idx < pairs@.len() implies
+                                (#[trigger] pairs@[p_idx]).0.spec_index() != miss.spec_index()
+                            by {
+                                let orig = pairs@[p_idx];
+                                assert(final_slots[orig.0.spec_index() as int] == Some(orig.1));
+                            };
+                        }
+                        return Err(TotalMapError::MissingKey(miss));
+                    }
                 }
                 k += 1;
             }
@@ -494,11 +553,13 @@ vstd::prelude::verus! {
 
         /// Construct a verified total map by evaluating `f` once for every member of `K`.
         #[must_use]
-        pub fn from_fn<F: FnMut(K) -> V>(mut f: F) -> (out: Self)
+        pub fn from_fn<F: Fn(K) -> V>(f: F) -> (out: Self)
             requires
                 forall|k: K| f.requires((k,)),
             ensures
                 out@.len() == K::spec_count() as int,
+                forall|i: int| 0 <= i && i < out@.len() ==>
+                    f.ensures((K::spec_member(i as nat),), #[trigger] out@[i]),
         {
             let count = K::verus_count();
             let mut values: Vec<V> = Vec::new();
@@ -509,6 +570,8 @@ vstd::prelude::verus! {
                     count as nat == K::spec_count(),
                     values@.len() == i as int,
                     forall|k: K| f.requires((k,)),
+                    forall|j: int| 0 <= j && j < i ==>
+                        f.ensures((K::spec_member(j as nat),), #[trigger] values@[j]),
                 decreases count - i,
             {
                 let member = K::verus_member(i);
@@ -518,13 +581,15 @@ vstd::prelude::verus! {
             Self { values, _key: PredMarker::new() }
         }
 
-        /// Map every stored value while preserving totality.
+        /// Map every stored value while preserving totality and key order.
         #[must_use]
-        pub fn map<U, F: FnMut(V) -> U>(self, mut f: F) -> (out: TotalMap<K, U>)
+        pub fn map<U, F: Fn(V) -> U>(self, f: F) -> (out: TotalMap<K, U>)
             requires
                 forall|v: V| f.requires((v,)),
             ensures
                 out@.len() == K::spec_count() as int,
+                forall|i: int| 0 <= i && i < out@.len() ==>
+                    f.ensures((self@[i],), #[trigger] out@[i]),
         {
             proof {
                 use_type_invariant(&self);
@@ -539,6 +604,8 @@ vstd::prelude::verus! {
                     count as nat == K::spec_count(),
                     src@.len() == (count - i) as int,
                     rev@.len() == i as int,
+                    forall|k: int| 0 <= k && k < src@.len() ==> #[trigger] src@[k] == self@[k],
+                    forall|k: int| 0 <= k && k < i ==> #[trigger] rev@[k] == self@[count - 1 - k],
                 decreases count - i,
             {
                 let v = src.pop().unwrap();
@@ -554,9 +621,16 @@ vstd::prelude::verus! {
                     rev@.len() == (count - j) as int,
                     out_vals@.len() == j as int,
                     forall|v: V| f.requires((v,)),
+                    forall|k: int| 0 <= k && k < rev@.len() ==>
+                        #[trigger] rev@[k] == self@[count - 1 - k],
+                    forall|k: int| 0 <= k && k < j ==>
+                        f.ensures((self@[k],), #[trigger] out_vals@[k]),
                 decreases count - j,
             {
                 let v = rev.pop().unwrap();
+                proof {
+                    assert(v == self@[j as int]);
+                }
                 out_vals.push(f(v));
                 j += 1;
             }

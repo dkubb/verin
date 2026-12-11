@@ -13,7 +13,9 @@ use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
 use crate::kernel::sealed::{Sealed, SealedImplies};
 use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
-use crate::primitive::path::{check_normal_relative_path_bytes, spec_normal_relative_path};
+use crate::primitive::path::{
+    check_normal_relative_path_bytes, spec_normal_relative_path, spec_path_err,
+};
 use crate::primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit,
     AsciiHexDigit, AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast,
@@ -414,10 +416,15 @@ pub trait VerusStrPred: Sealed {
     /// (byte-level predicates evaluate `encode_utf8(chars)`).
     spec fn spec_str_holds(chars: Seq<char>) -> bool;
 
-    /// Verified executable string validator agreeing with [`Self::spec_str_holds`].
+    /// Mathematical characterization of the exact rejected error payload for `chars`.
+    spec fn spec_str_err(chars: Seq<char>, err: Self::VerusErr) -> bool;
+
+    /// Verified executable string validator agreeing with [`Self::spec_str_holds`]
+    /// and [`Self::spec_str_err`].
     fn verus_check_str(s: &str) -> (out: Result<(), Self::VerusErr>)
         ensures
-            out.is_ok() <==> Self::spec_str_holds(s@);
+            out.is_ok() <==> Self::spec_str_holds(s@),
+            out matches Err(err) ==> Self::spec_str_err(s@, err);
 }
 
 impl VerusStrPred for NonEmpty {
@@ -425,6 +432,10 @@ impl VerusStrPred for NonEmpty {
 
     open spec fn spec_str_holds(chars: Seq<char>) -> bool {
         encode_utf8(chars).len() > 0
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, _err: EmptyError) -> bool {
+        encode_utf8(chars).len() == 0
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), EmptyError>) {
@@ -442,6 +453,10 @@ impl<const MIN: usize, const MAX: usize> VerusStrPred for LenBytes<MIN, MAX> {
     open spec fn spec_str_holds(chars: Seq<char>) -> bool {
         let bytes = encode_utf8(chars);
         (MIN as int) <= bytes.len() && bytes.len() <= (MAX as int)
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, err: ByteLenError) -> bool {
+        (err.actual as int) == encode_utf8(chars).len()
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
@@ -463,6 +478,10 @@ impl<const A: usize, const B: usize> VerusStrPred for LenBytesEither<A, B> {
         bytes.len() == (A as int) || bytes.len() == (B as int)
     }
 
+    open spec fn spec_str_err(chars: Seq<char>, err: ByteLenError) -> bool {
+        (err.actual as int) == encode_utf8(chars).len()
+    }
+
     fn verus_check_str(s: &str) -> (out: Result<(), ByteLenError>) {
         force_gate::<LenEitherGate<A, B>>();
         let actual = s.as_bytes().len();
@@ -481,6 +500,10 @@ impl<const MIN: usize, const MAX: usize> VerusStrPred for LenChars<MIN, MAX> {
         (MIN as int) <= chars.len() && chars.len() <= (MAX as int)
     }
 
+    open spec fn spec_str_err(chars: Seq<char>, err: CharLenError) -> bool {
+        (err.actual as int) == chars.len()
+    }
+
     fn verus_check_str(s: &str) -> (out: Result<(), CharLenError>) {
         force_gate::<LenGate<MIN, MAX>>();
         let actual = s.unicode_len();
@@ -497,6 +520,10 @@ impl VerusStrPred for NormalRelativePath {
 
     open spec fn spec_str_holds(chars: Seq<char>) -> bool {
         spec_normal_relative_path(encode_utf8(chars))
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, err: PathError) -> bool {
+        spec_path_err(encode_utf8(chars), err)
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), PathError>) {
@@ -539,6 +566,15 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
         forall|i: int| 0 <= i && i < bytes.len() ==> C::spec_byte_ok(#[trigger] bytes[i])
     }
 
+    open spec fn spec_str_err(chars: Seq<char>, err: InvalidCharError) -> bool {
+        let bytes = encode_utf8(chars);
+        0 <= (err.byte_offset as int)
+            && (err.byte_offset as int) < bytes.len()
+            && !C::spec_byte_ok(bytes[err.byte_offset as int])
+            && (forall|j: int| 0 <= j && j < (err.byte_offset as int)
+                ==> C::spec_byte_ok(#[trigger] bytes[j]))
+    }
+
     fn verus_check_str(s: &str) -> (out: Result<(), InvalidCharError>) {
         let bytes = s.as_bytes();
         let len = bytes.len();
@@ -572,6 +608,15 @@ impl<A: VerusStrPred, B: VerusStrPred> VerusStrPred for And<A, B> {
 
     open spec fn spec_str_holds(chars: Seq<char>) -> bool {
         A::spec_str_holds(chars) && B::spec_str_holds(chars)
+    }
+
+    open spec fn spec_str_err(chars: Seq<char>, err: Either<A::VerusErr, B::VerusErr>) -> bool {
+        match err {
+            Either::Left(e) => !A::spec_str_holds(chars) && A::spec_str_err(chars, e),
+            Either::Right(e) => {
+                A::spec_str_holds(chars) && !B::spec_str_holds(chars) && B::spec_str_err(chars, e)
+            }
+        }
     }
 
     fn verus_check_str(s: &str) -> (out: Result<(), Either<A::VerusErr, B::VerusErr>>) {

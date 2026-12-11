@@ -110,12 +110,56 @@ vstd::prelude::verus! {
                     ==> spec_segment_ok(bytes, start, end))
     }
 
+    /// Mathematical characterization of the exact [`PathError`] reported for an
+    /// invalid relative path segment.
+    pub open spec fn spec_segment_err(
+        bytes: vstd::prelude::Seq<u8>,
+        start: int,
+        end: int,
+        err: PathError,
+    ) -> bool {
+        let seg_len = end - start;
+        match err {
+            PathError::EmptySegment => seg_len == 0,
+            PathError::CurrentSegment => seg_len == 1 && bytes[start] == b'.',
+            PathError::ParentSegment => seg_len == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.',
+            _ => false,
+        }
+    }
+
+    /// Mathematical characterization of the exact [`PathError`] reported for an
+    /// invalid relative path byte sequence.
+    pub open spec fn spec_path_err(bytes: vstd::prelude::Seq<u8>, err: PathError) -> bool {
+        match err {
+            PathError::Empty => bytes.len() == 0,
+            PathError::ForbiddenByte { byte_offset, byte } => {
+                0 <= (byte_offset as int)
+                    && (byte_offset as int) < bytes.len()
+                    && bytes[byte_offset as int] == byte
+                    && !spec_path_byte_ok(byte)
+                    && (forall|j: int| 0 <= j && j < (byte_offset as int)
+                        ==> spec_path_byte_ok(#[trigger] bytes[j]))
+            }
+            PathError::AbsoluteRoot => {
+                bytes.len() > 0
+                    && (bytes[0] == b'/'
+                        || (bytes.len() >= 2 && spec_ascii_alpha(bytes[0]) && bytes[1] == b':'))
+            }
+            PathError::EmptySegment | PathError::CurrentSegment | PathError::ParentSegment => {
+                exists|s: int, e: int|
+                    #[trigger] spec_segment_bounds(bytes, s, e)
+                    && spec_segment_err(bytes, s, e, err)
+            }
+        }
+    }
+
     fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> (out: Result<(), PathError>)
         requires
             start <= end,
             end <= bytes@.len(),
         ensures
             out.is_ok() <==> spec_segment_ok(bytes@, start as int, end as int),
+            out matches Err(err) ==> spec_segment_err(bytes@, start as int, end as int, err),
     {
         let seg_len = end - start;
         if seg_len == 0 {
@@ -134,6 +178,7 @@ vstd::prelude::verus! {
     pub(crate) fn check_normal_relative_path_bytes(bytes: &[u8]) -> (out: Result<(), PathError>)
         ensures
             out.is_ok() <==> spec_normal_relative_path(bytes@),
+            out matches Err(err) ==> spec_path_err(bytes@, err),
     {
         let len = bytes.len();
         if len == 0 {

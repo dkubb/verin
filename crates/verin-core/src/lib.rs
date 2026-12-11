@@ -125,6 +125,7 @@ pub use kernel::{
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use primitive::normalize::{
+    spec_ascii_lower_chars, spec_ascii_upper_chars, spec_trim_ascii_chars,
     verus_ascii_lowercase_string, verus_ascii_uppercase_string, verus_trim_ascii_string,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
@@ -153,6 +154,7 @@ pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
 pub mod __verus_internal {
     #[cfg(verus_keep_ghost)]
     pub use crate::primitive::normalize::{
+        spec_ascii_lower_chars, spec_ascii_upper_chars, spec_trim_ascii_chars,
         verus_ascii_lowercase_string, verus_ascii_uppercase_string, verus_trim_ascii_string,
     };
     #[cfg(verus_keep_ghost)]

@@ -764,20 +764,23 @@ pub fn expand_string_domain(
         quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
     };
 
-    let verus_norm_fns: Option<Vec<TokenStream>> = args
+    let verus_norm_fns: Option<Vec<(TokenStream, TokenStream)>> = args
         .normalizers
         .iter()
         .map(|norm| match norm {
             StrNorm::Trim => None,
-            StrNorm::TrimAscii => {
-                Some(quote!(::verin::__private::__verus_internal::verus_trim_ascii_string))
-            }
-            StrNorm::AsciiUppercase => {
-                Some(quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string))
-            }
-            StrNorm::AsciiLowercase => {
-                Some(quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string))
-            }
+            StrNorm::TrimAscii => Some((
+                quote!(::verin::__private::__verus_internal::verus_trim_ascii_string),
+                quote!(::verin::__private::__verus_internal::spec_trim_ascii_chars),
+            )),
+            StrNorm::AsciiUppercase => Some((
+                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
+                quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
+            )),
+            StrNorm::AsciiLowercase => Some((
+                quote!(::verin::__private::__verus_internal::verus_ascii_lowercase_string),
+                quote!(::verin::__private::__verus_internal::spec_ascii_lower_chars),
+            )),
         })
         .collect();
 

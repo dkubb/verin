@@ -329,6 +329,8 @@ vstd::prelude::verus! {
                 ),
                 forall|i: int, j: int| 0 <= i && i < j && j < out@.len()
                     ==> (out@[i] as u32) < (out@[j] as u32),
+                forall|c: u8| c < 128 && #[trigger] spec_mask_has_bit(self.ascii_mask, c)
+                    ==> out@.contains(c as char),
         {
             let mut out: Vec<char> = Vec::new();
             let mut b: u8 = 0;
@@ -342,10 +344,28 @@ vstd::prelude::verus! {
                     ),
                     forall|i: int, j: int| 0 <= i && i < j && j < out@.len()
                         ==> (out@[i] as u32) < (out@[j] as u32),
+                    forall|c: u8| c < b && #[trigger] spec_mask_has_bit(self.ascii_mask, c)
+                        ==> out@.contains(c as char),
                 decreases 128 - b,
             {
+                let ghost prev = out@;
                 if (self.ascii_mask & (1u128 << (b as u128))) != 0 {
                     out.push(b as char);
+                    proof {
+                        assert forall|c: u8|
+                            c < b + 1 && #[trigger] spec_mask_has_bit(self.ascii_mask, c)
+                            implies out@.contains(c as char)
+                        by {
+                            if c == b {
+                                assert(out@[out@.len() - 1] == (b as char));
+                            } else {
+                                assert(prev.contains(c as char));
+                                let idx = choose|k: int|
+                                    0 <= k && k < prev.len() && (#[trigger] prev[k]) == (c as char);
+                                assert(out@[idx] == (c as char));
+                            }
+                        };
+                    }
                 }
                 b += 1;
             }

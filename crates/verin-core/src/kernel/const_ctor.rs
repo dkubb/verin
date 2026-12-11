@@ -148,7 +148,10 @@ vstd::prelude::verus! {
         pub const fn const_try_new(raw: usize) -> (out: Result<Self, IndexOutOfRange>)
             ensures
                 out matches Ok(v) ==> (v.spec_inner() == raw && (raw as int) < (N as int)),
-                out matches Err(_) ==> (raw as int) >= (N as int),
+                out matches Err(err) ==> (
+                    err == IndexOutOfRange { value: raw }
+                    && (raw as int) >= (N as int)
+                ),
         {
             force_gate::<IndexGate<N>>();
             if raw < N {
@@ -238,8 +241,11 @@ macro_rules! impl_numeric_const_ctors {
                                 && (MIN as int) <= (raw as int)
                                 && (raw as int) <= (MAX as int)
                             ),
-                            out matches Err(_) ==> (
-                                (raw as int) < (MIN as int) || (raw as int) > (MAX as int)
+                            out matches Err(RangeError::BelowMin { value }) ==> (
+                                value == raw && (raw as int) < (MIN as int)
+                            ),
+                            out matches Err(RangeError::AboveMax { value }) ==> (
+                                value == raw && (raw as int) > (MAX as int)
                             ),
                     {
                         force_gate::<WithinGate<$ty, MIN, MAX>>();
@@ -286,7 +292,10 @@ macro_rules! impl_numeric_const_ctors {
                                 v.spec_inner() == raw
                                 && (MIN as int) <= (raw as int)
                             ),
-                            out matches Err(_) ==> (raw as int) < (MIN as int),
+                            out matches Err(err) ==> (
+                                err == BelowMin { value: raw }
+                                && (raw as int) < (MIN as int)
+                            ),
                     {
                         force_gate::<AtLeastGate<$ty, MIN>>();
                         if (raw as i128) < MIN {
@@ -329,7 +338,10 @@ macro_rules! impl_numeric_const_ctors {
                                 v.spec_inner() == raw
                                 && (raw as int) <= (MAX as int)
                             ),
-                            out matches Err(_) ==> (raw as int) > (MAX as int),
+                            out matches Err(err) ==> (
+                                err == AboveMax { value: raw }
+                                && (raw as int) > (MAX as int)
+                            ),
                     {
                         force_gate::<AtMostGate<$ty, MAX>>();
                         if (raw as i128) > MAX {
@@ -354,6 +366,13 @@ vstd::prelude::verus! {
             obeys_concrete_eq::<T>(),
         ensures
             out.is_ok() <==> spec_distinct(items@),
+            out matches Err(DuplicateError { index }) ==> (
+                0 <= (index as int)
+                && (index as int) < items@.len()
+                && (exists|j: int|
+                    0 <= j && j < (index as int)
+                    && #[trigger] items@[j] == items@[index as int])
+            ),
     {
         proof {
             reveal(obeys_concrete_eq);
@@ -407,7 +426,10 @@ vstd::prelude::verus! {
                     v.spec_inner()@ == raw@
                     && P::spec_str_holds(raw@)
                 ),
-                out matches Err(_) ==> !P::spec_str_holds(raw@),
+                out matches Err(err) ==> (
+                    !P::spec_str_holds(raw@)
+                    && P::spec_str_err(raw@, err)
+                ),
         {
             match P::verus_check_str(raw.as_str()) {
                 Ok(()) => Ok(Self::from_proven(raw)),
@@ -456,7 +478,10 @@ vstd::prelude::verus! {
                     v.spec_inner()@ == raw@
                     && P::spec_str_holds(raw@)
                 ),
-                out matches Err(_) ==> !P::spec_str_holds(raw@),
+                out matches Err(err) ==> (
+                    !P::spec_str_holds(raw@)
+                    && P::spec_str_err(raw@, err)
+                ),
         {
             match P::verus_check_str(raw) {
                 Ok(()) => Ok(Self::from_proven(raw)),
@@ -545,8 +570,9 @@ vstd::prelude::verus! {
                     && (MIN as int) <= raw@.len()
                     && raw@.len() <= (MAX as int)
                 ),
-                out matches Err(_) ==> (
-                    raw@.len() < (MIN as int) || raw@.len() > (MAX as int)
+                out matches Err(err) ==> (
+                    (err.actual as int) == raw@.len()
+                    && (raw@.len() < (MIN as int) || raw@.len() > (MAX as int))
                 ),
         {
             force_gate::<LenGate<MIN, MAX>>();
@@ -583,7 +609,10 @@ vstd::prelude::verus! {
                     && (MIN as int) <= next.spec_inner()@.len()
                     && next.spec_inner()@.len() <= (MAX as int)
                 ),
-                out matches Err(_) ==> self.spec_inner()@.len() == (MAX as int),
+                out matches Err(err) ==> (
+                    self.spec_inner()@.len() == (MAX as int)
+                    && (err.actual as int) == (if MAX == usize::MAX { usize::MAX as int } else { (MAX as int) + 1 })
+                ),
         {
             let cur_len = self.as_inner().len();
             if cur_len >= MAX {
@@ -618,7 +647,14 @@ vstd::prelude::verus! {
                     v.spec_inner()@ == raw@
                     && spec_distinct(raw@)
                 ),
-                out matches Err(_) ==> !spec_distinct(raw@),
+                out matches Err(DuplicateError { index }) ==> (
+                    !spec_distinct(raw@)
+                    && 0 <= (index as int)
+                    && (index as int) < raw@.len()
+                    && (exists|j: int|
+                        0 <= j && j < (index as int)
+                        && #[trigger] raw@[j] == raw@[index as int])
+                ),
         {
             match verus_check_distinct(raw.as_slice()) {
                 Ok(()) => Ok(Self::from_proven(raw)),
@@ -640,7 +676,10 @@ vstd::prelude::verus! {
                     next.spec_inner()@ == self.spec_inner()@.push(item)
                     && spec_distinct(next.spec_inner()@)
                 ),
-                out matches Err(_) ==> !spec_distinct(self.spec_inner()@.push(item)),
+                out matches Err(DuplicateError { index }) ==> (
+                    !spec_distinct(self.spec_inner()@.push(item))
+                    && (index as int) == self.spec_inner()@.len()
+                ),
         {
             let slice = self.as_inner().as_slice();
             let len = slice.len();
@@ -714,10 +753,19 @@ vstd::prelude::verus! {
                     && raw@.len() <= (MAX as int)
                     && spec_distinct(raw@)
                 ),
-                out matches Err(_) ==> (
-                    raw@.len() < (MIN as int)
-                    || raw@.len() > (MAX as int)
-                    || !spec_distinct(raw@)
+                out matches Err(Either::Left(err)) ==> (
+                    (err.actual as int) == raw@.len()
+                    && (raw@.len() < (MIN as int) || raw@.len() > (MAX as int))
+                ),
+                out matches Err(Either::Right(DuplicateError { index })) ==> (
+                    (MIN as int) <= raw@.len()
+                    && raw@.len() <= (MAX as int)
+                    && !spec_distinct(raw@)
+                    && 0 <= (index as int)
+                    && (index as int) < raw@.len()
+                    && (exists|j: int|
+                        0 <= j && j < (index as int)
+                        && #[trigger] raw@[j] == raw@[index as int])
                 ),
         {
             force_gate::<LenGate<MIN, MAX>>();
@@ -749,9 +797,14 @@ vstd::prelude::verus! {
                     && next.spec_inner()@.len() <= (MAX as int)
                     && spec_distinct(next.spec_inner()@)
                 ),
-                out matches Err(_) ==> (
+                out matches Err(Either::Left(err)) ==> (
                     self.spec_inner()@.len() == (MAX as int)
-                    || !spec_distinct(self.spec_inner()@.push(item))
+                    && (err.actual as int) == (if MAX == usize::MAX { usize::MAX as int } else { (MAX as int) + 1 })
+                ),
+                out matches Err(Either::Right(DuplicateError { index })) ==> (
+                    self.spec_inner()@.len() < (MAX as int)
+                    && !spec_distinct(self.spec_inner()@.push(item))
+                    && (index as int) == self.spec_inner()@.len()
                 ),
         {
             let cur_len = self.as_inner().len();
@@ -763,6 +816,7 @@ vstd::prelude::verus! {
             while i < cur_len
                 invariant
                     0 <= i <= cur_len,
+                    cur_len < MAX,
                     cur_len == slice@.len(),
                     slice@ == self.spec_inner()@,
                     obeys_concrete_eq::<T>(),
@@ -774,6 +828,8 @@ vstd::prelude::verus! {
                         reveal(obeys_concrete_eq);
                         let pushed = self.spec_inner()@.push(item);
                         assert(pushed[i as int] == pushed[cur_len as int]);
+                        assert(self.spec_inner()@.len() == cur_len as int);
+                        assert((cur_len as int) < (MAX as int));
                     }
                     return Err(Either::Right(DuplicateError { index: cur_len }));
                 }
@@ -802,9 +858,9 @@ vstd::prelude::verus! {
                     && (MIN as nat) <= raw@.len()
                     && raw@.len() <= (MAX as nat)
                 ),
-                out matches Err(_) ==> (
-                    raw@.len() < (MIN as nat)
-                    || raw@.len() > (MAX as nat)
+                out matches Err(err) ==> (
+                    (err.actual as nat) == raw@.len()
+                    && (raw@.len() < (MIN as nat) || raw@.len() > (MAX as nat))
                 ),
         {
             proof {

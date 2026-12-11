@@ -955,7 +955,7 @@ pub fn emit_str_verus(
     inner_pred_ty: &TokenStream,
     err_name: &Ident,
     map_arms: &[TokenStream],
-    verus_norm_fns: &[TokenStream],
+    verus_norm_fns: &[(TokenStream, TokenStream)],
     borrowed: Option<&Ident>,
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_str_{name}");
@@ -983,29 +983,22 @@ pub fn emit_str_verus(
         quote! {}
     };
 
-    let (try_new_ensures, norm_stmts) = if verus_norm_fns.is_empty() {
-        (
-            quote! {
-                out matches Ok(res) #imp (
-                    res.spec_chars() == raw@
-                    && res@ == encode_utf8(raw@)
-                    && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
-                ),
-                out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
-                    raw@
-                ),
-            },
-            quote! {},
-        )
-    } else {
-        (
-            quote! {
-                out matches Ok(res) #imp <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars()),
-            },
-            quote! {
-                #(let raw = #verus_norm_fns(raw);)*
-            },
-        )
+    let norm_spec_expr =
+        verus_norm_fns.iter().fold(quote!(raw@), |acc, (_, spec_fn)| quote!(#spec_fn(#acc)));
+    let norm_exec_fns: Vec<&TokenStream> =
+        verus_norm_fns.iter().map(|(exec_fn, _)| exec_fn).collect();
+    let try_new_ensures = quote! {
+        out matches Ok(res) #imp (
+            res.spec_chars() == #norm_spec_expr
+            && res@ == encode_utf8(#norm_spec_expr)
+            && <#inner_pred_ty as VerusStrPred>::spec_str_holds(res.spec_chars())
+        ),
+        out matches Err(_) #imp !<#inner_pred_ty as VerusStrPred>::spec_str_holds(
+            #norm_spec_expr
+        ),
+    };
+    let norm_stmts = quote! {
+        #(let raw = #norm_exec_fns(raw);)*
     };
 
     let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) = if let Some(ref_name) =
@@ -1357,6 +1350,7 @@ pub fn emit_vec_verus(
                     ),
                     out matches Err(_) #imp (
                         final(self)@ == old(self)@
+                        && !Self::spec_invariant(old(self)@.push(item))
                     ),
             {
                 proof {
@@ -1391,6 +1385,7 @@ pub fn emit_vec_verus(
                     ),
                     out matches Err(_) #imp (
                         final(self)@ == old(self)@
+                        && !Self::spec_invariant(old(self)@.push(item))
                     ),
             {
                 proof {
@@ -2370,8 +2365,10 @@ mod tests {
             assert!(with_clone.contains("out matches Ok (res) ==> ("));
             assert!(with_clone.contains("out matches Err (_) ==> !"));
 
-            let norm_fns =
-                [quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)];
+            let norm_fns = [(
+                quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
+                quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
+            )];
             let with_norm = emit_str_verus(
                 &vis,
                 &name,
@@ -3257,8 +3254,10 @@ mod proptests {
                 prop_assert!(with_clone.contains("pub fn as_domain_ref"));
                 prop_assert!(with_clone.contains("out matches Ok (res) ==> ("));
 
-                let norm_fns =
-                    [quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string)];
+                let norm_fns = [(
+                    quote!(::verin::__private::__verus_internal::verus_ascii_uppercase_string),
+                    quote!(::verin::__private::__verus_internal::spec_ascii_upper_chars),
+                )];
                 let with_norm = emit_str_verus(
                     &vis,
                     &name,

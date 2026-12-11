@@ -130,6 +130,83 @@ vstd::prelude::verus! {
         c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r'
     }
 
+    /// Drop leading ASCII whitespace characters from `s`.
+    pub open spec fn spec_trim_ascii_start_chars(s: Seq<char>) -> Seq<char>
+        decreases s.len(),
+    {
+        if s.len() > 0 && spec_is_ascii_ws_char(s[0]) {
+            spec_trim_ascii_start_chars(s.skip(1))
+        } else {
+            s
+        }
+    }
+
+    /// Drop trailing ASCII whitespace characters from `s`.
+    pub open spec fn spec_trim_ascii_end_chars(s: Seq<char>) -> Seq<char>
+        decreases s.len(),
+    {
+        if s.len() > 0 && spec_is_ascii_ws_char(s.last()) {
+            spec_trim_ascii_end_chars(s.drop_last())
+        } else {
+            s
+        }
+    }
+
+    /// Deterministic specification of [`verus_trim_ascii_string`] over Unicode scalars.
+    pub open spec fn spec_trim_ascii_chars(s: Seq<char>) -> Seq<char> {
+        spec_trim_ascii_end_chars(spec_trim_ascii_start_chars(s))
+    }
+
+    proof fn lemma_trim_ascii_start_subrange(s: Seq<char>, start: int)
+        requires
+            0 <= start <= s.len(),
+            forall|i: int| 0 <= i && i < start ==> spec_is_ascii_ws_char(#[trigger] s[i]),
+            start < s.len() ==> !spec_is_ascii_ws_char(s[start]),
+        ensures
+            spec_trim_ascii_start_chars(s) =~= s.subrange(start, s.len() as int),
+        decreases start,
+    {
+        if start == 0 {
+            assert(s.subrange(0, s.len() as int) =~= s);
+        } else {
+            assert(spec_is_ascii_ws_char(s[0]));
+            let tail = s.skip(1);
+            assert forall|i: int| 0 <= i && i < start - 1 implies spec_is_ascii_ws_char(#[trigger] tail[i]) by {
+                assert(tail[i] == s[i + 1]);
+            };
+            if start - 1 < tail.len() {
+                assert(tail[start - 1] == s[start]);
+            }
+            lemma_trim_ascii_start_subrange(tail, start - 1);
+            assert(tail.subrange(start - 1, tail.len() as int) =~= s.subrange(start, s.len() as int));
+        }
+    }
+
+    proof fn lemma_trim_ascii_end_subrange(s: Seq<char>, end: int)
+        requires
+            0 <= end <= s.len(),
+            forall|i: int| end <= i && i < s.len() ==> spec_is_ascii_ws_char(#[trigger] s[i]),
+            end > 0 ==> !spec_is_ascii_ws_char(s[end - 1]),
+        ensures
+            spec_trim_ascii_end_chars(s) =~= s.subrange(0, end),
+        decreases s.len() - end,
+    {
+        if end == s.len() {
+            assert(s.subrange(0, s.len() as int) =~= s);
+        } else {
+            assert(spec_is_ascii_ws_char(s.last()));
+            let init = s.drop_last();
+            assert forall|i: int| end <= i && i < init.len() implies spec_is_ascii_ws_char(#[trigger] init[i]) by {
+                assert(init[i] == s[i]);
+            };
+            if end > 0 {
+                assert(init[end - 1] == s[end - 1]);
+            }
+            lemma_trim_ascii_end_subrange(init, end);
+            assert(init.subrange(0, end) =~= s.subrange(0, end));
+        }
+    }
+
     /// Idempotence of [`ToAsciiUppercase`] on byte sequences.
     pub proof fn lemma_ascii_upper_idempotent(s: Seq<u8>)
         ensures
@@ -360,6 +437,7 @@ vstd::prelude::verus! {
     /// Executable verified ASCII whitespace trimmer on `String`s (idempotent, zero TCB).
     pub fn verus_trim_ascii_string(raw: String) -> (out: String)
         ensures
+            out@ =~= spec_trim_ascii_chars(raw@),
             out@.len() <= raw@.len(),
             out@.len() > 0 ==> (
                 !spec_is_ascii_ws_char(out@[0])
@@ -467,6 +545,18 @@ vstd::prelude::verus! {
             assert(0 <= s <= e <= raw@.len());
             assert(forall|j: int| 0 <= j && j < s ==> spec_is_ascii_ws_char(#[trigger] raw@[j]));
             assert(forall|j: int| e <= j && j < raw@.len() ==> spec_is_ascii_ws_char(#[trigger] raw@[j]));
+            lemma_trim_ascii_start_subrange(raw@, s);
+            let trimmed_start = raw@.subrange(s, raw@.len() as int);
+            assert forall|j: int| (e - s) <= j && j < trimmed_start.len()
+                implies spec_is_ascii_ws_char(#[trigger] trimmed_start[j])
+            by {
+                assert(trimmed_start[j] == raw@[s + j]);
+            };
+            if e - s > 0 {
+                assert(trimmed_start[e - s - 1] == raw@[e - 1]);
+            }
+            lemma_trim_ascii_end_subrange(trimmed_start, e - s);
+            assert(trimmed_start.subrange(0, e - s) =~= raw@.subrange(s, e));
         }
         out
     }

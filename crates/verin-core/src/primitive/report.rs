@@ -128,6 +128,8 @@ vstd::prelude::verus! {
                 out@.len() == self@.len(),
                 out@.len() >= 1,
                 out.spec_is_truncated() == self.spec_is_truncated(),
+                forall|j: int| 0 <= j && j < self@.len() ==>
+                    vstd::pervasive::cloned(#[trigger] self@[j], out@[j]),
         {
             proof {
                 use_type_invariant(self);
@@ -140,6 +142,8 @@ vstd::prelude::verus! {
                     0 <= i <= n,
                     n == self.errors@.len(),
                     cloned@.len() == i as int,
+                    forall|j: int| 0 <= j && j < i ==>
+                        vstd::pervasive::cloned(#[trigger] self.errors@[j], cloned@[j]),
                 decreases n - i,
             {
                 cloned.push(self.errors[i].clone());
