@@ -795,7 +795,6 @@ fn decimal_range_raw_strategy(
 ) -> BoxedStrategy<rust_decimal::Decimal> {
     use rust_decimal::Decimal;
 
-    const MAX_96: i128 = (1_i128 << 96) - 1;
     let min_s = min_scale.min(28);
     let max_s = max_scale.min(28);
     let allowed_s = max_allowed_scale.min(28);
@@ -805,11 +804,9 @@ fn decimal_range_raw_strategy(
         })
         .collect();
     if inhabited.is_empty() {
-        return proptest::strategy::Just(Decimal::from_i128_with_scale(
-            min_mant.clamp(-MAX_96, MAX_96),
-            min_s,
-        ))
-        .boxed();
+        return proptest::strategy::Just(())
+            .prop_filter_map("empty decimal grid within max_allowed_scale", |()| None)
+            .boxed();
     }
     proptest::sample::select(inhabited)
         .prop_flat_map(|(s, lo, hi)| {
@@ -3208,13 +3205,15 @@ mod tests {
                 })
                 .unwrap();
 
-            // Empty witness fallback when invoked directly with an uninhabited scale range.
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(1001, 3, 1009, 3, 2), |d| {
-                    assert_eq!(*d.as_inner(), Decimal::new(1001, 3));
-                    Ok(())
-                })
-                .unwrap();
+            // Empty grid within `max_allowed_scale` must reject rather than emit an out-of-scale value.
+            let mut runner = TestRunner::new(cfg());
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &decimal_domain_strategy::<AnyDecDom>(1001, 3, 1009, 3, 2),
+                    &mut runner
+                )
+                .is_err()
+            );
         }
     }
 
@@ -5007,12 +5006,14 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<AnyDecPropDom>(1001, 3, 1009, 3, 2), |d| {
-                        prop_assert_eq!(*d.as_inner(), Decimal::new(1001, 3));
-                        Ok(())
-                    })
-                    .unwrap();
+                let mut runner = TestRunner::new(cfg());
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &decimal_domain_strategy::<AnyDecPropDom>(1001, 3, 1009, 3, 2),
+                        &mut runner
+                    )
+                    .is_err()
+                );
             }
         }
     }
