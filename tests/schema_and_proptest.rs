@@ -1367,3 +1367,250 @@ fn same_named_domains_in_distinct_modules_do_not_collide_in_json_schema() {
         assert_eq!(validator.is_valid(&json), expected, "jsonschema for {raw}: {json_schema}");
     }
 }
+
+fn assert_zero_rejects_and_valid_shrinks<S, F>(strategy: S, cases: u32, check: F)
+where
+    S: proptest::strategy::Strategy,
+    S::Value: core::fmt::Debug,
+    F: Fn(&S::Value),
+{
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+    let cfg = Config {
+        cases,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(cfg.clone());
+    runner
+        .run(&strategy, |val| {
+            check(&val);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut shrink_runner = TestRunner::new(Config { rng_seed: RngSeed::Fixed(42), ..cfg });
+    for _ in 0..8 {
+        let mut tree = strategy.new_tree(&mut shrink_runner).unwrap();
+        check(&tree.current());
+        for _ in 0..16 {
+            if !tree.simplify() {
+                break;
+            }
+            check(&tree.current());
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn all_core_strategies_satisfy_zero_rejection_and_shrink_invariants() {
+    use proptest::arbitrary::any;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // Integer domains
+    #[verin::domain(1..=65535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PortNum(u16);
+
+    #[verin::domain(-128..=127)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SignedByte(i8);
+
+    #[verin::domain(10..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AtLeastTen(u64);
+
+    #[verin::domain(..=500)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AtMostFiveHundred(u16);
+
+    assert_zero_rejects_and_valid_shrinks(any::<PortNum>(), 256, |p| {
+        assert!((1..=65535).contains(p.as_inner()));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<SignedByte>(), 256, |b| {
+        assert!((-128..=127).contains(b.as_inner()));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<AtLeastTen>(), 256, |n| {
+        assert!(*n.as_inner() >= 10);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<AtMostFiveHundred>(), 256, |n| {
+        assert!(*n.as_inner() <= 500);
+    });
+
+    // String & UTF-8 / path domains (including Codex controls "aé", "é", "ß")
+    #[verin::domain(normalize(trim), chars(1..=80), printable_line)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedTitle(String);
+
+    #[verin::domain(chars(1..=2), bytes(3..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MultiByteTag(String);
+
+    #[verin::domain(chars(2), bytes(3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoCharsThreeBytes(String);
+
+    #[verin::domain(chars(1), bytes(2 | 3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SingleWide(String);
+
+    #[verin::domain(chars(1), bytes(2), each_char('a' | 'ß'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MixedLit(String);
+
+    #[verin::domain(chars(1), bytes(2), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ShortPath(String);
+
+    #[verin::domain(bytes(40 | 64), each_char(ascii_hexdigit_lower))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct HashHex(String);
+
+    #[verin::domain(normal_relative_path, bytes(8 | 16))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FixedLenPath(String);
+
+    #[verin::domain(chars(0..=0))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EmptyOnly(String);
+
+    assert!(TwoCharsThreeBytes::try_from("aé").is_ok());
+    assert!(SingleWide::try_from("é").is_ok());
+    assert!(MixedLit::try_from("ß").is_ok());
+    assert!(ShortPath::try_from("ß").is_ok());
+
+    assert_zero_rejects_and_valid_shrinks(any::<TrimmedTitle>(), 256, |s| {
+        assert!((1..=80).contains(&s.as_inner().chars().count()));
+        assert_eq!(s.as_inner().trim(), s.as_inner());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<MultiByteTag>(), 256, |s| {
+        assert!((1..=2).contains(&s.as_inner().chars().count()));
+        assert!((3..=8).contains(&s.as_inner().len()));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<TwoCharsThreeBytes>(), 256, |s| {
+        assert_eq!(s.as_inner().chars().count(), 2);
+        assert_eq!(s.as_inner().len(), 3);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<SingleWide>(), 256, |s| {
+        assert_eq!(s.as_inner().chars().count(), 1);
+        assert!(matches!(s.as_inner().len(), 2 | 3));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<MixedLit>(), 256, |s| {
+        assert_eq!(s.as_inner(), "ß");
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<ShortPath>(), 256, |s| {
+        assert_eq!(s.as_inner().chars().count(), 1);
+        assert_eq!(s.as_inner().len(), 2);
+        assert!(<verin::NormalRelativePath as verin::Predicate<str>>::check(s.as_inner()).is_ok());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<HashHex>(), 256, |s| {
+        assert!(matches!(s.as_inner().len(), 40 | 64));
+        assert!(s.as_inner().bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<FixedLenPath>(), 256, |s| {
+        assert!(matches!(s.as_inner().len(), 8 | 16));
+        assert!(<verin::NormalRelativePath as verin::Predicate<str>>::check(s.as_inner()).is_ok());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<EmptyOnly>(), 256, |s| {
+        assert_eq!(s.as_inner(), "");
+    });
+
+    type RefinedStr = verin::Refined<
+        String,
+        verin::StrRule<verin::And<verin::LenChars<1, 8>, verin::EachChar<verin::AsciiLowercase>>>,
+    >;
+    assert_zero_rejects_and_valid_shrinks(any::<RefinedStr>(), 256, |s| {
+        assert!((1..=8).contains(&s.as_inner().chars().count()));
+        assert!(s.as_inner().chars().all(|c| c.is_ascii_lowercase()));
+    });
+
+    // Collections, distinctness, maps, ClosedSet, TotalMap, CharSet, Schema, check-free Model
+    fn id_key(n: &u16) -> &u16 {
+        n
+    }
+
+    #[verin::domain(len(1..=6))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedVec(Vec<u16>);
+
+    #[verin::domain(len(1..=6), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctVec(Vec<u16>);
+
+    #[verin::domain(len(1..=6), distinct_by(id_key))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctByVec(Vec<u16>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedMap(BTreeMap<u8, u16>);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Mode {
+        #[verin(wire = "fast")]
+        Fast,
+        #[verin(wire = "safe")]
+        Safe,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CheckFreeModel {
+        port: PortNum,
+        mode: Mode,
+        #[verin(1..=10)]
+        retries: u8,
+    }
+
+    assert_zero_rejects_and_valid_shrinks(any::<BoundedVec>(), 256, |v| {
+        assert!((1..=6).contains(&v.as_inner().len()));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<DistinctVec>(), 256, |v| {
+        assert!((1..=6).contains(&v.as_inner().len()));
+        assert_eq!(v.as_inner().iter().copied().collect::<BTreeSet<_>>().len(), v.as_inner().len());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<DistinctByVec>(), 256, |v| {
+        assert!((1..=6).contains(&v.as_inner().len()));
+        assert_eq!(v.as_inner().iter().copied().collect::<BTreeSet<_>>().len(), v.as_inner().len());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<BoundedMap>(), 256, |m| {
+        assert!((1..=4).contains(&m.as_inner().len()));
+    });
+    assert_zero_rejects_and_valid_shrinks(
+        verin::testing::bounded_map_strategy::<bool, u8>(2, 2),
+        256,
+        |m| {
+            assert_eq!(m.len(), 2);
+        },
+    );
+    assert_zero_rejects_and_valid_shrinks(
+        any::<verin::Refined<BTreeMap<u8, u16>, verin::LenEntries<1, 4>>>(),
+        256,
+        |m| {
+            assert!((1..=4).contains(&m.as_inner().len()));
+        },
+    );
+    assert_zero_rejects_and_valid_shrinks(any::<Mode>(), 256, |m| {
+        assert!(matches!(m, Mode::Fast | Mode::Safe));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<verin::TotalMap<Mode, u16>>(), 256, |tm| {
+        let _ = tm.get(Mode::Fast);
+        let _ = tm.get(Mode::Safe);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<verin::CharSet>(), 256, |cs| {
+        assert_eq!(cs.intersect(*cs), *cs);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<verin::Schema>(), 256, |s| {
+        let norm = s.intersect(s);
+        assert_eq!(norm.intersect(&norm), norm);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<CheckFreeModel>(), 256, |m| {
+        assert!((1..=65535).contains(m.port().as_inner()));
+        assert!((1..=10).contains(m.retries()));
+    });
+}

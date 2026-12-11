@@ -225,3 +225,232 @@ fn uuid_version_domain_macros_all_seven_rfc9562_versions() {
             .unwrap();
     }
 }
+
+#[cfg(feature = "proptest")]
+fn assert_zero_rejects_and_valid_shrinks<S, F>(strategy: S, cases: u32, check: F)
+where
+    S: proptest::strategy::Strategy,
+    S::Value: core::fmt::Debug,
+    F: Fn(&S::Value),
+{
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+    let cfg = Config {
+        cases,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(cfg.clone());
+    runner
+        .run(&strategy, |val| {
+            check(&val);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut shrink_runner = TestRunner::new(Config { rng_seed: RngSeed::Fixed(42), ..cfg });
+    for _ in 0..8 {
+        let mut tree = strategy.new_tree(&mut shrink_runner).unwrap();
+        check(&tree.current());
+        for _ in 0..16 {
+            if !tree.simplify() {
+                break;
+            }
+            check(&tree.current());
+        }
+    }
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn all_boundary_strategies_satisfy_zero_rejection_and_shrink_invariants() {
+    use core::time::Duration;
+    use proptest::arbitrary::any;
+    use std::cell::Cell;
+
+    // Floats (non-dyadic f32, finite f32/f64, negative f32, dyadic singletons, Refined<f32|f64>)
+    #[verin::domain(0.0..=0.1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32ZeroToTenth(f32);
+
+    #[verin::domain(0.1..=0.3)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32TenthToThreeTenths(f32);
+
+    #[verin::domain(-1.0..=-0.1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32NegRange(f32);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32Finite(f32);
+
+    #[verin::domain(0.9007415771484375..=0.9007415771484375)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F64Singleton(f64);
+
+    #[verin::domain(0.9007415771484375..=0.9007415771484375)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32Singleton(f32);
+
+    assert_zero_rejects_and_valid_shrinks(any::<F32ZeroToTenth>(), 256, |v| {
+        let x = f64::from(*v.as_inner());
+        assert!((0.0..=0.1).contains(&x));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<F32TenthToThreeTenths>(), 256, |v| {
+        let x = f64::from(*v.as_inner());
+        assert!((0.1..=0.3).contains(&x));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<F32NegRange>(), 256, |v| {
+        let x = f64::from(*v.as_inner());
+        assert!((-1.0..=-0.1).contains(&x));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<F32Finite>(), 256, |v| {
+        assert!(v.as_inner().is_finite());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<FiniteF64>(), 256, |v| {
+        assert!(v.as_inner().is_finite());
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<F64Singleton>(), 256, |v| {
+        assert_eq!(*v.as_inner(), 0.900_741_577_148_437_5);
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<F32Singleton>(), 256, |v| {
+        assert_eq!(*v.as_inner(), 59_031.0_f32 / 65_536.0_f32);
+    });
+    assert_zero_rejects_and_valid_shrinks(
+        any::<verin::Refined<f32, verin::FloatInRange<1, 10, 1, 1>>>(),
+        256,
+        |v| {
+            let x = f64::from(*v.as_inner());
+            assert!((0.1..=1.0).contains(&x));
+        },
+    );
+    assert_zero_rejects_and_valid_shrinks(any::<verin::Refined<f64, verin::Finite>>(), 256, |v| {
+        assert!(v.as_inner().is_finite());
+    });
+
+    // Durations (InRange, AtLeast, AtMost)
+    #[verin::domain(100ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DurRange(Duration);
+
+    #[verin::domain(250ms..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DurAtLeast(Duration);
+
+    #[verin::domain(..=10s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DurAtMost(Duration);
+
+    assert_zero_rejects_and_valid_shrinks(any::<DurRange>(), 256, |d| {
+        assert!((Duration::from_millis(100)..=Duration::from_secs(5)).contains(d.as_inner()));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<DurAtLeast>(), 256, |d| {
+        assert!(*d.as_inner() >= Duration::from_millis(250));
+    });
+    assert_zero_rejects_and_valid_shrinks(any::<DurAtMost>(), 256, |d| {
+        assert!(*d.as_inner() <= Duration::from_secs(10));
+    });
+
+    #[cfg(feature = "decimal")]
+    {
+        use rust_decimal::Decimal;
+
+        #[verin::domain(1.001..=1.010, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct PosHighScaleBound(Decimal);
+
+        #[verin::domain(-1.010..=-1.001, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct NegHighScaleBound(Decimal);
+
+        #[verin::domain(max_scale = 3)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct ScaleOnly3(Decimal);
+
+        assert_zero_rejects_and_valid_shrinks(any::<PosHighScaleBound>(), 256, |d| {
+            let v = *d.as_inner();
+            assert_eq!(v, Decimal::new(101, 2));
+            assert!(v.scale() <= 2);
+        });
+        assert_zero_rejects_and_valid_shrinks(any::<NegHighScaleBound>(), 256, |d| {
+            let v = *d.as_inner();
+            assert_eq!(v, Decimal::new(-101, 2));
+            assert!(v.scale() <= 2);
+        });
+        let saw_nonzero_scale = Cell::new(false);
+        assert_zero_rejects_and_valid_shrinks(any::<ScaleOnly3>(), 256, |d| {
+            let s = d.as_inner().scale();
+            assert!(s <= 3);
+            if s > 0 {
+                saw_nonzero_scale.set(true);
+            }
+        });
+        assert!(saw_nonzero_scale.get(), "DecimalScaleOnly must actually sample non-zero scales");
+    }
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::{Datelike, NaiveDate};
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct WindowDateModel {
+            #[verin(2025-01-01..=2035-12-31)]
+            day: NaiveDate,
+        }
+
+        let lo = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let hi = NaiveDate::from_ymd_opt(2035, 12, 31).unwrap();
+        assert_zero_rejects_and_valid_shrinks(any::<WindowDateModel>(), 256, |m| {
+            assert!((lo..=hi).contains(m.day()));
+        });
+        assert_zero_rejects_and_valid_shrinks(
+            verin::testing::date_range_strategy(lo.num_days_from_ce(), hi.num_days_from_ce()),
+            256,
+            |d| {
+                assert!((lo..=hi).contains(d));
+            },
+        );
+    }
+
+    #[cfg(feature = "url")]
+    {
+        use url::Url;
+
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct ApiHook(Url);
+
+        assert_zero_rejects_and_valid_shrinks(any::<ApiHook>(), 256, |u| {
+            assert!(matches!(u.as_inner().scheme(), "http" | "https"));
+            assert_eq!(u.as_inner().username(), "");
+            assert!(u.as_inner().fragment().is_none());
+        });
+        assert_zero_rejects_and_valid_shrinks(
+            any::<verin::Refined<Url, verin::HttpUrl>>(),
+            256,
+            |u| {
+                assert!(matches!(u.as_inner().scheme(), "http" | "https"));
+            },
+        );
+    }
+
+    #[cfg(feature = "uuid")]
+    {
+        use uuid::{Uuid, Variant};
+
+        #[verin::domain(uuid_v8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct IdV8Prop(Uuid);
+
+        assert_zero_rejects_and_valid_shrinks(any::<IdV8Prop>(), 256, |id| {
+            assert_eq!(id.as_inner().get_variant(), Variant::RFC4122);
+            assert_eq!(id.as_inner().get_version_num(), 8);
+        });
+    }
+}
