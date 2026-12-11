@@ -598,6 +598,7 @@ pub fn expand_string_domain(
     vis: &Visibility,
     name: &Ident,
     attrs: &[syn::Attribute],
+    inner_ty: &Type,
     args: &StrDomainArgs,
 ) -> TokenStream {
     let err_name = format_ident!("{name}Error");
@@ -934,7 +935,13 @@ pub fn expand_string_domain(
             (plain_struct_and_impl, TokenStream::new())
         };
 
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
+    let carrier_check = quote! {
+        const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
+    };
+
     quote! {
+        #carrier_check
         #gate_asserts
 
         /// Domain validation error returned when constructing this type.
@@ -1271,6 +1278,7 @@ mod tests {
         fn expands_all_string_predicates_normalizers_borrowed_and_flags() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Code");
+            let str_ty: syn::Type = syn::parse_quote!(String);
             let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
             let expected_char_pred = concat!(
                 ":: verin :: CharOr < ",
@@ -1300,6 +1308,7 @@ mod tests {
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![
                         StrNorm::Trim,
@@ -1334,6 +1343,11 @@ mod tests {
                 },
             )
             .to_string();
+            assert!(
+                full.contains(
+                    "const _ : fn (:: verin :: __private :: String) -> String = | v | v ;"
+                )
+            );
             assert!(full.contains(
                 "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
             ));
@@ -1361,6 +1375,7 @@ mod tests {
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![StrPredSpec::BytesEither(40, 64)],
@@ -1394,6 +1409,7 @@ mod tests {
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![
@@ -1416,6 +1432,7 @@ mod tests {
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![StrPredSpec::NonEmpty],
@@ -1448,10 +1465,12 @@ mod tests {
         fn suppresses_arbitrary_and_marks_opaque_for_non_ascii_literal_only_each_char() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Accent");
+            let str_ty: syn::Type = syn::parse_quote!(String);
             let non_ascii_only = expand_string_domain(
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![
@@ -1471,6 +1490,7 @@ mod tests {
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
                     predicates: vec![
@@ -1492,11 +1512,13 @@ mod tests {
         fn emits_verus_block_only_for_verus_eligible_string_domains() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
 
             let eligible = expand_string_domain(
                 &vis,
                 &name,
                 &[],
+                &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![
                         StrNorm::TrimAscii,
@@ -1553,7 +1575,8 @@ mod tests {
                     error_copy: false,
                 },
             ] {
-                let rendered = expand_string_domain(&vis, &name, &[], &ineligible_args).to_string();
+                let rendered =
+                    expand_string_domain(&vis, &name, &[], &str_ty, &ineligible_args).to_string();
                 assert!(!rendered.contains("__verin_verus_str_Token"));
             }
         }
@@ -1825,6 +1848,7 @@ mod proptests {
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("StrDom{suffix}");
                 let ref_name = format_ident!("StrDom{suffix}Ref");
+                let str_ty: syn::Type = syn::parse_quote!(String);
                 let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
                 let expected_char_pred = concat!(
                     ":: verin :: CharOr < ",
@@ -1878,6 +1902,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![
                             StrNorm::Trim,
@@ -1916,6 +1941,9 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(full.contains(
+                    "const _ : fn (:: verin :: __private :: String) -> String = | v | v ;"
+                ));
+                prop_assert!(full.contains(
                     "try_new_normalized :: < :: verin :: Chain < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiUppercase > , :: verin :: ToAsciiLowercase > > (raw)"
                 ));
                 prop_assert!(full.contains(&expected_len_chars));
@@ -1940,6 +1968,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![StrPredSpec::BytesEither(min, max_bytes)],
@@ -1966,6 +1995,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![
@@ -1986,6 +2016,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![StrPredSpec::NonEmpty],
@@ -2003,6 +2034,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![
@@ -2022,6 +2054,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![
@@ -2058,6 +2091,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
                         predicates: vec![
@@ -2082,6 +2116,7 @@ mod proptests {
                     &vis,
                     &name,
                     &[],
+                    &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![
                             StrNorm::TrimAscii,
@@ -2131,7 +2166,8 @@ mod proptests {
                         error_copy: false,
                     },
                 ] {
-                    let out = expand_string_domain(&vis, &name, &[], &ineligible).to_string();
+                    let out =
+                        expand_string_domain(&vis, &name, &[], &str_ty, &ineligible).to_string();
                     prop_assert!(!out.contains(&expected_verus_mod));
                 }
             }

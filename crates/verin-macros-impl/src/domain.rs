@@ -507,10 +507,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let (raw_constraint, widens_to, no_proptest) = match args.kind {
         DomainKind::String(str_args) => {
-            return Ok(expand_string_domain(vis, name, attrs, &str_args));
+            return Ok(expand_string_domain(vis, name, attrs, inner_ty, &str_args));
         }
         DomainKind::Duration { constraint: dur, no_proptest } => {
-            return Ok(expand_duration_domain(vis, name, attrs, &dur, no_proptest));
+            return Ok(expand_duration_domain(vis, name, attrs, inner_ty, &dur, no_proptest));
         }
         DomainKind::Collection(coll) => {
             return expand_collection_domain(vis, name, attrs, inner_ty, &coll);

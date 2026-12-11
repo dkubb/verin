@@ -1,0 +1,5 @@
+error[E0308]: mismatched types
+ --> tests/ui/reject_string_wrong_carrier.rs:3:19
+  |
+3 | pub struct BadStr(u64);
+  |                   ^^^ expected `u64`, found `String`

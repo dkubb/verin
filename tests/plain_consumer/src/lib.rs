@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+use core::time::Duration;
+
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
