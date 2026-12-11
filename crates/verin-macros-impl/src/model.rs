@@ -70,10 +70,18 @@ impl Parse for CheckSpec {
     }
 }
 
+type NaiveDateCeDays = verin_core::Refined<
+    i32,
+    verin_core::Within<
+        { verin_core::NAIVE_DATE_MIN_CE_DAYS as i128 },
+        { verin_core::NAIVE_DATE_MAX_CE_DAYS as i128 },
+    >,
+>;
+
 enum FieldConstraint {
-    DateRange(i32, i32),
-    DateAtLeast(i32),
-    DateAtMost(i32),
+    DateRange(NaiveDateCeDays, NaiveDateCeDays),
+    DateAtLeast(NaiveDateCeDays),
+    DateAtMost(NaiveDateCeDays),
     LenItems(usize, usize),
     LenEntries(usize, usize),
     Bytes(usize, usize),
@@ -88,7 +96,7 @@ fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
     input.peek(LitInt) && input.peek2(Token![-]) && input.peek3(LitInt)
 }
 
-fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(i32, Span)> {
+fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
     let year_lit: LitInt = input.parse()?;
     let span = year_lit.span();
     let year: i32 = year_lit.base10_parse()?;
@@ -101,13 +109,13 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(i32, Span)> {
     let days = verin_core::ymd_to_ce_days(year, month, day).ok_or_else(|| {
         syn::Error::new(span, format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"))
     })?;
-    if !(verin_core::NAIVE_DATE_MIN_CE_DAYS..=verin_core::NAIVE_DATE_MAX_CE_DAYS).contains(&days) {
-        return Err(syn::Error::new(
+    let refined_days = NaiveDateCeDays::const_try_new(days).map_err(|_| {
+        syn::Error::new(
             span,
             format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
-        ));
-    }
-    Ok((days, span))
+        )
+    })?;
+    Ok((refined_days, span))
 }
 
 fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
@@ -297,21 +305,31 @@ fn constraint_tokens(
     field_ty: &Type,
 ) -> (TokenStream, TokenStream, TokenStream) {
     match constraint {
-        FieldConstraint::DateRange(min, max) => (
-            quote! { ::verin::DateInRange<#min, #max> },
-            quote! { ::verin::RangeError<#field_ty> },
-            quote! { ::verin::__private::force_gate::<::verin::__private::DateRangeGate<#min, #max>>(); },
-        ),
-        FieldConstraint::DateAtLeast(min) => (
-            quote! { ::verin::DateAtLeast<#min> },
-            quote! { ::verin::BelowMin<#field_ty> },
-            quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#min>>(); },
-        ),
-        FieldConstraint::DateAtMost(max) => (
-            quote! { ::verin::DateAtMost<#max> },
-            quote! { ::verin::AboveMax<#field_ty> },
-            quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#max>>(); },
-        ),
+        FieldConstraint::DateRange(min, max) => {
+            let min = *min.as_inner();
+            let max = *max.as_inner();
+            (
+                quote! { ::verin::DateInRange<#min, #max> },
+                quote! { ::verin::RangeError<#field_ty> },
+                quote! { ::verin::__private::force_gate::<::verin::__private::DateRangeGate<#min, #max>>(); },
+            )
+        }
+        FieldConstraint::DateAtLeast(min) => {
+            let min = *min.as_inner();
+            (
+                quote! { ::verin::DateAtLeast<#min> },
+                quote! { ::verin::BelowMin<#field_ty> },
+                quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#min>>(); },
+            )
+        }
+        FieldConstraint::DateAtMost(max) => {
+            let max = *max.as_inner();
+            (
+                quote! { ::verin::DateAtMost<#max> },
+                quote! { ::verin::AboveMax<#field_ty> },
+                quote! { ::verin::__private::force_gate::<::verin::__private::DateBoundGate<#max>>(); },
+            )
+        }
         FieldConstraint::LenItems(min, max) => (
             quote! { ::verin::LenItems<#min, #max> },
             quote! { ::verin::LenError },
@@ -369,13 +387,17 @@ fn field_arb_spec<'a>(
     };
     let strat_expr = match c {
         FieldConstraint::DateRange(min, max) => {
+            let min = *min.as_inner();
+            let max = *max.as_inner();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtLeast(min) => {
+            let min = *min.as_inner();
             let max = min.saturating_add(36_500);
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtMost(max) => {
+            let max = *max.as_inner();
             let min = max.saturating_sub(36_500);
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }

@@ -11,8 +11,8 @@ use syn::{
 };
 
 use crate::domain_boundary::{
-    BoundaryDomainArgs, DecimalLit, expand_boundary_domain, looks_like_float_or_decimal_range,
-    parse_decimal_or_float_range,
+    BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
+    expand_boundary_domain, looks_like_float_or_decimal_range, parse_decimal_or_float_range,
 };
 use crate::domain_collection::{
     CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
@@ -62,10 +62,10 @@ impl Parse for DomainArgs {
         let mut vec_distinct: Option<VecDistinct> = None;
         let mut map_len: Option<(usize, usize)> = None;
         let mut dec_range: Option<(DecimalLit, DecimalLit)> = None;
-        let mut max_scale: Option<u32> = None;
+        let mut max_scale: Option<DecimalScale> = None;
         let mut finite = false;
         let mut http_url = false;
-        let mut uuid_version: Option<u8> = None;
+        let mut uuid_version: Option<Rfc9562Version> = None;
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
@@ -192,17 +192,10 @@ impl Parse for DomainArgs {
                         let _: Token![=] = input.parse()?;
                         let lit: syn::LitInt = input.parse()?;
                         let scale: u32 = lit.base10_parse()?;
-                        let refined_scale =
-                            verin_core::Refined::<u32, verin_core::AtMost<28>>::const_try_new(
-                                scale,
-                            )
-                            .map_err(|_| {
-                                syn::Error::new(
-                                    lit.span(),
-                                    "`max_scale` must be <= 28 for `Decimal`",
-                                )
-                            })?;
-                        max_scale = Some(*refined_scale.as_inner());
+                        let refined_scale = DecimalScale::const_try_new(scale).map_err(|_| {
+                            syn::Error::new(lit.span(), "`max_scale` must be <= 28 for `Decimal`")
+                        })?;
+                        max_scale = Some(refined_scale);
                     }
                     "finite" => {
                         finite = true;
@@ -210,30 +203,21 @@ impl Parse for DomainArgs {
                     "http_url" => {
                         http_url = true;
                     }
-                    "uuid_v1" | "uuid_v3" | "uuid_v4" | "uuid_v5" | "uuid_v6" | "uuid_v7"
-                    | "uuid_v8" => {
-                        if uuid_version.is_some() {
+                    other => {
+                        if let Some(v) = Rfc9562Version::from_clause(other) {
+                            if uuid_version.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate UUID version clause in `#[verin::domain]`",
+                                ));
+                            }
+                            uuid_version = Some(v);
+                        } else {
                             return Err(syn::Error::new(
                                 ident.span(),
-                                "duplicate UUID version clause in `#[verin::domain]`",
+                                format!("unrecognized `#[verin::domain]` clause `{ident}`"),
                             ));
                         }
-                        let v = match ident.to_string().as_str() {
-                            "uuid_v1" => 1,
-                            "uuid_v3" => 3,
-                            "uuid_v4" => 4,
-                            "uuid_v5" => 5,
-                            "uuid_v6" => 6,
-                            "uuid_v7" => 7,
-                            _ => 8,
-                        };
-                        uuid_version = Some(v);
-                    }
-                    _ => {
-                        return Err(syn::Error::new(
-                            ident.span(),
-                            format!("unrecognized `#[verin::domain]` clause `{ident}`"),
-                        ));
                     }
                 }
             } else {
@@ -284,8 +268,8 @@ impl Parse for DomainArgs {
             ) => (
                 None,
                 Some(BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: min, scale: 0 },
-                    max: DecimalLit { mantissa: max, scale: 0 },
+                    min: DecimalLit { mantissa: min, scale: DECIMAL_SCALE_ZERO },
+                    max: DecimalLit { mantissa: max, scale: DECIMAL_SCALE_ZERO },
                     max_scale: Some(ms),
                 }),
             ),
@@ -978,9 +962,11 @@ mod test_support {
             }
             DomainKind::Duration { constraint, no_proptest } => {
                 let c = match constraint {
-                    DurationConstraint::AtMost(hi) => format!("AtMost({hi})"),
-                    DurationConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
-                    DurationConstraint::InRange(lo, hi) => format!("InRange({lo},{hi})"),
+                    DurationConstraint::AtMost(hi) => format!("AtMost({})", hi.as_nanos()),
+                    DurationConstraint::AtLeast(lo) => format!("AtLeast({})", lo.as_nanos()),
+                    DurationConstraint::InRange(lo, hi) => {
+                        format!("InRange({},{})", lo.as_nanos(), hi.as_nanos())
+                    }
                 };
                 format!("Dur:{c}:np={no_proptest}")
             }
@@ -1015,13 +1001,19 @@ mod test_support {
             DomainKind::Boundary { args, no_proptest } => {
                 let a = match args {
                     BoundaryDomainArgs::DecimalRange { min, max, max_scale } => format!(
-                        "DecRange({},{}:{},{}:ms={max_scale:?})",
-                        min.mantissa, min.scale, max.mantissa, max.scale
+                        "DecRange({},{}:{},{}:ms={:?})",
+                        min.mantissa,
+                        min.scale.as_inner(),
+                        max.mantissa,
+                        max.scale.as_inner(),
+                        max_scale.map(|s| *s.as_inner())
                     ),
-                    BoundaryDomainArgs::DecimalScaleOnly(s) => format!("DecScale({s})"),
+                    BoundaryDomainArgs::DecimalScaleOnly(s) => {
+                        format!("DecScale({})", s.as_inner())
+                    }
                     BoundaryDomainArgs::Finite => "Finite".to_owned(),
                     BoundaryDomainArgs::HttpUrl => "HttpUrl".to_owned(),
-                    BoundaryDomainArgs::UuidVersion(v) => format!("UuidV{v}"),
+                    BoundaryDomainArgs::UuidVersion(v) => format!("UuidV{}", v.as_u8()),
                 };
                 format!("Bnd:{a}:np={no_proptest}")
             }

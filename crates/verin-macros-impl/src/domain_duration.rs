@@ -1,5 +1,7 @@
 //! Duration literal range parsing and codegen for `#[verin::domain(...)]`.
 
+use core::time::Duration;
+
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
@@ -11,9 +13,9 @@ use crate::serde_emit::emit_refined_serde;
 
 #[cfg_attr(test, derive(Debug, Clone, Copy))]
 pub enum DurationConstraint {
-    InRange(u128, u128),
-    AtLeast(u128),
-    AtMost(u128),
+    InRange(Duration, Duration),
+    AtLeast(Duration),
+    AtMost(Duration),
 }
 
 #[cfg(test)]
@@ -25,10 +27,12 @@ impl proptest::arbitrary::Arbitrary for DurationConstraint {
         use proptest::strategy::Strategy as _;
 
         proptest::prop_oneof![
-            (0_u128..1_000_000_u128, 0_u128..1_000_000_u128)
-                .prop_map(|(a, span)| Self::InRange(a, a + span)),
-            (0_u128..1_000_000_u128).prop_map(Self::AtLeast),
-            (0_u128..1_000_000_u128).prop_map(Self::AtMost),
+            (0_u64..1_000_000_u64, 0_u64..1_000_000_u64).prop_map(|(a, span)| Self::InRange(
+                Duration::from_nanos(a),
+                Duration::from_nanos(a + span)
+            )),
+            (0_u64..1_000_000_u64).prop_map(|n| Self::AtLeast(Duration::from_nanos(n))),
+            (0_u64..1_000_000_u64).prop_map(|n| Self::AtMost(Duration::from_nanos(n))),
         ]
         .boxed()
     }
@@ -88,7 +92,7 @@ pub fn parse_duration_range(range: &ExprRange) -> syn::Result<DurationConstraint
     }
 }
 
-fn parse_duration_nanos(expr: &Expr) -> syn::Result<u128> {
+fn parse_duration_nanos(expr: &Expr) -> syn::Result<Duration> {
     let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = expr else {
         return Err(syn::Error::new(
             expr.span(),
@@ -114,11 +118,15 @@ fn parse_duration_nanos(expr: &Expr) -> syn::Result<u128> {
         .base10_digits()
         .parse()
         .map_err(|err| syn::Error::new(lit.span(), format!("invalid duration integer: {err}")))?;
-    let nanos = base
-        .checked_mul(multiplier)
-        .filter(|&n| n <= DURATION_MAX_NANOS)
-        .ok_or_else(|| syn::Error::new(lit.span(), "duration literal exceeds Duration::MAX"))?;
-    Ok(nanos)
+    base.checked_mul(multiplier)
+        .and_then(|nanos| {
+            u64::try_from(nanos / 1_000_000_000).ok().map(|secs| {
+                #[allow(clippy::cast_possible_truncation)]
+                let subsec_nanos = (nanos % 1_000_000_000) as u32;
+                Duration::new(secs, subsec_nanos)
+            })
+        })
+        .ok_or_else(|| syn::Error::new(lit.span(), "duration literal exceeds Duration::MAX"))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -134,134 +142,144 @@ pub fn expand_duration_domain(
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
 
     let (pred_ty, gate_ty, err_def, try_new_map) = match *constraint {
-        DurationConstraint::InRange(min, max) => (
-            quote!(::verin::DurationInRange<#min, #max>),
-            quote!(::verin::__private::DurationRangeGate<#min, #max>),
-            quote! {
-                /// Domain validation error returned when constructing this duration.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Duration fell below the allowed minimum.
-                    BelowMin {
-                        /// Rejected duration.
-                        value: ::core::time::Duration,
-                    },
-                    /// Duration exceeded the allowed maximum.
-                    AboveMax {
-                        /// Rejected duration.
-                        value: ::core::time::Duration,
-                    },
-                }
-
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::BelowMin { value } => {
-                                ::core::write!(f, "duration {value:?} is below the allowed minimum")
-                            }
-                            Self::AboveMax { value } => {
-                                ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
-                            }
-                        }
+        DurationConstraint::InRange(min, max) => {
+            let min = min.as_nanos();
+            let max = max.as_nanos();
+            (
+                quote!(::verin::DurationInRange<#min, #max>),
+                quote!(::verin::__private::DurationRangeGate<#min, #max>),
+                quote! {
+                    /// Domain validation error returned when constructing this duration.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Duration fell below the allowed minimum.
+                        BelowMin {
+                            /// Rejected duration.
+                            value: ::core::time::Duration,
+                        },
+                        /// Duration exceeded the allowed maximum.
+                        AboveMax {
+                            /// Rejected duration.
+                            value: ::core::time::Duration,
+                        },
                     }
-                }
 
-                impl ::core::error::Error for #err_name {}
-            },
-            quote! {
-                match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
-                        ::core::result::Result::Err(#err_name::BelowMin { value })
-                    }
-                    ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
-                        ::core::result::Result::Err(#err_name::AboveMax { value })
-                    }
-                }
-            },
-        ),
-        DurationConstraint::AtLeast(min) => (
-            quote!(::verin::DurationAtLeast<#min>),
-            quote!(::verin::__private::DurationBoundGate<#min>),
-            quote! {
-                /// Domain validation error returned when constructing this duration.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Duration fell below the allowed minimum.
-                    BelowMin {
-                        /// Rejected duration.
-                        value: ::core::time::Duration,
-                    },
-                }
-
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::BelowMin { value } => {
-                                ::core::write!(f, "duration {value:?} is below the allowed minimum")
+                    impl ::core::fmt::Display for #err_name {
+                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                            match self {
+                                Self::BelowMin { value } => {
+                                    ::core::write!(f, "duration {value:?} is below the allowed minimum")
+                                }
+                                Self::AboveMax { value } => {
+                                    ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
+                                }
                             }
                         }
                     }
-                }
 
-                impl ::core::error::Error for #err_name {}
-            },
-            quote! {
-                match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(::verin::BelowMin { value }) => {
-                        ::core::result::Result::Err(#err_name::BelowMin { value })
+                    impl ::core::error::Error for #err_name {}
+                },
+                quote! {
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(raw) {
+                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value })
+                        }
+                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                        }
                     }
-                }
-            },
-        ),
-        DurationConstraint::AtMost(max) => (
-            quote!(::verin::DurationAtMost<#max>),
-            quote!(::verin::__private::DurationBoundGate<#max>),
-            quote! {
-                /// Domain validation error returned when constructing this duration.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                #[allow(clippy::exhaustive_enums)]
-                #vis enum #err_name {
-                    /// Duration exceeded the allowed maximum.
-                    AboveMax {
-                        /// Rejected duration.
-                        value: ::core::time::Duration,
-                    },
-                }
+                },
+            )
+        }
+        DurationConstraint::AtLeast(min) => {
+            let min = min.as_nanos();
+            (
+                quote!(::verin::DurationAtLeast<#min>),
+                quote!(::verin::__private::DurationBoundGate<#min>),
+                quote! {
+                    /// Domain validation error returned when constructing this duration.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Duration fell below the allowed minimum.
+                        BelowMin {
+                            /// Rejected duration.
+                            value: ::core::time::Duration,
+                        },
+                    }
 
-                impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            Self::AboveMax { value } => {
-                                ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
+                    impl ::core::fmt::Display for #err_name {
+                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                            match self {
+                                Self::BelowMin { value } => {
+                                    ::core::write!(f, "duration {value:?} is below the allowed minimum")
+                                }
                             }
                         }
                     }
-                }
 
-                impl ::core::error::Error for #err_name {}
-            },
-            quote! {
-                match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(::verin::AboveMax { value }) => {
-                        ::core::result::Result::Err(#err_name::AboveMax { value })
+                    impl ::core::error::Error for #err_name {}
+                },
+                quote! {
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(raw) {
+                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                        ::core::result::Result::Err(::verin::BelowMin { value }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value })
+                        }
                     }
-                }
-            },
-        ),
+                },
+            )
+        }
+        DurationConstraint::AtMost(max) => {
+            let max = max.as_nanos();
+            (
+                quote!(::verin::DurationAtMost<#max>),
+                quote!(::verin::__private::DurationBoundGate<#max>),
+                quote! {
+                    /// Domain validation error returned when constructing this duration.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Duration exceeded the allowed maximum.
+                        AboveMax {
+                            /// Rejected duration.
+                            value: ::core::time::Duration,
+                        },
+                    }
+
+                    impl ::core::fmt::Display for #err_name {
+                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                            match self {
+                                Self::AboveMax { value } => {
+                                    ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
+                                }
+                            }
+                        }
+                    }
+
+                    impl ::core::error::Error for #err_name {}
+                },
+                quote! {
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(raw) {
+                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                        ::core::result::Result::Err(::verin::AboveMax { value }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                        }
+                    }
+                },
+            )
+        }
     };
 
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     let (arb_min, arb_max) = match *constraint {
-        DurationConstraint::InRange(min, max) => (min, max),
-        DurationConstraint::AtLeast(min) => (min, DURATION_MAX_NANOS),
-        DurationConstraint::AtMost(max) => (0, max),
+        DurationConstraint::InRange(min, max) => (min.as_nanos(), max.as_nanos()),
+        DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
+        DurationConstraint::AtMost(max) => (0, max.as_nanos()),
     };
     let arb_impl = if no_proptest {
         TokenStream::new()
@@ -469,9 +487,9 @@ mod tests {
         #[test]
         fn parses_all_duration_units_and_range_forms() {
             let unwrap_constraint = |c: DurationConstraint| match c {
-                DurationConstraint::InRange(lo, hi) => ("in_range", lo, hi),
-                DurationConstraint::AtLeast(lo) => ("at_least", lo, 0),
-                DurationConstraint::AtMost(hi) => ("at_most", 0, hi),
+                DurationConstraint::InRange(lo, hi) => ("in_range", lo.as_nanos(), hi.as_nanos()),
+                DurationConstraint::AtLeast(lo) => ("at_least", lo.as_nanos(), 0),
+                DurationConstraint::AtMost(hi) => ("at_most", 0, hi.as_nanos()),
             };
 
             let r1: ExprRange = syn::parse2(quote!(2ns..=3us)).unwrap();
@@ -555,7 +573,10 @@ mod tests {
                 &name,
                 &attrs,
                 &dur_ty,
-                &DurationConstraint::InRange(1, 1000),
+                &DurationConstraint::InRange(
+                    core::time::Duration::from_nanos(1),
+                    core::time::Duration::from_nanos(1000),
+                ),
                 false,
             )
             .to_string();
@@ -575,7 +596,7 @@ mod tests {
                 &name,
                 &attrs,
                 &dur_ty,
-                &DurationConstraint::AtLeast(10),
+                &DurationConstraint::AtLeast(core::time::Duration::from_nanos(10)),
                 false,
             )
             .to_string();
@@ -588,7 +609,7 @@ mod tests {
                 &name,
                 &attrs,
                 &dur_ty,
-                &DurationConstraint::AtMost(100),
+                &DurationConstraint::AtMost(core::time::Duration::from_nanos(100)),
                 true,
             )
             .to_string();
@@ -676,9 +697,11 @@ mod proptests {
                 let d_hi = syn::LitInt::new(&format!("{hi_gt}d"), proc_macro2::Span::call_site());
 
                 let unwrap_constraint = |c: DurationConstraint| match c {
-                    DurationConstraint::InRange(min, max) => ("in_range", min, max),
-                    DurationConstraint::AtLeast(min) => ("at_least", min, 0),
-                    DurationConstraint::AtMost(max) => ("at_most", 0, max),
+                    DurationConstraint::InRange(min, max) => {
+                        ("in_range", min.as_nanos(), max.as_nanos())
+                    }
+                    DurationConstraint::AtLeast(min) => ("at_least", min.as_nanos(), 0),
+                    DurationConstraint::AtMost(max) => ("at_most", 0, max.as_nanos()),
                 };
 
                 let r1: ExprRange = syn::parse2(quote!(#ns_lo..=#us_hi)).unwrap();
@@ -766,13 +789,14 @@ mod proptests {
             fn emits_exact_error_variants_for_all_duration_constraints(
                 suffix in 1u32..500u32,
                 any_constraint in any::<DurationConstraint>(),
-                a in 0u128..1_000_000u128,
-                span in 0u128..1_000_000u128,
+                a in 0u64..1_000_000u64,
+                span in 0u64..1_000_000u64,
             ) {
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Dur{suffix}");
                 let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
-                let hi = a + span;
+                let d_a = core::time::Duration::from_nanos(a);
+                let d_hi = core::time::Duration::from_nanos(a + span);
 
                 let rendered_any =
                     expand_duration_domain(&vis, &name, &[], &dur_ty, &any_constraint, false)
@@ -791,7 +815,7 @@ mod proptests {
                     &name,
                     &[],
                     &dur_ty,
-                    &DurationConstraint::InRange(a, hi),
+                    &DurationConstraint::InRange(d_a, d_hi),
                     false,
                 )
                 .to_string();
@@ -802,7 +826,7 @@ mod proptests {
                     &name,
                     &[],
                     &dur_ty,
-                    &DurationConstraint::AtLeast(a),
+                    &DurationConstraint::AtLeast(d_a),
                     false,
                 )
                 .to_string();
@@ -813,7 +837,7 @@ mod proptests {
                     &name,
                     &[],
                     &dur_ty,
-                    &DurationConstraint::AtMost(hi),
+                    &DurationConstraint::AtMost(d_hi),
                     true,
                 )
                 .to_string();

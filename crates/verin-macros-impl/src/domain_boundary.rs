@@ -16,22 +16,71 @@ use crate::schema_emit::{
 };
 use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde, emit_uuid_serde};
 
+/// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Rfc9562Version {
+    V1 = 1,
+    V3 = 3,
+    V4 = 4,
+    V5 = 5,
+    V6 = 6,
+    V7 = 7,
+    V8 = 8,
+}
+
+impl Rfc9562Version {
+    /// All seven RFC 9562 versions supported by `verin`.
+    #[cfg(test)]
+    pub const ALL: [Self; 7] =
+        [Self::V1, Self::V3, Self::V4, Self::V5, Self::V6, Self::V7, Self::V8];
+
+    /// Parse a `#[verin::domain(...)]` clause identifier into an RFC 9562 version.
+    pub fn from_clause(clause: &str) -> Option<Self> {
+        match clause {
+            "uuid_v1" => Some(Self::V1),
+            "uuid_v3" => Some(Self::V3),
+            "uuid_v4" => Some(Self::V4),
+            "uuid_v5" => Some(Self::V5),
+            "uuid_v6" => Some(Self::V6),
+            "uuid_v7" => Some(Self::V7),
+            "uuid_v8" => Some(Self::V8),
+            _ => None,
+        }
+    }
+
+    /// Return the numeric RFC 9562 version nibble (`1, 3, 4, 5, 6, 7, 8`).
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Fractional decimal scale proven `<= 28` (`DECIMAL_MAX_SCALE`).
+pub type DecimalScale =
+    verin_core::Refined<u32, verin_core::AtMost<{ verin_core::DECIMAL_MAX_SCALE as i128 }>>;
+
+/// Zero fractional scale (`0 <= 28`), proven at compile time.
+pub const DECIMAL_SCALE_ZERO: DecimalScale = match DecimalScale::const_try_new(0) {
+    Ok(v) => v,
+    Err(_) => panic!("0 <= DECIMAL_MAX_SCALE"),
+};
+
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
 /// integer literal token.
 #[derive(Clone, Copy)]
 pub struct DecimalLit {
     pub mantissa: i128,
-    pub scale: u32,
+    pub scale: DecimalScale,
 }
 
 /// Float/decimal range, `http_url`, or RFC 9562 `uuid_v*` specification parsed
 /// from `#[verin::domain]`.
 pub enum BoundaryDomainArgs {
-    DecimalRange { min: DecimalLit, max: DecimalLit, max_scale: Option<u32> },
-    DecimalScaleOnly(u32),
+    DecimalRange { min: DecimalLit, max: DecimalLit, max_scale: Option<DecimalScale> },
+    DecimalScaleOnly(DecimalScale),
     Finite,
     HttpUrl,
-    UuidVersion(u8),
+    UuidVersion(Rfc9562Version),
 }
 
 fn is_float_lit_expr(expr: &Expr) -> bool {
@@ -67,11 +116,12 @@ fn parse_decimal_lit_str(
         Some((i, f)) => (i, f),
         None => (cleaned.as_str(), ""),
     };
-    if frac_part.len() > 28 {
-        return Err(syn::Error::new(span, "decimal bound supports at most 28 fractional digits"));
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let scale = frac_part.len() as u32;
+    let scale = u32::try_from(frac_part.len())
+        .ok()
+        .and_then(|n| DecimalScale::try_new(n).ok())
+        .ok_or_else(|| {
+            syn::Error::new(span, "decimal bound supports at most 28 fractional digits")
+        })?;
     let combined =
         if negative { format!("-{int_part}{frac_part}") } else { format!("{int_part}{frac_part}") };
     let mantissa = combined
@@ -125,7 +175,7 @@ fn is_f32_type(ty: &Type) -> bool {
 
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
     let mut num = lit.mantissa;
-    let mut den: u128 = 10_u128.pow(lit.scale);
+    let mut den: u128 = 10_u128.pow(*lit.scale.as_inner());
     while den > 1 && num % 10 == 0 {
         num /= 10;
         den /= 10;
@@ -169,7 +219,7 @@ pub fn expand_boundary_domain(
             }
             (
                 expand_decimal(vis, name, attrs, inner_ty, &err_name, DecimalSpec::ScaleOnly(*ms)),
-                emit_decimal_arbitrary(name, -1_000_000, 0, 1_000_000, 0, *ms),
+                emit_decimal_arbitrary(name, -1_000_000, 0, 1_000_000, 0, *ms.as_inner()),
             )
         }
         BoundaryDomainArgs::DecimalRange { min, max, max_scale } => {
@@ -219,7 +269,7 @@ pub fn expand_boundary_domain(
                     ));
                 }
                 let (spec, allowed_scale) = match max_scale {
-                    Some(ms) => (DecimalSpec::RangeAndScale(*min, *max, *ms), *ms),
+                    Some(ms) => (DecimalSpec::RangeAndScale(*min, *max, *ms), *ms.as_inner()),
                     None => (DecimalSpec::RangeOnly(*min, *max), verin_core::DECIMAL_MAX_SCALE),
                 };
                 (
@@ -227,9 +277,9 @@ pub fn expand_boundary_domain(
                     emit_decimal_arbitrary(
                         name,
                         min.mantissa,
-                        min.scale,
+                        *min.scale.as_inner(),
                         max.mantissa,
-                        max.scale,
+                        *max.scale.as_inner(),
                         allowed_scale,
                     ),
                 )
@@ -250,8 +300,8 @@ pub fn expand_boundary_domain(
 #[derive(Clone, Copy)]
 enum DecimalSpec {
     RangeOnly(DecimalLit, DecimalLit),
-    ScaleOnly(u32),
-    RangeAndScale(DecimalLit, DecimalLit, u32),
+    ScaleOnly(DecimalScale),
+    RangeAndScale(DecimalLit, DecimalLit, DecimalScale),
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -623,9 +673,9 @@ fn expand_decimal(
                       err_variants: &mut Vec<TokenStream>,
                       display_arms: &mut Vec<TokenStream>| {
         let min_m = min.mantissa;
-        let min_s = min.scale;
+        let min_s = *min.scale.as_inner();
         let max_m = max.mantissa;
-        let max_s = max.scale;
+        let max_s = *max.scale.as_inner();
         gates.push(quote! {
             const _: () = ::verin::__private::force_gate::<
                 ::verin::__private::DecimalRangeGate<#min_m, #min_s, #max_m, #max_s>,
@@ -654,10 +704,11 @@ fn expand_decimal(
         quote! { ::verin::DecimalInRange<#min_m, #min_s, #max_m, #max_s> }
     };
 
-    let push_scale = |ms: u32,
+    let push_scale = |ms: DecimalScale,
                       gates: &mut Vec<TokenStream>,
                       err_variants: &mut Vec<TokenStream>,
                       display_arms: &mut Vec<TokenStream>| {
+        let ms = *ms.as_inner();
         gates.push(quote! {
             const _: () = ::verin::__private::force_gate::<
                 ::verin::__private::DecimalScaleGate<#ms>,
@@ -683,9 +734,10 @@ fn expand_decimal(
             let rp = push_range(min, max, &mut gates, &mut err_variants, &mut display_arms);
             let sp = push_scale(ms, &mut gates, &mut err_variants, &mut display_arms);
             let min_m = min.mantissa;
-            let min_s = min.scale;
+            let min_s = *min.scale.as_inner();
             let max_m = max.mantissa;
-            let max_s = max.scale;
+            let max_s = *max.scale.as_inner();
+            let ms = *ms.as_inner();
             gates.push(quote! {
                 const _: () = ::verin::__private::force_gate::<
                     ::verin::__private::DecimalRangeScaleGate<#min_m, #min_s, #max_m, #max_s, #ms>,
@@ -1079,10 +1131,11 @@ fn expand_uuid_version(
     attrs: &[Attribute],
     inner_ty: &Type,
     err_name: &Ident,
-    version: u8,
+    version: Rfc9562Version,
 ) -> TokenStream {
-    let pred_ty = quote! { ::verin::UuidVersion<#version> };
-    let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version> };
+    let version_u8 = version.as_u8();
+    let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
+    let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let serde_impls = emit_uuid_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_uuid_json_schema(name, version);
     quote! {
@@ -1248,7 +1301,7 @@ fn expand_uuid_version(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                ::verin::parse_uuid_version::<#version>(s).map(Self).map_err(#err_name::from_core)
+                ::verin::parse_uuid_version::<#version_u8>(s).map(Self).map_err(#err_name::from_core)
             }
         }
 
@@ -1260,6 +1313,41 @@ fn expand_uuid_version(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod rfc9562_version {
+        pub mod from_clause {
+            use super::super::super::Rfc9562Version;
+
+            #[test]
+            fn parses_all_seven_rfc9562_clauses_and_rejects_others() {
+                assert_eq!(Rfc9562Version::from_clause("uuid_v1"), Some(Rfc9562Version::V1));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v3"), Some(Rfc9562Version::V3));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v4"), Some(Rfc9562Version::V4));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v5"), Some(Rfc9562Version::V5));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v6"), Some(Rfc9562Version::V6));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v7"), Some(Rfc9562Version::V7));
+                assert_eq!(Rfc9562Version::from_clause("uuid_v8"), Some(Rfc9562Version::V8));
+                for bad in ["uuid_v0", "uuid_v2", "uuid_v9", "uuid", ""] {
+                    assert_eq!(Rfc9562Version::from_clause(bad), None);
+                }
+            }
+        }
+
+        pub mod as_u8 {
+            use super::super::super::Rfc9562Version;
+
+            #[test]
+            fn maps_every_version_to_its_rfc9562_nibble() {
+                assert_eq!(Rfc9562Version::V1.as_u8(), 1);
+                assert_eq!(Rfc9562Version::V3.as_u8(), 3);
+                assert_eq!(Rfc9562Version::V4.as_u8(), 4);
+                assert_eq!(Rfc9562Version::V5.as_u8(), 5);
+                assert_eq!(Rfc9562Version::V6.as_u8(), 6);
+                assert_eq!(Rfc9562Version::V7.as_u8(), 7);
+                assert_eq!(Rfc9562Version::V8.as_u8(), 8);
+            }
+        }
+    }
+
     mod looks_like_float_or_decimal_range {
         use quote::quote;
         use syn::ExprRange;
@@ -1295,23 +1383,23 @@ mod tests {
         fn parses_positive_negative_mixed_underscored_and_max_scale_bounds() {
             let r1: ExprRange = syn::parse2(quote!(0.01..=999_999.99)).unwrap();
             let (lo1, hi1) = parse_decimal_or_float_range(&r1).unwrap();
-            assert_eq!((lo1.mantissa, lo1.scale), (1, 2));
-            assert_eq!((hi1.mantissa, hi1.scale), (99_999_999, 2));
+            assert_eq!((lo1.mantissa, *lo1.scale.as_inner()), (1, 2));
+            assert_eq!((hi1.mantissa, *hi1.scale.as_inner()), (99_999_999, 2));
 
             let r2: ExprRange = syn::parse2(quote!(-1.5..=2)).unwrap();
             let (lo2, hi2) = parse_decimal_or_float_range(&r2).unwrap();
-            assert_eq!((lo2.mantissa, lo2.scale), (-15, 1));
-            assert_eq!((hi2.mantissa, hi2.scale), (2, 0));
+            assert_eq!((lo2.mantissa, *lo2.scale.as_inner()), (-15, 1));
+            assert_eq!((hi2.mantissa, *hi2.scale.as_inner()), (2, 0));
 
             let r3: ExprRange = syn::parse2(quote!(-2..=1.5)).unwrap();
             let (lo3, hi3) = parse_decimal_or_float_range(&r3).unwrap();
-            assert_eq!((lo3.mantissa, lo3.scale), (-2, 0));
-            assert_eq!((hi3.mantissa, hi3.scale), (15, 1));
+            assert_eq!((lo3.mantissa, *lo3.scale.as_inner()), (-2, 0));
+            assert_eq!((hi3.mantissa, *hi3.scale.as_inner()), (15, 1));
 
             let r28: ExprRange = syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
             let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
-            assert_eq!((lo28.mantissa, lo28.scale), (1, 28));
-            assert_eq!((hi28.mantissa, hi28.scale), (10, 1));
+            assert_eq!((lo28.mantissa, *lo28.scale.as_inner()), (1, 28));
+            assert_eq!((hi28.mantissa, *hi28.scale.as_inner()), (10, 1));
         }
 
         #[test]
@@ -1338,7 +1426,17 @@ mod tests {
     mod expand_boundary_domain {
         use quote::format_ident;
 
-        use super::super::{BoundaryDomainArgs, DecimalLit, expand_boundary_domain};
+        use super::super::{
+            BoundaryDomainArgs, DecimalLit, DecimalScale, Rfc9562Version, expand_boundary_domain,
+        };
+
+        fn dscale(n: u32) -> DecimalScale {
+            DecimalScale::try_new(n).unwrap()
+        }
+
+        fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
+            DecimalLit { mantissa, scale: dscale(scale) }
+        }
 
         #[test]
         #[allow(clippy::too_many_lines)]
@@ -1415,8 +1513,8 @@ mod tests {
                 &[],
                 &f64_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: 0, scale: 2 },
-                    max: DecimalLit { mantissa: 150, scale: 2 },
+                    min: dlit(0, 2),
+                    max: dlit(150, 2),
                     max_scale: None,
                 },
                 false,
@@ -1440,8 +1538,8 @@ mod tests {
                 &[],
                 &f64_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: 25, scale: 2 },
-                    max: DecimalLit { mantissa: 75, scale: 2 },
+                    min: dlit(25, 2),
+                    max: dlit(75, 2),
                     max_scale: None,
                 },
                 false,
@@ -1459,8 +1557,8 @@ mod tests {
                 &[],
                 &f64_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: 5, scale: 2 },
-                    max: DecimalLit { mantissa: 120, scale: 2 },
+                    min: dlit(5, 2),
+                    max: dlit(120, 2),
                     max_scale: None,
                 },
                 false,
@@ -1478,8 +1576,8 @@ mod tests {
                 &[],
                 &f64_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: -20, scale: 0 },
-                    max: DecimalLit { mantissa: 10, scale: 0 },
+                    min: dlit(-20, 0),
+                    max: dlit(10, 0),
                     max_scale: None,
                 },
                 false,
@@ -1497,8 +1595,8 @@ mod tests {
                 &[],
                 &f32_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: -250, scale: 2 },
-                    max: DecimalLit { mantissa: -10, scale: 2 },
+                    min: dlit(-250, 2),
+                    max: dlit(-10, 2),
                     max_scale: None,
                 },
                 false,
@@ -1515,7 +1613,7 @@ mod tests {
                 &name,
                 &[],
                 &dec_ty,
-                &BoundaryDomainArgs::DecimalScaleOnly(4),
+                &BoundaryDomainArgs::DecimalScaleOnly(dscale(4)),
                 false,
             )
             .unwrap()
@@ -1535,8 +1633,8 @@ mod tests {
                 &[],
                 &tuple_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: 0, scale: 1 },
-                    max: DecimalLit { mantissa: 1000, scale: 1 },
+                    min: dlit(0, 1),
+                    max: dlit(1000, 1),
                     max_scale: None,
                 },
                 false,
@@ -1558,9 +1656,9 @@ mod tests {
                 &[],
                 &dec_ty,
                 &BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: 1, scale: 2 },
-                    max: DecimalLit { mantissa: 99_999_999, scale: 2 },
-                    max_scale: Some(2),
+                    min: dlit(1, 2),
+                    max: dlit(99_999_999, 2),
+                    max_scale: Some(dscale(2)),
                 },
                 false,
             )
@@ -1586,7 +1684,7 @@ mod tests {
                 &name,
                 &[],
                 &uuid_ty,
-                &BoundaryDomainArgs::UuidVersion(7),
+                &BoundaryDomainArgs::UuidVersion(Rfc9562Version::V7),
                 false,
             )
             .unwrap()
@@ -1611,7 +1709,7 @@ mod tests {
                     &name,
                     &[],
                     &f32_ty,
-                    &BoundaryDomainArgs::DecimalScaleOnly(2),
+                    &BoundaryDomainArgs::DecimalScaleOnly(dscale(2)),
                     false,
                 )
                 .is_err()
@@ -1623,9 +1721,9 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 0, scale: 1 },
-                        max: DecimalLit { mantissa: 10, scale: 1 },
-                        max_scale: Some(2),
+                        min: dlit(0, 1),
+                        max: dlit(10, 1),
+                        max_scale: Some(dscale(2)),
                     },
                     false,
                 )
@@ -1638,8 +1736,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: i128::from(i64::MAX) + 1, scale: 0 },
-                        max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
+                        min: dlit(i128::from(i64::MAX) + 1, 0),
+                        max: dlit(i128::from(i64::MAX) + 2, 0),
                         max_scale: None,
                     },
                     false,
@@ -1653,8 +1751,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 0, scale: 1 },
-                        max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
+                        min: dlit(0, 1),
+                        max: dlit(i128::from(i64::MAX) + 2, 0),
                         max_scale: None,
                     },
                     false,
@@ -1668,8 +1766,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 1, scale: 20 },
-                        max: DecimalLit { mantissa: 10, scale: 1 },
+                        min: dlit(1, 20),
+                        max: dlit(10, 1),
                         max_scale: None,
                     },
                     false,
@@ -1684,8 +1782,8 @@ mod tests {
                     &[],
                     &f32_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 1, scale: 1 },
-                        max: DecimalLit { mantissa: 1, scale: 1 },
+                        min: dlit(1, 1),
+                        max: dlit(1, 1),
                         max_scale: None,
                     },
                     false,
@@ -1707,8 +1805,8 @@ mod tests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: -over_96, scale: 0 },
-                        max: DecimalLit { mantissa: 1, scale: 0 },
+                        min: dlit(-over_96, 0),
+                        max: dlit(1, 0),
                         max_scale: None,
                     },
                     false,
@@ -1722,8 +1820,8 @@ mod tests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 0, scale: 0 },
-                        max: DecimalLit { mantissa: over_96, scale: 0 },
+                        min: dlit(0, 0),
+                        max: dlit(over_96, 0),
                         max_scale: None,
                     },
                     false,
@@ -1745,8 +1843,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 5, scale: 1 },
-                        max: DecimalLit { mantissa: 50, scale: 2 },
+                        min: dlit(5, 1),
+                        max: dlit(50, 2),
                         max_scale: None,
                     },
                     false,
@@ -1760,8 +1858,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 3, scale: 1 },
-                        max: DecimalLit { mantissa: 25, scale: 2 },
+                        min: dlit(3, 1),
+                        max: dlit(25, 2),
                         max_scale: None,
                     },
                     false,
@@ -1775,8 +1873,8 @@ mod tests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 25, scale: 2 },
-                        max: DecimalLit { mantissa: 3, scale: 1 },
+                        min: dlit(25, 2),
+                        max: dlit(3, 1),
                         max_scale: None,
                     },
                     false,
@@ -1790,6 +1888,62 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod rfc9562_version {
+        pub mod from_clause {
+            use proptest::prelude::*;
+
+            use super::super::super::Rfc9562Version;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn roundtrips_valid_clauses_and_rejects_unknown_suffixes(
+                    idx in 0usize..Rfc9562Version::ALL.len(),
+                    bad in "[a-z0-9_]{0,12}",
+                ) {
+                    let v = Rfc9562Version::ALL[idx];
+                    let clause = format!("uuid_v{}", v.as_u8());
+                    prop_assert_eq!(Rfc9562Version::from_clause(&clause), Some(v));
+                    if !matches!(
+                        bad.as_str(),
+                        "uuid_v1" | "uuid_v3" | "uuid_v4" | "uuid_v5" | "uuid_v6" | "uuid_v7" | "uuid_v8"
+                    ) {
+                        prop_assert_eq!(Rfc9562Version::from_clause(&bad), None);
+                    }
+                }
+            }
+        }
+
+        pub mod as_u8 {
+            use proptest::prelude::*;
+
+            use super::super::super::Rfc9562Version;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn yields_distinct_valid_rfc9562_nibbles(
+                    i in 0usize..Rfc9562Version::ALL.len(),
+                    j in 0usize..Rfc9562Version::ALL.len(),
+                ) {
+                    let a = Rfc9562Version::ALL[i].as_u8();
+                    let b = Rfc9562Version::ALL[j].as_u8();
+                    prop_assert!(matches!(a, 1 | 3 | 4 | 5 | 6 | 7 | 8));
+                    prop_assert_eq!(a == b, i == j);
+                }
+            }
+        }
+    }
     mod looks_like_float_or_decimal_range {
         use proptest::prelude::*;
         use quote::quote;
@@ -1853,34 +2007,34 @@ mod proptests {
                 let r_pos: ExprRange = syn::parse2(quote!(#fa..=#fb)).unwrap();
                 let (lo, hi) = parse_decimal_or_float_range(&r_pos).unwrap();
                 prop_assert_eq!(lo.mantissa, i128::from(a) * 100 + i128::from(frac));
-                prop_assert_eq!(lo.scale, 2);
+                prop_assert_eq!(*lo.scale.as_inner(), 2);
                 prop_assert_eq!(hi.mantissa, i128::from(b) * 100 + i128::from(frac));
-                prop_assert_eq!(hi.scale, 2);
+                prop_assert_eq!(*hi.scale.as_inner(), 2);
 
                 let r_underscore: ExprRange = syn::parse2(quote!(0.01..=1_000.50)).unwrap();
                 let (ulo, uhi) = parse_decimal_or_float_range(&r_underscore).unwrap();
-                prop_assert_eq!((ulo.mantissa, ulo.scale), (1, 2));
-                prop_assert_eq!((uhi.mantissa, uhi.scale), (100_050, 2));
+                prop_assert_eq!((ulo.mantissa, *ulo.scale.as_inner()), (1, 2));
+                prop_assert_eq!((uhi.mantissa, *uhi.scale.as_inner()), (100_050, 2));
 
                 let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
                 let (nlo, nhi) = parse_decimal_or_float_range(&r_neg).unwrap();
                 prop_assert_eq!(nlo.mantissa, -(i128::from(a) * 100 + i128::from(frac)));
-                prop_assert_eq!(nlo.scale, 2);
+                prop_assert_eq!(*nlo.scale.as_inner(), 2);
                 prop_assert_eq!(nhi.mantissa, i128::from(b));
-                prop_assert_eq!(nhi.scale, 0);
+                prop_assert_eq!(*nhi.scale.as_inner(), 0);
 
                 let r_neg_int: ExprRange = syn::parse2(quote!(-#a..=#fb)).unwrap();
                 let (ilo, ihi) = parse_decimal_or_float_range(&r_neg_int).unwrap();
                 prop_assert_eq!(ilo.mantissa, -i128::from(a));
-                prop_assert_eq!(ilo.scale, 0);
+                prop_assert_eq!(*ilo.scale.as_inner(), 0);
                 prop_assert_eq!(ihi.mantissa, i128::from(b) * 100 + i128::from(frac));
-                prop_assert_eq!(ihi.scale, 2);
+                prop_assert_eq!(*ihi.scale.as_inner(), 2);
 
                 let r28: ExprRange =
                     syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
                 let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
-                prop_assert_eq!((lo28.mantissa, lo28.scale), (1, 28));
-                prop_assert_eq!((hi28.mantissa, hi28.scale), (10, 1));
+                prop_assert_eq!((lo28.mantissa, *lo28.scale.as_inner()), (1, 28));
+                prop_assert_eq!((hi28.mantissa, *hi28.scale.as_inner()), (10, 1));
 
                 for (bad, expected_msg) in [
                     (quote!(0.0..1.0), "closed inclusive range"),
@@ -1906,7 +2060,17 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::{BoundaryDomainArgs, DecimalLit, expand_boundary_domain};
+        use super::super::{
+            BoundaryDomainArgs, DecimalLit, DecimalScale, Rfc9562Version, expand_boundary_domain,
+        };
+
+        fn dscale(n: u32) -> DecimalScale {
+            DecimalScale::try_new(n).unwrap()
+        }
+
+        fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
+            DecimalLit { mantissa, scale: dscale(scale) }
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1924,6 +2088,7 @@ mod proptests {
                 span in 0i128..=100i128,
             ) {
                 let hi = lo + span;
+                let scale_ref = dscale(scale);
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Bound{suffix}");
                 let f32_ty: syn::Type = syn::parse_quote!(f32);
@@ -1985,8 +2150,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo * 10, scale: 1 },
-                        max: DecimalLit { mantissa: hi * 10 + 5, scale: 1 },
+                        min: dlit(lo * 10, 1),
+                        max: dlit(hi * 10 + 5, 1),
                         max_scale: None,
                     },
                     false,
@@ -2008,8 +2173,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 0, scale: 2 },
-                        max: DecimalLit { mantissa: 150, scale: 2 },
+                        min: dlit(0, 2),
+                        max: dlit(150, 2),
                         max_scale: None,
                     },
                     false,
@@ -2027,8 +2192,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 5, scale: 2 },
-                        max: DecimalLit { mantissa: 120, scale: 2 },
+                        min: dlit(5, 2),
+                        max: dlit(120, 2),
                         max_scale: None,
                     },
                     false,
@@ -2046,8 +2211,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 25, scale: 2 },
-                        max: DecimalLit { mantissa: 75, scale: 2 },
+                        min: dlit(25, 2),
+                        max: dlit(75, 2),
                         max_scale: None,
                     },
                     false,
@@ -2065,8 +2230,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: -20, scale: 0 },
-                        max: DecimalLit { mantissa: 10, scale: 0 },
+                        min: dlit(-20, 0),
+                        max: dlit(10, 0),
                         max_scale: None,
                     },
                     false,
@@ -2084,8 +2249,8 @@ mod proptests {
                     &[],
                     &f32_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: -250, scale: 2 },
-                        max: DecimalLit { mantissa: -10, scale: 2 },
+                        min: dlit(-250, 2),
+                        max: dlit(-10, 2),
                         max_scale: None,
                     },
                     false,
@@ -2102,7 +2267,7 @@ mod proptests {
                     &name,
                     &[],
                     &dec_ty,
-                    &BoundaryDomainArgs::DecimalScaleOnly(scale),
+                    &BoundaryDomainArgs::DecimalScaleOnly(scale_ref),
                     false,
                 )
                 .unwrap()
@@ -2124,9 +2289,9 @@ mod proptests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo, scale: 0 },
-                        max: DecimalLit { mantissa: hi, scale: 0 },
-                        max_scale: Some(scale),
+                        min: dlit(lo, 0),
+                        max: dlit(hi, 0),
+                        max_scale: Some(scale_ref),
                     },
                     false,
                 )
@@ -2149,8 +2314,8 @@ mod proptests {
                     &[],
                     &tuple_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo, scale: 0 },
-                        max: DecimalLit { mantissa: hi, scale: 0 },
+                        min: dlit(lo, 0),
+                        max: dlit(hi, 0),
                         max_scale: None,
                     },
                     false,
@@ -2167,7 +2332,7 @@ mod proptests {
                     &name,
                     &[],
                     &f32_ty,
-                    &BoundaryDomainArgs::DecimalScaleOnly(scale),
+                    &BoundaryDomainArgs::DecimalScaleOnly(scale_ref),
                     false,
                 )
                 .is_err();
@@ -2179,9 +2344,9 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo, scale: 0 },
-                        max: DecimalLit { mantissa: hi, scale: 0 },
-                        max_scale: Some(scale),
+                        min: dlit(lo, 0),
+                        max: dlit(hi, 0),
+                        max_scale: Some(scale_ref),
                     },
                     false,
                 )
@@ -2194,8 +2359,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: i128::from(i64::MAX) + 1, scale: 0 },
-                        max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
+                        min: dlit(i128::from(i64::MAX) + 1, 0),
+                        max: dlit(i128::from(i64::MAX) + 2, 0),
                         max_scale: None,
                     },
                     false,
@@ -2209,8 +2374,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 0, scale: 0 },
-                        max: DecimalLit { mantissa: i128::from(i64::MAX) + 2, scale: 0 },
+                        min: dlit(0, 0),
+                        max: dlit(i128::from(i64::MAX) + 2, 0),
                         max_scale: None,
                     },
                     false,
@@ -2224,8 +2389,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 1, scale: 20 },
-                        max: DecimalLit { mantissa: 1, scale: 0 },
+                        min: dlit(1, 20),
+                        max: dlit(1, 0),
                         max_scale: None,
                     },
                     false,
@@ -2238,8 +2403,8 @@ mod proptests {
                     &[],
                     &f32_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 1, scale: 1 },
-                        max: DecimalLit { mantissa: 1, scale: 1 },
+                        min: dlit(1, 1),
+                        max: dlit(1, 1),
                         max_scale: None,
                     },
                     false,
@@ -2254,8 +2419,8 @@ mod proptests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: -over_96, scale: 0 },
-                        max: DecimalLit { mantissa: hi, scale: 0 },
+                        min: dlit(-over_96, 0),
+                        max: dlit(hi, 0),
                         max_scale: None,
                     },
                     false,
@@ -2268,8 +2433,8 @@ mod proptests {
                     &[],
                     &dec_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo, scale: 0 },
-                        max: DecimalLit { mantissa: over_96, scale: 0 },
+                        min: dlit(lo, 0),
+                        max: dlit(over_96, 0),
                         max_scale: None,
                     },
                     false,
@@ -2283,8 +2448,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 5, scale: 1 },
-                        max: DecimalLit { mantissa: 50, scale: 2 },
+                        min: dlit(5, 1),
+                        max: dlit(50, 2),
                         max_scale: None,
                     },
                     false,
@@ -2298,8 +2463,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 25, scale: 2 },
-                        max: DecimalLit { mantissa: 3, scale: 1 },
+                        min: dlit(25, 2),
+                        max: dlit(3, 1),
                         max_scale: None,
                     },
                     false,
@@ -2313,8 +2478,8 @@ mod proptests {
                     &[],
                     &f64_ty,
                     &BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: 3, scale: 1 },
-                        max: DecimalLit { mantissa: 25, scale: 2 },
+                        min: dlit(3, 1),
+                        max: dlit(25, 2),
                         max_scale: None,
                     },
                     false,
@@ -2328,7 +2493,7 @@ mod proptests {
                     &name,
                     &[],
                     &uuid_ty,
-                    &BoundaryDomainArgs::UuidVersion(4),
+                    &BoundaryDomainArgs::UuidVersion(Rfc9562Version::V4),
                     false,
                 )
                 .unwrap()

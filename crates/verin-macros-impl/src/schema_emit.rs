@@ -59,8 +59,12 @@ pub fn emit_http_url_json_schema(_name: &Ident) -> TokenStream {
 /// Emit `impl schemars::JsonSchema` for an RFC 9562 versioned UUID domain
 /// (`"format": "uuid"`, 36-byte length, exact version + variant pattern).
 #[cfg(feature = "schemars")]
-pub fn emit_uuid_json_schema(name: &Ident, version: u8) -> TokenStream {
+pub fn emit_uuid_json_schema(
+    name: &Ident,
+    version: crate::domain_boundary::Rfc9562Version,
+) -> TokenStream {
     let schema_name = name.to_string();
+    let version = version.as_u8();
     quote! {
         impl ::verin::__private::schemars::JsonSchema for #name {
             fn schema_name() -> ::verin::__private::Cow<'static, str> {
@@ -77,7 +81,10 @@ pub fn emit_uuid_json_schema(name: &Ident, version: u8) -> TokenStream {
 }
 
 #[cfg(not(feature = "schemars"))]
-pub fn emit_uuid_json_schema(_name: &Ident, _version: u8) -> TokenStream {
+pub fn emit_uuid_json_schema(
+    _name: &Ident,
+    _version: crate::domain_boundary::Rfc9562Version,
+) -> TokenStream {
     TokenStream::new()
 }
 
@@ -474,7 +481,11 @@ pub fn emit_http_url_arbitrary(_name: &Ident) -> TokenStream {
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for RFC 9562
 /// versioned UUID domains.
 #[cfg(feature = "proptest")]
-pub fn emit_uuid_arbitrary(name: &Ident, version: u8) -> TokenStream {
+pub fn emit_uuid_arbitrary(
+    name: &Ident,
+    version: crate::domain_boundary::Rfc9562Version,
+) -> TokenStream {
+    let version = version.as_u8();
     quote! {
         impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
             type Parameters = ();
@@ -488,7 +499,10 @@ pub fn emit_uuid_arbitrary(name: &Ident, version: u8) -> TokenStream {
 }
 
 #[cfg(not(feature = "proptest"))]
-pub fn emit_uuid_arbitrary(_name: &Ident, _version: u8) -> TokenStream {
+pub fn emit_uuid_arbitrary(
+    _name: &Ident,
+    _version: crate::domain_boundary::Rfc9562Version,
+) -> TokenStream {
     TokenStream::new()
 }
 
@@ -901,11 +915,12 @@ mod tests {
         use quote::format_ident;
 
         use super::super::emit_uuid_json_schema;
+        use crate::domain_boundary::Rfc9562Version;
 
         #[test]
         fn emits_uuid_json_schema_according_to_feature() {
             let name = format_ident!("OrderId");
-            let rendered = emit_uuid_json_schema(&name, 7).to_string();
+            let rendered = emit_uuid_json_schema(&name, Rfc9562Version::V7).to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(rendered.contains("JsonSchema for OrderId"));
@@ -966,11 +981,12 @@ mod tests {
         use quote::format_ident;
 
         use super::super::emit_uuid_arbitrary;
+        use crate::domain_boundary::Rfc9562Version;
 
         #[test]
         fn emits_uuid_arbitrary_according_to_feature() {
             let name = format_ident!("OrderId");
-            let rendered = emit_uuid_arbitrary(&name, 7).to_string();
+            let rendered = emit_uuid_arbitrary(&name, Rfc9562Version::V7).to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(rendered.contains("Arbitrary for OrderId"));
@@ -1438,6 +1454,7 @@ mod proptests {
         use quote::format_ident;
 
         use super::super::emit_uuid_json_schema;
+        use crate::domain_boundary::Rfc9562Version;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1449,10 +1466,9 @@ mod proptests {
             #[test]
             fn emits_uuid_json_schema_for_any_ident_and_version(
                 suffix in 1u32..500u32,
-                idx in 0usize..7usize,
+                idx in 0usize..Rfc9562Version::ALL.len(),
             ) {
-                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
-                let v = VERSIONS[idx];
+                let v = Rfc9562Version::ALL[idx];
                 let name = format_ident!("Uuid{suffix}");
                 let rendered = emit_uuid_json_schema(&name, v).to_string();
                 #[cfg(feature = "schemars")]
@@ -1536,6 +1552,7 @@ mod proptests {
         use quote::format_ident;
 
         use super::super::emit_uuid_arbitrary;
+        use crate::domain_boundary::Rfc9562Version;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1547,10 +1564,9 @@ mod proptests {
             #[test]
             fn emits_uuid_strategy_for_any_ident_and_version(
                 suffix in 1u32..500u32,
-                idx in 0usize..7usize,
+                idx in 0usize..Rfc9562Version::ALL.len(),
             ) {
-                const VERSIONS: [u8; 7] = [1, 3, 4, 5, 6, 7, 8];
-                let v = VERSIONS[idx];
+                let v = Rfc9562Version::ALL[idx];
                 let name = format_ident!("Uuid{suffix}");
                 let rendered = emit_uuid_arbitrary(&name, v).to_string();
                 #[cfg(feature = "proptest")]
