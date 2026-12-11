@@ -21,7 +21,6 @@ use std::path::Path;
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use verin::TotalMap;
 use walkdir::WalkDir;
@@ -55,34 +54,6 @@ enum TcbFile {
 #[verin::domain(1..=1024)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PinnedSiteCount(usize);
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, verin::Value,
-)]
-struct TcbSiteKey {
-    file: TcbFile,
-    directive: TcbDirective,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
-struct ManifestEntry {
-    key: TcbSiteKey,
-    count: PinnedSiteCount,
-}
-
-impl ManifestEntry {
-    const fn new(file: TcbFile, directive: TcbDirective, count: PinnedSiteCount) -> Self {
-        Self { key: TcbSiteKey { file, directive }, count }
-    }
-
-    const fn key(&self) -> &TcbSiteKey {
-        &self.key
-    }
-}
-
-#[verin::domain(len(1..=64), distinct_by(ManifestEntry::key))]
-#[derive(Debug, Clone)]
-struct TcbManifest(Vec<ManifestEntry>);
 
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,40 +171,29 @@ fn soundness_token_messages() -> TotalMap<ForbiddenSoundnessToken, &'static str>
 
 /// Exact audited Verus TCB directive manifest matching `docs/verification.md`.
 ///
+/// Key uniqueness is enforced by construction via exhaustive pattern matching.
 /// Any addition, removal, or count drift fails verification until audited and
 /// updated in both this manifest and `docs/verification.md`.
-const TCB_MANIFEST: &[ManifestEntry] = &[
-    ManifestEntry::new(
-        TcbFile::KernelCarrier,
-        TcbDirective::Body,
-        PinnedSiteCount::const_new::<3>(),
-    ),
-    ManifestEntry::new(
-        TcbFile::KernelTraits,
-        TcbDirective::Body,
-        PinnedSiteCount::const_new::<1>(),
-    ),
-    ManifestEntry::new(TcbFile::VerusProofs, TcbDirective::Body, PinnedSiteCount::const_new::<7>()),
-    ManifestEntry::new(
-        TcbFile::VerusProofs,
-        TcbDirective::TraitSpecification,
-        PinnedSiteCount::const_new::<6>(),
-    ),
-    ManifestEntry::new(
-        TcbFile::VerusProofs,
-        TcbDirective::TypeSpecification,
-        PinnedSiteCount::const_new::<47>(),
-    ),
-    ManifestEntry::new(
-        TcbFile::VerusEmit,
-        TcbDirective::TypeSpecification,
-        PinnedSiteCount::const_new::<5>(),
-    ),
-];
+const fn pinned_tcb_count(file: TcbFile, directive: TcbDirective) -> Option<PinnedSiteCount> {
+    match (file, directive) {
+        (TcbFile::KernelCarrier, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<3>()),
+        (TcbFile::KernelTraits, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<1>()),
+        (TcbFile::VerusProofs, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<7>()),
+        (TcbFile::VerusProofs, TcbDirective::TraitSpecification) => {
+            Some(PinnedSiteCount::const_new::<6>())
+        }
+        (TcbFile::VerusProofs, TcbDirective::TypeSpecification) => {
+            Some(PinnedSiteCount::const_new::<47>())
+        }
+        (TcbFile::VerusEmit, TcbDirective::TypeSpecification) => {
+            Some(PinnedSiteCount::const_new::<5>())
+        }
+        _ => None,
+    }
+}
 
 struct HygieneVisitor {
     file: String,
-    allow_from_proven: bool,
     errors: Vec<String>,
 }
 
@@ -311,65 +271,46 @@ fn check_public_gate_name(
     }
 }
 
-fn check_public_gate_items(path_str: &str, items: &[syn::Item], errors: &mut Vec<String>) {
-    for item in items {
-        match item {
-            syn::Item::Use(item_use) => {
-                if matches!(item_use.vis, syn::Visibility::Public(_))
-                    && !has_doc_hidden(&item_use.attrs)
-                {
-                    check_public_use_tree(path_str, &item_use.tree, errors);
-                }
-            }
-            syn::Item::Struct(s) if !has_doc_hidden(&s.attrs) => {
-                check_public_gate_name(path_str, &s.vis, &s.ident, errors);
-            }
-            syn::Item::Enum(e) if !has_doc_hidden(&e.attrs) => {
-                check_public_gate_name(path_str, &e.vis, &e.ident, errors);
-            }
-            syn::Item::Union(u) if !has_doc_hidden(&u.attrs) => {
-                check_public_gate_name(path_str, &u.vis, &u.ident, errors);
-            }
-            syn::Item::Type(t) if !has_doc_hidden(&t.attrs) => {
-                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
-            }
-            syn::Item::Trait(t) if !has_doc_hidden(&t.attrs) => {
-                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
-            }
-            syn::Item::TraitAlias(t) if !has_doc_hidden(&t.attrs) => {
-                check_public_gate_name(path_str, &t.vis, &t.ident, errors);
-            }
-            syn::Item::Const(c) if !has_doc_hidden(&c.attrs) => {
-                check_public_gate_name(path_str, &c.vis, &c.ident, errors);
-            }
-            syn::Item::Static(s) if !has_doc_hidden(&s.attrs) => {
-                check_public_gate_name(path_str, &s.vis, &s.ident, errors);
-            }
-            syn::Item::Fn(f) if !has_doc_hidden(&f.attrs) => {
-                check_public_gate_name(path_str, &f.vis, &f.sig.ident, errors);
-            }
-            syn::Item::Mod(m) if !has_doc_hidden(&m.attrs) => {
-                check_public_gate_name(path_str, &m.vis, &m.ident, errors);
-                if matches!(m.vis, syn::Visibility::Public(_))
-                    && let Some((_, mod_items)) = &m.content
-                {
-                    check_public_gate_items(path_str, mod_items, errors);
-                }
-            }
-            _ => {}
-        }
+fn item_vis_ident_attrs(
+    item: &syn::Item,
+) -> Option<(&syn::Visibility, &syn::Ident, &[syn::Attribute])> {
+    match item {
+        syn::Item::Struct(s) => Some((&s.vis, &s.ident, &s.attrs)),
+        syn::Item::Enum(e) => Some((&e.vis, &e.ident, &e.attrs)),
+        syn::Item::Union(u) => Some((&u.vis, &u.ident, &u.attrs)),
+        syn::Item::Type(t) => Some((&t.vis, &t.ident, &t.attrs)),
+        syn::Item::Trait(t) => Some((&t.vis, &t.ident, &t.attrs)),
+        syn::Item::TraitAlias(t) => Some((&t.vis, &t.ident, &t.attrs)),
+        syn::Item::Const(c) => Some((&c.vis, &c.ident, &c.attrs)),
+        syn::Item::Static(s) => Some((&s.vis, &s.ident, &s.attrs)),
+        syn::Item::Fn(f) => Some((&f.vis, &f.sig.ident, &f.attrs)),
+        syn::Item::Mod(m) => Some((&m.vis, &m.ident, &m.attrs)),
+        _ => None,
     }
 }
 
-impl HygieneVisitor {
-    fn check_attrs(&mut self, attrs: &[syn::Attribute]) {
-        for attr in attrs {
-            if path_is_ident_raw(attr.path(), "coverage") {
-                self.errors.push(format!(
-                    "{}: forbidden #[coverage(...)] attribute (verin enforces 0 coverage(off) sites)",
-                    self.file
-                ));
+fn check_public_gate_items(path_str: &str, items: &[syn::Item], errors: &mut Vec<String>) {
+    for item in items {
+        if let syn::Item::Use(item_use) = item {
+            if matches!(item_use.vis, syn::Visibility::Public(_))
+                && !has_doc_hidden(&item_use.attrs)
+            {
+                check_public_use_tree(path_str, &item_use.tree, errors);
             }
+            continue;
+        }
+        let Some((vis, ident, attrs)) = item_vis_ident_attrs(item) else {
+            continue;
+        };
+        if has_doc_hidden(attrs) {
+            continue;
+        }
+        check_public_gate_name(path_str, vis, ident, errors);
+        if let syn::Item::Mod(m) = item
+            && matches!(m.vis, syn::Visibility::Public(_))
+            && let Some((_, mod_items)) = &m.content
+        {
+            check_public_gate_items(path_str, mod_items, errors);
         }
     }
 }
@@ -381,13 +322,10 @@ struct VerusAstVisitor<'a> {
 
 fn check_verus_macro_name(
     file: &str,
-    last_ident: Option<&proc_macro2::Ident>,
+    ident: &proc_macro2::Ident,
     tokens: TokenStream,
     errors: &mut Vec<String>,
 ) {
-    let Some(ident) = last_ident else {
-        return;
-    };
     let name = ident_name(ident);
     if VerusItemMacro::parse(&name).is_ok() {
         audit_verus_macro_ast(file, tokens, errors);
@@ -425,12 +363,9 @@ impl<'ast> verus_syn::visit::Visit<'ast> for VerusAstVisitor<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast verus_syn::Macro) {
-        check_verus_macro_name(
-            self.file,
-            mac.path.segments.last().map(|seg| &seg.ident),
-            mac.tokens.clone(),
-            self.errors,
-        );
+        for seg in mac.path.segments.iter().rev().take(1) {
+            check_verus_macro_name(self.file, &seg.ident, mac.tokens.clone(), self.errors);
+        }
         verus_syn::visit::visit_macro(self, mac);
     }
 }
@@ -448,11 +383,6 @@ fn audit_verus_macro_ast(file: &str, tokens: TokenStream, errors: &mut Vec<Strin
 }
 
 impl<'ast> Visit<'ast> for HygieneVisitor {
-    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        self.check_attrs(std::slice::from_ref(attr));
-        visit::visit_attribute(self, attr);
-    }
-
     fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
         let orig = ident_name(&node.ident);
         if VerusItemMacro::parse(&orig).is_ok() || ForbiddenVerusMacro::parse(&orig).is_ok() {
@@ -465,18 +395,10 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        check_verus_macro_name(
-            &self.file,
-            mac.path.segments.last().map(|seg| &seg.ident),
-            mac.tokens.clone(),
-            &mut self.errors,
-        );
+        for seg in mac.path.segments.iter().rev().take(1) {
+            check_verus_macro_name(&self.file, &seg.ident, mac.tokens.clone(), &mut self.errors);
+        }
         visit::visit_macro(self, mac);
-    }
-
-    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        self.errors.push(format!("{}: forbidden unsafe block", self.file));
-        visit::visit_expr_unsafe(self, node);
     }
 
     fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
@@ -499,37 +421,6 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
             &mut self.errors,
         );
         visit::visit_item_struct(self, node);
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if matches!(node.sig.safety, syn::Safety::Unsafe(_)) {
-            self.errors.push(format!("{}: forbidden unsafe fn `{}`", self.file, node.sig.ident));
-        }
-        visit::visit_item_fn(self, node);
-    }
-
-    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        if node.unsafety.is_some() {
-            self.errors.push(format!("{}: forbidden unsafe impl", self.file));
-        }
-        visit::visit_item_impl(self, node);
-    }
-
-    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
-        if node.unsafety.is_some() {
-            self.errors.push(format!("{}: forbidden unsafe trait `{}`", self.file, node.ident));
-        }
-        visit::visit_item_trait(self, node);
-    }
-
-    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-        if !self.allow_from_proven && ident_name(ident) == "from_proven" {
-            self.errors.push(format!(
-                "{}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/",
-                self.file
-            ));
-        }
-        visit::visit_ident(self, ident);
     }
 }
 
@@ -632,40 +523,27 @@ fn scan_attr_tokens(
     errors: &mut Vec<String>,
 ) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut i = 0;
-    while i < tokens.len() {
-        match &tokens[i] {
-            TokenTree::Ident(id) => {
-                let name = ident_name(id);
-                if name == "coverage" {
+    let mut rest = tokens.as_slice();
+    while let [first, after @ ..] = rest {
+        match first {
+            TokenTree::Ident(id) => match ident_name(id).as_str() {
+                "coverage" => {
                     errors.push(format!(
                         "{file}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
                     ));
-                } else if name == "verus_verify" {
-                    errors.push(format!(
-                        "{file}: forbidden Verus attribute `verus_verify` (use audited `verifier::...` directives only)"
-                    ));
-                } else if name == "verifier" {
-                    // Path form: `verifier::directive`
-                    if let (
-                        Some(TokenTree::Punct(p1)),
-                        Some(TokenTree::Punct(p2)),
-                        Some(TokenTree::Ident(dir)),
-                    ) = (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
-                        && p1.as_char() == ':'
-                        && p2.as_char() == ':'
-                    {
+                    rest = after;
+                }
+                "verifier" => match after {
+                    [
+                        TokenTree::Punct(p1),
+                        TokenTree::Punct(p2),
+                        TokenTree::Ident(dir),
+                        tail @ ..,
+                    ] if p1.as_char() == ':' && p2.as_char() == ':' => {
                         record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
-                        i += 4;
-                        continue;
+                        rest = tail;
                     }
-                    // Delimited form: `verifier(...)`, `verifier[...]`, or `verifier{...}`
-                    if let Some(TokenTree::Group(group)) = tokens.get(i + 1)
-                        && matches!(
-                            group.delimiter(),
-                            Delimiter::Parenthesis | Delimiter::Bracket | Delimiter::Brace
-                        )
-                    {
+                    [TokenTree::Group(group), tail @ ..] => {
                         for inner in group.stream() {
                             if let TokenTree::Ident(dir) = inner {
                                 record_verifier_directive(
@@ -676,18 +554,123 @@ fn scan_attr_tokens(
                                 );
                             }
                         }
-                        i += 2;
-                        continue;
+                        rest = tail;
                     }
-                }
-            }
+                    _ => rest = after,
+                },
+                _ => rest = after,
+            },
             TokenTree::Group(group) => {
                 scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                rest = after;
+            }
+            _ => rest = after,
+        }
+    }
+}
+
+fn split_trait_header_and_body(
+    after_trait: &[TokenTree],
+) -> Option<(&[TokenTree], &proc_macro2::Group, &[TokenTree])> {
+    if !matches!(after_trait.first(), Some(TokenTree::Ident(_))) {
+        return None;
+    }
+    let mut angle_depth: usize = 0;
+    let mut prev_dash = false;
+    for (idx, tok) in after_trait.iter().enumerate().skip(1) {
+        match tok {
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                angle_depth += 1;
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !prev_dash {
+                    angle_depth = angle_depth.saturating_sub(1);
+                }
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace && angle_depth == 0 => {
+                return Some((&after_trait[..idx], g, &after_trait[idx + 1..]));
+            }
+            TokenTree::Punct(p) => prev_dash = p.as_char() == '-',
+            _ => prev_dash = false,
+        }
+    }
+    None
+}
+
+fn token_continues_spec_decl(next: Option<&TokenTree>) -> bool {
+    match next {
+        Some(TokenTree::Punct(p)) => matches!(
+            p.as_char(),
+            ';' | ','
+                | ':'
+                | '.'
+                | '@'
+                | '?'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '='
+                | '!'
+                | '<'
+                | '>'
+        ),
+        Some(TokenTree::Group(_)) => true,
+        Some(TokenTree::Ident(next_id)) => matches!(
+            ident_name(next_id).as_str(),
+            "recommends"
+                | "decreases"
+                | "when"
+                | "via"
+                | "where"
+                | "requires"
+                | "ensures"
+                | "returns"
+                | "default_ensures"
+                | "opens_invariants"
+                | "no_unwind"
+                | "else"
+                | "is"
+                | "matches"
+                | "as"
+                | "by"
+                | "with"
+                | "atomic"
+        ),
+        _ => false,
+    }
+}
+
+fn has_bodiless_spec_fn(after_spec: &[TokenTree]) -> bool {
+    let tail = match after_spec {
+        [TokenTree::Ident(next), rest @ ..] if ident_name(next) == "fn" => rest,
+        [TokenTree::Group(g), TokenTree::Ident(next), rest @ ..]
+            if g.delimiter() == Delimiter::Parenthesis && ident_name(next) == "fn" =>
+        {
+            rest
+        }
+        _ => return false,
+    };
+    for (idx, tok) in tail.iter().enumerate() {
+        match tok {
+            TokenTree::Punct(p) if p.as_char() == ';' => return true,
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Brace
+                    && !token_continues_spec_decl(tail.get(idx + 1)) =>
+            {
+                return false;
             }
             _ => {}
         }
-        i += 1;
     }
+    false
 }
 
 #[allow(clippy::too_many_lines)]
@@ -700,15 +683,12 @@ fn scan_code_tokens(
     errors: &mut Vec<String>,
 ) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut i = 0;
-    while i < tokens.len() {
+    let mut rest = tokens.as_slice();
+    while let [first, after @ ..] = rest {
         // Outer attribute `#[...]` or inner attribute `#![...]`.
-        // Audit both attribute directives AND embedded proof/code expressions.
-        if let TokenTree::Punct(p) = &tokens[i]
-            && p.as_char() == '#'
-        {
-            if let Some(TokenTree::Group(group)) = tokens.get(i + 1)
-                && group.delimiter() == Delimiter::Bracket
+        match rest {
+            [TokenTree::Punct(p), TokenTree::Group(group), tail @ ..]
+                if p.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
             {
                 scan_attr_tokens(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
@@ -719,13 +699,13 @@ fn scan_code_tokens(
                     tcb_counts,
                     errors,
                 );
-                i += 2;
+                rest = tail;
                 continue;
             }
-            if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) =
-                (tokens.get(i + 1), tokens.get(i + 2))
-                && bang.as_char() == '!'
-                && group.delimiter() == Delimiter::Bracket
+            [TokenTree::Punct(p), TokenTree::Punct(bang), TokenTree::Group(group), tail @ ..]
+                if p.as_char() == '#'
+                    && bang.as_char() == '!'
+                    && group.delimiter() == Delimiter::Bracket =>
             {
                 scan_attr_tokens(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
@@ -736,74 +716,38 @@ fn scan_code_tokens(
                     tcb_counts,
                     errors,
                 );
-                i += 3;
+                rest = tail;
                 continue;
             }
+            _ => {}
         }
 
-        match &tokens[i] {
+        match first {
             TokenTree::Ident(id) => {
                 let raw_ident = id.to_string();
                 let name = ident_name(id);
                 match name.as_str() {
                     "trait" if raw_ident == "trait" => {
-                        if matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) {
-                            let mut j = i + 2;
-                            let mut angle_depth: usize = 0;
-                            let mut consumed = false;
-                            while j < tokens.len() {
-                                match &tokens[j] {
-                                    TokenTree::Punct(p) if p.as_char() == '<' => {
-                                        angle_depth += 1;
-                                        j += 1;
-                                    }
-                                    TokenTree::Punct(p) if p.as_char() == '>' => {
-                                        let is_arrow = matches!(
-                                            tokens.get(j.saturating_sub(1)),
-                                            Some(TokenTree::Punct(prev)) if prev.as_char() == '-'
-                                        );
-                                        if !is_arrow {
-                                            angle_depth = angle_depth.saturating_sub(1);
-                                        }
-                                        j += 1;
-                                    }
-                                    TokenTree::Punct(p)
-                                        if p.as_char() == ';' && angle_depth == 0 =>
-                                    {
-                                        break;
-                                    }
-                                    TokenTree::Group(g)
-                                        if g.delimiter() == Delimiter::Brace
-                                            && angle_depth == 0 =>
-                                    {
-                                        let header: TokenStream =
-                                            tokens[i + 1..j].iter().cloned().collect();
-                                        scan_code_tokens(
-                                            file,
-                                            allow_from_proven,
-                                            false,
-                                            header,
-                                            tcb_counts,
-                                            errors,
-                                        );
-                                        scan_code_tokens(
-                                            file,
-                                            allow_from_proven,
-                                            true,
-                                            g.stream(),
-                                            tcb_counts,
-                                            errors,
-                                        );
-                                        i = j + 1;
-                                        consumed = true;
-                                        break;
-                                    }
-                                    _ => j += 1,
-                                }
-                            }
-                            if consumed {
-                                continue;
-                            }
+                        if let Some((header, body, tail)) = split_trait_header_and_body(after) {
+                            let header_stream: TokenStream = header.iter().cloned().collect();
+                            scan_code_tokens(
+                                file,
+                                allow_from_proven,
+                                false,
+                                header_stream,
+                                tcb_counts,
+                                errors,
+                            );
+                            scan_code_tokens(
+                                file,
+                                allow_from_proven,
+                                true,
+                                body.stream(),
+                                tcb_counts,
+                                errors,
+                            );
+                            rest = tail;
+                            continue;
                         }
                     }
                     "unsafe" => {
@@ -816,101 +760,16 @@ fn scan_code_tokens(
                             "{file}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
                         ));
                     }
-                    other if ForbiddenSoundnessToken::parse(other).is_ok() => {
-                        if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
-                            let msgs = soundness_token_messages();
-                            errors.push(format!("{file}: {}", msgs[tok]));
-                        }
-                    }
                     "spec" if !in_trait_body => {
-                        let fn_start = if matches!(
-                            tokens.get(i + 1),
-                            Some(TokenTree::Ident(next)) if ident_name(next) == "fn"
-                        ) {
-                            Some(i + 2)
-                        } else if matches!(
-                            (tokens.get(i + 1), tokens.get(i + 2)),
-                            (Some(TokenTree::Group(g)), Some(TokenTree::Ident(next)))
-                                if g.delimiter() == Delimiter::Parenthesis
-                                    && ident_name(next) == "fn"
-                        ) {
-                            Some(i + 3)
-                        } else {
-                            None
-                        };
-                        if let Some(mut j) = fn_start {
-                            while j < tokens.len() {
-                                match &tokens[j] {
-                                    TokenTree::Punct(p) if p.as_char() == ';' => {
-                                        errors.push(format!(
-                                            "{file}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
-                                        ));
-                                        break;
-                                    }
-                                    TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                                        let continues_decl = match tokens.get(j + 1) {
-                                            Some(TokenTree::Punct(p)) => matches!(
-                                                p.as_char(),
-                                                ';' | ','
-                                                    | ':'
-                                                    | '.'
-                                                    | '@'
-                                                    | '?'
-                                                    | '+'
-                                                    | '-'
-                                                    | '*'
-                                                    | '/'
-                                                    | '%'
-                                                    | '&'
-                                                    | '|'
-                                                    | '^'
-                                                    | '='
-                                                    | '!'
-                                                    | '<'
-                                                    | '>'
-                                            ),
-                                            Some(TokenTree::Group(next_g)) => matches!(
-                                                next_g.delimiter(),
-                                                Delimiter::Brace
-                                                    | Delimiter::Bracket
-                                                    | Delimiter::Parenthesis
-                                            ),
-                                            Some(TokenTree::Ident(next_id)) => matches!(
-                                                ident_name(next_id).as_str(),
-                                                "recommends"
-                                                    | "decreases"
-                                                    | "when"
-                                                    | "via"
-                                                    | "where"
-                                                    | "requires"
-                                                    | "ensures"
-                                                    | "returns"
-                                                    | "default_ensures"
-                                                    | "opens_invariants"
-                                                    | "no_unwind"
-                                                    | "else"
-                                                    | "is"
-                                                    | "matches"
-                                                    | "as"
-                                                    | "by"
-                                                    | "with"
-                                                    | "atomic"
-                                            ),
-                                            _ => false,
-                                        };
-                                        if !continues_decl {
-                                            break;
-                                        }
-                                        j += 1;
-                                    }
-                                    _ => j += 1,
-                                }
-                            }
+                        if has_bodiless_spec_fn(after) {
+                            errors.push(format!(
+                                "{file}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
+                            ));
                         }
                     }
                     "axiom" => {
                         if matches!(
-                            tokens.get(i + 1),
+                            after.first(),
                             Some(TokenTree::Ident(next))
                                 if matches!(ident_name(next).as_str(), "fn" | "proof" | "spec")
                         ) {
@@ -919,7 +778,12 @@ fn scan_code_tokens(
                             ));
                         }
                     }
-                    _ => {}
+                    other => {
+                        if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
+                            let msgs = soundness_token_messages();
+                            errors.push(format!("{file}: {}", msgs[tok]));
+                        }
+                    }
                 }
             }
             TokenTree::Group(group) => {
@@ -934,7 +798,7 @@ fn scan_code_tokens(
             }
             _ => {}
         }
-        i += 1;
+        rest = after;
     }
 }
 
@@ -944,7 +808,14 @@ fn check_source(
     tcb_counts: &mut BTreeMap<(String, TcbDirective), usize>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    let parsed = match syn::parse_file(source) {
+    let stream = match TokenStream::from_str(source) {
+        Ok(stream) => stream,
+        Err(err) => {
+            errors.push(format!("{path_str}: failed to lex token stream: {err}"));
+            return errors;
+        }
+    };
+    let parsed = match syn::parse2::<syn::File>(stream.clone()) {
         Ok(f) => f,
         Err(err) => {
             errors.push(format!("{path_str}: failed to parse Rust AST: {err}"));
@@ -952,23 +823,13 @@ fn check_source(
         }
     };
     let allow_from_proven = path_str.starts_with("crates/verin-core/src/kernel/");
-    let check_public_gates = path_str.starts_with("src/");
-    let mut visitor =
-        HygieneVisitor { file: path_str.to_owned(), allow_from_proven, errors: Vec::new() };
-    if check_public_gates {
+    let mut visitor = HygieneVisitor { file: path_str.to_owned(), errors: Vec::new() };
+    if path_str.starts_with("src/") {
         check_public_gate_items(path_str, &parsed.items, &mut visitor.errors);
     }
     visitor.visit_file(&parsed);
     errors.extend(visitor.errors);
-
-    match TokenStream::from_str(source) {
-        Ok(stream) => {
-            scan_code_tokens(path_str, allow_from_proven, false, stream, tcb_counts, &mut errors);
-        }
-        Err(err) => {
-            errors.push(format!("{path_str}: failed to lex token stream: {err}"));
-        }
-    }
+    scan_code_tokens(path_str, allow_from_proven, false, stream, tcb_counts, &mut errors);
     errors
 }
 
@@ -976,16 +837,13 @@ fn check_tcb_manifest(
     observed: &BTreeMap<(String, TcbDirective), usize>,
     errors: &mut Vec<String>,
 ) {
-    let manifest = match TcbManifest::try_new(TCB_MANIFEST.to_vec()) {
-        Ok(m) => m,
-        Err(err) => {
-            errors.push(format!("invalid TCB_MANIFEST configuration: {err}"));
-            return;
-        }
-    };
     let mut expected: BTreeMap<(String, TcbDirective), PinnedSiteCount> = BTreeMap::new();
-    for entry in manifest.as_inner() {
-        expected.insert((entry.key.file.as_str().to_owned(), entry.key.directive), entry.count);
+    for &file in TcbFile::members() {
+        for &directive in TcbDirective::members() {
+            if let Some(count) = pinned_tcb_count(file, directive) {
+                expected.insert((file.as_str().to_owned(), directive), count);
+            }
+        }
     }
 
     for ((file, directive), &actual) in observed {
@@ -1017,376 +875,17 @@ fn check_tcb_manifest(
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn run_self_tests() -> Result<(), Vec<String>> {
-    let mut failures = Vec::new();
-    let cases: &[(&str, &str, &str)] = &[
-        (
-            "cfg_attr_coverage_off",
-            "crates/verin-core/src/example.rs",
-            "#[cfg_attr(coverage_nightly, coverage(off))] fn f() {}",
-        ),
-        (
-            "nested_cfg_attr_coverage_off",
-            "crates/verin-core/src/example.rs",
-            "#[cfg_attr(a, cfg_attr(b, coverage(off)))] fn f() {}",
-        ),
-        (
-            "macro_body_coverage_off",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[coverage(off)] fn f() {} }",
-        ),
-        ("macro_body_unsafe", "tests/verus_consumer/src/lib.rs", "verus! { fn f() { unsafe {} } }"),
-        (
-            "macro_body_from_proven",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { fn f() { let _ = Refined::from_proven(1); } }",
-        ),
-        (
-            "macro_body_assume",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { assume (false); } }",
-        ),
-        (
-            "macro_body_admit",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { admit(); } }",
-        ),
-        (
-            "assume_specification",
-            "crates/verin-core/src/example.rs",
-            "verus! { pub assume_specification [ core::mem::size_of::<u8> ] () -> usize; }",
-        ),
-        (
-            "axiom_fn",
-            "crates/verin-core/src/example.rs",
-            "verus! { pub axiom fn bad_axiom() ensures false; }",
-        ),
-        (
-            "uninterp_multiline",
-            "crates/verin-core/src/example.rs",
-            "verus! { pub uninterp\nspec fn magic(x: int) -> int; }",
-        ),
-        (
-            "verifier_paren_external_body",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[verifier(external_body)] fn f() {} }",
-        ),
-        (
-            "verifier_external_fn_specification",
-            "crates/verin-core/src/verus_proofs.rs",
-            "verus! { #[verifier::external_fn_specification] fn ex_f() {} }",
-        ),
-        (
-            "verifier_external",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[verifier(external)] fn f() {} }",
-        ),
-        (
-            "cfg_attr_verifier_external_body",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[cfg_attr(verus_keep_ghost, verifier(external_body))] fn f() {} }",
-        ),
-        (
-            "assume_underscore_intrinsic",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { assume_(false); } }",
-        ),
-        (
-            "verus_verify_external_body",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_verify(external_body)] fn f() {}",
-        ),
-        (
-            "verus_verify_external",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_verify(external)] fn f() {}",
-        ),
-        (
-            "verus_verify_bracket_delim",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_verify[external_body]] fn f() {}",
-        ),
-        (
-            "verus_verify_brace_delim",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_verify{external}] fn f() {}",
-        ),
-        (
-            "verus_verify_aliased_import",
-            "tests/verus_consumer/src/lib.rs",
-            "use vstd::prelude::verus_verify as vv;",
-        ),
-        (
-            "verifier_bracket_delim",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[verifier[external_body]] fn f() {} }",
-        ),
-        (
-            "attr_body_verus_spec_assume",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_spec(with Tracked({ assume(false); }))] fn f() {}",
-        ),
-        (
-            "attr_body_verus_spec_admit",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_spec(with Ghost({ admit(); }))] fn f() {}",
-        ),
-        (
-            "attr_body_verus_spec_unsafe",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_spec(with Tracked({ unsafe {} }))] fn f() {}",
-        ),
-        (
-            "attr_body_verus_spec_from_proven",
-            "tests/verus_consumer/src/lib.rs",
-            "#[verus_spec(with Tracked({ Refined::from_proven(1) }))] fn f() {}",
-        ),
-        (
-            "bodiless_free_spec_fn",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { spec fn magic(x: int) -> int; }",
-        ),
-        (
-            "bodiless_impl_spec_fn",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { impl Foo { pub open spec fn magic(x: int) -> int; } }",
-        ),
-        (
-            "bodiless_spec_checked_fn",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec(checked) fn magic(x: int) -> int; }",
-        ),
-        (
-            "bodiless_spec_fn_with_recommends_brace",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(x: int) -> int recommends { true }; }",
-        ),
-        (
-            "bodiless_spec_fn_if_else",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(x: int) -> int recommends if x > 0 { true } else { true }; }",
-        ),
-        (
-            "bodiless_spec_fn_is",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(o: Option<int>) -> int recommends { o } is Some; }",
-        ),
-        (
-            "bodiless_spec_fn_matches",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(o: Option<int>) -> int recommends { o } matches Some(_); }",
-        ),
-        (
-            "bodiless_spec_fn_index",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(s: Seq<bool>) -> int recommends { s }[0]; }",
-        ),
-        (
-            "bodiless_spec_fn_call",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(f: spec_fn(int) -> bool) -> int recommends { f }(0); }",
-        ),
-        (
-            "bodiless_spec_fn_xor",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { pub open spec fn magic(x: u8) -> int recommends { x } ^ 0u8 == 0u8; }",
-        ),
-        (
-            "bodiless_spec_fn_view_at_in_verus_keep_ghost",
-            "tests/verus_consumer/src/lib.rs",
-            "vstd::prelude::verus_keep_ghost! { pub open spec fn magic(x: u8) -> int recommends { x }@ >= 0; }",
-        ),
-        (
-            "bodiless_spec_fn_view_at_unknown_macro",
-            "tests/verus_consumer/src/lib.rs",
-            "custom_macro! { pub open spec fn magic(x: u8) -> int recommends { x }@ >= 0; }",
-        ),
-        (
-            "aliased_verus_macro_import",
-            "tests/verus_consumer/src/lib.rs",
-            "use vstd::prelude::verus as v;",
-        ),
-        (
-            "forbidden_verus_impl_macro",
-            "tests/verus_consumer/src/lib.rs",
-            "verus_impl! { impl Foo {} }",
-        ),
-        (
-            "verifier_external_derive",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[verifier::external_derive(PartialEq)] struct S; }",
-        ),
-        (
-            "verifier_external_trait_extension",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[verifier::external_trait_extension(Ext via ExtSpec)] trait T {} }",
-        ),
-        (
-            "exec_spec_unverified_macro",
-            "tests/verus_consumer/src/lib.rs",
-            "vstd::contrib::exec_spec::exec_spec_unverified! { fn f() {} }",
-        ),
-        (
-            "exec_spec_unverified_import",
-            "tests/verus_consumer/src/lib.rs",
-            "use vstd::contrib::exec_spec::exec_spec_unverified as esu;",
-        ),
-        (
-            "inline_air_stmt",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { inline_air_stmt!(\"(assume false)\"); } }",
-        ),
-        (
-            "raw_trait_ident_spoof",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { mod r#trait { pub open spec fn magic(x: int) -> int; } }",
-        ),
-        (
-            "fndecl_macro",
-            "crates/verin-core/src/example.rs",
-            "fndecl!(spec fn magic(x: int) -> int);",
-        ),
-        (
-            "raw_ident_coverage",
-            "crates/verin-core/src/example.rs",
-            "#[cfg_attr(coverage_nightly, r#coverage(off))] fn f() {}",
-        ),
-        (
-            "raw_ident_verifier_directive",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { #[r#verifier::r#external_body] fn f() {} }",
-        ),
-        (
-            "raw_ident_from_proven",
-            "tests/verus_consumer/src/lib.rs",
-            "fn f() { let _ = Refined::r#from_proven(1); }",
-        ),
-        (
-            "raw_ident_assume_underscore",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { r#assume_(false); } }",
-        ),
-        ("raw_ident_public_gate", "src/lib.rs", "pub struct r#LeakGate;"),
-        (
-            "aliased_admit_import",
-            "tests/verus_consumer/src/lib.rs",
-            "use vstd::prelude::admit as ok;",
-        ),
-        (
-            "parenthesized_admit_call",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { (admit)(); } }",
-        ),
-        (
-            "turbofish_assume_call",
-            "tests/verus_consumer/src/lib.rs",
-            "verus! { proof fn f() { assume::<>(false); } }",
-        ),
-        ("renamed_gate_reexport", "src/lib.rs", "pub use verin_core::WithinGate as PublicGuard;"),
-        (
-            "underscore_renamed_gate_reexport",
-            "src/lib.rs",
-            "pub use verin_core::kernel::Gate as _;",
-        ),
-        ("out_of_line_src_module_glob", "src/extra.rs", "pub use verin_core::*;"),
-        ("out_of_line_src_module_gate", "src/extra.rs", "pub struct ExtraGate;"),
-        ("public_glob_reexport_in_root", "src/lib.rs", "pub use verin_core::*;"),
-        ("public_glob_reexport_in_pub_mod", "src/lib.rs", "pub mod prelude { pub use crate::*; }"),
-        ("public_struct_gate_in_root", "src/lib.rs", "pub struct SecretGate;"),
-        ("public_type_gate_in_root", "src/lib.rs", "pub type SecretGate = ();"),
-        ("public_trait_gate_in_root", "src/lib.rs", "pub trait SecretGate {}"),
-        ("public_fn_gate_in_root", "src/lib.rs", "pub fn leak_Gate() {}"),
-        (
-            "derive_deserialize_above_closed_set",
-            "tests/plain_consumer/src/lib.rs",
-            "#[derive(Debug, serde::Deserialize)]\n#[verin::closed_set]\npub enum Tier { Free }",
-        ),
-        (
-            "cfg_attr_deserialize_above_closed_set",
-            "tests/plain_consumer/src/lib.rs",
-            "#[cfg_attr(all(), derive(r#Deserialize))]\n#[verin::closed_set]\npub enum Tier { Free }",
-        ),
-        (
-            "derive_deserialize_above_domain",
-            "tests/plain_consumer/src/lib.rs",
-            "#[derive(Deserialize)]\n#[verin::domain(1..=10)]\npub struct Small(u8);",
-        ),
-        (
-            "derive_default_above_model",
-            "tests/plain_consumer/src/lib.rs",
-            "#[cfg_attr(all(), cfg_attr(all(), derive(Default)))]\n#[verin::model]\npub struct Order { qty: u8 }",
-        ),
-    ];
-
-    for &(label, file, snippet) in cases {
-        let mut counts = BTreeMap::new();
-        let mut errs = check_source(file, snippet, &mut counts);
-        if !counts.is_empty() {
-            check_tcb_manifest(&counts, &mut errs);
-        }
-        if errs.is_empty() {
-            failures
-                .push(format!("self-test `{label}` failed: expected violation for `{snippet}`"));
-        }
-    }
-
-    let mut drift_counts = BTreeMap::new();
-    let mut drift_errs = check_source(
-        "crates/verin-core/src/kernel/traits.rs",
-        "verus! { #[verifier::external_body] fn a() {} #[verifier::external_body] fn b() {} }",
-        &mut drift_counts,
-    );
-    check_tcb_manifest(&drift_counts, &mut drift_errs);
-    if !drift_errs.iter().any(|e| e.contains("count drift")) {
-        failures.push(format!(
-            "self-test `tcb_count_drift` failed: expected count drift error, got {drift_errs:?}"
-        ));
-    }
-
-    let mut clean_counts = BTreeMap::new();
-    let clean_errs = check_source(
-        "tests/verus_consumer/src/lib.rs",
-        "// assume(false) admit() unsafe from_proven\npub fn ok() -> &'static str { \"assume(false)\" }\n#[verin::closed_set]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum CleanTier { Free }\nverus! { pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; } pub open spec fn body_ok(x: int) -> bool { x > 0 } }",
-        &mut clean_counts,
-    );
-    if !clean_errs.is_empty() || !clean_counts.is_empty() {
-        failures.push(format!(
-            "self-test `clean_comments_and_strings` failed: unexpected errors {clean_errs:?} / counts {clean_counts:?}"
-        ));
-    }
-
-    let mut hidden_counts = BTreeMap::new();
-    let hidden_errs = check_source(
-        "src/lib.rs",
-        "#[doc(hidden)] pub mod __private { pub use verin_core::WithinGate; pub struct InternalGate; }",
-        &mut hidden_counts,
-    );
-    if !hidden_errs.is_empty() {
-        failures.push(format!(
-            "self-test `doc_hidden_private_gate_allowed` failed: unexpected errors {hidden_errs:?}"
-        ));
-    }
-
-    if failures.is_empty() { Ok(()) } else { Err(failures) }
-}
-
 /// Runs all AST hygiene and Verus TCB manifest checks across the repository.
 pub fn run(repo_root: &Path) -> Result<(), String> {
-    if let Err(failures) = run_self_tests() {
-        return Err(format!("VERIFY SELF-TEST ERRORS:\n{}", failures.join("\n")));
-    }
-
     let mut all_errors = Vec::new();
     let mut tcb_counts: BTreeMap<(String, TcbDirective), usize> = BTreeMap::new();
-    let mut per_root_counts: Vec<(AuditRoot, AuditedFileCount)> = Vec::new();
 
-    for &root in AuditRoot::members() {
+    let per_root: TotalMap<AuditRoot, usize> = TotalMap::from_fn(|root: AuditRoot| {
         let root_str = root.as_str();
         let root_path = repo_root.join(root_str);
         if !root_path.exists() {
             all_errors.push(format!("missing required audit root `{root_str}`"));
-            continue;
+            return 0;
         }
         let mut root_files = 0_usize;
         for entry_res in WalkDir::new(&root_path) {
@@ -1419,23 +918,25 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
             all_errors.extend(check_source(path_str, &source, &mut tcb_counts));
             root_files += 1;
         }
-        match AuditedFileCount::try_new(root_files) {
-            Ok(count) => per_root_counts.push((root, count)),
-            Err(err) => {
-                all_errors.push(format!(
-                    "audit root `{root_str}` audited {root_files} Rust files (expected 1..=4096): {err}"
-                ));
-            }
-        }
-    }
+        root_files
+    });
 
-    let root_totals = match TotalMap::<AuditRoot, AuditedFileCount>::try_new(per_root_counts) {
-        Ok(map) => Some(map),
-        Err(err) => {
-            all_errors.push(format!("incomplete audit root coverage: {err}"));
-            None
-        }
-    };
+    let checked_files: usize = AuditRoot::members()
+        .iter()
+        .filter_map(|&root| {
+            let count = per_root[root];
+            match AuditedFileCount::try_new(count) {
+                Ok(valid) => Some(*valid.as_inner()),
+                Err(err) => {
+                    all_errors.push(format!(
+                        "audit root `{}` audited {count} Rust files (expected 1..=4096): {err}",
+                        root.as_str()
+                    ));
+                    None
+                }
+            }
+        })
+        .sum();
 
     check_tcb_manifest(&tcb_counts, &mut all_errors);
 
@@ -1443,8 +944,6 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         return Err(format!("VERIFY ERRORS:\n{}", all_errors.join("\n")));
     }
 
-    let checked_files: usize =
-        root_totals.map_or(0, |m| AuditRoot::members().iter().map(|&r| *m[r].as_inner()).sum());
     let total_tcb: usize = tcb_counts.values().sum();
     println!(
         "verify: {checked_files} Rust files checked across {} roots, {total_tcb} pinned TCB sites verified — 0 hygiene violations",
@@ -1455,85 +954,593 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    mod run_self_tests {
-        use super::super::run_self_tests;
+    mod run {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::super::run;
+        use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
+
+        fn expect_violation(rel: &str, snippet: &str, needle: &str) {
+            let repo = create_valid_fixture_repo("verin_v_viol");
+            write_file(repo.path(), rel, snippet);
+            let err = run(repo.path()).unwrap_err();
+            assert!(
+                err.contains(needle),
+                "expected `{needle}` for {rel} snippet `{snippet}`, got:\n{err}"
+            );
+        }
 
         #[test]
-        fn hygiene_and_tcb_self_tests_pass() {
-            run_self_tests().unwrap();
+        fn accepts_clean_repo_with_valid_syntax_comments_traits_and_doc_hidden_gates() {
+            let repo = create_valid_fixture_repo("verin_v_clean");
+            // Cover clean non-gate items, doc(hidden), private items, valid traits, nested verus,
+            // kernel from_proven, valid derives below verin macro, non-verin attrs, inner attrs,
+            // non-rs files, and valid bodied spec fn.
+            write_file(
+                repo.path(),
+                "src/lib.rs",
+                concat!(
+                    "#![allow(dead_code)]\n",
+                    "#[doc = \"docs\"]\n",
+                    "#[allow(dead_code)]\n",
+                    "#[doc(alias = \"ok\")]\n",
+                    "pub struct DocOther;\n",
+                    "#[doc(hidden)] pub mod __private { pub use verin_core::WithinGate; pub struct InternalGate; }\n",
+                    "#[doc(hidden)] pub use verin_core::HiddenGate;\n",
+                    "use verin_core::PrivateGate;\n",
+                    "pub use verin_core::{OkType, OkOrig as OkAlias};\n",
+                    "pub struct CleanStruct;\n",
+                    "pub enum CleanEnum { A }\n",
+                    "pub union CleanUnion { a: u8 }\n",
+                    "pub type CleanType = u8;\n",
+                    "pub trait CleanTrait {}\n",
+                    "pub trait CleanAlias = Clone;\n",
+                    "pub const CLEAN_CONST: u8 = 0;\n",
+                    "pub static CLEAN_STATIC: u8 = 0;\n",
+                    "pub fn clean_fn() {}\n",
+                    "struct PrivateGate;\n",
+                    "pub mod sub { pub fn inner_ok() {} }\n",
+                    "pub mod ext_mod;\n",
+                    "mod private_mod { pub struct HiddenGate; }\n",
+                    "impl CleanStruct {}\n",
+                ),
+            );
+            write_file(
+                repo.path(),
+                "crates/verin-core/src/kernel/ok.rs",
+                "pub fn kernel_ok() { let _ = from_proven; }\n",
+            );
+            write_file(
+                repo.path(),
+                "tests/verus_consumer/src/lib.rs",
+                concat!(
+                    "// assume(false) admit() unsafe from_proven\n",
+                    "use core::fmt::Debug as Dbg;\n",
+                    "#[allow(dead_code)]\n",
+                    "#[other::macro_attr]\n",
+                    "#[verin::closed_set]\n",
+                    "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+                    "pub enum CleanTier { Free }\n",
+                    "#[derive(Debug, Default)]\n",
+                    "#[verin::domain(1..=10)]\n",
+                    "pub struct SmallOk(u8);\n",
+                    "#[cfg_attr(all(), allow(dead_code))]\n",
+                    "#[derive(Debug)]\n",
+                    "#[verin::model]\n",
+                    "pub struct ModelOk { qty: u8 }\n",
+                    "#[derive(123)]\n",
+                    "#[cfg_attr(all(), 123)]\n",
+                    "#[verin::domain(1..=10)]\n",
+                    "pub struct MalformedMeta(u8);\n",
+                    "#[derive(Deserialize)]\n",
+                    "#[my_crate::domain]\n",
+                    "pub struct NonVerinAttr;\n",
+                    "#[derive(Debug)]\n",
+                    "pub struct PlainStruct;\n",
+                    "macro_rules! noop { ($($t:tt)*) => {}; }\n",
+                    "noop!();\n",
+                    "verus! {\n",
+                    "    #[verifier::opaque]\n",
+                    "    pub open spec fn opaque_ok(x: int) -> bool { x > 0 }\n",
+                    "    #[verifier(inline, 123)]\n",
+                    "    pub open spec fn inline_ok(x: int) -> bool { x > 0 }\n",
+                    "    #[verifier = \"x\"]\n",
+                    "    pub fn attr_other() {}\n",
+                    "    pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; }\n",
+                    "    pub open spec fn body_ok(x: int) -> bool { x > 0 }\n",
+                    "    pub open spec(checked) fn checked_ok(x: int) -> bool { x > 0 }\n",
+                    "    impl CleanTier { pub open spec fn m(x: int) -> bool { x > 0 } pub fn exec_m() {} }\n",
+                    "    fn spec_not_fn() { let spec = 1; let axiom = 2; let _ = (spec, axiom); }\n",
+                    "    noop!(#[verifier:+external] #[verifier+:external] #(coverage) +[coverage] #+[coverage] #!(coverage) +![coverage] trait SemiTrait; trait +; spec other; spec[checked] fn f(); spec(checked) other; spec fn no_end);\n",
+                    "    noop!(trait EofTrait);\n",
+                    "}\n",
+                ),
+            );
+            write_file(repo.path(), "src/notes.txt", "not rust");
+            run(repo.path()).unwrap();
         }
-    }
 
-    mod tcb_manifest {
-        mod try_new {
-            use super::super::super::{
-                ManifestEntry, PinnedSiteCount, TCB_MANIFEST, TcbDirective, TcbFile, TcbManifest,
-            };
+        const VIOLATION_CASES: &[(&str, &str, &str)] = &[
+            // Coverage & verifier attributes (outer, inner, cfg_attr, macro body, raw idents, all forms).
+            ("crates/verin-core/src/ex.rs", "#[coverage(off)] fn f() {}", "coverage"),
+            ("crates/verin-core/src/ex.rs", "#![coverage(off)]", "coverage"),
+            (
+                "crates/verin-core/src/ex.rs",
+                "#[cfg_attr(coverage_nightly, coverage(off))] fn f() {}",
+                "coverage",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "#[cfg_attr(a, cfg_attr(b, r#coverage(off)))] fn f() {}",
+                "coverage",
+            ),
+            ("tests/verus_consumer/src/ex.rs", "verus! { #[coverage(off)] fn f() {} }", "coverage"),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier::external] fn f() {} }",
+                "verifier::external",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier::external_derive(PartialEq)] struct S; }",
+                "verifier::external_derive",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { #[verifier::external_fn_specification] fn ex_f() {} }",
+                "verifier::external_fn_specification",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier::external_trait_extension(Ext via ExtSpec)] trait T {} }",
+                "verifier::external_trait_extension",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier::assume_termination] fn f() {} }",
+                "verifier::assume_termination",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier::exec_allows_no_decreases_clause] fn f() {} }",
+                "verifier::exec_allows_no_decreases_clause",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier(external_body)] fn f() {} }",
+                "unrecorded",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier[external]] fn f() {} }",
+                "verifier::external",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[verifier{external}] fn f() {} }",
+                "verifier::external",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[cfg_attr(verus_keep_ghost, verifier(external_body))] fn f() {} }",
+                "unrecorded",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { #[r#verifier::r#external_body] fn f() {} }",
+                "unrecorded",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "#[verus_verify(external_body)] fn f() {}",
+                "verus_verify",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "use vstd::prelude::verus_verify as vv;",
+                "verus_verify",
+            ),
+            // Soundness tokens, unsafe, from_proven, axiom.
+            ("tests/verus_consumer/src/ex.rs", "verus! { fn f() { unsafe {} } }", "unsafe"),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "fn f() { let _ = Refined::r#from_proven(1); }",
+                "from_proven",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { proof fn f() { assume(false); } }",
+                "`assume`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { proof fn f() { r#assume_(false); } }",
+                "`assume_`",
+            ),
+            ("tests/verus_consumer/src/ex.rs", "verus! { proof fn f() { (admit)(); } }", "`admit`"),
+            ("crates/verin-core/src/ex.rs", "fndecl!(spec fn magic(x: int) -> int);", "`fndecl!`"),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "vstd::contrib::exec_spec::exec_spec_unverified! { fn f() {} }",
+                "`exec_spec_unverified`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { proof fn f() { inline_air_stmt!(\"(assume false)\"); } }",
+                "`inline_air_stmt`",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { pub assume_specification [ core::mem::size_of::<u8> ] () -> usize; }",
+                "`assume_specification`",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { pub uninterp\nspec fn magic(x: int) -> int; }",
+                "`uninterp`",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { pub axiom fn bad_axiom() ensures false; }",
+                "`axiom fn`",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { pub axiom proof fn bad_p() {} }",
+                "`axiom fn`",
+            ),
+            (
+                "crates/verin-core/src/ex.rs",
+                "verus! { pub axiom spec fn bad_s() -> bool { true } }",
+                "`axiom fn`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "#[verus_spec(with Tracked({ assume(false); }))] fn f() {}",
+                "`assume`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "#![verus_spec(with Ghost({ admit(); }))]",
+                "`admit`",
+            ),
+            // Verus macro aliasing, forbidden macros, bad verus! parse, nested macros, bodiless spec fn.
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "use vstd::prelude::verus as v;",
+                "aliased Verus macro",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "use vstd::prelude::verus_impl as vi;",
+                "aliased Verus macro",
+            ),
+            ("tests/verus_consumer/src/ex.rs", "verus_impl! { impl Foo {} }", "verus_impl!"),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus_trait_impl! { impl T for Foo {} }",
+                "verus_trait_impl!",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { verus_impl! { impl Foo {} } }",
+                "verus_impl!",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { fn 123() {} }",
+                "failed to parse `verus!`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { spec fn magic(x: int) -> int; }",
+                "`magic`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "verus! { impl Foo { pub open spec(checked) fn impl_magic(x: int) -> int; } }",
+                "`impl_magic`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "custom_macro! { pub open spec fn magic(x: int) -> int recommends { x }@ >= 0; }",
+                "bodiless non-trait `spec fn`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "custom_macro! { pub open spec(checked) fn m(f: spec_fn(int) -> bool) -> int recommends { f }(0); }",
+                "bodiless non-trait `spec fn`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "custom_macro! { pub open spec fn m(o: Option<int>) -> int recommends if true { o } else { o } is Some; }",
+                "bodiless non-trait `spec fn`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "custom_macro! { mod r#trait { pub open spec fn m(x: int) -> int; } }",
+                "bodiless non-trait `spec fn`",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
+                "custom_macro! { trait SemiTrait; impl Foo { pub open spec fn after_semi(x: int) -> int; } }",
+                "bodiless non-trait `spec fn`",
+            ),
+            // Public *Gate exports in src/ across all item & use forms.
+            ("src/ex.rs", "pub use verin_core::WithinGate;", "`WithinGate`"),
+            ("src/ex.rs", "pub use verin_core::{OkA, BadGate};", "`BadGate`"),
+            (
+                "src/ex.rs",
+                "pub use verin_core::WithinGate as PublicGuard;",
+                "WithinGate as PublicGuard",
+            ),
+            ("src/ex.rs", "pub use verin_core::OkA as LeakedGate;", "OkA as LeakedGate"),
+            ("src/ex.rs", "pub use verin_core::*;", "glob re-export"),
+            ("src/ex.rs", "pub mod prelude { pub use crate::*; }", "glob re-export"),
+            ("src/ex.rs", "pub struct r#LeakGate;", "`LeakGate`"),
+            ("src/ex.rs", "pub enum EnumGate { A }", "`EnumGate`"),
+            ("src/ex.rs", "pub union UnionGate { a: u8 }", "`UnionGate`"),
+            ("src/ex.rs", "pub type TypeGate = ();", "`TypeGate`"),
+            ("src/ex.rs", "pub trait TraitGate {}", "`TraitGate`"),
+            ("src/ex.rs", "pub trait AliasGate = Clone;", "`AliasGate`"),
+            ("src/ex.rs", "pub const ConstGate: u8 = 0;", "`ConstGate`"),
+            ("src/ex.rs", "pub static StaticGate: u8 = 0;", "`StaticGate`"),
+            ("src/ex.rs", "pub fn fn_Gate() {}", "`fn_Gate`"),
+            ("src/ex.rs", "pub mod ModGate {}", "`ModGate`"),
+            // Derives placed above #[verin::*] macros.
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[derive(Debug, serde::Deserialize)]\n#[verin::closed_set]\npub enum Tier { Free }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(all(), derive(r#Deserialize))]\n#[closed_set]\npub enum Tier { Free }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[derive(Deserialize)]\n#[verin::domain(1..=10)]\npub struct Small(u8);",
+                "`Deserialize` derive placed above `#[verin::domain]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(all(), cfg_attr(all(), derive(Default)))]\n#[verin::model]\npub struct Order { qty: u8 }",
+                "`Default` derive placed above `#[verin::model]`",
+            ),
+            // Lex and AST parse errors.
+            ("src/bad_lex.rs", "pub fn f() { let s = \"unclosed; }", "failed to lex"),
+            ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),
+        ];
 
-            #[test]
-            fn accepts_canonical_and_rejects_duplicates() {
-                assert!(TcbManifest::try_new(TCB_MANIFEST.to_vec()).is_ok());
-                let dup = ManifestEntry::new(
-                    TcbFile::KernelTraits,
-                    TcbDirective::Body,
-                    PinnedSiteCount::const_new::<1>(),
-                );
-                assert!(TcbManifest::try_new(vec![dup, dup]).is_err());
+        #[test]
+        fn rejects_all_soundness_hygiene_derive_and_gate_violations() {
+            for &(rel, snippet, needle) in VIOLATION_CASES {
+                expect_violation(rel, snippet, needle);
             }
+        }
+
+        #[test]
+        fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
+            // TCB count drift + stale TCB entry.
+            let repo = create_valid_fixture_repo("verin_v_tcb");
+            write_file(
+                repo.path(),
+                "crates/verin-core/src/kernel/traits.rs",
+                &verus_directives(2, 0, 0),
+            );
+            assert!(run(repo.path()).unwrap_err().contains("count drift"));
+
+            write_file(repo.path(), "crates/verin-core/src/kernel/traits.rs", "pub fn ok() {}\n");
+            assert!(run(repo.path()).unwrap_err().contains("stale TCB manifest entry"));
+
+            // Missing audit root + empty audit root (0 .rs files).
+            let empty_repo = create_valid_fixture_repo("verin_v_roots");
+            fs::remove_dir_all(empty_repo.path().join("xtask/src")).unwrap();
+            fs::remove_file(empty_repo.path().join("src/lib.rs")).unwrap();
+            let err = run(empty_repo.path()).unwrap_err();
+            assert!(err.contains("missing required audit root `xtask/src`"));
+            assert!(err.contains("audited 0 Rust files"));
+
+            // Oversized relative path (>512 bytes) + unreadable .rs entry (directory ending in .rs)
+            // + WalkDir error on unreadable subdirectory (chmod 000, restored before drop).
+            let io_repo = create_valid_fixture_repo("verin_v_io");
+            let long_rel =
+                format!("src/{}/{}/{}.rs", "a".repeat(200), "b".repeat(200), "c".repeat(120));
+            write_file(io_repo.path(), &long_rel, "pub fn ok() {}\n");
+            fs::create_dir_all(io_repo.path().join("src/dir_not_file.rs")).unwrap();
+            let locked = io_repo.path().join("src/locked_dir");
+            fs::create_dir_all(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            let io_err = run(io_repo.path()).unwrap_err();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(io_err.contains("invalid repository-relative path"));
+            assert!(io_err.contains("failed to read file"));
+            assert!(io_err.contains("directory walk failed"));
         }
     }
 }
 
 #[cfg(test)]
 mod proptests {
-    mod run_self_tests {
+    mod run {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
         use proptest::prelude::*;
 
-        use super::super::run_self_tests;
+        use super::super::{ForbiddenSoundnessToken, ForbiddenVerifierDirective, run};
+        use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 4,
+                cases: 8,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn hygiene_self_tests_pass_deterministically(_seed in 0u8..4u8) {
-                prop_assert!(run_self_tests().is_ok());
-            }
-        }
-    }
+            fn verifies_clean_repos_and_rejects_every_hygiene_and_tcb_violation(
+                ident in "[a-z][a-z0-9_]{1,10}",
+                extra_tcb in 2usize..=5usize,
+                tok_idx in 0usize..ForbiddenSoundnessToken::members().len(),
+                dir_idx in 0usize..ForbiddenVerifierDirective::members().len(),
+            ) {
+                // Clean repo with rich valid Rust/Verus/doc-hidden/derives/traits passes.
+                let clean = create_valid_fixture_repo("verin_vp_clean");
+                write_file(
+                    clean.path(),
+                    "src/lib.rs",
+                    &format!(
+                        "#![allow(dead_code)]\n#[doc = \"d\"]\n#[allow(dead_code)] #[doc(alias = \"ok\")] pub struct DocOther;\n#[doc(hidden)] pub mod __private {{ pub use verin_core::WithinGate; pub struct InnerGate; }}\n#[doc(hidden)] pub use verin_core::HiddenGate;\nuse verin_core::PrivGate;\npub use verin_core::{{OkA, OkB as OkC}};\npub struct S_{ident};\npub enum E_{ident} {{ A }}\npub union U_{ident} {{ a: u8 }}\npub type T_{ident} = u8;\npub trait Tr_{ident} {{}}\npub trait Ta_{ident} = Clone;\npub const C_{ident}: u8 = 0;\npub static ST_{ident}: u8 = 0;\npub fn f_{ident}() {{}}\nstruct PrivGate2;\npub mod m_{ident} {{ pub fn ok() {{}} }}\npub mod ext_{ident};\nmod pm_{ident} {{ pub struct GGate; }}\nimpl S_{ident} {{}}\n"
+                    ),
+                );
+                write_file(
+                    clean.path(),
+                    "crates/verin-core/src/kernel/ok.rs",
+                    "pub fn k() { let _ = from_proven; }\n",
+                );
+                write_file(
+                    clean.path(),
+                    "tests/verus_consumer/src/lib.rs",
+                    concat!(
+                        "use core::fmt::Debug as Dbg;\n",
+                        "#[allow(dead_code)]\n#[other::attr]\n#[verin::closed_set]\n#[derive(Debug)]\npub enum Tier { Free }\n",
+                        "#[derive(Debug, Default)]\n#[verin::domain(1..=10)]\npub struct Small(u8);\n",
+                        "#[cfg_attr(all(), allow(dead_code))]\n#[derive(Debug)]\n#[verin::model]\npub struct M { q: u8 }\n",
+                        "#[derive(123)]\n#[cfg_attr(all(), 123)]\n#[verin::domain(1..=10)]\npub struct BadMeta(u8);\n",
+                        "#[derive(Deserialize)]\n#[my_crate::domain]\npub struct Other;\n",
+                        "#[derive(Debug)]\npub struct Plain;\n",
+                        "macro_rules! noop { ($($t:tt)*) => {}; }\nnoop!();\n",
+                        "verus! {\n",
+                        "    #[verifier::opaque] pub open spec fn oq(x: int) -> bool { x > 0 }\n",
+                        "    #[verifier(inline, 123)] pub open spec fn inl(x: int) -> bool { x > 0 }\n",
+                        "    #[verifier = \"x\"] pub fn av() {}\n",
+                        "    pub trait Good<F: Fn() -> (), const N: usize = { 0 }> { spec fn ok(x: int) -> bool; }\n",
+                        "    pub open spec fn b(x: int) -> bool { x > 0 }\n",
+                        "    pub open spec(checked) fn c(x: int) -> bool { x > 0 }\n",
+                        "    impl Tier { pub open spec fn m(x: int) -> bool { x > 0 } pub fn e() {} }\n",
+                        "    fn f() { let spec = 1; let axiom = 2; let _ = (spec, axiom); }\n",
+                        "    noop!(#[verifier:+external] #[verifier+:external] #(coverage) +[coverage] #+[coverage] #!(coverage) +![coverage] trait SemiTrait; trait +; spec other; spec[checked] fn f(); spec(checked) other; spec fn no_end);\n",
+                        "    noop!(trait EofTrait);\n",
+                        "}\n",
+                    ),
+                );
+                write_file(clean.path(), "src/readme.txt", "ignored");
+                prop_assert!(run(clean.path()).is_ok());
 
-    mod tcb_manifest {
-        mod try_new {
-            use proptest::prelude::*;
+                // Every soundness token and every forbidden verifier directive is rejected.
+                let tok = ForbiddenSoundnessToken::members()[tok_idx];
+                let r_tok = create_valid_fixture_repo("verin_vp_tok");
+                write_file(
+                    r_tok.path(),
+                    "tests/verus_consumer/src/bad.rs",
+                    &format!("verus! {{ fn {ident}() {{ {}(); }} }}\n", tok.as_str()),
+                );
+                prop_assert!(run(r_tok.path()).unwrap_err().contains(tok.as_str()));
 
-            use super::super::super::{
-                ManifestEntry, PinnedSiteCount, TcbDirective, TcbFile, TcbManifest,
-            };
+                let dir = ForbiddenVerifierDirective::members()[dir_idx];
+                let r_dir = create_valid_fixture_repo("verin_vp_dir");
+                write_file(
+                    r_dir.path(),
+                    "tests/verus_consumer/src/bad.rs",
+                    &format!("verus! {{ #[verifier::{}] fn {ident}() {{}} }}\n", dir.as_str()),
+                );
+                prop_assert!(run(r_dir.path()).unwrap_err().contains(dir.as_str()));
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_single_entry_and_rejects_duplicate_key(
-                    file_idx in 0usize..TcbFile::members().len(),
-                    dir_idx in 0usize..TcbDirective::members().len(),
-                    count in 1usize..=1024usize,
-                ) {
-                    let entry = ManifestEntry::new(
-                        TcbFile::members()[file_idx],
-                        TcbDirective::members()[dir_idx],
-                        PinnedSiteCount::try_new(count).unwrap(),
-                    );
-                    prop_assert!(TcbManifest::try_new(vec![entry]).is_ok());
-                    prop_assert!(TcbManifest::try_new(vec![entry, entry]).is_err());
+                // Exhaustive hygiene violations: coverage, verus_verify, verifier(...), unsafe,
+                // from_proven, axiom, aliased/forbidden verus macros, bad verus!, bodiless spec fn,
+                // public *Gate items, derives above verin macros, lex/parse errors.
+                let snippets: &[(&str, &str, &str)] = &[
+                    ("crates/verin-core/src/ex.rs", "#[coverage(off)] fn f() {}", "coverage"),
+                    ("crates/verin-core/src/ex.rs", "#![coverage(off)]", "coverage"),
+                    ("crates/verin-core/src/ex.rs", "#[cfg_attr(a, r#coverage(off))] fn f() {}", "coverage"),
+                    ("tests/verus_consumer/src/ex.rs", "#[verus_verify(external)] fn f() {}", "verus_verify"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { #[verifier(external_body)] fn f() {} }", "unrecorded"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { fn f() { unsafe {} } }", "unsafe"),
+                    ("tests/verus_consumer/src/ex.rs", "fn f() { let _ = Refined::r#from_proven(1); }", "from_proven"),
+                    ("crates/verin-core/src/ex.rs", "verus! { pub axiom fn a() ensures false; }", "`axiom fn`"),
+                    ("crates/verin-core/src/ex.rs", "verus! { pub axiom proof fn a() {} }", "`axiom fn`"),
+                    ("crates/verin-core/src/ex.rs", "verus! { pub axiom spec fn a() -> bool { true } }", "`axiom fn`"),
+                    ("tests/verus_consumer/src/ex.rs", "#[verus_spec(with Tracked({ assume(false); }))] fn f() {}", "`assume`"),
+                    ("tests/verus_consumer/src/ex.rs", "#![verus_spec(with Ghost({ admit(); }))]", "`admit`"),
+                    ("tests/verus_consumer/src/ex.rs", "use vstd::prelude::verus as v;", "aliased Verus macro"),
+                    ("tests/verus_consumer/src/ex.rs", "use vstd::prelude::verus_impl as vi;", "aliased Verus macro"),
+                    ("tests/verus_consumer/src/ex.rs", "verus_impl! { impl F {} }", "verus_impl!"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { verus_trait_impl! { impl T for F {} } }", "verus_trait_impl!"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { fn 123() {} }", "failed to parse `verus!`"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { spec fn magic(x: int) -> int; }", "`magic`"),
+                    ("tests/verus_consumer/src/ex.rs", "verus! { impl F { pub open spec(checked) fn im(x: int) -> int; } }", "`im`"),
+                    ("tests/verus_consumer/src/ex.rs", "custom! { pub open spec fn m(x: u8) -> int recommends { x }@ >= 0; }", "bodiless"),
+                    ("tests/verus_consumer/src/ex.rs", "custom! { pub open spec(checked) fn m(f: spec_fn(int)->bool) -> int recommends { f }(0); }", "bodiless"),
+                    ("tests/verus_consumer/src/ex.rs", "custom! { pub open spec fn m(o: Option<int>) -> int recommends if true { o } else { o } is Some; }", "bodiless"),
+                    ("tests/verus_consumer/src/ex.rs", "custom! { mod r#trait { pub open spec fn m(x: int) -> int; } }", "bodiless"),
+                    ("tests/verus_consumer/src/ex.rs", "custom! { trait SemiTrait; impl Foo { pub open spec fn after_semi(x: int) -> int; } }", "bodiless"),
+                    ("src/ex.rs", "pub use verin_core::WithinGate;", "`WithinGate`"),
+                    ("src/ex.rs", "pub use verin_core::{OkA, BadGate};", "`BadGate`"),
+                    ("src/ex.rs", "pub use verin_core::WithinGate as PubG;", "WithinGate as PubG"),
+                    ("src/ex.rs", "pub use verin_core::OkA as BadGate;", "OkA as BadGate"),
+                    ("src/ex.rs", "pub use verin_core::*;", "glob re-export"),
+                    ("src/ex.rs", "pub mod p { pub use crate::*; }", "glob re-export"),
+                    ("src/ex.rs", "pub struct r#LeakGate;", "`LeakGate`"),
+                    ("src/ex.rs", "pub enum EGate { A }", "`EGate`"),
+                    ("src/ex.rs", "pub union UGate { a: u8 }", "`UGate`"),
+                    ("src/ex.rs", "pub type TGate = ();", "`TGate`"),
+                    ("src/ex.rs", "pub trait TrGate {}", "`TrGate`"),
+                    ("src/ex.rs", "pub trait AliasGate = Clone;", "`AliasGate`"),
+                    ("src/ex.rs", "pub const CGate: u8 = 0;", "`CGate`"),
+                    ("src/ex.rs", "pub static SGate: u8 = 0;", "`SGate`"),
+                    ("src/ex.rs", "pub fn fGate() {}", "`fGate`"),
+                    ("src/ex.rs", "pub mod MGate {}", "`MGate`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(Deserialize)]\n#[verin::closed_set]\npub enum T { A }", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(all(), derive(Deserialize))]\n#[domain(1..=2)]\npub struct S(u8);", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(Default)]\n#[verin::model]\npub struct M { a: u8 }", "`Default`"),
+                    ("src/bad_lex.rs", "pub fn f() { \"unclosed }", "failed to lex"),
+                    ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),
+                ];
+                let batch = create_valid_fixture_repo("verin_vp_batch");
+                let mut expected_hits = Vec::with_capacity(snippets.len());
+                for (i, &(rel, snippet, needle)) in snippets.iter().enumerate() {
+                    let unique_rel = rel.replace(".rs", &format!("_{i}.rs"));
+                    write_file(batch.path(), &unique_rel, snippet);
+                    expected_hits.push((unique_rel, needle));
                 }
+                let batch_err = run(batch.path()).unwrap_err();
+                for (unique_rel, needle) in expected_hits {
+                    prop_assert!(
+                        batch_err.lines().any(|line| line.contains(&unique_rel) && line.contains(needle)),
+                        "missing `{unique_rel}` with `{needle}` in:\n{batch_err}"
+                    );
+                }
+
+                // TCB drift, stale manifest, missing/empty roots, and filesystem errors.
+                let r_tcb = create_valid_fixture_repo("verin_vp_tcb");
+                write_file(
+                    r_tcb.path(),
+                    "crates/verin-core/src/kernel/traits.rs",
+                    &verus_directives(extra_tcb, 0, 0),
+                );
+                prop_assert!(run(r_tcb.path()).unwrap_err().contains("count drift"));
+                write_file(r_tcb.path(), "crates/verin-core/src/kernel/traits.rs", "pub fn ok() {}\n");
+                prop_assert!(run(r_tcb.path()).unwrap_err().contains("stale TCB manifest entry"));
+
+                let r_io = create_valid_fixture_repo("verin_vp_io");
+                fs::remove_dir_all(r_io.path().join("xtask/src")).unwrap();
+                fs::remove_file(r_io.path().join("src/lib.rs")).unwrap();
+                let long_rel = format!("crates/{}/{}/{}.rs", "a".repeat(200), "b".repeat(200), "c".repeat(120));
+                write_file(r_io.path(), &long_rel, "pub fn ok() {}\n");
+                fs::create_dir_all(r_io.path().join("crates/dir_not_file.rs")).unwrap();
+                let locked = r_io.path().join("crates/locked_dir");
+                fs::create_dir_all(&locked).unwrap();
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+                let io_err = run(r_io.path()).unwrap_err();
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+                prop_assert!(io_err.contains("missing required audit root"));
+                prop_assert!(io_err.contains("audited 0 Rust files"));
+                prop_assert!(io_err.contains("invalid repository-relative path"));
+                prop_assert!(io_err.contains("failed to read file"));
+                prop_assert!(io_err.contains("directory walk failed"));
             }
         }
     }
