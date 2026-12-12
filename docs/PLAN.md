@@ -21,6 +21,13 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S12** | Done | Upstream `symbiote` ergonomics + `NonZero<T>` carriers + structural-first `SKILL.md`: `verin::verus!` items/loops, composite models, generic collections + capped serde exports, per-type serde/schemars controls, named `const` bounds, `NonZero{U,I}*` | New consumer & Verus regressions | `plain_consumer`, `no_std_consumer`, `verus_consumer`, 100.00% 4-axis coverage, Verus 0 errors |
 | **S13** | Done | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
 | **S14** | Done | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
+| **S15** | In Progress | Urgent `symbiote` consumer blocker & `ab849fe` regressions: `verin::verus!` `impl` items (`type V`, `#![...]`, item macros), `FromStr` check-before-alloc, `schemars` per-generator/resource isolation, `testing` shrinking & `TestRunner` fixes | `symbiote-context`, schema & shrink regressions | 100.00% 4-axis coverage, RTI 0 survivors, Verus 0 errors |
+| **S16** | Planned | `verin::verus!` parser, proof erasure, and proof-consumer soundness (26 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
+| **S17** | Planned | Macro hygiene, `Self` scoping, and generic collection/domain soundness (38 ledger items) | Hygiene & generic collection regressions | 100.00% 4-axis coverage, RTI 0 survivors, MSRV 1.85.0 |
+| **S18** | Planned | Serialization, wire injectivity, and schema/carrier boundary soundness (22 ledger items) | Serde & schema boundary regressions | 100.00% 4-axis coverage, 3-way `jsonschema` oracle |
+| **S19** | Planned | Constructive generators, shrinking monotonicity, and numeric bounds (28 ledger items) | Generator & shrink regressions | 100.00% 4-axis coverage, zero-rejection proptest suite |
+| **S20** | Planned | Documentation, skill, examples, and migration accuracy (23 ledger items) | Compiled doc/skill examples & `llms-full` | `cargo xtask lint`, `examples`, `llms-full --check` |
+| **S21** | Planned | Tooling (`xtask`), standalone ports, and mutation-killing test hardening (59 ledger items) | Hardened unit, property & `xtask` suites | 100.00% 4-axis coverage, RTI 0 survivors, mutant witnesses |
 
 ## Active Task Backlog
 
@@ -73,3 +80,380 @@ All open work is externalized here and worked strictly in order.
   date endpoints, map key sibling/chained `$ref` resolution).
 - [x] **S14-4:** Audit unpushed commit history, run full verification gates,
   and push to `origin/main`.
+
+### S15 — Urgent Consumer Blocker & ab849fe Regressions
+
+- [ ] **S15-1 (L32):** Three ordinary impl forms advertised under the broad impl
+  heading fail plain expansion. (blocks symbiote-context impl View associated
+  type)
+- [ ] **S15-2 (L209):** String validation and rendering repeat work. (includes
+  domain_str FromStr check-before-allocate)
+- [ ] **S15-3 (L107):** Identical reference text in two resources can be
+  mistaken for a cycle.
+- [ ] **S15-4 (L108):** Local key references in alternatives can resolve against
+  the enclosing model.
+- [ ] **S15-5 (L109):** Projecting a referenced key can leave the map schema
+  with an unresolved reference.
+- [ ] **S15-6 (L110):** Merging separate schema conditionals can reject a valid
+  map key.
+- [ ] **S15-7 (L111):** A transparent wrapper around an uninhabited map key
+  still admits names in the projected schema.
+- [ ] **S15-8 (L112):** String length limits can rule out integer and boolean
+  map keys.
+- [ ] **S15-9 (L113):** Overlapping integer and number constraints can reject
+  every valid map key.
+- [ ] **S15-10 (L128):** Independent schema generators on one thread can
+  overwrite a sibling definition.
+- [ ] **S15-11 (L134):** Shrinking a string selector through modulo can move
+  away from the first letter.
+- [ ] **S15-12 (L135):** Fixed string lengths can replace a failing minimum with
+  a larger character.
+- [ ] **S15-13 (L136):** A fixed-length vector can lose a minimal failure while
+  shrinking its length.
+- [ ] **S15-14 (L149):** One-cap distinct vectors rebuild their child strategy
+  on every draw.
+- [ ] **S15-15 (L166):** Reusing a successful TestRunner silently skips seven
+  later properties.
+
+### S16 — verin::verus! Parser, Erasure & Proof Consumers
+
+- [ ] **S16-1 (L27):** The lower bound on successful into_report results repeats
+  two public facts.
+- [ ] **S16-2 (L28):** Moving a public enum into the verified module changes a
+  macro argument and the returned value.
+- [ ] **S16-3 (L29):** TotalMap::map requires a callback to accept values the
+  map does not contain.
+- [ ] **S16-4 (L30):** An inert tool attribute can invent Clone or suppress a
+  needed implementation in the verified build.
+- [ ] **S16-5 (L33):** Proof statements survive inside type-level constant
+  expressions.
+- [ ] **S16-6 (L34):** Removing a proof statement can make necessary source
+  braces fail a warning-free build.
+- [ ] **S16-7 (L35):** A union call in a specification constant is mistaken for
+  another item.
+- [ ] **S16-8 (L36):** Parsing a specification constant as a Rust type rejects
+  valid spec_fn types.
+- [ ] **S16-9 (L37):** Conditional cfg attributes can leave a disabled enum’s
+  export active in verification.
+- [ ] **S16-10 (L38):** Changing only the first invariant operand can break an
+  open-ended for loop.
+- [ ] **S16-11 (L39):** A macro named like a clause after the loop can be
+  consumed with its body.
+- [ ] **S16-12 (L40):** A generic cast or a field name at the end of an
+  invariant changes loop execution.
+- [ ] **S16-13 (L41):** Conditional and raw verifier attributes can survive into
+  ordinary Rust.
+- [ ] **S16-14 (L42):** Forwarding a block to a loop with an invariant or to a
+  function can prevent compilation.
+- [ ] **S16-15 (L43):** Erasing a nonempty proof block can leave a redundant
+  semicolon.
+- [ ] **S16-16 (L49):** A generated public-enum module can collide with an
+  existing type.
+- [ ] **S16-17 (L50):** Plain and verified APIs disagree on three const calls
+  and two closure bounds.
+- [ ] **S16-18 (L55):** A free callback can rename a proof getter.
+- [ ] **S16-19 (L56):** Three former proof methods disappeared.
+- [ ] **S16-20 (L57):** Moving types into proof modules still changes path
+  resolution.
+- [ ] **S16-21 (L58):** Proof imports make legal type names ambiguous.
+- [ ] **S16-22 (L85):** Forwarding an expression into Verus item fields or
+  discriminants changes its value.
+- [ ] **S16-23 (L96):** Proof erasure can change a method receiver.
+- [ ] **S16-24 (L102):** Proof erasure can discard an ordinary returned value.
+- [ ] **S16-25 (L103):** A ghost header can still consume a following
+  implementation.
+- [ ] **S16-26 (L206):** Verified getters repeat every field condition.
+
+### S17 — Macro Hygiene, Self Scoping & Generic Collections
+
+- [ ] **S17-1 (L13):** A generic distinct vector with a singleton cap still
+  permits a lossy writer.
+- [ ] **S17-2 (L19):** Serde names can still capture types from macros.
+- [ ] **S17-3 (L23):** Nested and nominal model errors can still omit field
+  identity.
+- [ ] **S17-4 (L46):** A collection parameter can shadow its generated error
+  type.
+- [ ] **S17-5 (L47):** A wire marker can capture a type mentioned only in a
+  where clause.
+- [ ] **S17-6 (L48):** Deserializer lifetimes shadow higher-ranked collection
+  bounds.
+- [ ] **S17-7 (L51):** Local macro matchers change duplicate classification.
+- [ ] **S17-8 (L52):** Generated local functions can change a user predicate.
+- [ ] **S17-9 (L53):** Optional integrations can still hide const lengths.
+- [ ] **S17-10 (L54):** Generated lint overrides conflict with consumer policy.
+- [ ] **S17-11 (L66):** A generated const parameter can still capture a constant
+  hidden in a macro.
+- [ ] **S17-12 (L67):** Borrowed string errors include NotNormalized when the
+  alphabet already guarantees normalization.
+- [ ] **S17-13 (L68):** Deriving Value can require an unstored type to be a
+  Value.
+- [ ] **S17-14 (L69):** A pruned error can still reserve a custom predicate’s
+  name.
+- [ ] **S17-15 (L70):** Generated references make unused deprecated declarations
+  fail under deny(deprecated).
+- [ ] **S17-16 (L71):** Aliasing a NonZero carrier prevents runtime
+  construction, and an ordinary integer with that name also fails.
+- [ ] **S17-17 (L73):** Model field constraints reject named bounds that domains
+  accept.
+- [ ] **S17-18 (L74):** Per-type emission gates reject literal boolean
+  predicates.
+- [ ] **S17-19 (L75):** Named zero and one caps restore unreachable duplicate
+  errors and unnecessary ordering bounds.
+- [ ] **S17-20 (L76):** Named positive vector minima lose first and last.
+- [ ] **S17-21 (L77):** Conditional type parameters survive in generated type
+  arguments.
+- [ ] **S17-22 (L78):** Generic Self loses type arguments in collection payloads
+  and key paths.
+- [ ] **S17-23 (L80):** An alias named Vec or BTreeMap can change the inferred
+  payload.
+- [ ] **S17-24 (L81):** A transparent generic vector alias breaks distinct_by.
+- [ ] **S17-25 (L82):** Moving Self into the distinctness checker changes which
+  key is compared.
+- [ ] **S17-26 (L84):** Equivalent vector and map type spellings change model
+  eligibility.
+- [ ] **S17-27 (L87):** A zero minimum duration exposes BelowMin.
+- [ ] **S17-28 (L88):** Map length errors can be unreachable for finite key
+  types.
+- [ ] **S17-29 (L89):** A one-character string can retain a redundant
+  byte-length error.
+- [ ] **S17-30 (L94):** Pointer-sized boundary literals produce inconsistent
+  public predicates.
+- [ ] **S17-31 (L95):** The distinct-by shortcut stops checking projections.
+- [ ] **S17-32 (L97):** Raw boolean identifiers collapse into literals in
+  widening keys.
+- [ ] **S17-33 (L98):** Forwarded expressions still lose grouping in three
+  emitters.
+- [ ] **S17-34 (L99):** Replacing Self crosses or misses scopes.
+- [ ] **S17-35 (L100):** Equivalent string type spellings change verified model
+  eligibility.
+- [ ] **S17-36 (L101):** Optional features narrow string field support.
+- [ ] **S17-37 (L120):** The wire key proof omits the generic element Value
+  bound.
+- [ ] **S17-38 (L121):** Trailing generic commas break the generated Serde impl.
+
+### S18 — Serialization, Wire Injectivity & Schema Boundaries
+
+- [ ] **S18-1 (L9):** Distinct URL values can merge during decoding, even inside
+  a checked collection.
+- [ ] **S18-2 (L10):** Buffered UUID readers can change the enum variant even
+  with named MessagePack.
+- [ ] **S18-3 (L11):** Nested sets can emit JSON that their projected schema
+  rejects.
+- [ ] **S18-4 (L12):** Decimal negative zero loses its sign across JSON despite
+  typed equality.
+- [ ] **S18-5 (L14):** Distinct map keys can write the same JSON name.
+- [ ] **S18-6 (L15):** Model checks can depend on distinctions their codec
+  erases.
+- [ ] **S18-7 (L16):** Projected-key documentation omits the decode obligation.
+- [ ] **S18-8 (L17):** Compact models can lose shape inside untagged enums.
+- [ ] **S18-9 (L18):** Equivalent predicates admit different amounts of
+  intermediate data.
+- [ ] **S18-10 (L20):** Unrestricted floats can lose a value in JSON.
+- [ ] **S18-11 (L21):** Decimal binary decoding depends on the downstream
+  feature graph.
+- [ ] **S18-12 (L22):** A model cannot read its own map in a map-only format.
+- [ ] **S18-13 (L115):** Projecting a wide nonzero integer to a JSON map key can
+  lose the zero exclusion.
+- [ ] **S18-14 (L118):** Inlining a directly embedded recursive schema can make
+  a child refer to its parent.
+- [ ] **S18-15 (L119):** Named character bounds widen discrete ASCII byte
+  lengths in JSON Schema.
+- [ ] **S18-16 (L122):** Unannotated map fields lose key length constraints.
+- [ ] **S18-17 (L123):** A JSON Value relay can move a finite f32 endpoint
+  outside its schema.
+- [ ] **S18-18 (L124):** A renamed Serde derive gives a closed set two
+  spellings.
+- [ ] **S18-19 (L125):** The schema test bridge merges distinct u128 values.
+- [ ] **S18-20 (L126):** CharSet::literal overstates precision for non-ASCII
+  characters.
+- [ ] **S18-21 (L127):** The float membership oracle and mixed intersection
+  disagree on nonrepresentable values.
+- [ ] **S18-22 (L130):** Downstream format annotations reject valid raw
+  collection values.
+
+### S19 — Constructive Generators, Shrinking & Numeric Bounds
+
+- [ ] **S19-1 (L137):** NonZero shrinking can replace an already minimal
+  counterexample with a larger one.
+- [ ] **S19-2 (L138):** The signed NonZero strategy gives a legal interval
+  midpoint no special weight.
+- [ ] **S19-3 (L140):** One unreachable byte length can prevent a valid string
+  strategy from starting.
+- [ ] **S19-4 (L141):** Exact nonzero schemas on ordinary integer carriers still
+  draw zero.
+- [ ] **S19-5 (L142):** A zero endpoint blocks a valid widening between signed
+  NonZero domains.
+- [ ] **S19-6 (L143):** Named positive string lengths retain an unreachable
+  Empty variant.
+- [ ] **S19-7 (L144):** Named positive string lengths bypass the empty alphabet
+  diagnostic.
+- [ ] **S19-8 (L145):** Named carrier endpoints restore unreachable numeric
+  error variants.
+- [ ] **S19-9 (L147):** A wide explicit alphabet can exceed the string selector.
+- [ ] **S19-10 (L148):** An impossible child makes legal empty collections fail
+  generation intermittently.
+- [ ] **S19-11 (L150):** Map keys never shrink even when there is no possible
+  collision.
+- [ ] **S19-12 (L151):** Individually valid NFC letters can still exhaust the
+  entire budget in combination.
+- [ ] **S19-13 (L152):** The nominal trimmed sampler loses the NFC requirement
+  of a custom predicate.
+- [ ] **S19-14 (L153):** Finite key sets lose necessary lengths.
+- [ ] **S19-15 (L154):** A legal first element can prevent every continuation.
+- [ ] **S19-16 (L155):** Model field samplers exclude accepted strings and
+  lengths.
+- [ ] **S19-17 (L156):** Numeric shrinking moves away from the target.
+- [ ] **S19-18 (L157):** Recursive model strategies need a size budget.
+- [ ] **S19-19 (L158):** Full support can still make a ten-key collection
+  impractical.
+- [ ] **S19-20 (L159):** The URL generator covers a small template family.
+- [ ] **S19-21 (L160):** TotalMap generation repeats index work.
+- [ ] **S19-22 (L161):** Closed-set schema draws can repeat labels.
+- [ ] **S19-23 (L162):** The opaque integer property repeats a costly rejection
+  stream.
+- [ ] **S19-24 (L180):** Nonzero boundary checks skip a representable midpoint.
+- [ ] **S19-25 (L203):** The flight code example silently runs zero string
+  boundary checks.
+- [ ] **S19-26 (L210):** Fixed-width hex generation rebuilds a general planner.
+- [ ] **S19-27 (L212):** The public string boundary helper omits the midpoint.
+- [ ] **S19-28 (L219):** Boundary checks can miss both string dimensions.
+
+### S20 — Documentation, Skill, Examples & Migration Accuracy
+
+- [ ] **S20-1 (L31):** The README assigns the zero-vstd check to the wrong
+  consumers.
+- [ ] **S20-2 (L44):** Verified try_push adds a Clone requirement for generic
+  values.
+- [ ] **S20-3 (L45):** The proof example and guide overstate automatic type
+  invariants.
+- [ ] **S20-4 (L62):** The trait docs describe downstream obligations as
+  compiler guarantees.
+- [ ] **S20-5 (L63):** Either can have an unreachable arm even when both
+  operands fail independently.
+- [ ] **S20-6 (L64):** The NonEmptyVec documentation names a nonexistent
+  associated constant.
+- [ ] **S20-7 (L65):** The NonZeroPercent example needs a feature-compatible
+  declaration.
+- [ ] **S20-8 (L72):** The closed-set expander still claims every attribute
+  argument fails.
+- [ ] **S20-9 (L79):** The byte cap documentation promises an earlier parser
+  stop.
+- [ ] **S20-10 (L83):** The examples index lists a conflicting Value derive for
+  LineItem.
+- [ ] **S20-11 (L86):** The Value documentation promises every standard
+  collection.
+- [ ] **S20-12 (L90):** The Chain migration needs an example for nested built-in
+  normalizers.
+- [ ] **S20-13 (L91):** The README shorthand for UUID versions includes an
+  unsupported version.
+- [ ] **S20-14 (L92):** The zero-dead-error claim omits full-carrier ranges.
+- [ ] **S20-15 (L93):** RepoRelPath documentation excludes valid colons.
+- [ ] **S20-16 (L114):** The design guide promises exact rejection for opaque
+  trimming rules.
+- [ ] **S20-17 (L116):** A quoted fixed-point Decimal with one fractional digit
+  can round into range.
+- [ ] **S20-18 (L117):** The Decimal guide says all unquoted JSON numbers pass
+  through f64.
+- [ ] **S20-19 (L129):** Exhaustive Schema matches require migration.
+- [ ] **S20-20 (L139):** The carrier guide groups index predicates with ranges
+  that accept different types.
+- [ ] **S20-21 (L146):** The guide overpromises automatic Arbitrary.
+- [ ] **S20-22 (L181):** The example introductions overstate what runs.
+- [ ] **S20-23 (L205):** Installing rust-src changes expected diagnostics in the
+  UI suite.
+
+### S21 — Tooling, Standalone Ports & Mutation-Killing Tests
+
+- [ ] **S21-1 (L167):** The standalone EditSpan property rarely pairs large,
+  related endpoints.
+- [ ] **S21-2 (L168):** The shell lint detector misses four runnable Bash
+  shebang forms.
+- [ ] **S21-3 (L169):** The public API naming check disagrees on equivalent Rust
+  exports.
+- [ ] **S21-4 (L170):** The task runner reports success after a failed write to
+  a child process.
+- [ ] **S21-5 (L171):** Task scratch guards can claim a pre-existing result and
+  delete another run’s files.
+- [ ] **S21-6 (L172):** The standalone GitTreeId low-nibble diagnostic depends
+  on a lucky random draw.
+- [ ] **S21-7 (L173):** The standalone OrderLines comparison omits is_empty.
+- [ ] **S21-8 (L174):** The standalone CarrierCode generator can miss both sides
+  of its ingress cap.
+- [ ] **S21-9 (L175):** Standalone EditSpan tests miss the exact UTF-8 key
+  cutoff.
+- [ ] **S21-10 (L176):** The standalone EditSpan differential tests miss changes
+  to JSON field order and error precedence.
+- [ ] **S21-11 (L177):** The macro syntax property accepts malformed code inside
+  emitted tokens.
+- [ ] **S21-12 (L178):** The self-referential model tests miss a Clone-only
+  change.
+- [ ] **S21-13 (L179):** The NonEmptyVec example still fails after removing the
+  seal.
+- [ ] **S21-14 (L182):** Model tests miss a lost error cap between validation
+  phases.
+- [ ] **S21-15 (L183):** Composite tests miss a skipped first field type check.
+- [ ] **S21-16 (L184):** Three callback assertions in the hygiene fixture always
+  pass on legal fields.
+- [ ] **S21-17 (L185):** Negative minimum subnormals can disappear from both
+  samplers without a test failure.
+- [ ] **S21-18 (L186):** The direct weaken method lacks a negative compilation
+  test.
+- [ ] **S21-19 (L187):** Signed widening tests miss a minimum of zero
+  substituted for the carrier minimum.
+- [ ] **S21-20 (L188):** The docs task can change a tracked Markdown filename.
+- [ ] **S21-21 (L189):** Path tests miss the order of overlapping errors.
+- [ ] **S21-22 (L190):** Standalone path tests miss both owned conversion
+  directions.
+- [ ] **S21-23 (L191):** The signed-key regex tests miss canonical zero.
+- [ ] **S21-24 (L192):** Mixed float tests miss lower-endpoint rounding.
+- [ ] **S21-25 (L193):** Consumer tests miss changes to the Cargo tree format.
+- [ ] **S21-26 (L194):** The path and hex tests miss character-set changes.
+- [ ] **S21-27 (L195):** Binary UUID writing can regress unnoticed.
+- [ ] **S21-28 (L196):** Conjunction and rational error priority can change
+  undetected.
+- [ ] **S21-29 (L197):** Two regex test fixtures compile and leak the same
+  expression on every check.
+- [ ] **S21-30 (L198):** Model decoding tests miss loss of constrained field
+  handling.
+- [ ] **S21-31 (L199):** The compact EditSpan reader can change an endpoint
+  undetected.
+- [ ] **S21-32 (L200):** Index widening tests miss equality at the exclusive
+  upper bound.
+- [ ] **S21-33 (L201):** Total map and URL error-order tests miss overlapping
+  failures.
+- [ ] **S21-34 (L202):** Example bundling can read the wrong Unix file.
+- [ ] **S21-35 (L204):** Two precision changes still survive the ordinary core
+  tests.
+- [ ] **S21-36 (L207):** Fixed checks repeat in property loops.
+- [ ] **S21-37 (L208):** Schema tests repeatedly compile the same validators.
+- [ ] **S21-38 (L211):** The negative-only regex branch lacks a discriminating
+  upper bound.
+- [ ] **S21-39 (L213):** The new standalone reader lacks a discriminating
+  owned-string test.
+- [ ] **S21-40 (L214):** Tree ID ordering tests miss same-width differences.
+- [ ] **S21-41 (L215):** Lower f32 limits can drift independently in the
+  constructor and schema without failing tests.
+- [ ] **S21-42 (L216):** The public f32 clamp and older schema route lack
+  independent rounding checks.
+- [ ] **S21-43 (L217):** Empty f32 declarations lack tests for both rounding
+  directions.
+- [ ] **S21-44 (L218):** Float projection tests can miss one representation.
+- [ ] **S21-45 (L220):** A count of 64 callbacks does not establish 64 draws.
+- [ ] **S21-46 (L221):** Equality and hashing tests miss interior differences.
+- [ ] **S21-47 (L222):** Two widening paths miss an unsigned high bit.
+- [ ] **S21-48 (L223):** Skipping a first enum payload goes unnoticed.
+- [ ] **S21-49 (L224):** Model codec tests overlook framing and UTF-8 key
+  lengths.
+- [ ] **S21-50 (L225):** Date parser tests miss signed leap years and adjacent
+  extrema.
+- [ ] **S21-51 (L226):** The exhaustive Unicode test copies the input buffer.
+- [ ] **S21-52 (L227):** Closed-set proof expansion compares every pair.
+- [ ] **S21-53 (L228):** The compact differential test loses field content.
+- [ ] **S21-54 (L229):** A forwarded flag contradicts the RTI property.
+- [ ] **S21-55 (L230):** Numeric conversion tests miss narrowing errors.
+- [ ] **S21-56 (L231):** Core tests miss single-coordinate changes.
+- [ ] **S21-57 (L232):** The duration parser tests miss multiplication overflow.
+- [ ] **S21-58 (L233):** The generated target tests count commands but ignore
+  their arguments.
+- [ ] **S21-59 (L234):** The seven-character path test accepts incomplete
+  support.
