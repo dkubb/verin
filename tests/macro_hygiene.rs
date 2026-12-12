@@ -100,7 +100,7 @@ mod trait_import_hijacking {
             fn unwrap_or<T>(self, other: T) -> T {
                 other
             }
-            fn is_human_readable(&self) -> bool {
+            fn is_human_readable(self) -> bool {
                 false
             }
             #[cfg(feature = "serde")]
@@ -355,15 +355,406 @@ mod trait_import_hijacking {
         assert!(ExecWindow::try_new(2, 5).is_ok());
 
         // Serde model deserialization MUST reject duplicates, preserve field names,
-        // and reject trailing compact elements even with `is_some` / `as_str` hijacked.
+        // and reject trailing compact elements even with `is_some` / `as_str` /
+        // consuming `is_human_readable(self)` hijacked.
         #[cfg(feature = "serde")]
         {
+            use serde::de::value::{Error as DeValueError, SeqDeserializer};
+            use serde::de::{Deserializer, Visitor};
+            use serde::ser::{
+                Error as SerError, Impossible, Serialize, SerializeStruct, Serializer,
+            };
+
+            struct CompactU8SeqDeserializer(std::vec::IntoIter<u8>);
+
+            impl<'de> Deserializer<'de> for CompactU8SeqDeserializer {
+                type Error = DeValueError;
+
+                fn is_human_readable(&self) -> bool {
+                    false
+                }
+
+                fn deserialize_any<V: Visitor<'de>>(
+                    self,
+                    _visitor: V,
+                ) -> Result<V::Value, Self::Error> {
+                    Err(serde::de::Error::custom("unexpected deserialize_any"))
+                }
+
+                fn deserialize_struct<V: Visitor<'de>>(
+                    self,
+                    _name: &'static str,
+                    _fields: &'static [&'static str],
+                    visitor: V,
+                ) -> Result<V::Value, Self::Error> {
+                    visitor.visit_seq(SeqDeserializer::new(self.0))
+                }
+
+                serde::forward_to_deserialize_any! {
+                    bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                    bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                    tuple_struct map enum identifier ignored_any
+                }
+            }
+
+            struct CompactU8StructSerializer {
+                out: Vec<u8>,
+            }
+
+            impl SerializeStruct for CompactU8StructSerializer {
+                type Ok = Vec<u8>;
+                type Error = DeValueError;
+
+                fn serialize_field<T: ?Sized + Serialize>(
+                    &mut self,
+                    _key: &'static str,
+                    value: &T,
+                ) -> Result<(), Self::Error> {
+                    struct U8Ser;
+                    impl Serializer for U8Ser {
+                        type Ok = u8;
+                        type Error = DeValueError;
+                        type SerializeSeq = Impossible<u8, DeValueError>;
+                        type SerializeTuple = Impossible<u8, DeValueError>;
+                        type SerializeTupleStruct = Impossible<u8, DeValueError>;
+                        type SerializeTupleVariant = Impossible<u8, DeValueError>;
+                        type SerializeMap = Impossible<u8, DeValueError>;
+                        type SerializeStruct = Impossible<u8, DeValueError>;
+                        type SerializeStructVariant = Impossible<u8, DeValueError>;
+
+                        fn is_human_readable(&self) -> bool {
+                            false
+                        }
+                        fn serialize_u8(self, v: u8) -> Result<u8, DeValueError> {
+                            Ok(v)
+                        }
+                        fn serialize_bool(self, _: bool) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_i8(self, _: i8) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_i16(self, _: i16) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_i32(self, _: i32) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_i64(self, _: i64) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_u16(self, _: u16) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_u32(self, _: u32) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_u64(self, _: u64) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_f32(self, _: f32) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_f64(self, _: f64) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_char(self, _: char) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_str(self, _: &str) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_bytes(self, _: &[u8]) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_none(self) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_some<V: ?Sized + Serialize>(
+                            self,
+                            _: &V,
+                        ) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_unit(self) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_unit_struct(
+                            self,
+                            _: &'static str,
+                        ) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_unit_variant(
+                            self,
+                            _: &'static str,
+                            _: u32,
+                            _: &'static str,
+                        ) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_newtype_struct<V: ?Sized + Serialize>(
+                            self,
+                            _: &'static str,
+                            _: &V,
+                        ) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_newtype_variant<V: ?Sized + Serialize>(
+                            self,
+                            _: &'static str,
+                            _: u32,
+                            _: &'static str,
+                            _: &V,
+                        ) -> Result<u8, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_seq(
+                            self,
+                            _: Option<usize>,
+                        ) -> Result<Self::SerializeSeq, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_tuple(
+                            self,
+                            _: usize,
+                        ) -> Result<Self::SerializeTuple, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_tuple_struct(
+                            self,
+                            _: &'static str,
+                            _: usize,
+                        ) -> Result<Self::SerializeTupleStruct, DeValueError>
+                        {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_tuple_variant(
+                            self,
+                            _: &'static str,
+                            _: u32,
+                            _: &'static str,
+                            _: usize,
+                        ) -> Result<Self::SerializeTupleVariant, DeValueError>
+                        {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_map(
+                            self,
+                            _: Option<usize>,
+                        ) -> Result<Self::SerializeMap, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_struct(
+                            self,
+                            _: &'static str,
+                            _: usize,
+                        ) -> Result<Self::SerializeStruct, DeValueError> {
+                            Err(SerError::custom("u8"))
+                        }
+                        fn serialize_struct_variant(
+                            self,
+                            _: &'static str,
+                            _: u32,
+                            _: &'static str,
+                            _: usize,
+                        ) -> Result<Self::SerializeStructVariant, DeValueError>
+                        {
+                            Err(SerError::custom("u8"))
+                        }
+                    }
+                    self.out.push(value.serialize(U8Ser)?);
+                    Ok(())
+                }
+
+                fn end(self) -> Result<Self::Ok, Self::Error> {
+                    Ok(self.out)
+                }
+            }
+
+            struct CompactSeqSerializer;
+
+            impl Serializer for CompactSeqSerializer {
+                type Ok = Vec<u8>;
+                type Error = DeValueError;
+                type SerializeSeq = Impossible<Vec<u8>, DeValueError>;
+                type SerializeTuple = Impossible<Vec<u8>, DeValueError>;
+                type SerializeTupleStruct = Impossible<Vec<u8>, DeValueError>;
+                type SerializeTupleVariant = Impossible<Vec<u8>, DeValueError>;
+                type SerializeMap = Impossible<Vec<u8>, DeValueError>;
+                type SerializeStruct = CompactU8StructSerializer;
+                type SerializeStructVariant = Impossible<Vec<u8>, DeValueError>;
+
+                fn is_human_readable(&self) -> bool {
+                    false
+                }
+
+                fn serialize_struct(
+                    self,
+                    _name: &'static str,
+                    len: usize,
+                ) -> Result<Self::SerializeStruct, Self::Error> {
+                    Ok(CompactU8StructSerializer { out: Vec::with_capacity(len) })
+                }
+
+                fn serialize_tuple_struct(
+                    self,
+                    _: &'static str,
+                    _: usize,
+                ) -> Result<Self::SerializeTupleStruct, DeValueError> {
+                    Err(SerError::custom("struct"))
+                }
+
+                fn serialize_bool(self, _: bool) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_i8(self, _: i8) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_i16(self, _: i16) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_i32(self, _: i32) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_i64(self, _: i64) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_u8(self, _: u8) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_u16(self, _: u16) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_u32(self, _: u32) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_u64(self, _: u64) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_f32(self, _: f32) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_f64(self, _: f64) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_char(self, _: char) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_str(self, _: &str) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_bytes(self, _: &[u8]) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_none(self) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_some<V: ?Sized + Serialize>(
+                    self,
+                    _: &V,
+                ) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_unit(self) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_unit_struct(self, _: &'static str) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_unit_variant(
+                    self,
+                    _: &'static str,
+                    _: u32,
+                    _: &'static str,
+                ) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_newtype_struct<V: ?Sized + Serialize>(
+                    self,
+                    _: &'static str,
+                    _: &V,
+                ) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_newtype_variant<V: ?Sized + Serialize>(
+                    self,
+                    _: &'static str,
+                    _: u32,
+                    _: &'static str,
+                    _: &V,
+                ) -> Result<Vec<u8>, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_seq(
+                    self,
+                    _: Option<usize>,
+                ) -> Result<Self::SerializeSeq, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_tuple_variant(
+                    self,
+                    _: &'static str,
+                    _: u32,
+                    _: &'static str,
+                    _: usize,
+                ) -> Result<Self::SerializeTupleVariant, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+                fn serialize_map(
+                    self,
+                    _: Option<usize>,
+                ) -> Result<Self::SerializeMap, DeValueError> {
+                    Err(SerError::custom("struct"))
+                }
+                fn serialize_struct_variant(
+                    self,
+                    _: &'static str,
+                    _: u32,
+                    _: &'static str,
+                    _: usize,
+                ) -> Result<Self::SerializeStructVariant, DeValueError> {
+                    Err(SerError::custom("tuple_struct"))
+                }
+            }
+
             let ok: Window = serde_json::from_str(r#"{"lo":2,"hi":8}"#).unwrap();
             assert_eq!((*ok.lo(), *ok.hi()), (2, 8));
             assert!(serde_json::from_str::<Window>(r#"{"lo":2,"lo":3,"hi":8}"#).is_err());
             assert!(serde_json::from_str::<Window>(r#"{"lo":2,"hi":8,"extra":1}"#).is_err());
+            assert!(serde_json::from_str::<Window>("[2,8]").is_err());
             let json = serde_json::to_string(&ok).unwrap();
             assert_eq!(json, r#"{"lo":2,"hi":8}"#);
+
+            // Actual non-human-readable compact sequence decode & encode:
+            let compact_ok = <Window as serde::Deserialize>::deserialize(CompactU8SeqDeserializer(
+                vec![2, 8].into_iter(),
+            ))
+            .unwrap();
+            assert_eq!((*compact_ok.lo(), *compact_ok.hi()), (2, 8));
+            assert!(
+                <Window as serde::Deserialize>::deserialize(CompactU8SeqDeserializer(
+                    vec![2, 8, 9].into_iter()
+                ))
+                .is_err()
+            );
+            assert!(
+                <Window as serde::Deserialize>::deserialize(CompactU8SeqDeserializer(
+                    vec![2].into_iter()
+                ))
+                .is_err()
+            );
+            assert!(
+                <Window as serde::Deserialize>::deserialize(CompactU8SeqDeserializer(
+                    vec![8, 2].into_iter()
+                ))
+                .is_err()
+            );
+            let compact_encoded = compact_ok.serialize(CompactSeqSerializer).unwrap();
+            assert_eq!(compact_encoded, vec![2, 8]);
         }
     }
 }

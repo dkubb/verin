@@ -213,16 +213,24 @@ verified functions with `verin`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and struct-level cross-field
-    checks `#[verin::check(Variant, "message", Self::predicate_fn)]` (or
-    `#[verin::check(Variant, "message", exec = Self::check_fn, spec = Self::spec_fn)]`
-    for Z3-verified `#[verifier::type_invariant]` models).
+    checks:
+    - `#[verin::check(Variant, "message", exec = Self::check_fn)]` validates
+        borrowed fields *before* constructing `Self` and allows `Copy`/`Clone`
+        (add `spec = Self::spec_fn` for Z3-verified `#[verifier::type_invariant]`
+        models).
+    - `#[verin::check(Variant, "message", Self::predicate_fn)]` validates
+        `&Self` and embeds a `!Clone`/`!Copy` seal (`SelfRefModelSeal`) so a
+        rejected value can never escape via `Copy` or `Clone`.
     - Call `try_new(...)` for fail-fast construction.
     - Call `try_new_all(...)` (default cap 64) or
         `try_new_all_capped(max_errors, ...)` (effective minimum 1) to collect
         a non-empty, bounded `ValidationReport<ModelError>` in two phases:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
-    `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`),
+    `0.00..=1000000.00, max_scale = 2` (`Decimal`; note validation runs on the
+    parsed `Decimal`, so use quoted JSON strings for exact decimal JSON ingress
+    because unquoted JSON numbers pass through `f64` and >28 significant digits
+    round in `Decimal::from_str`), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
     (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),
@@ -477,7 +485,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! Least-power choice: financial quantities must never use binary floats
 //! (`f64`). Composing a decimal range with `max_scale = 2` enforces exact
-//! cent precision and prevents negative or sub-cent line prices at ingress.
+//! cent precision on the parsed `Decimal` carrier and prevents negative or
+//! sub-cent values.
+//!
+//! Note on JSON ingress: `verin` validates the already-parsed `Decimal`
+//! carrier. For exact cent-level JSON ingress, transmit decimals as quoted
+//! JSON strings (`"19.99"`, `"0.0099999999999999999"`): unquoted JSON numbers
+//! are converted through `serde_json`'s `f64` parser before `Decimal`
+//! validation runs, and strings exceeding `rust_decimal`'s 28 significant
+//! digits are rounded by `Decimal::from_str`.
 
 use rust_decimal::Decimal;
 
@@ -513,6 +529,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reject sub-cent precision (e.g. $19.995):
     let sub_cent = Decimal::new(19_995, 3);
     assert_eq!(UnitPrice::try_new(sub_cent), Err(UnitPriceError::ScaleExceedsMax { actual: 3 }));
+
+    // Quoted JSON decimal strings preserve exact decimal digits through ingress:
+    #[cfg(feature = "decimal-serde")]
+    {
+        let parsed: UnitPrice = serde_json::from_str(r#""19.99""#)?;
+        assert_eq!(parsed, price);
+        assert!(serde_json::from_str::<UnitPrice>(r#""0.0099999999999999999""#).is_err());
+        assert!(serde_json::from_str::<UnitPrice>(r#""999999.99000000001""#).is_err());
+    }
     Ok(())
 }
 ```
@@ -709,7 +734,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! refined by `len(1..=64)` and `distinct_by(LineItem::sku)` so callers get
 //! panic-free `.first()`, bounded `serde` streaming, and checked `try_push`.
 
-use core::num::NonZeroU16;
 use verin::DomainType;
 
 /// SKU identifier in 2..=16 uppercase ASCII characters.
@@ -717,48 +741,16 @@ use verin::DomainType;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sku(String);
 
-/// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
-#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+/// One order line item; `#[verin::model]` guarantees zero interior mutability,
+/// object-only human-readable JSON deserialization, and a matching strict JSON Schema.
+#[verin::model(no_proptest)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineItem {
     /// Product SKU identifier.
-    pub sku: Sku,
+    sku: Sku,
     /// Ordered item count (at least 1).
-    pub quantity: NonZeroU16,
-}
-
-#[cfg(feature = "schemars")]
-impl schemars::JsonSchema for LineItem {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed("LineItem")
-    }
-
-    fn schema_id() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Owned(format!(
-            "{}#{:?}",
-            core::any::type_name::<Self>(),
-            core::any::TypeId::of::<Self>()
-        ))
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({
-            "type": "object",
-            "properties": {
-                "sku": generator.subschema_for::<Sku>(),
-                "quantity": generator.subschema_for::<NonZeroU16>(),
-            },
-            "required": ["sku", "quantity"],
-            "additionalProperties": false
-        })
-    }
-}
-
-impl LineItem {
-    fn sku(&self) -> &Sku {
-        &self.sku
-    }
+    #[verin(1..)]
+    quantity: u16,
 }
 
 /// Non-empty order with 1..=64 line items and no duplicate SKUs.
@@ -769,28 +761,22 @@ pub struct OrderLines(Vec<LineItem>);
 /// Return the primary line item without `Option` or `.unwrap()` — `len(1..=64)`
 /// guarantees at least one item exists.
 fn primary_sku(lines: &OrderLines) -> &Sku {
-    &lines.first().sku
+    lines.first().sku()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let hat = LineItem {
-        sku: Sku::try_from("HAT-01")?,
-        quantity: NonZeroU16::new(1).ok_or("non-zero quantity")?,
-    };
-    let coat = LineItem {
-        sku: Sku::try_from("COAT-09")?,
-        quantity: NonZeroU16::new(2).ok_or("non-zero quantity")?,
-    };
+    let hat = LineItem::try_new(Sku::try_from("HAT-01")?, 1)?;
+    let coat = LineItem::try_new(Sku::try_from("COAT-09")?, 2)?;
 
     let mut lines = OrderLines::try_new(vec![hat.clone()])?;
     assert_eq!(primary_sku(&lines).as_ref(), "HAT-01");
-    assert_eq!(lines.last().sku.as_ref(), "HAT-01");
+    assert_eq!(lines.last().sku().as_ref(), "HAT-01");
 
     // Checked mutation preserves both length and uniqueness invariants:
     lines.try_push(coat)?;
     assert_eq!(lines.as_inner().len(), 2);
     assert_eq!(lines.try_clone()?, lines);
-    assert_eq!(lines.last().sku.as_ref(), "COAT-09");
+    assert_eq!(lines.last().sku().as_ref(), "COAT-09");
 
     // Pushing a duplicate SKU fails and leaves `lines` unchanged:
     assert_eq!(lines.try_push(hat), Err(OrderLinesError::Duplicate { index: 2 }));
@@ -798,6 +784,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Empty orders are rejected at construction:
     assert_eq!(OrderLines::try_new(vec![]), Err(OrderLinesError::Len { actual: 0 }));
+
+    // Human-readable JSON accepts objects and rejects positional arrays or unknown keys:
+    #[cfg(feature = "serde")]
+    {
+        let decoded: OrderLines = serde_json::from_str(r#"[{"sku":"HAT-01","quantity":1}]"#)?;
+        assert_eq!(decoded.first().sku().as_ref(), "HAT-01");
+        assert!(serde_json::from_str::<OrderLines>(r#"[["HAT-01",1]]"#).is_err());
+        assert!(
+            serde_json::from_str::<OrderLines>(r#"[{"sku":"HAT-01","quantity":1,"extra":true}]"#)
+                .is_err()
+        );
+    }
     Ok(())
 }
 ```
@@ -821,7 +819,7 @@ use chrono::NaiveDate;
 #[verin::check(
     ReturnBeforeDeparture,
     "return date must be on or after departure",
-    Self::chronological
+    exec = Self::chronological
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookingWindow {
@@ -833,11 +831,12 @@ pub struct BookingWindow {
 }
 
 impl BookingWindow {
-    /// Enforced at construction by both `try_new` and `try_new_all` (for Z3
-    /// elevation on Verus-eligible models, use `exec = ..., spec = ...`).
+    /// Enforced against borrowed fields before `Self` is constructed by both
+    /// `try_new` and `try_new_all` (for Z3 elevation on Verus-eligible models,
+    /// add `spec = ...`).
     #[allow(clippy::trivially_copy_pass_by_ref)]
-    fn chronological(&self) -> bool {
-        self.return_on >= self.depart
+    fn chronological(depart: &NaiveDate, return_on: &NaiveDate) -> bool {
+        return_on >= depart
     }
 }
 

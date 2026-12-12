@@ -71,12 +71,16 @@ as a `#[verifier::type_invariant]` under Verus.
     `cfg(verus_keep_ghost)` (and `verin::verus!`), Verus-eligible declarations
     (primitive integer/index domains, ASCII/UTF-8 string and path domains using
     Verus-supported predicates, `Vec`/`BTreeMap` domains over built-in/integer
-    carriers, `#[verin::closed_set]`, and models with eligible fields and/or
-    `exec = ..., spec = ...` checks) emit `View` (`@`) / `spec_<field>` and
-    `#[verifier::type_invariant]` automatically, while non-eligible shapes
+    carriers, and models with eligible fields and/or `exec = ..., spec = ...`
+    checks) emit `View` (`@`) / `spec_<field>` and `#[verifier::type_invariant]`
+    automatically, while `#[verin::closed_set]` emits `View` (`@`),
+    `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
     carriers) fall back cleanly to plain Rust with zero `vstd` in plain or
-    `no_std` builds.
+    `no_std` builds. Models with `&self` `#[verin::check]` predicates embed a
+    `!Clone`/`!Copy` `SelfRefModelSeal` so rejected candidates can never escape
+    via `Copy` or `Clone`; `Copy`/`Clone` checked models use pre-construction
+    borrowed-field `#[verin::check(..., exec = ...)]` predicates instead.
 
 ## Crate & Module Layout
 

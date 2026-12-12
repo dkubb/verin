@@ -2,7 +2,15 @@
 //!
 //! Least-power choice: financial quantities must never use binary floats
 //! (`f64`). Composing a decimal range with `max_scale = 2` enforces exact
-//! cent precision and prevents negative or sub-cent line prices at ingress.
+//! cent precision on the parsed `Decimal` carrier and prevents negative or
+//! sub-cent values.
+//!
+//! Note on JSON ingress: `verin` validates the already-parsed `Decimal`
+//! carrier. For exact cent-level JSON ingress, transmit decimals as quoted
+//! JSON strings (`"19.99"`, `"0.0099999999999999999"`): unquoted JSON numbers
+//! are converted through `serde_json`'s `f64` parser before `Decimal`
+//! validation runs, and strings exceeding `rust_decimal`'s 28 significant
+//! digits are rounded by `Decimal::from_str`.
 
 use rust_decimal::Decimal;
 
@@ -38,5 +46,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reject sub-cent precision (e.g. $19.995):
     let sub_cent = Decimal::new(19_995, 3);
     assert_eq!(UnitPrice::try_new(sub_cent), Err(UnitPriceError::ScaleExceedsMax { actual: 3 }));
+
+    // Quoted JSON decimal strings preserve exact decimal digits through ingress:
+    #[cfg(feature = "decimal-serde")]
+    {
+        let parsed: UnitPrice = serde_json::from_str(r#""19.99""#)?;
+        assert_eq!(parsed, price);
+        assert!(serde_json::from_str::<UnitPrice>(r#""0.0099999999999999999""#).is_err());
+        assert!(serde_json::from_str::<UnitPrice>(r#""999999.99000000001""#).is_err());
+    }
     Ok(())
 }

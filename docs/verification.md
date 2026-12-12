@@ -138,13 +138,16 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 - **Kani Bounded Model Checking (`cargo xtask kani`):** 16 bit-precise CBMC
     proofs in `crates/verin-core/src/kani_proofs.rs` (run in CI: 10
     unconditional, 3 `uuid`, 2 `decimal`, 1 `chrono`) verify `Finite::check`,
-    `FloatInRange::check`, `f32_inward_bounds`, `DurationInRange`,
-    `DurationAtLeast`, `DurationAtMost`, `DecimalInRange`, `DecimalMaxScale`,
-    `DateInRange`, `UuidVersion`, and `parse_uuid_version` across all IEEE-754
-    `f32`/`f64` bit patterns (quiet and signaling `NaN`, `-0.0`, `+0.0`,
-    subnormals, `±∞`), all `(u64, u32)` `Duration` values, `Decimal` mantissa
-    and scale pairs, `NaiveDate` CE-day bounds, and all 128-bit UUID patterns
-    with zero assumptions.
+    `FloatInRange::check`, `f32_inward_bounds`, `rational_to_f64_exact`,
+    `Schema::intersect` on `FloatInterval`, `DurationInRange`,
+    `DurationAtLeast`, `DurationAtMost`, `UuidVersion`, `parse_uuid_version`,
+    `decimal_le`, and `ymd_to_ce_days` across all IEEE-754 `f32`/`f64` bit
+    patterns (quiet and signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`), all
+    `(u64, u32)` `Duration` values, all 128-bit UUID patterns, `decimal_le`
+    over 16-bit mantissas (`scale` in `0..=2`) and extreme 96-bit corner
+    mantissas (`scale` in `{0, 1, 14, 28}`), and `ymd_to_ce_days` vs
+    `NaiveDate::from_ymd_opt` over years `-400..=400` and extreme year
+    boundaries with zero assumptions.
 - **Proof-Mutation Testing (`cargo xtask verus-mutants`):** Configured via
     `.verus-mutants.toml`, auditing verified specs and `exec` implementations
     against automated Verus proof mutations and redundancy checks

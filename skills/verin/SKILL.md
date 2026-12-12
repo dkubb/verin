@@ -47,16 +47,24 @@ verified functions with `verin`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and struct-level cross-field
-    checks `#[verin::check(Variant, "message", Self::predicate_fn)]` (or
-    `#[verin::check(Variant, "message", exec = Self::check_fn, spec = Self::spec_fn)]`
-    for Z3-verified `#[verifier::type_invariant]` models).
+    checks:
+    - `#[verin::check(Variant, "message", exec = Self::check_fn)]` validates
+        borrowed fields *before* constructing `Self` and allows `Copy`/`Clone`
+        (add `spec = Self::spec_fn` for Z3-verified `#[verifier::type_invariant]`
+        models).
+    - `#[verin::check(Variant, "message", Self::predicate_fn)]` validates
+        `&Self` and embeds a `!Clone`/`!Copy` seal (`SelfRefModelSeal`) so a
+        rejected value can never escape via `Copy` or `Clone`.
     - Call `try_new(...)` for fail-fast construction.
     - Call `try_new_all(...)` (default cap 64) or
         `try_new_all_capped(max_errors, ...)` (effective minimum 1) to collect
         a non-empty, bounded `ValidationReport<ModelError>` in two phases:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
-    `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`),
+    `0.00..=1000000.00, max_scale = 2` (`Decimal`; note validation runs on the
+    parsed `Decimal`, so use quoted JSON strings for exact decimal JSON ingress
+    because unquoted JSON numbers pass through `f64` and >28 significant digits
+    round in `Decimal::from_str`), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
     (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),

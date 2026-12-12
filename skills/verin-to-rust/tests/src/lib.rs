@@ -751,6 +751,12 @@ pub mod standalone {
         pub const fn is_empty(&self) -> bool {
             false
         }
+
+        /// Iterate over every line item in declaration order.
+        #[inline]
+        pub fn iter(&self) -> impl Iterator<Item = &LineItem> {
+            core::iter::once(&self.first).chain(self.rest.iter())
+        }
     }
 
     impl Serialize for OrderLines {
@@ -1068,12 +1074,6 @@ pub fn assert_carrier_equiv(raw: &str) {
             assert_eq!(vr.as_str(), raw);
             assert_eq!(sr.as_str(), raw);
         }
-        (Err(verin_ref::CarrierCodeRefError::NotNormalized), Err(_)) => {
-            assert!(
-                raw.trim() != raw || raw.bytes().any(|b| b.is_ascii_lowercase()),
-                "NotNormalized must correspond to unnormalized input {raw:?}"
-            );
-        }
         (
             Err(verin_ref::CarrierCodeRefError::Domain(verin_ref::CarrierCodeError::CharLen {
                 actual: a,
@@ -1206,7 +1206,59 @@ pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
     }
 }
 
-/// Assert exact admission, `first`/`last`/`len`, error-variant, and streaming serde parity
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditSpanSerdeErrorKind {
+    Io,
+    Syntax,
+    Eof,
+    UnknownField,
+    DuplicateField,
+    MissingField,
+    InvalidType,
+    KeyCap,
+    DomainInvariant,
+    OtherData,
+}
+
+fn classify_edit_span_serde_error(err: &serde_json::Error) -> EditSpanSerdeErrorKind {
+    match err.classify() {
+        serde_json::error::Category::Io => EditSpanSerdeErrorKind::Io,
+        serde_json::error::Category::Syntax => EditSpanSerdeErrorKind::Syntax,
+        serde_json::error::Category::Eof => EditSpanSerdeErrorKind::Eof,
+        serde_json::error::Category::Data => {
+            let msg = err.to_string();
+            if msg.contains("unknown field") {
+                EditSpanSerdeErrorKind::UnknownField
+            } else if msg.contains("duplicate field") {
+                EditSpanSerdeErrorKind::DuplicateField
+            } else if msg.contains("missing field") {
+                EditSpanSerdeErrorKind::MissingField
+            } else if msg.contains("invalid type") {
+                EditSpanSerdeErrorKind::InvalidType
+            } else if msg.contains("64-byte")
+                || msg.contains("ingress cap")
+                || msg.contains("maximum")
+            {
+                EditSpanSerdeErrorKind::KeyCap
+            } else if msg.contains("start must be < end") {
+                EditSpanSerdeErrorKind::DomainInvariant
+            } else {
+                EditSpanSerdeErrorKind::OtherData
+            }
+        }
+    }
+}
+
+fn assert_order_lines_items_eq(vr: &verin_ref::OrderLines, sr: &standalone::OrderLines) {
+    assert_eq!(vr.as_inner().len(), sr.len());
+    assert_eq!((vr.first().sku, vr.first().qty), (sr.first().sku, sr.first().qty));
+    assert_eq!((vr.last().sku, vr.last().qty), (sr.last().sku, sr.last().qty));
+    let v_pairs: Vec<(u16, u16)> = vr.as_inner().iter().map(|item| (item.sku, item.qty)).collect();
+    let s_pairs: Vec<(u16, u16)> = sr.iter().map(|item| (item.sku, item.qty)).collect();
+    assert_eq!(v_pairs, s_pairs);
+}
+
+/// Assert exact admission, `first`/`last`/`len`, all-element, error-variant, and streaming serde parity
 /// for `OrderLines`.
 ///
 /// # Panics
@@ -1220,9 +1272,7 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
     let s = standalone::OrderLines::try_new(s_raw);
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
-            assert_eq!(vr.as_inner().len(), sr.len());
-            assert_eq!((vr.first().sku, vr.first().qty), (sr.first().sku, sr.first().qty));
-            assert_eq!((vr.last().sku, vr.last().qty), (sr.last().sku, sr.last().qty));
+            assert_order_lines_items_eq(&vr, &sr);
             assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
         }
         (
@@ -1239,11 +1289,18 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
     let json = serde_json::to_string(&v_raw).unwrap_or_default();
     let vj = serde_json::from_str::<verin_ref::OrderLines>(&json);
     let sj = serde_json::from_str::<standalone::OrderLines>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "OrderLines serde mismatch on {items:?}");
-    if let (Ok(vr), Ok(sr)) = (vj, sj) {
-        assert_eq!(vr.as_inner().len(), sr.len());
-        assert_eq!((vr.first().sku, vr.first().qty), (sr.first().sku, sr.first().qty));
-        assert_eq!((vr.last().sku, vr.last().qty), (sr.last().sku, sr.last().qty));
+    match (vj, sj) {
+        (Ok(vr), Ok(sr)) => assert_order_lines_items_eq(&vr, &sr),
+        (Err(ve), Err(se)) => {
+            assert_eq!(
+                ve.classify(),
+                se.classify(),
+                "OrderLines serde error category mismatch on {items:?}: {ve} vs {se}"
+            );
+        }
+        (v_res, s_res) => {
+            panic!("OrderLines serde mismatch on {items:?}: {v_res:?} vs {s_res:?}")
+        }
     }
 }
 
@@ -1274,9 +1331,20 @@ pub fn assert_edit_span_equiv(start: usize, end: usize, raw_json: &str) {
     for doc in [canonical.as_str(), raw_json] {
         let vj = serde_json::from_str::<verin_ref::EditSpan>(doc);
         let sj = serde_json::from_str::<standalone::EditSpan>(doc);
-        assert_eq!(vj.is_ok(), sj.is_ok(), "EditSpan serde mismatch on {doc:?}");
-        if let (Ok(vr), Ok(sr)) = (vj, sj) {
-            assert_eq!((*vr.start(), *vr.end()), (sr.start(), sr.end()));
+        match (vj, sj) {
+            (Ok(vr), Ok(sr)) => {
+                assert_eq!((*vr.start(), *vr.end()), (sr.start(), sr.end()));
+            }
+            (Err(ve), Err(se)) => {
+                assert_eq!(
+                    classify_edit_span_serde_error(&ve),
+                    classify_edit_span_serde_error(&se),
+                    "EditSpan serde error cause mismatch on {doc:?}: {ve} vs {se}"
+                );
+            }
+            (v_res, s_res) => {
+                panic!("EditSpan serde mismatch on {doc:?}: {v_res:?} vs {s_res:?}")
+            }
         }
     }
 }
@@ -1293,18 +1361,18 @@ pub struct FuzzCase {
     pub raw_json: String,
 }
 
-/// Assert raw unquoted JSON wire-deserialization parity (admission AND decoded values) across all 9 construct types.
+/// Assert raw unquoted JSON wire-deserialization parity (admission, decoded values, and error category) across all 9 construct types.
 ///
 /// # Panics
 ///
-/// Panics if `verin` and standalone implementations disagree on admitting or decoding `raw_json`.
+/// Panics if `verin` and standalone implementations disagree on admitting, decoding, or classifying errors for `raw_json`.
 pub fn assert_raw_json_equiv(raw_json: &str) {
     match (
         serde_json::from_str::<verin_ref::DiscountRate>(raw_json),
         serde_json::from_str::<standalone::DiscountRate>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("DiscountRate raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1312,7 +1380,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::Port>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("Port raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1320,7 +1388,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::UserPort>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("UserPort raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1328,7 +1396,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::CarrierCode>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("CarrierCode raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1336,7 +1404,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::GitTreeId>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.to_string()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("GitTreeId raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1344,7 +1412,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::SourcePath>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("SourcePath raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1354,19 +1422,15 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         (Ok(v), Ok(s)) => {
             assert_eq!(serde_json::to_string(&v).ok(), serde_json::to_string(&s).ok());
         }
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("FareTier raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
         serde_json::from_str::<verin_ref::OrderLines>(raw_json),
         serde_json::from_str::<standalone::OrderLines>(raw_json),
     ) {
-        (Ok(v), Ok(s)) => {
-            assert_eq!(v.as_inner().len(), s.len());
-            assert_eq!((v.first().sku, v.first().qty), (s.first().sku, s.first().qty));
-            assert_eq!((v.last().sku, v.last().qty), (s.last().sku, s.last().qty));
-        }
-        (Err(_), Err(_)) => {}
+        (Ok(v), Ok(s)) => assert_order_lines_items_eq(&v, &s),
+        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
         (v, s) => panic!("OrderLines raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
     match (
@@ -1374,7 +1438,13 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
         serde_json::from_str::<standalone::EditSpan>(raw_json),
     ) {
         (Ok(v), Ok(s)) => assert_eq!((*v.start(), *v.end()), (s.start(), s.end())),
-        (Err(_), Err(_)) => {}
+        (Err(ve), Err(se)) => {
+            assert_eq!(
+                classify_edit_span_serde_error(&ve),
+                classify_edit_span_serde_error(&se),
+                "EditSpan raw JSON error cause mismatch on {raw_json:?}: {ve} vs {se}"
+            );
+        }
         (v, s) => panic!("EditSpan raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
     }
 }

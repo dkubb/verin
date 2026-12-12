@@ -125,6 +125,20 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_edit_span_equiv(4, 6, "[4, 6]");
     assert_edit_span_equiv(4, 6, "\r\r [4,\n6   ]      \t\t\t\t\t\t\t\t ");
     assert_edit_span_equiv(1, 5, r#"{"start":1,"start":2,"end":5}"#);
+    assert_edit_span_equiv(1, 5, r#"{"start":1,"start":"bad","end":5}"#);
+    assert_edit_span_equiv(1, 5, r#"{"start":"bad","end":5}"#);
+    assert_edit_span_equiv(1, 5, r#"{"start":1,"end":5,"extra":9}"#);
+    assert_edit_span_equiv(1, 5, r#"{"start":1"#);
+    assert_edit_span_equiv(5, 1, r#"{"start":5,"end":1}"#);
+
+    // Borrowed CarrierCodeRef must report exact Domain(InvalidChar) priority on "b!", not NotNormalized:
+    assert_carrier_equiv("b!");
+    assert_carrier_equiv("ab");
+    assert_carrier_equiv(" AB ");
+
+    // Middle-element parity on multi-item OrderLines:
+    assert_order_lines_equiv(&[(1, 10), (2, 20), (3, 30)]);
+    assert_raw_json_equiv(r#"[{"sku":1,"qty":10},{"sku":2,"qty":20},{"sku":3,"qty":30}]"#);
 
     // Externally-tagged unit enum objects (accepted by #[derive(Deserialize)], rejected by verin):
     assert_raw_json_equiv(r#"{"economy":null}"#);

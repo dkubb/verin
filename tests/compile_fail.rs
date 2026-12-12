@@ -15,7 +15,13 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                 return None;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            if name.contains("uuid") && !cfg!(feature = "uuid") {
+            let requires_uuid_feature = matches!(
+                name,
+                "uuid_valid.rs"
+                    | "reject_uuid_gate_invalid_version.rs"
+                    | "reject_uuid_wrong_carrier.rs"
+            );
+            if requires_uuid_feature && !cfg!(feature = "uuid") {
                 return None;
             }
             Some(path)
