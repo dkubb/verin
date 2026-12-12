@@ -957,11 +957,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         && (any_verus_spec || all_unconstrained_builtin);
 
     let needs_drop_expr = quote! { #(::core::mem::needs_drop::<#field_tys>())||* };
-    let drop_candidate_if_needed = quote! {
-        if #needs_drop_expr {
-            let _verin_drop = ::core::mem::ManuallyDrop::into_inner(#candidate_ident);
-        }
-    };
 
     let mut inv_fast_checks = Vec::new();
     let mut inv_all_checks = Vec::new();
@@ -986,13 +981,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         match &check.mode {
             CheckMode::SelfRef(expr) => {
                 inv_fast_checks.push(quote! {
-                    if !(#expr)(&*#candidate_ident) {
-                        #drop_candidate_if_needed
+                    if !(#expr)(#candidate_ident) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !(#expr)(&*#candidate_ident) {
+                    if !(#expr)(#candidate_ident) {
                         #collector_ident.push(#err_name::#variant);
                     }
                 });
@@ -1159,12 +1153,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         } else {
             quote! {
                 #(#fast_checks)*
-                let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
-                    #(#field_idents,)*
-                    __verin_model_seal: #seal_init,
-                });
-                #(#inv_fast_checks)*
-                ::core::result::Result::Ok(::core::mem::ManuallyDrop::into_inner(#candidate_ident))
+                ::verin::__private::validate_candidate(
+                    Self {
+                        #(#field_idents,)*
+                        __verin_model_seal: #seal_init,
+                    },
+                    #needs_drop_expr,
+                    |#candidate_ident| {
+                        #(#inv_fast_checks)*
+                        ::core::result::Result::Ok(())
+                    },
+                )
             }
         };
         let core = quote! {
@@ -1214,20 +1213,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         } else if all_checks.is_empty() {
             quote! {
-                let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
-                    #(#field_idents,)*
-                    __verin_model_seal: #seal_init,
-                });
-                #(#inv_all_checks)*
-                match #collector_ident.into_report() {
-                    ::core::option::Option::Some(#report_local) => {
-                        #drop_candidate_if_needed
-                        ::core::result::Result::Err(#report_local)
-                    }
-                    ::core::option::Option::None => {
-                        ::core::result::Result::Ok(::core::mem::ManuallyDrop::into_inner(#candidate_ident))
-                    }
-                }
+                ::verin::__private::validate_candidate(
+                    Self {
+                        #(#field_idents,)*
+                        __verin_model_seal: #seal_init,
+                    },
+                    #needs_drop_expr,
+                    |#candidate_ident| {
+                        #(#inv_all_checks)*
+                        match #collector_ident.into_report() {
+                            ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
+                            ::core::option::Option::None => ::core::result::Result::Ok(()),
+                        }
+                    },
+                )
             }
         } else {
             quote! {
@@ -1236,20 +1235,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     return ::core::result::Result::Err(#report_local);
                 }
                 let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
-                let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
-                    #(#field_idents,)*
-                    __verin_model_seal: #seal_init,
-                });
-                #(#inv_all_checks)*
-                match #collector_ident.into_report() {
-                    ::core::option::Option::Some(#report_local) => {
-                        #drop_candidate_if_needed
-                        ::core::result::Result::Err(#report_local)
-                    }
-                    ::core::option::Option::None => {
-                        ::core::result::Result::Ok(::core::mem::ManuallyDrop::into_inner(#candidate_ident))
-                    }
-                }
+                ::verin::__private::validate_candidate(
+                    Self {
+                        #(#field_idents,)*
+                        __verin_model_seal: #seal_init,
+                    },
+                    #needs_drop_expr,
+                    |#candidate_ident| {
+                        #(#inv_all_checks)*
+                        match #collector_ident.into_report() {
+                            ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
+                            ::core::option::Option::None => ::core::result::Result::Ok(()),
+                        }
+                    },
+                )
             }
         };
         (core, all_body)
@@ -1663,7 +1662,7 @@ mod tests {
                 "pub fn try_new_all_capped",
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
                 "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }",
-                "if ! (Self :: valid) (& * __verin_candidate)",
+                "if ! (Self :: valid) (__verin_candidate)",
                 "if let :: core :: option :: Option :: Some (__verin_report) = __verin_collector . into_report ()",
                 "impl :: verin :: Value for Multi",
             ] {
@@ -1697,7 +1696,7 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(check_only.contains("ManuallyDrop :: new"));
+            assert!(check_only.contains("validate_candidate"));
             assert!(!multi.contains("const _ : () = { } ;"));
             assert!(!multi.contains("__verin_if_not_verus"));
             #[cfg(feature = "proptest")]
@@ -2661,7 +2660,7 @@ mod proptests {
                     "pub fn try_new",
                     "pub fn try_new_all",
                     "pub fn try_new_all_capped",
-                    "if ! (Self :: valid) (& * __verin_candidate)",
+                    "if ! (Self :: valid) (__verin_candidate)",
                     "if let :: core :: option :: Option :: Some (__verin_report) = __verin_collector . into_report ()",
                 ] {
                     prop_assert!(multi.contains(expected));
@@ -2696,7 +2695,7 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(check_only.contains("ManuallyDrop :: new"));
+                prop_assert!(check_only.contains("validate_candidate"));
 
                 let ok_single = expand(
                     &quote!(no_proptest),

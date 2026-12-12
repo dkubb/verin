@@ -14,6 +14,7 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -221,6 +222,37 @@ impl<F> Debug for CheckedModelSeal<F> {
     }
 }
 
+/// Validate a constructed `#[verin::model]` candidate without exposing rejected
+/// values to `Self::drop`, while still dropping owned fields on error or unwind.
+///
+/// Callers pass `drop_on_reject = true` iff at least one field has
+/// [`core::mem::needs_drop`]. Because every `#[verin::model]` generates
+/// `into_parts(self)` moving every field out of `Self`, Rust forbids a custom
+/// `Drop` implementation on `Self` whenever any field is `!Copy` (and thus
+/// whenever any field needs drop). Holding `candidate` directly on that branch
+/// ensures owned fields are cleaned up on both `Err` returns and panics, while
+/// `ManuallyDrop` on the `!drop_on_reject` branch prevents `Self::drop` from
+/// observing an unvalidated candidate.
+///
+/// # Errors
+///
+/// Returns whatever error `check` produces when the candidate is invalid.
+#[doc(hidden)]
+#[inline]
+pub fn validate_candidate<T, E, F>(candidate: T, drop_on_reject: bool, check: F) -> Result<T, E>
+where
+    F: FnOnce(&T) -> Result<(), E>,
+{
+    if drop_on_reject {
+        check(&candidate)?;
+        Ok(candidate)
+    } else {
+        let candidate = ManuallyDrop::new(candidate);
+        check(&candidate)?;
+        Ok(ManuallyDrop::into_inner(candidate))
+    }
+}
+
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Zero-sized un-derivable seal embedded in `#[verin::model]` structs.
@@ -403,6 +435,64 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    mod validate_candidate {
+        use core::cell::Cell;
+
+        use super::super::validate_candidate;
+
+        struct Probe<'a> {
+            val: u32,
+            drops: &'a Cell<usize>,
+        }
+
+        impl Drop for Probe<'_> {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+            }
+        }
+
+        #[test]
+        fn honors_drop_on_reject_policy_for_ok_and_err() {
+            let drops_ok_true = Cell::new(0);
+            let accepted_true =
+                validate_candidate(Probe { val: 7, drops: &drops_ok_true }, true, |p| {
+                    assert_eq!(p.val, 7);
+                    Ok::<(), &'static str>(())
+                })
+                .unwrap();
+            assert_eq!(accepted_true.val, 7);
+            assert_eq!(drops_ok_true.get(), 0);
+            drop(accepted_true);
+            assert_eq!(drops_ok_true.get(), 1);
+
+            let drops_err_true = Cell::new(0);
+            let rejected_true =
+                validate_candidate(Probe { val: 3, drops: &drops_err_true }, true, |_| Err("bad"));
+            assert_eq!(rejected_true.err(), Some("bad"));
+            assert_eq!(drops_err_true.get(), 1);
+
+            let drops_ok_false = Cell::new(0);
+            let accepted_false =
+                validate_candidate(Probe { val: 9, drops: &drops_ok_false }, false, |p| {
+                    assert_eq!(p.val, 9);
+                    Ok::<(), &'static str>(())
+                })
+                .unwrap();
+            assert_eq!(accepted_false.val, 9);
+            assert_eq!(drops_ok_false.get(), 0);
+            drop(accepted_false);
+            assert_eq!(drops_ok_false.get(), 1);
+
+            let drops_err_false = Cell::new(0);
+            let rejected_false =
+                validate_candidate(Probe { val: 4, drops: &drops_err_false }, false, |_| {
+                    Err("bad")
+                });
+            assert_eq!(rejected_false.err(), Some("bad"));
+            assert_eq!(drops_err_false.get(), 0);
         }
     }
 }
@@ -644,6 +734,61 @@ mod proptests {
                             "CheckedModelSeal"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    mod validate_candidate {
+        use core::cell::Cell;
+
+        use proptest::prelude::*;
+
+        use super::super::validate_candidate;
+
+        struct Probe<'a> {
+            val: u32,
+            drops: &'a Cell<usize>,
+        }
+
+        impl Drop for Probe<'_> {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+            }
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn honors_drop_on_reject_policy_for_all_inputs(
+                val in any::<u32>(),
+                err_code in any::<u32>(),
+                drop_on_reject in any::<bool>(),
+                accept in any::<bool>(),
+            ) {
+                let drops = Cell::new(0);
+                let result = validate_candidate(
+                    Probe { val, drops: &drops },
+                    drop_on_reject,
+                    |p| {
+                        assert_eq!(p.val, val);
+                        if accept { Ok(()) } else { Err(err_code) }
+                    },
+                );
+                if accept {
+                    let ok = result.unwrap();
+                    prop_assert_eq!(ok.val, val);
+                    prop_assert_eq!(drops.get(), 0);
+                    drop(ok);
+                    prop_assert_eq!(drops.get(), 1);
+                } else {
+                    prop_assert_eq!(result.err(), Some(err_code));
+                    prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
                 }
             }
         }

@@ -861,3 +861,134 @@ fn checked_model_copy_and_non_copy_clone_contracts() {
     let span = CopySpan::try_new(2, 8).unwrap();
     assert_eq!(span, span);
 }
+
+#[test]
+#[allow(clippy::too_many_lines, clippy::used_underscore_items)]
+fn panicking_model_check_drops_owned_fields_across_all_routes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Regression guard: caller const `_verin_drop` must never collide with model validation.
+    #[allow(non_upper_case_globals)]
+    const _verin_drop: usize = 0;
+
+    static UNWIND_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    struct UnwindProbe(u8);
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for UnwindProbe {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("UnwindProbe")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for UnwindProbe {}
+    impl Drop for UnwindProbe {
+        fn drop(&mut self) {
+            UNWIND_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn check_or_panic(v: u8) -> bool {
+        assert!(v != 99, "simulated panic in cross-field check");
+        v != 0
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(NonZero, "payload must be non-zero", |m: &Self| check_or_panic(m.payload().0))]
+    #[derive(Debug)]
+    struct CheckOnlyOwned {
+        payload: UnwindProbe,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(NonZero, "payload must be non-zero", |m: &Self| *m.tag() > 0 && check_or_panic(m.payload().0))]
+    #[derive(Debug)]
+    struct ConstrainedOwned {
+        #[verin(1..=10)]
+        tag: u8,
+        payload: UnwindProbe,
+    }
+
+    assert_eq!(_verin_drop, 0);
+
+    // Check-only model: try_new, try_new_all, try_new_all_capped unwind and drop owned field.
+    assert!(catch_unwind(AssertUnwindSafe(|| CheckOnlyOwned::try_new(UnwindProbe(99)))).is_err());
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| CheckOnlyOwned::try_new_all(UnwindProbe(99)))).is_err()
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| CheckOnlyOwned::try_new_all_capped(1, UnwindProbe(99))))
+            .is_err()
+    );
+    let mut expected = 3;
+
+    // Field-constrained + cross-field-checked model: all 3 constructors drop owned field on unwind.
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| ConstrainedOwned::try_new(5, UnwindProbe(99)))).is_err()
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| ConstrainedOwned::try_new_all(5, UnwindProbe(99))))
+            .is_err()
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            ConstrainedOwned::try_new_all_capped(1, 5, UnwindProbe(99))
+        }))
+        .is_err()
+    );
+    expected += 3;
+
+    #[cfg(feature = "serde")]
+    {
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                serde_json::from_str::<CheckOnlyOwned>(r#"{"payload":99}"#)
+            }))
+            .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                serde_json::from_str::<ConstrainedOwned>(r#"{"tag":5,"payload":99}"#)
+            }))
+            .is_err()
+        );
+        expected += 2;
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::strategy::Strategy;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        impl Arbitrary for UnwindProbe {
+            type Parameters = ();
+            type Strategy = BoxedStrategy<Self>;
+            fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+                Just(99_u8).prop_map(Self).boxed()
+            }
+        }
+
+        #[verin::model]
+        #[verin::check(NonZero, "payload must be non-zero", |m: &Self| check_or_panic(m.payload().0))]
+        #[derive(Debug)]
+        struct ProptestOwned {
+            payload: UnwindProbe,
+        }
+
+        let mut runner = TestRunner::new_with_rng(
+            Config { failure_persistence: None, ..Config::default() },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
+        );
+        let strat = any::<ProptestOwned>();
+        assert!(catch_unwind(AssertUnwindSafe(|| strat.new_tree(&mut runner))).is_err());
+        expected += 1;
+    }
+
+    assert_eq!(UNWIND_DROPS.load(Ordering::SeqCst), expected);
+}
