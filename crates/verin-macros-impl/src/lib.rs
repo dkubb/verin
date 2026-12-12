@@ -18,6 +18,7 @@ mod domain_duration;
 mod domain_str;
 /// Expansion engine for `#[verin::model]`.
 pub mod model;
+mod parse_util;
 mod schema_emit;
 mod serde_emit;
 /// Expansion engine for `#[derive(verin::Value)]`.
@@ -25,6 +26,11 @@ pub mod value;
 /// Expansion engine for `verin::verus!`.
 pub mod verus_attr;
 mod verus_emit;
+
+pub(crate) use parse_util::{
+    is_rust_int_suffix, reject_conditional_member_attr, reject_lit_suffix,
+    reject_non_rust_float_suffix, reject_non_rust_int_suffix, reject_where_clause,
+};
 
 /// Return the identifier name with any leading `r#` raw-identifier prefix stripped.
 pub(crate) fn unraw_ident(ident: &syn::Ident) -> String {

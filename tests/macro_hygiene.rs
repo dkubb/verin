@@ -153,6 +153,15 @@ mod trait_import_hijacking {
             Safe,
         }
 
+        /// Closed-set variants named `Parameters` and `Strategy` must not
+        /// collide with `Arbitrary::Parameters` / `Arbitrary::Strategy`.
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ArbNames {
+            Parameters,
+            Strategy,
+        }
+
         #[verin::domain(0.0..=1.0)]
         #[derive(Debug, Clone, Copy, PartialEq)]
         pub struct Ratio(f64);

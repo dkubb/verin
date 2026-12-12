@@ -260,7 +260,9 @@ fn emit_arbitrary_impl(name: &Ident, body: &TokenStream) -> TokenStream {
             type Parameters = ();
             type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
 
-            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+            fn arbitrary_with(
+                _args: (),
+            ) -> ::verin::__private::proptest::strategy::BoxedStrategy<Self> {
                 #body
             }
         }

@@ -144,16 +144,24 @@ fn parse_decimal_lit_str(
 fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
     match expr {
         Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
+            crate::reject_non_rust_float_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
             parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
         }
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
             parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
         }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => match inner.as_ref() {
             Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
+                crate::reject_non_rust_float_suffix(
+                    lit.suffix(),
+                    lit.span(),
+                    "float/decimal bound",
+                )?;
                 parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
             }
             Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+                crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
                 parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
             }
             _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
@@ -1190,6 +1198,10 @@ mod tests {
                 (quote!(-"x"..=1.0), "expected a numeric bound literal"),
                 (quote!("x"..=1.0), "expected a numeric bound literal"),
                 (quote!(0.0..="x"), "expected a numeric bound literal"),
+                (quote!(0.0foo..=1.0), "unexpected literal suffix"),
+                (quote!(0foo..=1.0), "unexpected literal suffix"),
+                (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
+                (quote!(-1foo..=1.0), "unexpected literal suffix"),
             ] {
                 let range: ExprRange = syn::parse2(bad).unwrap();
                 let err = parse_decimal_or_float_range(&range).err().unwrap().to_string();
@@ -1821,6 +1833,10 @@ mod proptests {
                     (quote!(-"x"..=1.0), "expected a numeric bound literal"),
                     (quote!("x"..=1.0), "expected a numeric bound literal"),
                     (quote!(0.0..="x"), "expected a numeric bound literal"),
+                    (quote!(0.0foo..=1.0), "unexpected literal suffix"),
+                    (quote!(0foo..=1.0), "unexpected literal suffix"),
+                    (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
+                    (quote!(-1foo..=1.0), "unexpected literal suffix"),
                 ] {
                     let r: ExprRange = syn::parse2(bad).unwrap();
                     let err = parse_decimal_or_float_range(&r).err().unwrap().to_string();

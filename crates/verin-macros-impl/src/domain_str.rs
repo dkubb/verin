@@ -157,6 +157,7 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     parenthesized!(content in input);
     if !content.peek2(Token![..]) {
         if let Ok(lit) = content.parse::<syn::LitInt>() {
+            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "`chars(...)`")?;
             let n: usize = lit.base10_parse()?;
             if !content.is_empty() {
                 return Err(content.error("unexpected extra tokens inside `chars(...)`"));
@@ -173,9 +174,11 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     parenthesized!(content in input);
     if !content.peek2(Token![..]) {
         if let Ok(first) = content.parse::<syn::LitInt>() {
+            crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
             let a: usize = first.base10_parse()?;
             if content.parse::<Token![|]>().is_ok() {
                 let second: syn::LitInt = content.parse()?;
+                crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
                 let b: usize = second.base10_parse()?;
                 if !content.is_empty() {
                     return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
@@ -225,6 +228,7 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usi
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
     if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = expr {
+        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "length bound")?;
         lit.base10_parse::<usize>()
     } else {
         Err(syn::Error::new(expr.span(), "expected a non-negative integer literal"))
@@ -237,6 +241,7 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
     let mut atoms = Vec::new();
     while !content.is_empty() {
         if let Ok(lit) = content.parse::<syn::LitChar>() {
+            crate::reject_lit_suffix(lit.suffix(), lit.span(), "`each_char(...)`")?;
             atoms.push(CharAtom::Literal(lit.value()));
         } else {
             let id: Ident = content.parse()?;
@@ -1461,6 +1466,8 @@ mod tests {
                 quote!((1..="b")),
                 quote!((1..=8 9)),
                 quote!(("x")),
+                quote!((3foo)),
+                quote!((1foo..=8)),
             ] {
                 assert!(parse_chars_spec.parse2(bad).is_err());
             }
@@ -1497,6 +1504,9 @@ mod tests {
                 quote!((40 | 999999999999999999999999999999999999)),
                 quote!((1..16)),
                 quote!((1..=16 extra)),
+                quote!((40foo)),
+                quote!((40 | 64foo)),
+                quote!((1foo..=16)),
             ] {
                 assert!(parse_bytes_spec.parse2(bad).is_err());
             }
@@ -1531,6 +1541,7 @@ mod tests {
                 quote!((999999999999999999999999999999999999..=1)),
                 quote!((1..=10 extra)),
                 quote!(("bad")),
+                quote!((1foo..=10)),
             ] {
                 assert!(parse_usize_range.parse2(bad).is_err());
             }
@@ -1583,6 +1594,7 @@ mod tests {
                 quote!((bogus)),
                 quote!((123)),
                 quote!((ascii_digit ascii_uppercase)),
+                quote!(('X'unknown)),
             ] {
                 assert!(parse_each_char.parse2(bad).is_err());
             }
@@ -2487,6 +2499,8 @@ mod proptests {
                     quote!((#a..="b")),
                     quote!((#a..=#b extra)),
                     quote!(("x")),
+                    quote!((3foo)),
+                    quote!((1foo..=#b)),
                 ] {
                     prop_assert!(parse_chars_spec.parse2(bad).is_err());
                 }
@@ -2539,6 +2553,9 @@ mod proptests {
                     quote!((#a | 999999999999999999999999999999999999)),
                     quote!((#a..#b)),
                     quote!((#a..=#b extra)),
+                    quote!((40foo)),
+                    quote!((40 | 64foo)),
+                    quote!((1foo..=#b)),
                 ] {
                     prop_assert!(parse_bytes_spec.parse2(bad).is_err());
                 }
@@ -2582,6 +2599,7 @@ mod proptests {
                     quote!((999999999999999999999999999999999999..=#b)),
                     quote!((#a..=#b extra)),
                     quote!(("bad")),
+                    quote!((1foo..=#b)),
                 ] {
                     prop_assert!(parse_usize_range.parse2(bad).is_err());
                 }
@@ -2630,6 +2648,7 @@ mod proptests {
                     quote!((#bad_id)),
                     quote!((123)),
                     quote!((ascii_digit ascii_uppercase)),
+                    quote!(('X'unknown)),
                 ] {
                     prop_assert!(parse_each_char.parse2(bad).is_err());
                 }

@@ -45,6 +45,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             "`#[verin::closed_set]` does not support generic enums",
         ));
     }
+    crate::reject_where_clause(&item_enum.generics, "#[verin::closed_set]")?;
     let mut entries = Vec::with_capacity(item_enum.variants.len());
     let mut seen_wires = BTreeSet::new();
 
@@ -53,6 +54,25 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             return Err(syn::Error::new(
                 variant.fields.span(),
                 "`#[verin::closed_set]` only supports unit variants",
+            ));
+        }
+        let variant_name = crate::unraw_ident(&variant.ident);
+        if matches!(
+            variant_name.as_str(),
+            "as_str"
+                | "members"
+                | "parse"
+                | "refined_index"
+                | "verus_index"
+                | "verus_from_index"
+                | "verus_as_bytes"
+                | "verus_parse_bytes"
+        ) {
+            return Err(syn::Error::new(
+                variant.ident.span(),
+                format!(
+                    "`#[verin::closed_set]` variant `{variant_name}` collides with generated inherent method `{variant_name}`"
+                ),
             ));
         }
 
@@ -68,12 +88,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ));
                 }
                 wire = Some(parsed);
-            } else if attr.path().is_ident("cfg") {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "`#[cfg(...)]` on `#[verin::closed_set]` variants is unsupported; apply `#[cfg(...)]` to the whole enum instead",
-                ));
             } else {
+                crate::reject_conditional_member_attr(&attr, "`#[verin::closed_set]` variants")?;
                 retained_attrs.push(attr);
             }
         }
@@ -502,6 +518,7 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
             let _: Token![=] = meta.input.parse()?;
             let expr: Expr = meta.input.parse()?;
             if let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = expr {
+                crate::reject_lit_suffix(lit.suffix(), lit.span(), "`#[verin(wire = ...)]`")?;
                 wire = Some(lit.value());
                 Ok(())
             } else {
@@ -598,12 +615,48 @@ mod tests {
                         }
                     ),
                 ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum WithWhere
+                        where
+                            u8: Copy,
+                        {
+                            A,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum MethodCollision {
+                            as_str,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum MethodCollisionMembers {
+                            members,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub enum MethodCollisionParse {
+                            parse,
+                        }
+                    ),
+                ),
             ] {
                 assert!(expand(&attr, item).is_err());
             }
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn rejects_invalid_and_duplicate_wire_attributes() {
             for item in [
                 quote!(
@@ -690,6 +743,24 @@ mod tests {
                 quote!(
                     #[cfg_attr(all(), derive(serde::Deserialize))]
                     pub enum BadCfgDe {
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum NestedCfgVariant {
+                        #[cfg_attr(all(), cfg(feature = "extra"))]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum CfgAttrVerinVariant {
+                        #[cfg_attr(all(), verin(wire = "a"))]
+                        A,
+                    }
+                ),
+                quote!(
+                    pub enum SuffixedWire {
+                        #[verin(wire = "x"junk)]
                         A,
                     }
                 ),
@@ -797,6 +868,18 @@ mod proptests {
                         quote!(),
                         quote!(#[cfg_attr(all(), derive(serde::Deserialize))] pub enum #name { A }),
                     ),
+                    (quote!(), quote!(pub enum #name where u8: Copy { A })),
+                    (quote!(), quote!(pub enum #name { #[cfg_attr(all(), cfg(test))] A })),
+                    (quote!(), quote!(pub enum #name { #[cfg_attr(all(), verin(wire = "x"))] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "x"junk)] A })),
+                    (quote!(), quote!(pub enum #name { as_str })),
+                    (quote!(), quote!(pub enum #name { members })),
+                    (quote!(), quote!(pub enum #name { parse })),
+                    (quote!(), quote!(pub enum #name { refined_index })),
+                    (quote!(), quote!(pub enum #name { verus_index })),
+                    (quote!(), quote!(pub enum #name { verus_from_index })),
+                    (quote!(), quote!(pub enum #name { verus_as_bytes })),
+                    (quote!(), quote!(pub enum #name { verus_parse_bytes })),
                 ] {
                     prop_assert!(expand(&attr, item).is_err());
                 }

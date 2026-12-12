@@ -81,6 +81,11 @@ impl Parse for DomainArgs {
                         let content;
                         parenthesized!(content in input);
                         let lit: syn::LitInt = content.parse()?;
+                        crate::reject_non_rust_int_suffix(
+                            lit.suffix(),
+                            lit.span(),
+                            "`index_below(...)`",
+                        )?;
                         let n: usize = lit.base10_parse()?;
                         let refined_n =
                             verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(n)
@@ -102,7 +107,17 @@ impl Parse for DomainArgs {
                         parenthesized!(content in input);
                         let targets: Punctuated<Type, Token![,]> =
                             Punctuated::parse_separated_nonempty(&content)?;
-                        widens_to.extend(targets);
+                        for target in targets {
+                            let key = quote!(#target).to_string();
+                            if widens_to.iter().any(|existing| quote!(#existing).to_string() == key)
+                            {
+                                return Err(syn::Error::new(
+                                    target.span(),
+                                    format!("duplicate `widens_to` target `{key}`"),
+                                ));
+                            }
+                            widens_to.push(target);
+                        }
                     }
                     "normalize" => {
                         let (first, rest) = parse_normalizers(input)?;
@@ -132,6 +147,12 @@ impl Parse for DomainArgs {
                         str_preds.push(parse_custom_predicate(input)?);
                     }
                     "borrowed" => {
+                        if borrowed.is_some() {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                "duplicate `borrowed = ...` clause in `#[verin::domain]`",
+                            ));
+                        }
                         let _: Token![=] = input.parse()?;
                         borrowed = Some(input.parse::<Ident>()?);
                     }
@@ -194,6 +215,7 @@ impl Parse for DomainArgs {
                         }
                         let _: Token![=] = input.parse()?;
                         let lit: syn::LitInt = input.parse()?;
+                        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "`max_scale`")?;
                         let scale: u32 = lit.base10_parse()?;
                         let refined_scale = DecimalScale::const_try_new(scale).map_err(|_| {
                             syn::Error::new(lit.span(), "`max_scale` must be <= 28 for `Decimal`")
@@ -423,12 +445,15 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
 
 fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
     match expr {
+        // Positive `Lit::Int` endpoints with non-Rust suffixes are already
+        // routed to `parse_duration_range` by `looks_like_duration_range`.
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
             .base10_digits()
             .parse::<i128>()
             .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = inner.as_ref() {
+                crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
                 let neg = format!("-{}", lit.base10_digits());
                 neg.parse::<i128>().map_err(|err| {
                     syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
@@ -474,6 +499,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             "`#[verin::domain]` does not support generic type parameters yet",
         ));
     }
+    crate::reject_where_clause(&item_struct.generics, "#[verin::domain]")?;
+    for attr in &item_struct.attrs {
+        crate::model::reject_forbidden_derive(
+            attr,
+            crate::model::DefaultDerivePolicy::Forbid,
+            "#[verin::domain]",
+        )?;
+    }
 
     let Fields::Unnamed(ref unnamed) = item_struct.fields else {
         return Err(syn::Error::new(
@@ -494,6 +527,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         return Err(syn::Error::new(
             field.vis.span(),
             "inner field of `#[verin::domain]` must be private to protect the construction boundary",
+        ));
+    }
+    if let Some(field_attr) = field.attrs.first() {
+        return Err(syn::Error::new(
+            field_attr.span(),
+            "attributes on the inner field of `#[verin::domain]` are unsupported; place attributes on the struct instead",
         ));
     }
 
@@ -1291,6 +1330,13 @@ mod tests {
                     (quote!(len_entries(1..=4), error_copy), "unsupported modifier clause on map"),
                     (quote!(finite, widens_to(X)), "unsupported modifier clause on boundary"),
                     (quote!(finite, error_copy), "unsupported modifier clause on boundary"),
+                    (quote!(non_empty, borrowed = A, borrowed = B), "duplicate `borrowed = ...`"),
+                    (quote!(1..=5, widens_to(A, A)), "duplicate `widens_to` target"),
+                    (quote!(1..=5, widens_to(A), widens_to(A)), "duplicate `widens_to` target"),
+                    (quote!(index_below(4foo)), "unexpected literal suffix"),
+                    (quote!(max_scale = 2foo), "unexpected literal suffix"),
+                    (quote!(-8s..=4), "unexpected literal suffix"),
+                    (quote!(1..=4foo), "unsupported duration unit"),
                 ] {
                     let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
                     assert!(
@@ -1600,6 +1646,34 @@ mod tests {
                     quote!(..=10),
                     quote!(
                         pub struct Generic<T>(T);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct WithWhere(u8)
+                        where
+                            u8: Copy;
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        #[derive(Deserialize)]
+                        pub struct WithDe(u8);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        #[derive(Default)]
+                        pub struct WithDefault(u8);
+                    ),
+                ),
+                (
+                    quote!(..=10),
+                    quote!(
+                        pub struct WithFieldAttr(#[cfg(test)] u8);
                     ),
                 ),
                 (
@@ -2080,6 +2154,15 @@ mod proptests {
                     (quote!(..=10), quote!(pub struct #name();)),
                     (quote!(..=10), quote!(pub struct #name(u8, u8);)),
                     (quote!(..=10), quote!(pub struct #name(pub u8);)),
+                    (quote!(..=10), quote!(pub struct #name(#[cfg(test)] u8);)),
+                    (quote!(..=10), quote!(pub struct #name(u8) where u8: Copy;)),
+                    (quote!(..=10), quote!(#[derive(Deserialize)] pub struct #name(u8);)),
+                    (quote!(..=10), quote!(#[derive(Default)] pub struct #name(u8);)),
+                    (quote!(non_empty, borrowed = A, borrowed = B), quote!(pub struct #name(String);)),
+                    (quote!(1..=5, widens_to(A, A)), quote!(pub struct #name(u8);)),
+                    (quote!(index_below(4foo)), quote!(pub struct #name(usize);)),
+                    (quote!(max_scale = 2foo), quote!(pub struct #name(Decimal);)),
+                    (quote!(-8s..=4), quote!(pub struct #name(i8);)),
                     (quote!(max_scale = 2), quote!(pub struct #name(f64);)),
                 ] {
                     prop_assert!(expand(attr, item).is_err());

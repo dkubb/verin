@@ -35,6 +35,7 @@ impl Parse for CheckSpec {
         let variant: Ident = input.parse()?;
         let _: Token![,] = input.parse()?;
         let message: LitStr = input.parse()?;
+        crate::reject_lit_suffix(message.suffix(), message.span(), "`#[verin::check]` message")?;
         let _: Token![,] = input.parse()?;
         let mode = if input.peek2(Token![=]) {
             let exec_key: Ident = input.parse()?;
@@ -99,13 +100,16 @@ fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
 
 fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
     let year_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
     let span = year_lit.span();
     let year: i32 = year_lit.base10_parse()?;
     let _: Token![-] = input.parse()?;
     let month_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
     let month: u32 = month_lit.base10_parse()?;
     let _: Token![-] = input.parse()?;
     let day_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
     let day: u32 = day_lit.base10_parse()?;
     let days = verin_core::ymd_to_ce_days(year, month, day).ok_or_else(|| {
         syn::Error::new(span, format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"))
@@ -122,11 +126,13 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
 fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
     if input.parse::<Token![-]>().is_ok() {
         let lit: LitInt = input.parse()?;
+        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
         let neg = format!("-{}", lit.base10_digits());
         neg.parse::<i128>()
             .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}")))
     } else {
         let lit: LitInt = input.parse()?;
+        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
         lit.base10_parse::<i128>()
     }
 }
@@ -763,6 +769,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             "`#[verin::model]` does not support generic type parameters yet",
         ));
     }
+    crate::reject_where_clause(&item_struct.generics, "#[verin::model]")?;
 
     let Fields::Named(ref named) = item_struct.fields else {
         return Err(syn::Error::new(
@@ -857,12 +864,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
                     other => other,
                 });
-            } else if attr.path().is_ident("cfg") {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    "`#[cfg(...)]` on `#[verin::model]` fields is unsupported; apply `#[cfg(...)]` to the whole model instead",
-                ));
             } else {
+                crate::reject_conditional_member_attr(attr, "`#[verin::model]` fields")?;
                 kept_attrs.push(attr.clone());
             }
         }
@@ -1405,6 +1408,7 @@ mod tests {
                     quote!(V, 123, Self::ok),
                     quote!(V, "msg" Self::ok),
                     quote!(V, "msg", @),
+                    quote!(V, "msg"junk, Self::ok),
                     quote!(V, "msg", Self::ok extra),
                     quote!(Bad, "bad", wrong = Self::a, spec = Self::b),
                     quote!(Bad, "bad", exec = Self::a, wrong = Self::b),
@@ -1544,6 +1548,11 @@ mod tests {
                     (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
                     (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
                     (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),
+                    (quote!(2025foo - 01 - 01..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(2025 - 01foo - 01..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(2025 - 01 - 01foo..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(-8s..=4), "unexpected literal suffix"),
+                    (quote!(1foo..=4), "unexpected literal suffix"),
                 ] {
                     let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
                     assert!(
@@ -2130,6 +2139,37 @@ mod tests {
                         pub struct MixedFieldConstraint {
                             #[verin(2025-01-01..=2035-12-31)]
                             a: NaiveDate,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct WithWhere
+                        where
+                            u8: Copy,
+                        {
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct NestedCfgField {
+                            #[cfg_attr(all(), cfg(test))]
+                            #[verin(1..=2)]
+                            x: u8,
+                        }
+                    ),
+                ),
+                (
+                    quote!(),
+                    quote!(
+                        pub struct CfgAttrVerinField {
+                            #[cfg_attr(all(), verin(1..=2))]
+                            x: u8,
                         }
                     ),
                 ),
@@ -2977,6 +3017,61 @@ mod proptests {
                         quote!(
                             #[derive(serde::Deserialize)]
                             pub struct #name { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name where u8: Copy { #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[cfg_attr(all(), cfg(test))] #[verin(1..=2)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[cfg_attr(all(), verin(1..=2))] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            #[verin::check(V, "msg"junk, Self::ok)]
+                            pub struct #name { x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[verin(-8s..=4)] x: i8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[verin(1foo..=4)] x: u8 }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[verin(2025foo-01-01..=2026-01-01)] d: NaiveDate }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[verin(2025-01foo-01..=2026-01-01)] d: NaiveDate }
+                        ),
+                    ),
+                    (
+                        quote!(),
+                        quote!(
+                            pub struct #name { #[verin(2025-01-01foo..=2026-01-01)] d: NaiveDate }
                         ),
                     ),
                 ] {

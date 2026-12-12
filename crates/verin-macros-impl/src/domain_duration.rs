@@ -42,29 +42,12 @@ impl proptest::arbitrary::Arbitrary for DurationConstraint {
     }
 }
 
-fn is_rust_int_suffix(suffix: &str) -> bool {
-    matches!(
-        suffix,
-        "i8" | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-    )
-}
-
 pub fn looks_like_duration_range(range: &ExprRange) -> bool {
     let is_dur = |expr: &Expr| {
         matches!(
             expr,
             Expr::Lit(ExprLit { lit: Lit::Int(lit), .. })
-                if !lit.suffix().is_empty() && !is_rust_int_suffix(lit.suffix())
+                if !lit.suffix().is_empty() && !crate::is_rust_int_suffix(lit.suffix())
         )
     };
     range.start.as_deref().is_some_and(is_dur) || range.end.as_deref().is_some_and(is_dur)
