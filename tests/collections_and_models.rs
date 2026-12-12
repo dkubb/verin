@@ -659,3 +659,174 @@ fn refined_distinct_vec_sampling_and_capacity_safe_push_and_clone() {
         assert!(Distinct::check(perm.as_inner()).is_ok());
     }
 }
+
+#[test]
+fn rejected_models_never_invoke_drop_across_all_construction_routes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static INVALID_CHECK_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static VALID_CHECK_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    #[verin::model]
+    #[verin::check(Order, "hi must be >= lo", Self::ordered)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct CheckedDropModel {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    impl CheckedDropModel {
+        fn ordered(&self) -> bool {
+            self.hi >= self.lo
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Order, "never reached", Self::panic_check)]
+    #[derive(Debug)]
+    struct PanicDropModel {
+        #[verin(1..=10)]
+        val: u8,
+    }
+
+    impl PanicDropModel {
+        fn panic_check(&self) -> bool {
+            assert_ne!(self.val, 9, "simulated panic inside check");
+            self.val <= 5
+        }
+    }
+
+    impl Drop for PanicDropModel {
+        fn drop(&mut self) {
+            if self.val > 5 {
+                INVALID_CHECK_DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl Drop for CheckedDropModel {
+        fn drop(&mut self) {
+            if (1..=10).contains(&self.lo) && (1..=10).contains(&self.hi) && self.hi >= self.lo {
+                VALID_CHECK_DROPS.fetch_add(1, Ordering::SeqCst);
+            } else {
+                INVALID_CHECK_DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    assert!(CheckedDropModel::try_new(0, 5).is_err());
+    assert!(CheckedDropModel::try_new(8, 2).is_err());
+    assert!(CheckedDropModel::try_new_all(0, 5).is_err());
+    assert!(CheckedDropModel::try_new_all(8, 2).is_err());
+    assert!(CheckedDropModel::try_new_all_capped(1, 8, 2).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| PanicDropModel::try_new(9))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| PanicDropModel::try_new_all(9))).is_err());
+    drop(CheckedDropModel::try_new(2, 8).unwrap());
+    drop(CheckedDropModel::try_new_all(3, 7).unwrap());
+    assert_eq!(INVALID_CHECK_DROPS.load(Ordering::SeqCst), 0);
+    assert_eq!(VALID_CHECK_DROPS.load(Ordering::SeqCst), 2);
+
+    #[cfg(feature = "serde")]
+    {
+        assert!(serde_json::from_str::<CheckedDropModel>(r#"{"lo":8,"hi":2}"#).is_err());
+        assert!(serde_json::from_str::<CheckedDropModel>(r#"{"lo":0,"hi":2}"#).is_err());
+        let valid: CheckedDropModel = serde_json::from_str(r#"{"lo":2,"hi":8}"#).unwrap();
+        drop(valid);
+        assert_eq!(INVALID_CHECK_DROPS.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+        let mut runner = TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(13),
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let strat = any::<CheckedDropModel>();
+        for _ in 0..32 {
+            let tree = strat.new_tree(&mut runner).unwrap();
+            drop(tree.current());
+        }
+        assert_eq!(INVALID_CHECK_DROPS.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn rejected_field_only_and_owned_models_drop_safely() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static INVALID_FIELD_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static VALID_FIELD_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static OWNED_FIELD_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    type PortAlias = u16;
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SmallNum(u8);
+
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    struct FieldOnlyDropModel {
+        #[verin(10..=20)]
+        port: PortAlias,
+        nested: SmallNum,
+    }
+
+    impl Drop for FieldOnlyDropModel {
+        fn drop(&mut self) {
+            if (10..=20).contains(&self.port) {
+                VALID_FIELD_DROPS.fetch_add(1, Ordering::SeqCst);
+            } else {
+                INVALID_FIELD_DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    struct DropCounter(u8);
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for DropCounter {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("DropCounter")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for DropCounter {}
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            OWNED_FIELD_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(NonZero, "payload must be non-zero", |m: &Self| m.payload().0 != 0)]
+    #[derive(Debug)]
+    struct OwnedFieldModel {
+        payload: DropCounter,
+    }
+
+    let ok_num = SmallNum::try_new(5).unwrap();
+    assert!(FieldOnlyDropModel::try_new(99, ok_num).is_err());
+    assert!(FieldOnlyDropModel::try_new_all(99, ok_num).is_err());
+    assert!(FieldOnlyDropModel::try_new_all_capped(1, 99, ok_num).is_err());
+    drop(FieldOnlyDropModel::try_new(15, ok_num).unwrap());
+    assert_eq!(INVALID_FIELD_DROPS.load(Ordering::SeqCst), 0);
+    assert_eq!(VALID_FIELD_DROPS.load(Ordering::SeqCst), 1);
+
+    // Non-Copy fields still drop cleanly (no leak) when a cross-field check rejects.
+    assert!(OwnedFieldModel::try_new(DropCounter(0)).is_err());
+    assert!(OwnedFieldModel::try_new_all(DropCounter(0)).is_err());
+    drop(OwnedFieldModel::try_new(DropCounter(1)).unwrap());
+    assert_eq!(OWNED_FIELD_DROPS.load(Ordering::SeqCst), 3);
+}
