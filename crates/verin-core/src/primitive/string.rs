@@ -99,6 +99,10 @@ impl<const MIN: usize, const MAX: usize> Predicate<str> for LenChars<MIN, MAX> {
     #[inline]
     fn check(value: &str) -> Result<(), Self::Error> {
         force_gate::<LenGate<MIN, MAX>>();
+        let byte_len = value.len();
+        if byte_len <= MAX && byte_len.div_ceil(4) >= MIN {
+            return Ok(());
+        }
         let actual = value.chars().count();
         if actual < MIN || actual > MAX { Err(CharLenError { actual }) } else { Ok(()) }
     }
@@ -639,6 +643,8 @@ mod tests {
                         assert_eq!(LenChars::<2, 4>::check("ab"), Ok(()));
                         assert_eq!(LenChars::<2, 4>::check("éé"), Ok(()));
                         assert_eq!(LenChars::<2, 4>::check("abcd"), Ok(()));
+                        assert_eq!(LenChars::<1, 4>::check("abcd"), Ok(()));
+                        assert_eq!(LenChars::<2, 4>::check("🦀"), Err(CharLenError { actual: 1 }));
                         assert_eq!(
                             LenChars::<2, 4>::check("abcde"),
                             Err(CharLenError { actual: 5 })
@@ -1348,6 +1354,13 @@ mod proptests {
                                 Err(CharLenError { actual: count })
                             };
                             proptest::prop_assert_eq!(LenChars::<2, 4>::check(&s), expected);
+                            let expected_wide = if (1..=4).contains(&count) {
+                                Ok(())
+                            } else {
+                                Err(CharLenError { actual: count })
+                            };
+                            proptest::prop_assert_eq!(LenChars::<1, 4>::check(&s), expected_wide);
+                            proptest::prop_assert_eq!(LenChars::<1, 4>::check("abcd"), Ok(()));
 
                             let below: String = core::iter::repeat_n(ch, 1).collect();
                             let at_min: String = core::iter::repeat_n(ch, 2).collect();

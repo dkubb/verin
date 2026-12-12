@@ -86,7 +86,7 @@ All open work is externalized here and worked strictly in order.
 - [x] **S15-1 (L32):** Three ordinary impl forms advertised under the broad impl
   heading fail plain expansion. (blocks symbiote-context impl View associated
   type)
-- [ ] **S15-2 (L209):** String validation and rendering repeat work. (includes
+- [x] **S15-2 (L209):** String validation and rendering repeat work. (includes
   domain_str FromStr check-before-allocate)
 - [ ] **S15-3 (L107):** Identical reference text in two resources can be
   mistaken for a cycle.
@@ -163,6 +163,13 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S16-25 (L103):** A ghost header can still consume a following
   implementation.
 - [ ] **S16-26 (L206):** Verified getters repeat every field condition.
+- [ ] **S16-27 (S15-1 sibling):** Support remaining Rust impl forms in
+  `verin::verus!` (`default fn`/`const`, pre-`=` `where` on assoc `type`,
+  `unsafe`/`default impl`, qualified inherent `impl`, `unsafe fn`).
+- [ ] **S16-28 (S15-1 sibling):** Support remaining Verus impl/item forms in
+  `verin::verus!` (bodyless `uninterp spec fn ...;`, `open(crate)`/`open(in)`,
+  `const ... ensures`, `const exec fn`, `broadcast group`, leading `::verifier`
+  in fn bodies).
 
 ### S17 — Macro Hygiene, Self Scoping & Generic Collections
 

@@ -1310,3 +1310,67 @@ mod proptests {
         }
     }
 }
+
+#[test]
+fn s15_2_string_from_str_and_validation_parity() {
+    #[verin::domain(bytes(2..=4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PureCode(String);
+
+    #[verin::domain(normalize(trim), chars(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedTitle(String);
+
+    #[verin::domain(normalize(trim_ascii, ascii_uppercase), bytes(2..=4), each_char(ascii_uppercase | ascii_digit))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FlightTag(String);
+
+    #[verin::domain(normalize(ascii_lowercase), chars(2..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LowerWord(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        #[verin(wire = "ok")]
+        Ok,
+    }
+
+    for sample in [
+        "",
+        "a",
+        "ab",
+        "abcd",
+        "abcde",
+        "  ab  ",
+        "  AB12  ",
+        "  ab12  ",
+        "\u{00A0}éé\u{00A0}",
+        "🦀",
+        "🦀🦀",
+        "éééé",
+        "ééééé",
+        "   ",
+        "A!",
+    ] {
+        assert_eq!(sample.parse::<PureCode>(), PureCode::try_new(sample.to_owned()));
+        assert_eq!(PureCode::try_from(sample), PureCode::try_new(sample.to_owned()));
+        assert_eq!(sample.parse::<TrimmedTitle>(), TrimmedTitle::try_new(sample.to_owned()));
+        assert_eq!(TrimmedTitle::try_from(sample), TrimmedTitle::try_new(sample.to_owned()));
+        assert_eq!(sample.parse::<FlightTag>(), FlightTag::try_new(sample.to_owned()));
+        assert_eq!(FlightTag::try_from(sample), FlightTag::try_new(sample.to_owned()));
+        assert_eq!(sample.parse::<LowerWord>(), LowerWord::try_new(sample.to_owned()));
+        assert_eq!(LowerWord::try_from(sample), LowerWord::try_new(sample.to_owned()));
+    }
+
+    // ClosedSetError truncation boundary on ASCII and multi-byte UTF-8.
+    let utf8_64 = "é".repeat(64);
+    let err_64 = <Kind as verin::ClosedSet>::parse(&utf8_64).unwrap_err();
+    assert_eq!(err_64.received(), utf8_64);
+    assert!(!err_64.is_truncated());
+
+    let utf8_65 = "é".repeat(65);
+    let err_65 = <Kind as verin::ClosedSet>::parse(&utf8_65).unwrap_err();
+    assert_eq!(err_65.received(), utf8_64);
+    assert!(err_65.is_truncated());
+}

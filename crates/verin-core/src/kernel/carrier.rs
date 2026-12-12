@@ -216,6 +216,27 @@ impl<U: Predicate<str>, Post: Predicate<str>> Refined<String, StrRule<And<U, Pos
         U::check(&canonical)?;
         Ok(Self::from_proven(canonical))
     }
+
+    /// Validate a borrowed `&str` against `U` without allocating when `raw`
+    /// already satisfies postcondition `Post`; otherwise normalize once into an
+    /// owned `String` and validate `U`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `U::Error` when the normalized string violates `U`.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+    #[inline]
+    pub fn try_from_str_normalized_post<N>(raw: &str) -> Result<Self, U::Error>
+    where
+        N: Normalize<String>,
+        Post: NormalizedPostcondition<N>,
+    {
+        if Post::check(raw).is_ok() {
+            U::check(raw)?;
+            return Ok(Self::from_proven(String::from(raw)));
+        }
+        Self::try_new_normalized_post::<N>(String::from(raw))
+    }
 }
 
 impl<T: Value, P> Refined<T, P> {
@@ -294,6 +315,19 @@ impl<T: Value, P> Refined<T, P> {
 }
 
 impl<P: Predicate<str>> Refined<String, StrRule<P>> {
+    /// Validate `raw` on `&str` first and allocate the owned `String` only on
+    /// success.
+    ///
+    /// # Errors
+    ///
+    /// Returns `P::Error` without heap allocation when `raw` violates `P`.
+    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+    #[inline]
+    pub fn try_from_str(raw: &str) -> Result<Self, P::Error> {
+        P::check(raw)?;
+        Ok(Self::from_proven(String::from(raw)))
+    }
+
     /// Zero-cost, zero-`unsafe` borrowed view preserving the carried predicate `P`.
     #[inline]
     #[must_use]
@@ -731,6 +765,64 @@ mod tests {
 
         pub(super) mod string {
             pub(super) mod str_rule {
+                pub(super) mod try_from_str {
+                    use alloc::string::String;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{EmptyError, NonEmpty, StrRule};
+
+                    #[test]
+                    fn validates_borrowed_str_before_allocating() {
+                        let ok = Refined::<String, StrRule<NonEmpty>>::try_from_str("ok").unwrap();
+                        assert_eq!(ok.as_inner(), "ok");
+                        let err =
+                            Refined::<String, StrRule<NonEmpty>>::try_from_str("").unwrap_err();
+                        assert_eq!(err, EmptyError);
+                    }
+                }
+
+                pub(super) mod and {
+                    pub(super) mod try_from_str_normalized_post {
+                        use alloc::string::String;
+
+                        use crate::composition::{And, Chain};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            EmptyError, IsAsciiUppercase, IsTrimmed, NonEmpty, StrRule,
+                            ToAsciiUppercase, Trim,
+                        };
+
+                        #[test]
+                        fn skips_allocation_for_rejected_canonical_str_and_normalizes_noncanonical()
+                        {
+                            type NormStr = Refined<
+                                String,
+                                StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>,
+                            >;
+                            let canonical = NormStr::try_from_str_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >("AB")
+                            .unwrap();
+                            assert_eq!(canonical.as_inner(), "AB");
+                            let err_canonical = NormStr::try_from_str_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >("")
+                            .unwrap_err();
+                            assert_eq!(err_canonical, EmptyError);
+                            let folded = NormStr::try_from_str_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >("  ab  ")
+                            .unwrap();
+                            assert_eq!(folded.as_inner(), "AB");
+                            let err_blank = NormStr::try_from_str_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >("   ")
+                            .unwrap_err();
+                            assert_eq!(err_blank, EmptyError);
+                        }
+                    }
+                }
+
                 pub(super) mod as_str_refined {
                     use alloc::string::String;
 
@@ -1425,6 +1517,108 @@ mod proptests {
 
         pub(super) mod string {
             pub(super) mod str_rule {
+                pub(super) mod try_from_str {
+                    use alloc::string::String;
+
+                    use proptest::prelude::*;
+
+                    use crate::kernel::Refined;
+                    use crate::primitive::{EmptyError, NonEmpty, StrRule};
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn agrees_with_try_new_for_arbitrary_strings(raw in ".*") {
+                            let from_str =
+                                Refined::<String, StrRule<NonEmpty>>::try_from_str(&raw);
+                            let from_owned =
+                                Refined::<String, StrRule<NonEmpty>>::try_new(raw.clone());
+                            prop_assert_eq!(from_str, from_owned);
+                            prop_assert_eq!(
+                                Refined::<String, StrRule<NonEmpty>>::try_from_str(""),
+                                Err(EmptyError)
+                            );
+                        }
+                    }
+                }
+
+                pub(super) mod and {
+                    pub(super) mod try_from_str_normalized_post {
+                        use alloc::format;
+                        use alloc::string::String;
+
+                        use proptest::prelude::*;
+
+                        use crate::composition::{And, Chain};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            AsciiAlphanumeric, EachChar, EmptyError, IsAsciiUppercase, IsTrimmed,
+                            LenChars, NonEmpty, StrRule, ToAsciiUppercase, Trim,
+                        };
+
+                        type CoreAlnum = Refined<
+                            String,
+                            StrRule<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>,
+                        >;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn agrees_with_try_new_normalized_post_for_canonical_and_noncanonical(
+                                pad_left in "[ \t]{0,3}",
+                                core_str in any::<CoreAlnum>(),
+                                pad_right in "[ \t]{0,3}",
+                            ) {
+                                type NormStr = Refined<
+                                    String,
+                                    StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>,
+                                >;
+                                let core_str = core_str.into_inner();
+                                let upper = core_str.to_ascii_uppercase();
+                                let padded = format!("{pad_left}{core_str}{pad_right}");
+                                prop_assert_eq!(
+                                    NormStr::try_from_str_normalized_post::<
+                                        Chain<Trim, ToAsciiUppercase>,
+                                    >(&upper),
+                                    NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
+                                        upper.clone()
+                                    )
+                                );
+                                prop_assert_eq!(
+                                    NormStr::try_from_str_normalized_post::<
+                                        Chain<Trim, ToAsciiUppercase>,
+                                    >(&padded),
+                                    NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
+                                        padded
+                                    )
+                                );
+                                prop_assert_eq!(
+                                    NormStr::try_from_str_normalized_post::<
+                                        Chain<Trim, ToAsciiUppercase>,
+                                    >(""),
+                                    Err(EmptyError)
+                                );
+                                prop_assert_eq!(
+                                    NormStr::try_from_str_normalized_post::<
+                                        Chain<Trim, ToAsciiUppercase>,
+                                    >("   "),
+                                    Err(EmptyError)
+                                );
+                            }
+                        }
+                    }
+                }
+
                 pub(super) mod as_str_refined {
                     use proptest::prelude::*;
 

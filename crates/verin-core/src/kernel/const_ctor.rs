@@ -46,28 +46,33 @@ use crate::verus_proofs::{VerusStrPred, spec_distinct};
 #[must_use]
 pub(crate) fn refined_truncated_chars<const MAX: usize>(
     raw: &str,
-) -> Refined<String, StrRule<LenChars<0, MAX>>> {
-    let mut out = String::new();
-    for ch in raw.chars().take(MAX) {
-        out.push(ch);
-    }
-    Refined::from_proven(out)
+) -> (Refined<String, StrRule<LenChars<0, MAX>>>, bool) {
+    let (prefix, truncated) = if raw.len() <= MAX {
+        (raw, false)
+    } else if let Some((idx, _)) = raw.char_indices().nth(MAX) {
+        (&raw[..idx], true)
+    } else {
+        (raw, false)
+    };
+    (Refined::from_proven(String::from(prefix)), truncated)
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Verus-verified character-bounded constructor retaining at most `MAX`
-    /// Unicode scalar values from `raw` as an exact prefix.
+    /// Unicode scalar values from `raw` as an exact prefix alongside whether
+    /// `raw` exceeded `MAX` scalar values.
     #[inline]
     #[must_use]
     pub(crate) fn refined_truncated_chars<const MAX: usize>(
         raw: &str,
-    ) -> (out: Refined<String, StrRule<LenChars<0, MAX>>>)
+    ) -> (out: (Refined<String, StrRule<LenChars<0, MAX>>>, bool))
         ensures
-            out.spec_inner()@.len() <= MAX as nat,
-            out.spec_inner()@.len() == if raw@.len() <= MAX as nat { raw@.len() } else { MAX as nat },
-            out.spec_inner()@ =~= raw@.subrange(0, out.spec_inner()@.len() as int),
-            <LenChars<0, MAX> as VerusStrPred>::spec_str_holds(out.spec_inner()@),
+            out.0.spec_inner()@.len() <= MAX as nat,
+            out.0.spec_inner()@.len() == if raw@.len() <= MAX as nat { raw@.len() } else { MAX as nat },
+            out.0.spec_inner()@ =~= raw@.subrange(0, out.0.spec_inner()@.len() as int),
+            <LenChars<0, MAX> as VerusStrPred>::spec_str_holds(out.0.spec_inner()@),
+            out.1 == (raw@.len() > MAX as nat),
     {
         let mut out = String::new();
         let mut it = raw.chars();
@@ -83,6 +88,8 @@ vstd::prelude::verus! {
             ensures
                 out@.len() == if raw@.len() <= MAX as nat { raw@.len() } else { MAX as nat },
                 out@ =~= raw@.subrange(0, out@.len() as int),
+                vstd::std_specs::iter::IteratorSpec::remaining(&it)
+                    == raw@.subrange(out@.len() as int, raw@.len() as int),
             decreases MAX - count,
         {
             if count == MAX {
@@ -110,7 +117,8 @@ vstd::prelude::verus! {
                 }
             }
         }
-        Refined::from_proven(out)
+        let truncated = it.next().is_some();
+        (Refined::from_proven(out), truncated)
     }
 }
 
@@ -1189,11 +1197,18 @@ mod tests {
 
         #[test]
         fn retains_up_to_max_unicode_scalars() {
-            assert_eq!(refined_truncated_chars::<4>("").as_inner(), "");
-            assert_eq!(refined_truncated_chars::<4>("abc").as_inner(), "abc");
-            assert_eq!(refined_truncated_chars::<4>("abcd").as_inner(), "abcd");
-            assert_eq!(refined_truncated_chars::<4>("abcdef").as_inner(), "abcd");
-            assert_eq!(refined_truncated_chars::<4>("ééééé").as_inner(), "éééé");
+            let (empty, trunc_empty) = refined_truncated_chars::<4>("");
+            assert_eq!((empty.as_inner().as_str(), trunc_empty), ("", false));
+            let (short, trunc_short) = refined_truncated_chars::<4>("abc");
+            assert_eq!((short.as_inner().as_str(), trunc_short), ("abc", false));
+            let (exact, trunc_exact) = refined_truncated_chars::<4>("abcd");
+            assert_eq!((exact.as_inner().as_str(), trunc_exact), ("abcd", false));
+            let (utf8_short, trunc_utf8_short) = refined_truncated_chars::<4>("ééé");
+            assert_eq!((utf8_short.as_inner().as_str(), trunc_utf8_short), ("ééé", false));
+            let (over, trunc_over) = refined_truncated_chars::<4>("abcdef");
+            assert_eq!((over.as_inner().as_str(), trunc_over), ("abcd", true));
+            let (utf8_over, trunc_utf8_over) = refined_truncated_chars::<4>("ééééé");
+            assert_eq!((utf8_over.as_inner().as_str(), trunc_utf8_over), ("éééé", true));
         }
     }
 
@@ -1369,10 +1384,13 @@ mod proptests {
 
             #[test]
             fn matches_chars_take_max_for_arbitrary_utf8(raw in "\\PC{0,32}") {
-                let bounded = refined_truncated_chars::<8>(&raw);
+                let (bounded, truncated) = refined_truncated_chars::<8>(&raw);
                 let expected: String = raw.chars().take(8).collect();
                 prop_assert_eq!(bounded.as_inner(), &expected);
+                prop_assert_eq!(truncated, raw.chars().count() > 8);
                 prop_assert!(bounded.as_inner().chars().count() <= 8);
+                let (utf8_fit, utf8_trunc) = refined_truncated_chars::<4>("ééé");
+                prop_assert_eq!((utf8_fit.as_inner().as_str(), utf8_trunc), ("ééé", false));
             }
         }
     }

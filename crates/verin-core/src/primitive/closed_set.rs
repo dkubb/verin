@@ -27,8 +27,8 @@ impl<K> ClosedSetError<K> {
     /// Create a bounded error retaining at most 64 chars of `raw`.
     #[must_use]
     pub fn new(raw: &str) -> Self {
-        let truncated = raw.chars().nth(CLOSED_SET_ERROR_MAX_CHARS).is_some();
-        Self { received: crate::kernel::refined_truncated_chars(raw), truncated, _key: PhantomData }
+        let (received, truncated) = crate::kernel::refined_truncated_chars(raw);
+        Self { received, truncated, _key: PhantomData }
     }
 
     /// Borrow the bounded snippet of the rejected wire string.

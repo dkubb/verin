@@ -407,6 +407,7 @@ enum EffectiveCase {
 struct EffectiveNormPlan {
     norm_ty: TokenStream,
     post_pred_ty: TokenStream,
+    trim: Option<EffectiveTrim>,
     case: Option<EffectiveCase>,
     verus_fns: Option<Vec<(TokenStream, TokenStream)>>,
 }
@@ -494,7 +495,7 @@ fn plan_effective_normalizers(norms: &[StrNorm]) -> Option<EffectiveNormPlan> {
             ]),
         ),
     };
-    Some(EffectiveNormPlan { norm_ty, post_pred_ty, case, verus_fns })
+    Some(EffectiveNormPlan { norm_ty, post_pred_ty, trim, case, verus_fns })
 }
 
 struct CompiledPred {
@@ -1059,6 +1060,27 @@ pub fn expand_string_domain_with_emit(
             quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new(#raw_var))
         }
     };
+    let from_str_call = match &norm_plan {
+        Some(plan) => {
+            let norm_ty = &plan.norm_ty;
+            let pre_trim = match plan.trim {
+                Some(EffectiveTrim::Unicode) => {
+                    quote!(let #raw_var = ::core::primitive::str::trim(#raw_var);)
+                }
+                Some(EffectiveTrim::Ascii) => {
+                    quote!(let #raw_var = ::core::primitive::str::trim_ascii(#raw_var);)
+                }
+                None => TokenStream::new(),
+            };
+            quote! {
+                #pre_trim
+                ::verin::Refined::<::verin::__private::String, #rule_ty>::try_from_str_normalized_post::<#norm_ty>(#raw_var)
+            }
+        }
+        None => {
+            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_from_str(#raw_var))
+        }
+    };
 
     let has_const_len = args.predicates().any(|p| match p {
         StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
@@ -1500,24 +1522,58 @@ pub fn expand_string_domain_with_emit(
         };
     };
 
-    let (struct_and_impl, verus_block) =
-        if let Some(norm_fns) = verus_norm_fns.filter(|_| preds_verus_eligible) {
-            let verus_tokens = emit_str_verus(
-                vis,
-                name,
-                attrs,
-                &str_pred_ty,
-                post_pred_ty.as_ref(),
-                &err_name,
-                ref_err_name.as_ref(),
-                &map_arms,
-                &norm_fns,
-                args.borrowed.as_ref(),
-            );
-            (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
-        } else {
-            (plain_struct_and_impl, TokenStream::new())
+    let plain_from_str_impl = quote! {
+        impl ::core::str::FromStr for #name {
+            type Err = #err_name;
+
+            #[inline]
+            fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                #fold_helper
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map({ #from_str_call }, Self),
+                    #map_fn,
+                )
+            }
+        }
+    };
+    let (struct_and_impl, verus_block, from_str_impl) = if let Some(norm_fns) =
+        verus_norm_fns.filter(|_| preds_verus_eligible)
+    {
+        let verus_tokens = emit_str_verus(
+            vis,
+            name,
+            attrs,
+            &str_pred_ty,
+            post_pred_ty.as_ref(),
+            &err_name,
+            ref_err_name.as_ref(),
+            &map_arms,
+            &norm_fns,
+            args.borrowed.as_ref(),
+        );
+        let gated_from_str = quote! {
+            ::verin::__verin_if_not_verus! { #plain_from_str_impl }
+            ::verin::__verin_if_verus! {
+                impl ::core::str::FromStr for #name {
+                    type Err = #err_name;
+
+                    #[inline]
+                    fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                        Self::try_new(
+                            <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
+                        )
+                    }
+                }
+            }
         };
+        (
+            quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } },
+            verus_tokens,
+            gated_from_str,
+        )
+    } else {
+        (plain_struct_and_impl, TokenStream::new(), plain_from_str_impl)
+    };
 
     #[cfg(feature = "proptest")]
     let sample_hint_method = if has_custom {
@@ -1671,22 +1727,11 @@ pub fn expand_string_domain_with_emit(
 
                 #[inline]
                 fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(
-                        <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
-                    )
+                    <Self as ::core::str::FromStr>::from_str(#raw_var)
                 }
             }
 
-            impl ::core::str::FromStr for #name {
-                type Err = #err_name;
-
-                #[inline]
-                fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
-                    Self::try_new(
-                        <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
-                    )
-                }
-            }
+            #from_str_impl
         };
 
         #borrowed_block
