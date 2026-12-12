@@ -487,22 +487,31 @@ impl CharSet {
         out
     }
 
-    /// Render a compact anchored ECMA-262 / JSON Schema regex (`^[...]*$`)
-    /// when this set restricts characters to a proper ASCII subset.
+    /// Render a compact anchored ECMA-262 / JSON Schema regex (`^[...]*$` for
+    /// proper ASCII subsets, or `^[^...]*$` when non-ASCII is permitted while
+    /// excluding a non-empty subset of ASCII bytes).
     #[must_use]
     pub fn to_regex_pattern(self) -> Option<String> {
-        if self.allow_non_ascii || self.ascii_mask == 0 {
-            return None;
-        }
-        let mut out = String::from("^[");
+        let (mask, negated) = if self.allow_non_ascii {
+            if self.ascii_mask == u128::MAX {
+                return None;
+            }
+            (!self.ascii_mask, true)
+        } else {
+            if self.ascii_mask == 0 {
+                return None;
+            }
+            (self.ascii_mask, false)
+        };
+        let mut out = String::from(if negated { "^[^" } else { "^[" });
         let mut b = 0u8;
         while b < 128 {
-            if (self.ascii_mask & (1u128 << b)) == 0 {
+            if (mask & (1u128 << b)) == 0 {
                 b += 1;
                 continue;
             }
             let start = b;
-            while b + 1 < 128 && (self.ascii_mask & (1u128 << (b + 1))) != 0 {
+            while b + 1 < 128 && (mask & (1u128 << (b + 1))) != 0 {
                 b += 1;
             }
             push_regex_char(&mut out, start);
@@ -643,9 +652,10 @@ fn intersect_str_bounds(
     let min_bytes_per_char: usize =
         if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
     let eff_min_chars = min_chars.max(min_bytes.div_ceil(max_bytes_per_char));
+    let max_bytes_limit = max_bytes.unwrap_or(usize::MAX);
     let incompatible_utf8 = max_chars
         .is_some_and(|mx| min_bytes > mx.saturating_mul(max_bytes_per_char))
-        || max_bytes.is_some_and(|mx| eff_min_chars > mx / min_bytes_per_char);
+        || eff_min_chars > max_bytes_limit / min_bytes_per_char;
     if empty_chars || empty_bytes || empty_alphabet || incompatible_utf8 {
         None
     } else {
@@ -805,7 +815,9 @@ vstd::prelude::verus! {
             ),
             out matches Some((cmin, cmax, bmin, bmax, cs)) ==> (
                 exists|nc: int, nb: int|
-                    #[trigger] spec_in_str_bounds(nc, nb, cmin, cmax, bmin, bmax, cs)
+                    0 <= nc && nc <= (usize::MAX as int)
+                    && 0 <= nb && nb <= (usize::MAX as int)
+                    && #[trigger] spec_in_str_bounds(nc, nb, cmin, cmax, bmin, bmax, cs)
             ),
             out.is_none() ==> (
                 forall|nc: int, nb: int|
@@ -852,10 +864,11 @@ vstd::prelude::verus! {
             Some(mx) => min_bytes > mx.saturating_mul(max_bytes_per_char),
             None => false,
         };
-        let too_few_max_bytes = match max_bytes {
-            Some(mx) => eff_min_chars > mx / min_bytes_per_char,
-            None => false,
+        let max_bytes_limit: usize = match max_bytes {
+            Some(mx) => mx,
+            None => usize::MAX,
         };
+        let too_few_max_bytes = eff_min_chars > max_bytes_limit / min_bytes_per_char;
         if empty_chars || empty_bytes || empty_alphabet || too_many_min_bytes || too_few_max_bytes {
             proof {
                 assert forall|nc: int, nb: int|
@@ -895,16 +908,9 @@ vstd::prelude::verus! {
                                 }
                             }
                             if too_few_max_bytes {
-                                match max_bytes {
-                                    Some(mx) => {
-                                        assert(nb <= mx as int);
-                                        assert((eff_min_chars as int) * min_bpc <= nb);
-                                        assert(false);
-                                    }
-                                    None => {
-                                        assert(false);
-                                    }
-                                }
+                                assert(nb <= max_bytes_limit as int);
+                                assert((eff_min_chars as int) * min_bpc <= nb);
+                                assert(false);
                             }
                         }
                     }
@@ -992,6 +998,9 @@ vstd::prelude::verus! {
                         assert(w_nc * 2 <= w_nb);
                     }
                     assert(w_nc * min_bpc <= w_nb && w_nb <= w_nc * max_bpc);
+                    assert(w_nb <= max_bytes_limit as int);
+                    assert(0 <= w_nc && w_nc <= (usize::MAX as int));
+                    assert(0 <= w_nb && w_nb <= (usize::MAX as int));
                     assert(spec_le_opt(w_nc, out_max_chars));
                     assert(spec_le_opt(w_nb, out_max_bytes));
                     (w_nc, w_nb)
@@ -1065,6 +1074,41 @@ vstd::prelude::verus! {
     }
 }
 
+fn intersect_str_closed_set(str_s: &Schema, opaque: bool, variants: &[&'static str]) -> Schema {
+    let common: Vec<&'static str> =
+        variants.iter().copied().filter(|v| str_s.denotes_str(v)).collect();
+    if common.is_empty() {
+        Schema::Empty
+    } else if opaque {
+        let mut min_chars = usize::MAX;
+        let mut max_chars = 0_usize;
+        let mut min_bytes = usize::MAX;
+        let mut max_bytes = 0_usize;
+        let mut charset = CharSet::EMPTY;
+        for &s in &common {
+            let nc = s.chars().count();
+            let nb = s.len();
+            min_chars = min_chars.min(nc);
+            max_chars = max_chars.max(nc);
+            min_bytes = min_bytes.min(nb);
+            max_bytes = max_bytes.max(nb);
+            for ch in s.chars() {
+                charset = charset.union(CharSet::literal(ch));
+            }
+        }
+        Schema::Str {
+            min_chars,
+            max_chars: Some(max_chars),
+            min_bytes,
+            max_bytes: Some(max_bytes),
+            charset,
+            opaque: true,
+        }
+    } else {
+        Schema::ClosedSet { variants: common }
+    }
+}
+
 impl Schema {
     /// Exact intersection of two schemas (`self ∩ other`).
     ///
@@ -1126,11 +1170,9 @@ impl Schema {
                     v1.iter().copied().filter(|v| v2.contains(v)).collect();
                 if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
             }
-            (str_s @ Self::Str { .. }, Self::ClosedSet { variants })
-            | (Self::ClosedSet { variants }, str_s @ Self::Str { .. }) => {
-                let common: Vec<&'static str> =
-                    variants.iter().copied().filter(|v| str_s.denotes_str(v)).collect();
-                if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
+            (str_s @ Self::Str { opaque, .. }, Self::ClosedSet { variants })
+            | (Self::ClosedSet { variants }, str_s @ Self::Str { opaque, .. }) => {
+                intersect_str_closed_set(str_s, *opaque, variants)
             }
             (
                 Self::Seq { min_items: a1, max_items: b1, unique_items: u1 },
@@ -1585,6 +1627,14 @@ pub trait PredicateSchema<T: ?Sized> {
         StrSampleHint::default()
     }
 
+    /// Whether `RefinedSample` for `Vec<T>` must use the constructive distinct
+    /// sampling strategy (`Distinct` or `DistinctBy`). Kept separate from
+    /// `Schema::Seq::unique_items` because `DistinctBy` projects keys that may
+    /// disagree with JSON value equality.
+    #[cfg(any(test, feature = "proptest"))]
+    #[doc(hidden)]
+    const __VEC_REQUIRES_DISTINCT: bool = false;
+
     /// Incremental uniqueness check for [`crate::boundary::testing::RefinedSample`]
     /// on `Vec<T>` predicates: returns `true` when appending the last item to an
     /// already-distinct prefix preserves the predicate's uniqueness invariant.
@@ -1695,6 +1745,9 @@ impl<T: Ord> PredicateSchema<Vec<T>> for Distinct {
     }
 
     #[cfg(any(test, feature = "proptest"))]
+    const __VEC_REQUIRES_DISTINCT: bool = true;
+
+    #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
         items.split_last().is_none_or(|(last, rest)| !rest.contains(last))
     }
@@ -1702,8 +1755,11 @@ impl<T: Ord> PredicateSchema<Vec<T>> for Distinct {
 
 impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
     fn schema() -> Schema {
-        Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+        Schema::Seq { min_items: 0, max_items: None, unique_items: false }
     }
+
+    #[cfg(any(test, feature = "proptest"))]
+    const __VEC_REQUIRES_DISTINCT: bool = true;
 
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
@@ -1830,6 +1886,9 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
     fn __str_sample_hint() -> StrSampleHint {
         intersect_str_sample_hints(L::__str_sample_hint(), R::__str_sample_hint())
     }
+
+    #[cfg(any(test, feature = "proptest"))]
+    const __VEC_REQUIRES_DISTINCT: bool = L::__VEC_REQUIRES_DISTINCT || R::__VEC_REQUIRES_DISTINCT;
 
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &T) -> bool {
@@ -1997,10 +2056,26 @@ mod tests {
             use super::super::super::CharSet;
 
             #[test]
-            fn returns_none_for_empty_and_non_ascii_and_renders_runs_and_escapes() {
+            fn returns_none_for_empty_and_any_and_renders_positive_and_negated_classes() {
                 assert_eq!(CharSet::ANY.to_regex_pattern(), None);
                 assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
-                assert_eq!(CharSet::literal('é').to_regex_pattern(), None);
+                assert_eq!(
+                    CharSet::literal('é').to_regex_pattern().as_deref(),
+                    Some("^[^\0-\x7f]*$")
+                );
+                assert_eq!(
+                    CharSet::literal('a')
+                        .union(CharSet::literal('é'))
+                        .to_regex_pattern()
+                        .as_deref(),
+                    Some("^[^\0-`b-\x7f]*$")
+                );
+                assert_eq!(
+                    CharSet { ascii_mask: u128::MAX ^ (1u128 << b'z'), allow_non_ascii: true }
+                        .to_regex_pattern()
+                        .as_deref(),
+                    Some("^[^z]*$")
+                );
 
                 assert_eq!(CharSet::literal('a').to_regex_pattern().as_deref(), Some("^[a]*$"));
                 assert_eq!(
@@ -2148,6 +2223,24 @@ mod tests {
                 assert_eq!(tiers.intersect(&three_lower), expected);
                 assert_eq!(one_lower.intersect(&tiers), Schema::Empty);
                 assert_eq!(tiers.intersect(&one_lower), Schema::Empty);
+
+                // Opaque Str ∩ ClosedSet preserves `opaque: true` with tight bounds and charset.
+                let opaque_str = mk_str(1, Some(3), 1, Some(4), CharSet::ANY, true);
+                let mixed_cs = Schema::ClosedSet { variants: vec!["a", "éa", "too_long"] };
+                let expected_opaque = Schema::Str {
+                    min_chars: 1,
+                    max_chars: Some(2),
+                    min_bytes: 1,
+                    max_bytes: Some(3),
+                    charset: CharSet::literal('a').union(CharSet::literal('é')),
+                    opaque: true,
+                };
+                assert_eq!(opaque_str.intersect(&mixed_cs), expected_opaque);
+                assert_eq!(mixed_cs.intersect(&opaque_str), expected_opaque);
+                assert_eq!(
+                    mk_str(5, Some(6), 5, Some(6), CharSet::ANY, true).intersect(&mixed_cs),
+                    Schema::Empty
+                );
 
                 // Cover all 4 `min_opt` arms + `unique_items` OR logic across Seq and Map:
                 let seq_some =
@@ -2298,6 +2391,7 @@ mod tests {
             }
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn str_intersection_rejects_incompatible_utf8_bounds() {
                 // incompatible_utf8: min_bytes > max_chars * 4 (8 allowed, 9 empty)
                 assert_ne!(
@@ -2341,6 +2435,24 @@ mod tests {
                         Some(5),
                         0,
                         Some(6),
+                        non_ascii,
+                        false
+                    )),
+                    Schema::Empty
+                );
+                // Implicit `usize::MAX` ceiling rejects non-ASCII-only min_chars > usize::MAX / 2.
+                let half_max = usize::MAX / 2;
+                assert_ne!(
+                    mk_str(half_max, None, 0, None, non_ascii, false)
+                        .intersect(&mk_str(half_max, None, 0, None, non_ascii, false)),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    mk_str(half_max + 1, None, 0, None, non_ascii, false).intersect(&mk_str(
+                        half_max + 1,
+                        None,
+                        0,
+                        None,
                         non_ascii,
                         false
                     )),
@@ -3182,11 +3294,11 @@ mod tests {
                     }
 
                     #[test]
-                    fn returns_unique_seq_schema() {
+                    fn returns_conservative_non_unique_seq_schema() {
                         assert!(SelfKey::check_distinct(&[1, 2]).is_ok());
                         assert_eq!(
                             <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
-                            Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+                            Schema::Seq { min_items: 0, max_items: None, unique_items: false }
                         );
                     }
                 }
@@ -3812,26 +3924,42 @@ mod proptests {
                     ..proptest::test_runner::Config::default()
                 })]
                 #[test]
-                fn returns_none_for_non_ascii_or_empty_and_valid_anchored_class_for_ascii(
+                fn returns_none_for_any_or_empty_and_valid_anchored_class_otherwise(
                     cs in proptest::prelude::any::<CharSet>(),
                 ) {
                     let pat_any = cs.to_regex_pattern();
-                    proptest::prop_assert_eq!(
-                        pat_any.is_some(),
-                        !cs.allow_non_ascii && cs.ascii_mask != 0
-                    );
-                    proptest::prop_assert_eq!(
-                        CharSet { ascii_mask: cs.ascii_mask, allow_non_ascii: true }
-                            .to_regex_pattern(),
-                        None
-                    );
+                    let expect_some = if cs.allow_non_ascii {
+                        cs.ascii_mask != u128::MAX
+                    } else {
+                        cs.ascii_mask != 0
+                    };
+                    proptest::prop_assert_eq!(pat_any.is_some(), expect_some);
+                    proptest::prop_assert_eq!(CharSet::ANY.to_regex_pattern(), None);
                     proptest::prop_assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
+
+                    let neg_non_empty = CharSet {
+                        ascii_mask: cs.ascii_mask & !(1u128 << b'z'),
+                        allow_non_ascii: true,
+                    };
+                    let neg_pat = neg_non_empty.to_regex_pattern().unwrap();
+                    proptest::prop_assert!(neg_pat.starts_with("^[^"));
+                    proptest::prop_assert!(neg_pat.ends_with("]*$"));
+                    proptest::prop_assert_eq!(
+                        CharSet::literal('é').to_regex_pattern(),
+                        Some(String::from("^[^\0-\x7f]*$"))
+                    );
+                    proptest::prop_assert_eq!(
+                        CharSet { ascii_mask: u128::MAX ^ (1u128 << b'z'), allow_non_ascii: true }
+                            .to_regex_pattern(),
+                        Some(String::from("^[^z]*$"))
+                    );
 
                     let non_empty =
                         CharSet { ascii_mask: cs.ascii_mask | 1, allow_non_ascii: false };
                     let pat = non_empty.to_regex_pattern().unwrap();
                     proptest::prop_assert!(pat.starts_with("^["));
                     proptest::prop_assert!(pat.ends_with("]*$"));
+                    proptest::prop_assert!(!pat.starts_with("^[^"));
 
                     // Cover run lengths 1, 2, >=3, byte 0x7f boundary, and all 5 escaped chars:
                     proptest::prop_assert_eq!(
@@ -4105,6 +4233,17 @@ mod proptests {
                             .intersect(&mk(3, Some(5), 0, Some(5), non_ascii, false)),
                         Schema::Empty
                     );
+                    let half_max = usize::MAX / 2;
+                    proptest::prop_assert_ne!(
+                        mk(half_max, None, 0, None, non_ascii, false)
+                            .intersect(&mk(half_max, None, 0, None, non_ascii, false)),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        mk(half_max + 1, None, 0, None, non_ascii, false)
+                            .intersect(&mk(half_max + 1, None, 0, None, non_ascii, false)),
+                        Schema::Empty
+                    );
                     for (l_op, r_op) in [(false, false), (false, true), (true, false), (true, true)]
                     {
                         proptest::prop_assert_eq!(
@@ -4150,6 +4289,37 @@ mod proptests {
                             str_s.denotes_str(probe) && tiers.denotes_str(probe)
                         );
                     }
+                    let opaque_str = Schema::Str {
+                        min_chars: 1,
+                        max_chars: Some(3),
+                        min_bytes: 1,
+                        max_bytes: Some(4),
+                        charset: CharSet::ANY,
+                        opaque: true,
+                    };
+                    let mixed_cs = Schema::ClosedSet { variants: vec!["a", "éa", "toolong"] };
+                    let expected_opaque = Schema::Str {
+                        min_chars: 1,
+                        max_chars: Some(2),
+                        min_bytes: 1,
+                        max_bytes: Some(3),
+                        charset: CharSet::literal('a').union(CharSet::literal('é')),
+                        opaque: true,
+                    };
+                    proptest::prop_assert_eq!(opaque_str.intersect(&mixed_cs), expected_opaque.clone());
+                    proptest::prop_assert_eq!(mixed_cs.intersect(&opaque_str), expected_opaque);
+                    proptest::prop_assert_eq!(
+                        Schema::Str {
+                            min_chars: 5,
+                            max_chars: Some(6),
+                            min_bytes: 5,
+                            max_bytes: Some(6),
+                            charset: CharSet::ANY,
+                            opaque: true,
+                        }
+                        .intersect(&mixed_cs),
+                        Schema::Empty
+                    );
                     proptest::prop_assert_eq!(
                         cs1.intersect(&cs2),
                         Schema::ClosedSet { variants: vec!["b"] }
@@ -5162,13 +5332,13 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn always_returns_unique_seq_schema(
+                        fn always_returns_conservative_non_unique_seq_schema(
                             items in crate::boundary::testing::bounded_vec_strategy::<u8>(0, 4),
                         ) {
                             let _ = SelfKey::check_distinct(&items);
                             proptest::prop_assert_eq!(
                                 <DistinctBy<SelfKey> as PredicateSchema<Vec<u8>>>::schema(),
-                                Schema::Seq { min_items: 0, max_items: None, unique_items: true }
+                                Schema::Seq { min_items: 0, max_items: None, unique_items: false }
                             );
                         }
                     }

@@ -68,6 +68,51 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for an ASCII string domain with discrete
+/// allowed byte lengths (`bytes(a | b)`), preserving exact-length alternatives
+/// via `anyOf` instead of widening to a continuous `[a, b]` interval.
+#[cfg(feature = "schemars")]
+pub fn emit_str_discrete_json_schema(name: &Ident, allowed_lens: &[usize]) -> TokenStream {
+    emit_json_schema_impl(
+        name,
+        None,
+        &quote!(::verin::__private::str_discrete_lens_schemars(
+            &<Self as ::verin::DomainType>::schema(),
+            &[#(#allowed_lens),*],
+        )),
+        true,
+    )
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_str_discrete_json_schema(_name: &Ident, _allowed_lens: &[usize]) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit `impl schemars::JsonSchema` for a `core::time::Duration` domain
+/// preserving conservative `{secs, nanos}` object / `[secs, nanos]` array shapes.
+#[cfg(feature = "schemars")]
+pub fn emit_duration_json_schema(name: &Ident) -> TokenStream {
+    emit_json_schema_impl(name, None, &quote!(::verin::__private::duration_domain_schemars()), true)
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_duration_json_schema(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit `impl schemars::JsonSchema` for a `rust_decimal::Decimal` domain
+/// preserving conservative string-or-number JSON types.
+#[cfg(feature = "schemars")]
+pub fn emit_decimal_json_schema(name: &Ident) -> TokenStream {
+    emit_json_schema_impl(name, None, &quote!(::verin::__private::decimal_domain_schemars()), true)
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_decimal_json_schema(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for a binary float (`f32`/`f64`) domain,
 /// using carrier-aware `float_domain_schemars` so `f32` bounds admit their own
 /// `serde_json` (`ryu`) shortest-decimal wire representations.
@@ -185,6 +230,7 @@ pub fn emit_map_json_schema(
             ::verin::__private::model_map_schemars(
                 #min_entries,
                 #max_entries,
+                &<<#map_ty as ::verin::__private::MapCarrier>::Key as ::verin::__private::schemars::JsonSchema>::json_schema(#gen_param),
                 ::verin::__private::schemars::SchemaGenerator::subschema_for::<#map_ty>(#gen_param),
             )
         },
@@ -899,14 +945,75 @@ mod tests {
         use super::super::emit_map_json_schema;
 
         #[test]
-        fn emits_map_json_schema_with_value_subschema() {
+        fn emits_map_json_schema_with_key_and_value_subschemas() {
             let name = format_ident!("Headers");
-            let val_ty: syn::Type = syn::parse_quote!(String);
-            let rendered = emit_map_json_schema(&name, &val_ty, 1, 8).to_string();
+            let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
+            let rendered = emit_map_json_schema(&name, &map_ty, 1, 8).to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(rendered.contains("model_map_schemars"));
-                assert!(rendered.contains("subschema_for :: < String >"));
+                assert!(rendered.contains("1usize , 8usize"));
+                assert!(rendered.contains("MapCarrier > :: Key"));
+                assert!(rendered.contains("JsonSchema > :: json_schema"));
+                assert!(rendered.contains("subschema_for :: < BTreeMap < String , u16 > >"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_str_discrete_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_str_discrete_json_schema;
+
+        #[test]
+        fn emits_discrete_string_length_schema() {
+            let name = format_ident!("GitOid");
+            let rendered = emit_str_discrete_json_schema(&name, &[40, 64]).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for GitOid"));
+                assert!(rendered.contains("str_discrete_lens_schemars"));
+                assert!(rendered.contains("& [40usize , 64usize]"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_duration_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_duration_json_schema;
+
+        #[test]
+        fn emits_duration_domain_json_schema() {
+            let name = format_ident!("Timeout");
+            let rendered = emit_duration_json_schema(&name).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for Timeout"));
+                assert!(rendered.contains("duration_domain_schemars ()"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_decimal_json_schema {
+        use quote::format_ident;
+
+        use super::super::emit_decimal_json_schema;
+
+        #[test]
+        fn emits_decimal_domain_json_schema() {
+            let name = format_ident!("Price");
+            let rendered = emit_decimal_json_schema(&name).to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("JsonSchema for Price"));
+                assert!(rendered.contains("decimal_domain_schemars ()"));
             }
             #[cfg(not(feature = "schemars"))]
             assert_eq!(rendered, "");
@@ -1445,12 +1552,111 @@ mod proptests {
                 span in 0usize..=10,
             ) {
                 let name = format_ident!("Map{suffix}");
-                let val_ty: syn::Type = syn::parse_quote!(String);
-                let rendered = emit_map_json_schema(&name, &val_ty, min, min + span).to_string();
+                let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
+                let max = min + span;
+                let rendered = emit_map_json_schema(&name, &map_ty, min, max).to_string();
                 #[cfg(feature = "schemars")]
                 {
+                    let bounds_frag = format!("{min}usize , {max}usize");
                     prop_assert!(rendered.contains("model_map_schemars"));
-                    prop_assert!(rendered.contains("subschema_for :: < String >"));
+                    prop_assert!(rendered.contains(&bounds_frag));
+                    prop_assert!(rendered.contains("MapCarrier > :: Key"));
+                    prop_assert!(rendered.contains("JsonSchema > :: json_schema"));
+                    prop_assert!(rendered.contains("subschema_for :: < BTreeMap < String , u16 > >"));
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_str_discrete_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_str_discrete_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_discrete_string_schema_for_any_lengths(
+                suffix in 1u32..500u32,
+                a in 1usize..=64,
+                delta in 1usize..=64,
+            ) {
+                let name = format_ident!("DiscStr{suffix}");
+                let b = a + delta;
+                let rendered = emit_str_discrete_json_schema(&name, &[a, b]).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    let impl_frag = format!("JsonSchema for {name}");
+                    let lens_frag = format!("& [{a}usize , {b}usize]");
+                    prop_assert!(rendered.contains(&impl_frag));
+                    prop_assert!(rendered.contains("str_discrete_lens_schemars"));
+                    prop_assert!(rendered.contains(&lens_frag));
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_duration_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_duration_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_duration_schema_for_any_ident(suffix in 1u32..500u32) {
+                let name = format_ident!("Dur{suffix}");
+                let rendered = emit_duration_json_schema(&name).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    let impl_frag = format!("JsonSchema for {name}");
+                    prop_assert!(rendered.contains(&impl_frag));
+                    prop_assert!(rendered.contains("duration_domain_schemars ()"));
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_decimal_json_schema {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_decimal_json_schema;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_decimal_schema_for_any_ident(suffix in 1u32..500u32) {
+                let name = format_ident!("Dec{suffix}");
+                let rendered = emit_decimal_json_schema(&name).to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    let impl_frag = format!("JsonSchema for {name}");
+                    prop_assert!(rendered.contains(&impl_frag));
+                    prop_assert!(rendered.contains("decimal_domain_schemars ()"));
                 }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());

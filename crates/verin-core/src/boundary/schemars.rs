@@ -79,8 +79,57 @@ pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
     Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
-fn saturating_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
+fn json_int_i128(v: &Value) -> Option<i128> {
+    v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from))
+}
+
+fn key_schema_to_property_names(key_schema: &JsonSchemaVal) -> Option<Value> {
+    if key_schema.as_bool() == Some(false) {
+        return Some(Value::Bool(false));
+    }
+    let obj = key_schema.as_object()?;
+    let ty = obj.get("type").and_then(Value::as_str)?;
+    match ty {
+        "string" => Some(Value::Object(obj.clone())),
+        "boolean" => {
+            let mut pn = Map::new();
+            pn.insert(String::from("type"), Value::from("string"));
+            pn.insert(
+                String::from("enum"),
+                Value::Array(alloc::vec![Value::from("true"), Value::from("false")]),
+            );
+            Some(Value::Object(pn))
+        }
+        "integer" => {
+            let min = obj.get("minimum").and_then(json_int_i128);
+            let max = obj.get("maximum").and_then(json_int_i128);
+            let mut pn = Map::new();
+            pn.insert(String::from("type"), Value::from("string"));
+            if let (Some(lo), Some(hi)) = (min, max) {
+                if lo > hi {
+                    return Some(Value::Bool(false));
+                }
+                if hi - lo <= 64 {
+                    let mut vals = Vec::new();
+                    for step in 0..=(hi - lo) {
+                        vals.push(Value::String((lo + step).to_string()));
+                    }
+                    pn.insert(String::from("enum"), Value::Array(vals));
+                    return Some(Value::Object(pn));
+                }
+            }
+            let pattern = if min.is_some_and(|lo| lo >= 0) {
+                "^(0|[1-9][0-9]*)$"
+            } else if max.is_some_and(|hi| hi < 0) {
+                "^-[1-9][0-9]*$"
+            } else {
+                "^(0|-?[1-9][0-9]*)$"
+            };
+            pn.insert(String::from("pattern"), Value::from(pattern));
+            Some(Value::Object(pn))
+        }
+        _ => None,
+    }
 }
 
 fn f32_wire_f64(value: f32) -> f64 {
@@ -137,22 +186,29 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             JsonSchemaVal::from(obj)
         }
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: _ } => {
-            let eff_min =
-                if charset.allow_non_ascii { *min_chars } else { (*min_chars).max(*min_bytes) };
+            let min_bpc: usize =
+                if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
+            let max_bpc: usize = if charset.allow_non_ascii { 4 } else { 1 };
+            let eff_min = (*min_chars).max((*min_bytes).div_ceil(max_bpc));
             let eff_max = if charset.is_empty() {
                 Some(0)
-            } else if charset.allow_non_ascii {
-                *max_chars
             } else {
-                crate::algebra::schema::min_opt(*max_chars, *max_bytes)
+                crate::algebra::schema::min_opt(*max_chars, max_bytes.map(|b| b / min_bpc))
+            };
+            let eff_charset = if charset.allow_non_ascii
+                && max_bytes.is_some_and(|mb| eff_min >= mb && mb > 0)
+            {
+                crate::algebra::CharSet { ascii_mask: charset.ascii_mask, allow_non_ascii: false }
+            } else {
+                *charset
             };
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("string"));
-            obj.insert(String::from("minLength"), Value::from(saturating_u32(eff_min)));
+            obj.insert(String::from("minLength"), Value::from(eff_min));
             if let Some(max_len) = eff_max {
-                obj.insert(String::from("maxLength"), Value::from(saturating_u32(max_len)));
+                obj.insert(String::from("maxLength"), Value::from(max_len));
             }
-            if let Some(pattern) = charset.to_regex_pattern() {
+            if let Some(pattern) = eff_charset.to_regex_pattern() {
                 obj.insert(String::from("pattern"), Value::from(pattern));
             }
             JsonSchemaVal::from(obj)
@@ -168,9 +224,9 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::Seq { min_items, max_items, unique_items } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("array"));
-            obj.insert(String::from("minItems"), Value::from(saturating_u32(*min_items)));
+            obj.insert(String::from("minItems"), Value::from(*min_items));
             if let Some(max_i) = max_items {
-                obj.insert(String::from("maxItems"), Value::from(saturating_u32(*max_i)));
+                obj.insert(String::from("maxItems"), Value::from(*max_i));
             }
             if *unique_items {
                 obj.insert(String::from("uniqueItems"), Value::from(true));
@@ -180,13 +236,136 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
         Schema::Map { min_entries, max_entries } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("object"));
-            obj.insert(String::from("minProperties"), Value::from(saturating_u32(*min_entries)));
+            obj.insert(String::from("minProperties"), Value::from(*min_entries));
             if let Some(max_e) = max_entries {
-                obj.insert(String::from("maxProperties"), Value::from(saturating_u32(*max_e)));
+                obj.insert(String::from("maxProperties"), Value::from(*max_e));
             }
             JsonSchemaVal::from(obj)
         }
     }
+}
+
+/// Translate an ASCII string [`Schema`] restricted to discrete byte lengths
+/// into a JSON Schema using exact `minLength`/`maxLength` (for one surviving
+/// length) or `anyOf` exact-length branches (for multiple lengths).
+#[must_use]
+pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> JsonSchemaVal {
+    if allowed_lens.is_empty() {
+        return JsonSchemaVal::from(false);
+    }
+    let base = schema_to_schemars(schema);
+    let Value::Object(mut obj) = Value::from(base.clone()) else {
+        return base;
+    };
+    if allowed_lens.len() == 1 {
+        let len = allowed_lens[0];
+        obj.insert(String::from("minLength"), Value::from(len));
+        obj.insert(String::from("maxLength"), Value::from(len));
+    } else {
+        obj.remove("minLength");
+        obj.remove("maxLength");
+        let branches: Vec<Value> = allowed_lens
+            .iter()
+            .map(|&len| {
+                let mut branch = Map::new();
+                branch.insert(String::from("minLength"), Value::from(len));
+                branch.insert(String::from("maxLength"), Value::from(len));
+                Value::Object(branch)
+            })
+            .collect();
+        obj.insert(String::from("anyOf"), Value::Array(branches));
+    }
+    JsonSchemaVal::from(obj)
+}
+
+/// Build a conservative JSON Schema for `core::time::Duration` domains
+/// admitting both canonical `{"secs": u64, "nanos": u32}` objects and
+/// `[secs, nanos]` 2-element sequences accepted by `serde`, while rejecting
+/// primitives, `null`, empty objects, and unknown fields.
+#[must_use]
+pub fn duration_domain_schemars() -> JsonSchemaVal {
+    let mut secs = Map::new();
+    secs.insert(String::from("type"), Value::from("integer"));
+    secs.insert(String::from("minimum"), Value::from(0_u64));
+    secs.insert(String::from("maximum"), Value::from(u64::MAX));
+
+    let mut nanos = Map::new();
+    nanos.insert(String::from("type"), Value::from("integer"));
+    nanos.insert(String::from("minimum"), Value::from(0_u64));
+    nanos.insert(String::from("maximum"), Value::from(u32::MAX));
+
+    let mut props = Map::new();
+    props.insert(String::from("secs"), Value::Object(secs.clone()));
+    props.insert(String::from("nanos"), Value::Object(nanos.clone()));
+
+    let mut obj_branch = Map::new();
+    obj_branch.insert(String::from("type"), Value::from("object"));
+    obj_branch.insert(String::from("properties"), Value::Object(props));
+    obj_branch.insert(
+        String::from("required"),
+        Value::Array(alloc::vec![Value::from("secs"), Value::from("nanos")]),
+    );
+    obj_branch.insert(String::from("additionalProperties"), Value::Bool(false));
+
+    let mut seq_branch = Map::new();
+    seq_branch.insert(String::from("type"), Value::from("array"));
+    seq_branch.insert(
+        String::from("prefixItems"),
+        Value::Array(alloc::vec![Value::Object(secs), Value::Object(nanos)]),
+    );
+    seq_branch.insert(String::from("minItems"), Value::from(2_u64));
+    seq_branch.insert(String::from("maxItems"), Value::from(2_u64));
+    seq_branch.insert(String::from("items"), Value::Bool(false));
+
+    let mut out = Map::new();
+    out.insert(
+        String::from("anyOf"),
+        Value::Array(alloc::vec![Value::Object(obj_branch), Value::Object(seq_branch)]),
+    );
+    JsonSchemaVal::from(out)
+}
+
+/// Build a conservative JSON Schema for `rust_decimal::Decimal` domains
+/// admitting JSON strings and numbers while rejecting booleans, `null`,
+/// arrays, and objects.
+#[must_use]
+pub fn decimal_domain_schemars() -> JsonSchemaVal {
+    let mut obj = Map::new();
+    obj.insert(
+        String::from("type"),
+        Value::Array(alloc::vec![Value::from("string"), Value::from("number")]),
+    );
+    JsonSchemaVal::from(obj)
+}
+
+/// Build an exact singleton JSON Schema (`"const": "<YYYY-MM-DD>"`) for a
+/// `chrono::NaiveDate` field pinned to a single CE day.
+#[must_use]
+pub fn singleton_date_field_schemars(ce_days: i32) -> JsonSchemaVal {
+    let z = i64::from(ce_days) + 305;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    let iso = if year < 0 {
+        alloc::format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        alloc::format!("+{year:05}-{month:02}-{day:02}")
+    } else {
+        alloc::format!("{year:04}-{month:02}-{day:02}")
+    };
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("string"));
+    if (0..=9999).contains(&year) {
+        obj.insert(String::from("format"), Value::from("date"));
+    }
+    obj.insert(String::from("const"), Value::String(iso));
+    JsonSchemaVal::from(obj)
 }
 
 /// Build a strict closed-object JSON Schema (`additionalProperties: false`,
@@ -256,8 +435,8 @@ pub fn extended_date_field_schemars() -> JsonSchemaVal {
 pub fn http_url_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
-    obj.insert(String::from("minLength"), Value::from(1_u32));
-    obj.insert(String::from("maxLength"), Value::from(saturating_u32(crate::HTTP_URL_MAX_LEN)));
+    obj.insert(String::from("minLength"), Value::from(1_u64));
+    obj.insert(String::from("maxLength"), Value::from(crate::HTTP_URL_MAX_LEN));
     obj.insert(String::from("pattern"), Value::from("^https?://"));
     JsonSchemaVal::from(obj)
 }
@@ -271,7 +450,7 @@ pub fn http_url_schemars() -> JsonSchemaVal {
 #[must_use]
 pub fn uuid_version_schemars<const V: u8>() -> JsonSchemaVal {
     crate::kernel::force_gate::<crate::boundary::uuid::UuidVersionGate<V>>();
-    let uuid_len = saturating_u32(crate::boundary::uuid::UUID_STR_LEN);
+    let uuid_len = crate::boundary::uuid::UUID_STR_LEN;
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("uuid"));
@@ -297,9 +476,9 @@ pub fn domain_seq_schemars(
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("array"));
-    obj.insert(String::from("minItems"), Value::from(saturating_u32(min_items)));
+    obj.insert(String::from("minItems"), Value::from(min_items));
     if let Some(max_i) = max_items {
-        obj.insert(String::from("maxItems"), Value::from(saturating_u32(max_i)));
+        obj.insert(String::from("maxItems"), Value::from(max_i));
     }
     if unique_items {
         obj.insert(String::from("uniqueItems"), Value::from(true));
@@ -319,17 +498,21 @@ pub fn model_seq_schemars(
 }
 
 /// Narrow a resolved map JSON Schema with inclusive `minProperties` and
-/// `maxProperties` bounds while preserving all key and value constraints.
+/// `maxProperties` bounds while enforcing key constraints via `propertyNames`.
 #[must_use]
 pub fn model_map_schemars(
     min_entries: usize,
     max_entries: usize,
+    key_schema: &JsonSchemaVal,
     base_map: JsonSchemaVal,
 ) -> JsonSchemaVal {
     let mut bounds = Map::new();
     bounds.insert(String::from("type"), Value::from("object"));
-    bounds.insert(String::from("minProperties"), Value::from(saturating_u32(min_entries)));
-    bounds.insert(String::from("maxProperties"), Value::from(saturating_u32(max_entries)));
+    bounds.insert(String::from("minProperties"), Value::from(min_entries));
+    bounds.insert(String::from("maxProperties"), Value::from(max_entries));
+    if let Some(prop_names) = key_schema_to_property_names(key_schema) {
+        bounds.insert(String::from("propertyNames"), prop_names);
+    }
 
     let mut obj = Map::new();
     obj.insert(
@@ -495,11 +678,32 @@ mod tests {
                 into_object(schema_to_schemars(&Schema::Map { min_entries: 0, max_entries: None }))
                     .unwrap();
             assert_eq!(map_u.get("maxProperties"), None);
+
+            // Large 64-bit counts must not saturate at u32::MAX.
+            #[cfg(target_pointer_width = "64")]
+            {
+                let big = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
+                let big_seq = into_object(schema_to_schemars(&Schema::Seq {
+                    min_items: big,
+                    max_items: Some(big + 5),
+                    unique_items: false,
+                }))
+                .unwrap();
+                assert_eq!(big_seq.get("minItems"), Some(&Value::from(big)));
+                assert_eq!(big_seq.get("maxItems"), Some(&Value::from(big + 5)));
+                let big_map = into_object(schema_to_schemars(&Schema::Map {
+                    min_entries: big,
+                    max_entries: Some(big + 3),
+                }))
+                .unwrap();
+                assert_eq!(big_map.get("minProperties"), Some(&Value::from(big)));
+                assert_eq!(big_map.get("maxProperties"), Some(&Value::from(big + 3)));
+            }
         }
 
         #[test]
         fn maps_string_schemas_across_ascii_unicode_and_bound_combinations() {
-            // Non-ASCII charset uses char bounds directly.
+            // Non-ASCII charset derives sound char bounds from UTF-8 byte limits (1..=4 bytes/char).
             let u_obj = into_object(schema_to_schemars(&Schema::Str {
                 min_chars: 2,
                 max_chars: Some(6),
@@ -510,9 +714,52 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(u_obj.get("type"), Some(&Value::from("string")));
-            assert_eq!(u_obj.get("minLength"), Some(&Value::from(2)));
-            assert_eq!(u_obj.get("maxLength"), Some(&Value::from(6)));
+            assert_eq!(u_obj.get("minLength"), Some(&Value::from(3)));
+            assert_eq!(u_obj.get("maxLength"), Some(&Value::from(4)));
             assert_eq!(u_obj.get("pattern"), None);
+
+            // Non-ASCII-only charset (min_bpc = 2) halves max_bytes and emits negated ASCII pattern.
+            let non_ascii = CharSet { ascii_mask: 0, allow_non_ascii: true };
+            let na_obj = into_object(schema_to_schemars(&Schema::Str {
+                min_chars: 0,
+                max_chars: None,
+                min_bytes: 5,
+                max_bytes: Some(5),
+                charset: non_ascii,
+                opaque: false,
+            }))
+            .unwrap();
+            assert_eq!(na_obj.get("minLength"), Some(&Value::from(2)));
+            assert_eq!(na_obj.get("maxLength"), Some(&Value::from(2)));
+            assert_eq!(na_obj.get("pattern"), Some(&Value::from("^[^\0-\x7f]*$")));
+
+            // `eff_min >= max_bytes && max_bytes > 0` forces every char to be 1-byte ASCII.
+            let forced_ascii = into_object(schema_to_schemars(&Schema::Str {
+                min_chars: 2,
+                max_chars: Some(2),
+                min_bytes: 2,
+                max_bytes: Some(2),
+                charset: CharSet::ANY,
+                opaque: false,
+            }))
+            .unwrap();
+            assert_eq!(forced_ascii.get("minLength"), Some(&Value::from(2)));
+            assert_eq!(forced_ascii.get("maxLength"), Some(&Value::from(2)));
+            assert_eq!(forced_ascii.get("pattern"), Some(&Value::from("^[\0-\x7f]*$")));
+
+            // `eff_min == 0 && max_bytes == Some(0)` does NOT force an ASCII-only pattern.
+            let zero_max = into_object(schema_to_schemars(&Schema::Str {
+                min_chars: 0,
+                max_chars: Some(0),
+                min_bytes: 0,
+                max_bytes: Some(0),
+                charset: CharSet::ANY,
+                opaque: false,
+            }))
+            .unwrap();
+            assert_eq!(zero_max.get("minLength"), Some(&Value::from(0)));
+            assert_eq!(zero_max.get("maxLength"), Some(&Value::from(0)));
+            assert_eq!(zero_max.get("pattern"), None);
 
             // ASCII charset reconciles char and byte bounds for all 4 Option pairs.
             for (max_chars, max_bytes, expected_max) in [
@@ -549,6 +796,146 @@ mod tests {
             assert_eq!(empty_cs.get("minLength"), Some(&Value::from(0)));
             assert_eq!(empty_cs.get("maxLength"), Some(&Value::from(0)));
             assert_eq!(empty_cs.get("pattern"), None);
+        }
+    }
+
+    mod str_discrete_lens_schemars {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::str_discrete_lens_schemars;
+        use crate::algebra::{CharSet, Schema};
+
+        #[test]
+        fn handles_empty_non_object_singleton_and_multi_length_schemas() {
+            let hex_schema = Schema::Str {
+                min_chars: 40,
+                max_chars: Some(64),
+                min_bytes: 40,
+                max_bytes: Some(64),
+                charset: CharSet::ASCII_HEX_DIGIT,
+                opaque: false,
+            };
+            assert_eq!(str_discrete_lens_schemars(&hex_schema, &[]), JsonSchemaVal::from(false));
+            assert_eq!(
+                str_discrete_lens_schemars(&Schema::Opaque, &[2, 4]),
+                JsonSchemaVal::from(true)
+            );
+            assert_eq!(
+                str_discrete_lens_schemars(&Schema::Empty, &[2, 4]),
+                JsonSchemaVal::from(false)
+            );
+
+            let single = Value::from(str_discrete_lens_schemars(&hex_schema, &[40]));
+            let s_obj = single.as_object().unwrap();
+            assert_eq!(s_obj.get("type"), Some(&Value::from("string")));
+            assert_eq!(s_obj.get("minLength"), Some(&Value::from(40)));
+            assert_eq!(s_obj.get("maxLength"), Some(&Value::from(40)));
+            assert_eq!(s_obj.get("pattern"), Some(&Value::from("^[0-9A-Fa-f]*$")));
+            assert_eq!(s_obj.get("anyOf"), None);
+
+            let multi = Value::from(str_discrete_lens_schemars(&hex_schema, &[40, 64]));
+            let m_obj = multi.as_object().unwrap();
+            assert_eq!(m_obj.get("type"), Some(&Value::from("string")));
+            assert_eq!(m_obj.get("minLength"), None);
+            assert_eq!(m_obj.get("maxLength"), None);
+            assert_eq!(m_obj.get("pattern"), Some(&Value::from("^[0-9A-Fa-f]*$")));
+            let branches = m_obj.get("anyOf").unwrap().as_array().unwrap();
+            assert_eq!(branches.len(), 2);
+            assert_eq!(branches[0]["minLength"], Value::from(40));
+            assert_eq!(branches[0]["maxLength"], Value::from(40));
+            assert_eq!(branches[1]["minLength"], Value::from(64));
+            assert_eq!(branches[1]["maxLength"], Value::from(64));
+        }
+    }
+
+    mod duration_domain_schemars {
+        use serde_json::Value;
+
+        use super::super::duration_domain_schemars;
+
+        #[test]
+        fn emits_closed_object_and_two_tuple_array_branches() {
+            let val = Value::from(duration_domain_schemars());
+            let any_of = val.as_object().unwrap().get("anyOf").unwrap().as_array().unwrap();
+            assert_eq!(any_of.len(), 2);
+
+            let obj = any_of[0].as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("object")));
+            assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
+            assert_eq!(
+                obj.get("required"),
+                Some(&Value::Array(alloc::vec![Value::from("secs"), Value::from("nanos")]))
+            );
+            let props = obj.get("properties").unwrap().as_object().unwrap();
+            assert_eq!(props["secs"]["type"], Value::from("integer"));
+            assert_eq!(props["secs"]["minimum"], Value::from(0_u64));
+            assert_eq!(props["secs"]["maximum"], Value::from(u64::MAX));
+            assert_eq!(props["nanos"]["type"], Value::from("integer"));
+            assert_eq!(props["nanos"]["minimum"], Value::from(0_u64));
+            assert_eq!(props["nanos"]["maximum"], Value::from(u32::MAX));
+
+            let seq = any_of[1].as_object().unwrap();
+            assert_eq!(seq.get("type"), Some(&Value::from("array")));
+            assert_eq!(seq.get("minItems"), Some(&Value::from(2_u64)));
+            assert_eq!(seq.get("maxItems"), Some(&Value::from(2_u64)));
+            assert_eq!(seq.get("items"), Some(&Value::from(false)));
+            let prefix = seq.get("prefixItems").unwrap().as_array().unwrap();
+            assert_eq!(prefix.len(), 2);
+            assert_eq!(prefix[0]["maximum"], Value::from(u64::MAX));
+            assert_eq!(prefix[1]["maximum"], Value::from(u32::MAX));
+        }
+    }
+
+    mod decimal_domain_schemars {
+        use serde_json::Value;
+
+        use super::super::decimal_domain_schemars;
+
+        #[test]
+        fn emits_string_or_number_type_union() {
+            let val = Value::from(decimal_domain_schemars());
+            let obj = val.as_object().unwrap();
+            assert_eq!(
+                obj.get("type"),
+                Some(&Value::Array(alloc::vec![Value::from("string"), Value::from("number")]))
+            );
+        }
+    }
+
+    mod singleton_date_field_schemars {
+        use serde_json::Value;
+
+        use super::super::singleton_date_field_schemars;
+        use crate::boundary::date::ymd_to_ce_days;
+
+        #[test]
+        fn formats_negative_four_digit_and_extended_years_with_rfc3339_format_guard() {
+            let cases = [
+                (ymd_to_ce_days(-10_000, 1, 1).unwrap(), "-10000-01-01", false),
+                (ymd_to_ce_days(-1, 12, 31).unwrap(), "-0001-12-31", false),
+                (ymd_to_ce_days(0, 1, 1).unwrap(), "0000-01-01", true),
+                (ymd_to_ce_days(1900, 3, 1).unwrap(), "1900-03-01", true),
+                (ymd_to_ce_days(2000, 2, 29).unwrap(), "2000-02-29", true),
+                (ymd_to_ce_days(2024, 2, 29).unwrap(), "2024-02-29", true),
+                (ymd_to_ce_days(2025, 3, 1).unwrap(), "2025-03-01", true),
+                (ymd_to_ce_days(9999, 12, 31).unwrap(), "9999-12-31", true),
+                (ymd_to_ce_days(10_000, 1, 1).unwrap(), "+10000-01-01", false),
+            ];
+            for (ce, expected_iso, expect_format) in cases {
+                let val = Value::from(singleton_date_field_schemars(ce));
+                let obj = val.as_object().unwrap();
+                assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                assert_eq!(obj.get("const"), Some(&Value::from(expected_iso)));
+                let expected_fmt = expect_format.then(|| Value::from("date"));
+                assert_eq!(obj.get("format"), expected_fmt.as_ref());
+                #[cfg(feature = "chrono")]
+                {
+                    let nd = chrono::NaiveDate::from_num_days_from_ce_opt(ce).unwrap();
+                    let wire = serde_json::to_string(&nd).unwrap();
+                    assert_eq!(wire, serde_json::to_string(expected_iso).unwrap());
+                }
+            }
         }
     }
 
@@ -714,14 +1101,24 @@ mod tests {
     }
 
     mod model_map_schemars {
-        use schemars::Schema as JsonSchemaVal;
-        use serde_json::Value;
+        use alloc::string::String;
 
-        use super::super::model_map_schemars;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::{Map, Value};
+
+        use super::super::{model_map_schemars, schema_to_schemars};
+        use crate::algebra::{CharSet, Schema};
 
         #[test]
-        fn narrows_base_map_schema_with_property_count_bounds() {
-            let val = Value::from(model_map_schemars(0, 8, JsonSchemaVal::from(true)));
+        #[allow(clippy::too_many_lines)]
+        fn narrows_base_map_schema_with_property_count_bounds_and_property_names() {
+            // Non-key boolean/object key schemas emit no `propertyNames`.
+            let val = Value::from(model_map_schemars(
+                0,
+                8,
+                &JsonSchemaVal::from(true),
+                JsonSchemaVal::from(true),
+            ));
             let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
             assert_eq!(all_of.len(), 2);
             assert_eq!(all_of[0], Value::from(true));
@@ -729,6 +1126,116 @@ mod tests {
             assert_eq!(bounds.get("type"), Some(&Value::from("object")));
             assert_eq!(bounds.get("minProperties"), Some(&Value::from(0)));
             assert_eq!(bounds.get("maxProperties"), Some(&Value::from(8)));
+            assert_eq!(bounds.get("propertyNames"), None);
+
+            // Empty key schema -> `"propertyNames": false`.
+            let empty_val = Value::from(model_map_schemars(
+                0,
+                4,
+                &JsonSchemaVal::from(false),
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(empty_val["allOf"][1]["propertyNames"], Value::Bool(false));
+
+            // Constrained string key retains minLength, maxLength, and pattern.
+            let str_key = schema_to_schemars(&Schema::Str {
+                min_chars: 2,
+                max_chars: Some(2),
+                min_bytes: 2,
+                max_bytes: Some(2),
+                charset: CharSet::ASCII_LOWERCASE,
+                opaque: false,
+            });
+            let str_map =
+                Value::from(model_map_schemars(1, 4, &str_key, JsonSchemaVal::from(true)));
+            assert_eq!(str_map["allOf"][1]["propertyNames"], Value::from(str_key));
+
+            // Boolean key -> enum ["true", "false"].
+            let mut bool_key = Map::new();
+            bool_key.insert(String::from("type"), Value::from("boolean"));
+            let bool_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(bool_key),
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                bool_map["allOf"][1]["propertyNames"]["enum"],
+                Value::Array(alloc::vec![Value::from("true"), Value::from("false")])
+            );
+
+            // Small integer range (span == 64 -> 65 items) emits exact enum.
+            let small_int = schema_to_schemars(&Schema::IntInterval { min: 1, max: 3 });
+            let small_map =
+                Value::from(model_map_schemars(0, 3, &small_int, JsonSchemaVal::from(true)));
+            assert_eq!(
+                small_map["allOf"][1]["propertyNames"]["enum"],
+                Value::Array(alloc::vec![Value::from("1"), Value::from("2"), Value::from("3")])
+            );
+            let edge_64 = schema_to_schemars(&Schema::IntInterval { min: 0, max: 64 });
+            let edge_64_map =
+                Value::from(model_map_schemars(0, 3, &edge_64, JsonSchemaVal::from(true)));
+            assert_eq!(
+                edge_64_map["allOf"][1]["propertyNames"]["enum"].as_array().unwrap().len(),
+                65
+            );
+
+            // Inverted integer bounds -> `"propertyNames": false`.
+            let inv_int = schema_to_schemars(&Schema::IntInterval { min: 5, max: 1 });
+            let inv_map =
+                Value::from(model_map_schemars(0, 3, &inv_int, JsonSchemaVal::from(true)));
+            assert_eq!(inv_map["allOf"][1]["propertyNames"], Value::Bool(false));
+
+            // Wide non-negative, negative, and signed integer ranges emit canonical decimal regexes.
+            let non_neg =
+                schema_to_schemars(&Schema::IntInterval { min: 0, max: i128::from(u64::MAX) });
+            let non_neg_map =
+                Value::from(model_map_schemars(0, 3, &non_neg, JsonSchemaVal::from(true)));
+            assert_eq!(
+                non_neg_map["allOf"][1]["propertyNames"]["pattern"],
+                Value::from("^(0|[1-9][0-9]*)$")
+            );
+            let neg_only = schema_to_schemars(&Schema::IntInterval { min: -200, max: -1 });
+            let neg_map =
+                Value::from(model_map_schemars(0, 3, &neg_only, JsonSchemaVal::from(true)));
+            assert_eq!(
+                neg_map["allOf"][1]["propertyNames"]["pattern"],
+                Value::from("^-[1-9][0-9]*$")
+            );
+            let signed = schema_to_schemars(&Schema::IntInterval { min: -100, max: 100 });
+            let signed_map =
+                Value::from(model_map_schemars(0, 3, &signed, JsonSchemaVal::from(true)));
+            assert_eq!(
+                signed_map["allOf"][1]["propertyNames"]["pattern"],
+                Value::from("^(0|-?[1-9][0-9]*)$")
+            );
+            // Wide i128 bounds emit f64 min/max (not i64/u64), falling back to signed regex.
+            let wide_i128 =
+                schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX });
+            let wide_map =
+                Value::from(model_map_schemars(0, 3, &wide_i128, JsonSchemaVal::from(true)));
+            assert_eq!(
+                wide_map["allOf"][1]["propertyNames"]["pattern"],
+                Value::from("^(0|-?[1-9][0-9]*)$")
+            );
+
+            // Unknown key type (`"object"`) or untyped `$ref` omits `propertyNames`.
+            let mut obj_key = Map::new();
+            obj_key.insert(String::from("type"), Value::from("object"));
+            let obj_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(obj_key),
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(obj_map["allOf"][1].get("propertyNames"), None);
+            let untyped_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(Map::new()),
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(untyped_map["allOf"][1].get("propertyNames"), None);
         }
     }
 
@@ -876,7 +1383,7 @@ mod proptests {
                     Some(&Value::from(0_u32))
                 );
 
-                // Non-ASCII string: min_chars and max_chars pass through unchanged.
+                // Non-ASCII string: sound UTF-8 char bounds derived from byte limits.
                 let unicode_some = Value::from(schema_to_schemars(&Schema::Str {
                     min_chars: a,
                     max_chars: Some(a + b),
@@ -886,13 +1393,61 @@ mod proptests {
                     opaque: false,
                 }));
                 if let Some(obj) = unicode_some.as_object() {
+                    let exp_min = a.max((a + 5).div_ceil(4));
+                    let exp_max = (a + b).min(b);
                     prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
-                    prop_assert_eq!(obj.get("minLength"), Some(&Value::from(u32::try_from(a).unwrap())));
-                    prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(u32::try_from(a + b).unwrap())));
-                    prop_assert_eq!(obj.get("pattern"), None);
+                    prop_assert_eq!(obj.get("minLength"), Some(&Value::from(exp_min)));
+                    prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(exp_max)));
+                    let forced_ascii = exp_min >= b && b > 0;
+                    prop_assert_eq!(
+                        obj.get("pattern"),
+                        if forced_ascii { Some(&Value::from("^[\0-\x7f]*$")) } else { None }
+                    );
                 } else {
                     prop_assert!(false);
                 }
+
+                // Non-ASCII-only charset (min_bpc = 2) halves max_bytes and emits negated ASCII pattern.
+                let non_ascii = CharSet { ascii_mask: 0, allow_non_ascii: true };
+                let max_b_na = a + b;
+                let na_val = Value::from(schema_to_schemars(&Schema::Str {
+                    min_chars: a,
+                    max_chars: None,
+                    min_bytes: b,
+                    max_bytes: Some(max_b_na),
+                    charset: non_ascii,
+                    opaque: false,
+                }));
+                if let Some(obj) = na_val.as_object() {
+                    prop_assert_eq!(obj.get("minLength"), Some(&Value::from(a.max(b.div_ceil(4)))));
+                    prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(max_b_na / 2)));
+                    prop_assert_eq!(obj.get("pattern"), Some(&Value::from("^[^\0-\x7f]*$")));
+                } else {
+                    prop_assert!(false);
+                }
+
+                // Exact-byte-equals-min-chars positive bound forces ASCII-only pattern; 0 does not.
+                let exact_ascii = Value::from(schema_to_schemars(&Schema::Str {
+                    min_chars: a + 1,
+                    max_chars: Some(a + 1),
+                    min_bytes: a + 1,
+                    max_bytes: Some(a + 1),
+                    charset: CharSet::ANY,
+                    opaque: false,
+                }));
+                prop_assert_eq!(
+                    exact_ascii.as_object().unwrap().get("pattern"),
+                    Some(&Value::from("^[\0-\x7f]*$"))
+                );
+                let zero_max = Value::from(schema_to_schemars(&Schema::Str {
+                    min_chars: 0,
+                    max_chars: Some(0),
+                    min_bytes: 0,
+                    max_bytes: Some(0),
+                    charset: CharSet::ANY,
+                    opaque: false,
+                }));
+                prop_assert_eq!(zero_max.as_object().unwrap().get("pattern"), None);
 
                 // ASCII string across all 4 (max_chars, max_bytes) option combinations.
                 let expected_min = Value::from(u32::try_from(a.max(b)).unwrap());
@@ -951,12 +1506,203 @@ mod proptests {
                     let map_val = Value::from(schema_to_schemars(&Schema::Map { min_entries: a, max_entries }));
                     if let Some(obj) = map_val.as_object() {
                         prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
-                        prop_assert_eq!(obj.get("minProperties"), Some(&Value::from(u32::try_from(a).unwrap())));
-                        let expected_max = max_entries.map(|m| Value::from(u32::try_from(m).unwrap()));
+                        prop_assert_eq!(obj.get("minProperties"), Some(&Value::from(a)));
+                        let expected_max = max_entries.map(Value::from);
                         prop_assert_eq!(obj.get("maxProperties"), expected_max.as_ref());
                     } else {
                         prop_assert!(false);
                     }
+                }
+            }
+        }
+    }
+
+    mod str_discrete_lens_schemars {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::str_discrete_lens_schemars;
+        use crate::algebra::{CharSet, Schema};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_exact_length_or_any_of_branches_for_discrete_ascii_lengths(
+                a in 1_usize..=32_usize,
+                delta in 1_usize..=32_usize,
+            ) {
+                let b = a + delta;
+                let base = Schema::Str {
+                    min_chars: a,
+                    max_chars: Some(b),
+                    min_bytes: a,
+                    max_bytes: Some(b),
+                    charset: CharSet::ASCII_HEX_DIGIT,
+                    opaque: false,
+                };
+                prop_assert_eq!(str_discrete_lens_schemars(&base, &[]), JsonSchemaVal::from(false));
+                prop_assert_eq!(
+                    str_discrete_lens_schemars(&Schema::Opaque, &[a, b]),
+                    JsonSchemaVal::from(true)
+                );
+
+                let single = Value::from(str_discrete_lens_schemars(&base, &[a]));
+                let s_obj = single.as_object().unwrap();
+                prop_assert_eq!(s_obj.get("minLength"), Some(&Value::from(a)));
+                prop_assert_eq!(s_obj.get("maxLength"), Some(&Value::from(a)));
+                prop_assert_eq!(s_obj.get("anyOf"), None);
+
+                let multi = Value::from(str_discrete_lens_schemars(&base, &[a, b]));
+                let m_obj = multi.as_object().unwrap();
+                prop_assert_eq!(m_obj.get("minLength"), None);
+                prop_assert_eq!(m_obj.get("maxLength"), None);
+                prop_assert_eq!(m_obj.get("pattern"), Some(&Value::from("^[0-9A-Fa-f]*$")));
+                let branches = m_obj["anyOf"].as_array().unwrap();
+                prop_assert_eq!(branches.len(), 2);
+                prop_assert_eq!(&branches[0]["minLength"], &Value::from(a));
+                prop_assert_eq!(&branches[0]["maxLength"], &Value::from(a));
+                prop_assert_eq!(&branches[1]["minLength"], &Value::from(b));
+                prop_assert_eq!(&branches[1]["maxLength"], &Value::from(b));
+            }
+        }
+    }
+
+    mod duration_domain_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::duration_domain_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_closed_object_and_tuple_array_any_of(_seed in any::<u8>()) {
+                let val = Value::from(duration_domain_schemars());
+                let any_of = val["anyOf"].as_array().unwrap();
+                prop_assert_eq!(any_of.len(), 2);
+                let obj = any_of[0].as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
+                prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
+                prop_assert_eq!(
+                    obj.get("required"),
+                    Some(&Value::Array(alloc::vec![Value::from("secs"), Value::from("nanos")]))
+                );
+                prop_assert_eq!(&obj["properties"]["secs"]["minimum"], &Value::from(0_u64));
+                prop_assert_eq!(&obj["properties"]["secs"]["maximum"], &Value::from(u64::MAX));
+                prop_assert_eq!(&obj["properties"]["nanos"]["minimum"], &Value::from(0_u64));
+                prop_assert_eq!(&obj["properties"]["nanos"]["maximum"], &Value::from(u32::MAX));
+                let seq = any_of[1].as_object().unwrap();
+                prop_assert_eq!(seq.get("type"), Some(&Value::from("array")));
+                prop_assert_eq!(seq.get("minItems"), Some(&Value::from(2_u64)));
+                prop_assert_eq!(seq.get("maxItems"), Some(&Value::from(2_u64)));
+                prop_assert_eq!(seq.get("items"), Some(&Value::from(false)));
+                let prefix = seq["prefixItems"].as_array().unwrap();
+                prop_assert_eq!(prefix.len(), 2);
+                prop_assert_eq!(&prefix[0]["maximum"], &Value::from(u64::MAX));
+                prop_assert_eq!(&prefix[1]["maximum"], &Value::from(u32::MAX));
+            }
+        }
+    }
+
+    mod decimal_domain_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::decimal_domain_schemars;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_emits_string_and_number_type_union(_seed in any::<u8>()) {
+                let val = Value::from(decimal_domain_schemars());
+                prop_assert_eq!(
+                    val.as_object().unwrap().get("type"),
+                    Some(&Value::Array(alloc::vec![Value::from("string"), Value::from("number")]))
+                );
+            }
+        }
+    }
+
+    mod singleton_date_field_schemars {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::singleton_date_field_schemars;
+        use crate::boundary::date::ymd_to_ce_days;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_canonical_calendar_encoding_across_all_year_bands(
+                year in -20_000_i32..=20_000_i32,
+                month in 1_u32..=12_u32,
+                day in 1_u32..=28_u32,
+            ) {
+                let ce = ymd_to_ce_days(year, month, day).unwrap();
+                let val = Value::from(singleton_date_field_schemars(ce));
+                let obj = val.as_object().unwrap();
+                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                let expected_iso = if year < 0 {
+                    alloc::format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+                } else if year > 9999 {
+                    alloc::format!("+{year:05}-{month:02}-{day:02}")
+                } else {
+                    alloc::format!("{year:04}-{month:02}-{day:02}")
+                };
+                prop_assert_eq!(obj.get("const"), Some(&Value::String(expected_iso.clone())));
+                prop_assert_eq!(
+                    obj.get("format"),
+                    if (0..=9999).contains(&year) { Some(&Value::from("date")) } else { None }
+                );
+                #[cfg(feature = "chrono")]
+                {
+                    let nd = chrono::NaiveDate::from_num_days_from_ce_opt(ce).unwrap();
+                    prop_assert_eq!(
+                        serde_json::to_string(&nd).unwrap(),
+                        serde_json::to_string(&expected_iso).unwrap()
+                    );
+                }
+
+                // Deterministically hit exact boundary years -1, 0, 1900, 2000-02-29 (doe=146096), 9999, 10000.
+                for (y, m, d, expected, expect_fmt) in [
+                    (-10_000, 1, 1, "-10000-01-01", false),
+                    (-1, 12, 31, "-0001-12-31", false),
+                    (0, 1, 1, "0000-01-01", true),
+                    (1900, 3, 1, "1900-03-01", true),
+                    (2000, 2, 29, "2000-02-29", true),
+                    (2024, 2, 29, "2024-02-29", true),
+                    (9999, 12, 31, "9999-12-31", true),
+                    (10_000, 1, 1, "+10000-01-01", false),
+                ] {
+                    let b_ce = ymd_to_ce_days(y, m, d).unwrap();
+                    let b_val = Value::from(singleton_date_field_schemars(b_ce));
+                    let b_obj = b_val.as_object().unwrap();
+                    prop_assert_eq!(b_obj.get("const"), Some(&Value::from(expected)));
+                    prop_assert_eq!(
+                        b_obj.get("format"),
+                        if expect_fmt { Some(&Value::from("date")) } else { None }
+                    );
                 }
             }
         }
@@ -1130,11 +1876,14 @@ mod proptests {
     }
 
     mod model_map_schemars {
+        use alloc::string::String;
+
         use proptest::prelude::*;
         use schemars::Schema as JsonSchemaVal;
-        use serde_json::Value;
+        use serde_json::{Map, Value};
 
-        use super::super::model_map_schemars;
+        use super::super::{model_map_schemars, schema_to_schemars};
+        use crate::algebra::{CharSet, Schema};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1144,25 +1893,165 @@ mod proptests {
             })]
 
             #[test]
-            fn preserves_bounds_and_base_map_schema(
+            fn preserves_bounds_base_map_and_property_names(
                 min in 0_usize..=100_usize,
                 span in 0_usize..=100_usize,
                 flag in any::<bool>(),
+                lo in -10_i128..=10_i128,
+                int_span in 0_i128..=80_i128,
             ) {
                 let max = min + span;
-                let val = Value::from(model_map_schemars(min, max, JsonSchemaVal::from(flag)));
+                let val = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(true),
+                    JsonSchemaVal::from(flag),
+                ));
                 let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
                 prop_assert_eq!(all_of.len(), 2);
                 prop_assert_eq!(&all_of[0], &Value::from(flag));
                 let bounds = all_of[1].as_object().unwrap();
                 prop_assert_eq!(bounds.get("type"), Some(&Value::from("object")));
+                prop_assert_eq!(bounds.get("minProperties"), Some(&Value::from(min)));
+                prop_assert_eq!(bounds.get("maxProperties"), Some(&Value::from(max)));
+                prop_assert_eq!(bounds.get("propertyNames"), None);
+
+                // Empty key -> `propertyNames: false`.
+                let empty_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(false),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&empty_v["allOf"][1]["propertyNames"], &Value::Bool(false));
+
+                // String key preserved verbatim.
+                let str_key = schema_to_schemars(&Schema::Str {
+                    min_chars: 1,
+                    max_chars: Some(4),
+                    min_bytes: 1,
+                    max_bytes: Some(4),
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                });
+                let str_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &str_key,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&str_v["allOf"][1]["propertyNames"], &Value::from(str_key));
+
+                // Boolean key -> enum ["true", "false"].
+                let mut bool_key = Map::new();
+                bool_key.insert(String::from("type"), Value::from("boolean"));
+                let bool_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(bool_key),
+                    JsonSchemaVal::from(flag),
+                ));
                 prop_assert_eq!(
-                    bounds.get("minProperties"),
-                    Some(&Value::from(u32::try_from(min).unwrap())),
+                    &bool_v["allOf"][1]["propertyNames"]["enum"],
+                    &Value::Array(alloc::vec![Value::from("true"), Value::from("false")])
                 );
+
+                // Integer key: exact enum for span <= 64, canonical regex otherwise.
+                let hi = lo + int_span;
+                let int_key = schema_to_schemars(&Schema::IntInterval { min: lo, max: hi });
+                let int_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &int_key,
+                    JsonSchemaVal::from(flag),
+                ));
+                let pn = int_v["allOf"][1]["propertyNames"].as_object().unwrap();
+                prop_assert_eq!(pn.get("type"), Some(&Value::from("string")));
+                if int_span <= 64 {
+                    let expected_len = usize::try_from(int_span).unwrap() + 1;
+                    prop_assert_eq!(pn["enum"].as_array().unwrap().len(), expected_len);
+                } else {
+                    let exp_pat = if lo >= 0 {
+                        "^(0|[1-9][0-9]*)$"
+                    } else if hi < 0 {
+                        "^-[1-9][0-9]*$"
+                    } else {
+                        "^(0|-?[1-9][0-9]*)$"
+                    };
+                    prop_assert_eq!(pn.get("pattern"), Some(&Value::from(exp_pat)));
+                }
+
+                // Deterministically hit inverted bounds, span==64, u64::MAX, negative-only, and object key.
+                let inv_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: 5, max: 2 }),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&inv_v["allOf"][1]["propertyNames"], &Value::Bool(false));
+
+                let edge_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: 0, max: 64 }),
+                    JsonSchemaVal::from(flag),
+                ));
                 prop_assert_eq!(
-                    bounds.get("maxProperties"),
-                    Some(&Value::from(u32::try_from(max).unwrap())),
+                    edge_v["allOf"][1]["propertyNames"]["enum"].as_array().unwrap().len(),
+                    65
+                );
+
+                let u64_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: 0, max: i128::from(u64::MAX) }),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &u64_v["allOf"][1]["propertyNames"]["pattern"],
+                    &Value::from("^(0|[1-9][0-9]*)$")
+                );
+
+                let neg_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: -200, max: -1 }),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &neg_v["allOf"][1]["propertyNames"]["pattern"],
+                    &Value::from("^-[1-9][0-9]*$")
+                );
+
+                let wide_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX }),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &wide_v["allOf"][1]["propertyNames"]["pattern"],
+                    &Value::from("^(0|-?[1-9][0-9]*)$")
+                );
+
+                let mut obj_key = Map::new();
+                obj_key.insert(String::from("type"), Value::from("object"));
+                let obj_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(obj_key),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(obj_v["allOf"][1].as_object().unwrap().get("propertyNames"), None);
+                let untyped_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(Map::new()),
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    untyped_v["allOf"][1].as_object().unwrap().get("propertyNames"),
+                    None
                 );
             }
         }

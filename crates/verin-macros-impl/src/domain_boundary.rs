@@ -10,7 +10,7 @@ use syn::{
 };
 
 use crate::schema_emit::{
-    emit_decimal_arbitrary, emit_domain_json_schema, emit_float_finite_arbitrary,
+    emit_decimal_arbitrary, emit_decimal_json_schema, emit_float_finite_arbitrary,
     emit_float_json_schema, emit_float_range_arbitrary, emit_http_url_arbitrary,
     emit_http_url_json_schema, emit_uuid_arbitrary, emit_uuid_json_schema,
 };
@@ -780,7 +780,7 @@ fn expand_decimal(
 
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_decimal_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_domain_json_schema(name);
+    let schema_impls = emit_decimal_json_schema(name);
 
     quote! {
         #(#gates)*

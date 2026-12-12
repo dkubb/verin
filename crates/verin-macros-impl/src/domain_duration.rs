@@ -9,7 +9,7 @@ use syn::{Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Visibility};
 use verin_core::DURATION_MAX_NANOS;
 
 use crate::bounds::OrderedRange;
-use crate::schema_emit::{emit_domain_json_schema, emit_duration_arbitrary};
+use crate::schema_emit::{emit_duration_arbitrary, emit_duration_json_schema};
 use crate::serde_emit::emit_refined_serde;
 
 #[cfg_attr(test, derive(Debug, Clone, Copy))]
@@ -282,7 +282,7 @@ pub fn expand_duration_domain(
 
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
-    let schema_impls = emit_domain_json_schema(name);
+    let schema_impls = emit_duration_json_schema(name);
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),

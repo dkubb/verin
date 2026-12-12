@@ -533,20 +533,35 @@ fn field_schema_spec(
         };
     };
     match constraint {
-        FieldConstraint::DateRange(range) if *range.max().as_inner() <= 3_652_059 => {
-            ModelSchemaField {
-                ident,
-                schema_expr: quote! { ::verin::__private::date_field_schemars() },
-                uses_generator: false,
-            }
-        }
         FieldConstraint::DateRange(..)
         | FieldConstraint::DateAtLeast(_)
-        | FieldConstraint::DateAtMost(_) => ModelSchemaField {
-            ident,
-            schema_expr: quote! { ::verin::__private::extended_date_field_schemars() },
-            uses_generator: false,
-        },
+        | FieldConstraint::DateAtMost(_) => {
+            let schema_expr = match constraint {
+                FieldConstraint::DateRange(range) if range.min() == range.max() => {
+                    let ce_days = *range.min().as_inner();
+                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+                }
+                FieldConstraint::DateAtLeast(min)
+                    if *min.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS =>
+                {
+                    let ce_days = *min.as_inner();
+                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+                }
+                FieldConstraint::DateAtMost(max)
+                    if *max.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS =>
+                {
+                    let ce_days = *max.as_inner();
+                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+                }
+                FieldConstraint::DateRange(range)
+                    if *range.min().as_inner() >= -365 && *range.max().as_inner() <= 3_652_059 =>
+                {
+                    quote! { ::verin::__private::date_field_schemars() }
+                }
+                _ => quote! { ::verin::__private::extended_date_field_schemars() },
+            };
+            ModelSchemaField { ident, schema_expr, uses_generator: false }
+        }
         FieldConstraint::LenItems(range) => {
             let (min, max) = (range.min(), range.max());
             ModelSchemaField {
@@ -571,6 +586,7 @@ fn field_schema_spec(
                     ::verin::__private::model_map_schemars(
                         #min,
                         #max,
+                        &<<#field_ty as ::verin::__private::MapCarrier>::Key as ::verin::__private::schemars::JsonSchema>::json_schema(#gen_param),
                         ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(
                             #gen_param,
                         ),
@@ -1939,6 +1955,31 @@ mod tests {
             assert!(
                 explicit_spec_custom_field.contains("__verin_verus_model_ExplicitSpecCustomField")
             );
+            let singleton_dates = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct SingletonDates {
+                        #[verin(2025-06-15..=2025-06-15)]
+                        exact: NaiveDate,
+                        #[verin(+262142-12-31..)]
+                        at_max: NaiveDate,
+                        #[verin(..=-262143-01-01)]
+                        at_min: NaiveDate,
+                        #[verin(-0001-01-01..=2025-12-31)]
+                        neg_range: NaiveDate,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(singleton_dates.contains("struct SingletonDates"));
+            #[cfg(feature = "schemars")]
+            {
+                assert!(singleton_dates.contains("singleton_date_field_schemars (739417i32)"));
+                assert!(singleton_dates.contains("singleton_date_field_schemars (95745399i32)"));
+                assert!(singleton_dates.contains("singleton_date_field_schemars (- 95746129i32)"));
+                assert!(singleton_dates.contains("extended_date_field_schemars ()"));
+            }
             let hygiene_model = expand(
                 &quote!(),
                 quote!(
@@ -3263,6 +3304,38 @@ mod proptests {
                     ),
                 ] {
                     prop_assert!(expand(&attr, item).is_err());
+                }
+
+                let singleton_dates = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            #[verin(2025-06-15..=2025-06-15)]
+                            exact: NaiveDate,
+                            #[verin(+262142-12-31..)]
+                            at_max: NaiveDate,
+                            #[verin(..=-262143-01-01)]
+                            at_min: NaiveDate,
+                            #[verin(-0001-01-01..=2025-12-31)]
+                            neg_range: NaiveDate,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(singleton_dates.contains("struct "));
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(
+                        singleton_dates.contains("singleton_date_field_schemars (739417i32)")
+                    );
+                    prop_assert!(
+                        singleton_dates.contains("singleton_date_field_schemars (95745399i32)")
+                    );
+                    prop_assert!(
+                        singleton_dates.contains("singleton_date_field_schemars (- 95746129i32)")
+                    );
+                    prop_assert!(singleton_dates.contains("extended_date_field_schemars ()"));
                 }
             }
         }

@@ -474,8 +474,10 @@ fn expand_vec_domain(
 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let (schema_min, schema_max, schema_unique) = match spec {
-        VecSpec::Len(min, max, distinct) => (min, Some(max), distinct.is_some()),
-        VecSpec::DistinctOnly(_) => (0, None, true),
+        VecSpec::Len(min, max, distinct) => {
+            (min, Some(max), matches!(distinct, Some(VecDistinct::Ord)))
+        }
+        VecSpec::DistinctOnly(distinct) => (0, None, matches!(distinct, VecDistinct::Ord)),
     };
     let schema_impls = emit_vec_json_schema(name, elem_ty, schema_min, schema_max, schema_unique);
     let arb_impl = if no_proptest {

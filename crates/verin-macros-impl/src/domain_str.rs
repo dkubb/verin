@@ -9,7 +9,9 @@ use syn::{
 };
 
 use crate::bounds::{DistinctPair, OrderedRange};
-use crate::schema_emit::{emit_domain_json_schema, emit_str_arbitrary_from_pred};
+use crate::schema_emit::{
+    emit_domain_json_schema, emit_str_arbitrary_from_pred, emit_str_discrete_json_schema,
+};
 use crate::serde_emit::emit_string_serde;
 use crate::verus_emit::emit_str_verus;
 
@@ -937,7 +939,6 @@ pub fn expand_string_domain(
     #[cfg(not(feature = "serde"))]
     let cap_expr = TokenStream::new();
     let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
-    let schema_impls = emit_domain_json_schema(name);
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -979,6 +980,29 @@ pub fn expand_string_domain(
             allow_non_ascii: true,
         }),
         None => combined_charset,
+    };
+    let discrete_ascii_lens: Option<Vec<usize>> = if combined_charset.allow_non_ascii {
+        None
+    } else {
+        bytes_either_lens.as_ref().map(|lens| {
+            lens.iter()
+                .copied()
+                .filter(|&len| {
+                    (len == 0 || !combined_charset.is_empty())
+                        && args.predicates().all(|p| match *p {
+                            StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
+                                len >= lo && len <= hi
+                            }
+                            StrPredSpec::NonEmpty => len >= 1,
+                            _ => true,
+                        })
+                })
+                .collect()
+        })
+    };
+    let schema_impls = match discrete_ascii_lens.as_deref() {
+        Some(lens) => emit_str_discrete_json_schema(name, lens),
+        None => emit_domain_json_schema(name),
     };
     let requires_non_empty = args.predicates().any(guarantees_non_empty);
     if combined_charset.is_empty() && requires_non_empty {
@@ -2358,6 +2382,82 @@ mod tests {
             assert!(!dot_plus_unicode_path.contains("compile_error !"));
             #[cfg(feature = "proptest")]
             assert!(dot_plus_unicode_path.contains("Arbitrary for Check"));
+
+            // Discrete ASCII lengths filtered by Chars, Bytes, NonEmpty, and empty charset.
+            let discrete_filtered = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::Chars(2, 3),
+                        StrPredSpec::Bytes(1, 3),
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!discrete_filtered.contains("compile_error !"));
+            #[cfg(feature = "schemars")]
+            assert!(discrete_filtered.contains("str_discrete_lens_schemars"));
+
+            let discrete_non_empty = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(0, 2).unwrap(),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::Chars(1, 3),
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!discrete_non_empty.contains("compile_error !"));
+            #[cfg(feature = "schemars")]
+            assert!(discrete_non_empty.contains("& [2usize]"));
+
+            let discrete_empty_cs = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!discrete_empty_cs.contains("compile_error !"));
+            #[cfg(feature = "schemars")]
+            assert!(discrete_empty_cs.contains("& [0usize]"));
         }
 
         #[test]
@@ -3205,6 +3305,81 @@ mod proptests {
                 .to_string();
                 prop_assert!(!dot_path.contains("compile_error"));
                 prop_assert!(!dot_path.contains("Arbitrary for"));
+
+                let discrete_filtered = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                        ),
+                        rest_preds: vec![
+                            StrPredSpec::Chars(2, 3),
+                            StrPredSpec::Bytes(1, 3),
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!discrete_filtered.contains("compile_error !"));
+                #[cfg(feature = "schemars")]
+                prop_assert!(discrete_filtered.contains("str_discrete_lens_schemars"));
+
+                let discrete_non_empty = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(0, 2).unwrap(),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::Chars(1, 3),
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!discrete_non_empty.contains("compile_error !"));
+            #[cfg(feature = "schemars")]
+            assert!(discrete_non_empty.contains("& [2usize]"));
+
+            let discrete_empty_cs = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                        ),
+                        rest_preds: vec![
+                            StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
+                            StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!discrete_empty_cs.contains("compile_error !"));
+                #[cfg(feature = "schemars")]
+                prop_assert!(discrete_empty_cs.contains("& [0usize]"));
 
                 let disjoint_either = expand_string_domain(
                     &vis,

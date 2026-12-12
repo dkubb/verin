@@ -1673,6 +1673,7 @@ where
 
 fn raw_vec_schema_strategy<T>(
     schema: &Schema,
+    requires_distinct: bool,
     is_fresh: fn(&Vec<T>) -> bool,
     is_valid: fn(&Vec<T>) -> bool,
 ) -> BoxedStrategy<Vec<T>>
@@ -1680,21 +1681,20 @@ where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
     let (min_len, max_len) = seq_bounds_from_schema(schema);
-    match *schema {
-        Schema::Seq { unique_items: true, .. } => {
-            let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-                return rejecting_strategy("empty distinct vec length interval");
-            };
-            DistinctPredVecStrategy::<T> {
-                len_strat,
-                elem_strat: proptest::arbitrary::any::<T>().boxed(),
-                min_len,
-                is_fresh,
-                is_valid,
-            }
-            .boxed()
+    if requires_distinct {
+        let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+            return rejecting_strategy("empty distinct vec length interval");
+        };
+        DistinctPredVecStrategy::<T> {
+            len_strat,
+            elem_strat: proptest::arbitrary::any::<T>().boxed(),
+            min_len,
+            is_fresh,
+            is_valid,
         }
-        _ => bounded_vec_strategy::<T>(min_len, max_len),
+        .boxed()
+    } else {
+        bounded_vec_strategy::<T>(min_len, max_len)
     }
 }
 
@@ -1708,9 +1708,14 @@ where
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_vec_schema_strategy::<T>(&P::schema(), P::__vec_last_is_fresh, |v| P::check(v).is_ok())
-            .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
-            .boxed()
+        raw_vec_schema_strategy::<T>(
+            &P::schema(),
+            P::__VEC_REQUIRES_DISTINCT,
+            P::__vec_last_is_fresh,
+            |v| P::check(v).is_ok(),
+        )
+        .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
+        .boxed()
     }
 }
 
@@ -4961,6 +4966,7 @@ mod tests {
                                     max_items: Some(1),
                                     unique_items: true,
                                 },
+                                true,
                                 super::super::super::super::all_distinct_ord,
                                 super::super::super::super::all_distinct_ord,
                             ),

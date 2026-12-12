@@ -2733,3 +2733,235 @@ fn with_lens_preserves_canonical_lengths_and_empty_plans_spend_zero_local_reject
         f64::range_strategy(2.0, 1.0).new_tree(&mut runner).map(|t| t.current()),
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn json_schema_soundness_and_precision_regressions() {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    let validate = |schema: &schemars::Schema, instance: &serde_json::Value| -> bool {
+        let val = serde_json::to_value(schema).unwrap();
+        jsonschema::validator_for(&val).unwrap().is_valid(instance)
+    };
+
+    // 1. Discrete ASCII lengths (GitOid rejects 41..=63; 2|4 rejects 3).
+    #[verin::domain(bytes(40 | 64), each_char(ascii_hexdigit_lower))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GitOid(String);
+    let oid_schema = schemars::schema_for!(GitOid);
+    assert!(validate(&oid_schema, &json!("a".repeat(40))));
+    assert!(validate(&oid_schema, &json!("a".repeat(64))));
+    for bad_len in 41..=63 {
+        assert!(!validate(&oid_schema, &json!("a".repeat(bad_len))));
+    }
+
+    #[verin::domain(bytes(2 | 4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoOrFour(String);
+    let tf_schema = schemars::schema_for!(TwoOrFour);
+    assert!(validate(&tf_schema, &json!("ab")));
+    assert!(validate(&tf_schema, &json!("abcd")));
+    assert!(!validate(&tf_schema, &json!("abc")));
+
+    // 2. distinct_by does not emit false `uniqueItems: true` (e.g. [0.0, -0.0] distinct by sign).
+    fn f64_sign(x: &f64) -> &bool {
+        if x.is_sign_negative() { &true } else { &false }
+    }
+    #[verin::domain(len(0..=4), distinct_by(f64_sign), no_proptest)]
+    #[derive(Debug, Clone, PartialEq)]
+    struct SignDistinct(Vec<f64>);
+    let sd_schema = schemars::schema_for!(SignDistinct);
+    assert!(SignDistinct::try_new(vec![0.0, -0.0]).is_ok());
+    assert!(validate(&sd_schema, &json!([0.0, -0.0])));
+
+    // 3. UTF-8 byte bounds preserve sound char-count envelope and ASCII deduction.
+    #[verin::domain(bytes(2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoBytes(String);
+    let two_bytes_schema = schemars::schema_for!(TwoBytes);
+    assert!(validate(&two_bytes_schema, &json!("ab")));
+    assert!(validate(&two_bytes_schema, &json!("é")));
+    assert!(!validate(&two_bytes_schema, &json!("")));
+    assert!(!validate(&two_bytes_schema, &json!("abc")));
+
+    #[verin::domain(chars(2), bytes(2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoCharsTwoBytes(String);
+    let tctb_schema = schemars::schema_for!(TwoCharsTwoBytes);
+    assert!(validate(&tctb_schema, &json!("ab")));
+    assert!(!validate(&tctb_schema, &json!("éa")));
+
+    // 4. Mixed and non-ASCII-only literal sets preserve ASCII exclusions.
+    #[verin::domain(chars(1), each_char('a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MixedAOrE(String);
+    let mixed_schema = schemars::schema_for!(MixedAOrE);
+    assert!(validate(&mixed_schema, &json!("a")));
+    assert!(validate(&mixed_schema, &json!("é")));
+    assert!(!validate(&mixed_schema, &json!("z")));
+
+    #[verin::domain(chars(1), each_char('é' | 'λ'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonAsciiOnly(String);
+    let nao_schema = schemars::schema_for!(NonAsciiOnly);
+    assert!(validate(&nao_schema, &json!("é")));
+    assert!(!validate(&nao_schema, &json!("z")));
+
+    // 5. Duration domain schema accepts {secs, nanos} and [secs, nanos], rejects primitives/null/{}.
+    #[verin::domain(1s..=60s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Timeout(Duration);
+    let dur_schema = schemars::schema_for!(Timeout);
+    assert!(validate(&dur_schema, &json!({"secs": 5, "nanos": 0})));
+    assert!(validate(&dur_schema, &json!([5, 0])));
+    assert!(!validate(&dur_schema, &json!(null)));
+    assert!(!validate(&dur_schema, &json!({})));
+    assert!(!validate(&dur_schema, &json!(5)));
+    assert!(!validate(&dur_schema, &json!({"secs": 5, "nanos": 0, "extra": 1})));
+
+    // 6. Decimal domain schema accepts strings and numbers, rejects bool/null/{}/[].
+    #[verin::domain(0.00..=100.00, max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(rust_decimal::Decimal);
+    let dec_schema = schemars::schema_for!(Price);
+    assert!(validate(&dec_schema, &json!("12.34")));
+    assert!(validate(&dec_schema, &json!(12.34)));
+    assert!(!validate(&dec_schema, &json!(true)));
+    assert!(!validate(&dec_schema, &json!(null)));
+    assert!(!validate(&dec_schema, &json!({})));
+    assert!(!validate(&dec_schema, &json!([])));
+
+    // 7. Singleton date fields emit exact `"const"` across 4-digit, year-0, negative, and >9999 years.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SingletonDates {
+        #[verin(2025-06-15..=2025-06-15)]
+        mid: chrono::NaiveDate,
+        #[verin(0000-01-01..=0000-01-01)]
+        zero: chrono::NaiveDate,
+        #[verin(-0001-12-31..=-0001-12-31)]
+        neg: chrono::NaiveDate,
+        #[verin(+10000-01-01..=+10000-01-01)]
+        ext: chrono::NaiveDate,
+    }
+    let sd_model_schema = schemars::schema_for!(SingletonDates);
+    assert!(validate(
+        &sd_model_schema,
+        &json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })
+    ));
+    assert!(!validate(
+        &sd_model_schema,
+        &json!({
+            "mid": "2025-06-16",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })
+    ));
+    assert!(!validate(
+        &sd_model_schema,
+        &json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-02",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })
+    ));
+    assert!(!validate(
+        &sd_model_schema,
+        &json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-30",
+            "ext": "+10000-01-01"
+        })
+    ));
+
+    // 8. Map `propertyNames` retains string key lengths/patterns/URL bounds and numeric key ranges.
+    #[verin::domain(chars(2), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct TwoLetterKey(String);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoLetterMap(BTreeMap<TwoLetterKey, u8>);
+
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct UrlKey(url::Url);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UrlKeyMap(BTreeMap<UrlKey, u8>);
+
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct SeatKey(u8);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SeatMap(BTreeMap<SeatKey, u8>);
+
+    #[verin::domain(-1..=1)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct SignedKey(i8);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SignedMap(BTreeMap<SignedKey, u8>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RawU8Map(BTreeMap<u8, u8>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct KeyedModel {
+        #[verin(len_entries(1..=4))]
+        letters: BTreeMap<TwoLetterKey, u8>,
+        #[verin(len_entries(1..=3))]
+        seats: BTreeMap<SeatKey, u8>,
+    }
+
+    let tlm_schema = schemars::schema_for!(TwoLetterMap);
+    assert!(validate(&tlm_schema, &json!({"ab": 1})));
+    assert!(!validate(&tlm_schema, &json!({"": 1})));
+    assert!(!validate(&tlm_schema, &json!({"a": 1})));
+    assert!(!validate(&tlm_schema, &json!({"abc": 1})));
+    assert!(!validate(&tlm_schema, &json!({"AB": 1})));
+
+    let urlm_schema = schemars::schema_for!(UrlKeyMap);
+    assert!(validate(&urlm_schema, &json!({"https://example.com": 1})));
+    let overlong_url = format!("https://example.com/{}", "a".repeat(2029));
+    assert_eq!(overlong_url.len(), 2049);
+    assert!(!validate(&urlm_schema, &json!({ overlong_url: 1 })));
+
+    let seat_schema = schemars::schema_for!(SeatMap);
+    assert!(validate(&seat_schema, &json!({"1": 1, "3": 2})));
+    for bad in ["-1", "0", "4", "255", "256", "01"] {
+        assert!(!validate(&seat_schema, &json!({ bad: 1 })));
+    }
+
+    let signed_schema = schemars::schema_for!(SignedMap);
+    assert!(validate(&signed_schema, &json!({"-1": 1, "0": 2, "1": 3})));
+    assert!(!validate(&signed_schema, &json!({"-2": 1})));
+    assert!(!validate(&signed_schema, &json!({"2": 1})));
+
+    let u8_schema = schemars::schema_for!(RawU8Map);
+    assert!(validate(&u8_schema, &json!({"0": 1, "42": 2})));
+    assert!(!validate(&u8_schema, &json!({"01": 1})));
+    assert!(!validate(&u8_schema, &json!({"-1": 1})));
+
+    let km_schema = schemars::schema_for!(KeyedModel);
+    assert!(validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"2": 1}})));
+    assert!(!validate(&km_schema, &json!({"letters": {"a": 1}, "seats": {"2": 1}})));
+    assert!(!validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"4": 1}})));
+}
