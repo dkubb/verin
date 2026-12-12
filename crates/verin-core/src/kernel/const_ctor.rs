@@ -430,6 +430,7 @@ vstd::prelude::verus! {
             out matches Err(DuplicateError { index }) ==> (
                 0 <= (index as int)
                 && (index as int) < items@.len()
+                && spec_distinct(items@.subrange(0, index as int))
                 && (exists|j: int|
                     0 <= j && j < (index as int)
                     && #[trigger] items@[j] == items@[index as int])
@@ -736,6 +737,7 @@ vstd::prelude::verus! {
                     !spec_distinct(raw@)
                     && 0 <= (index as int)
                     && (index as int) < raw@.len()
+                    && spec_distinct(raw@.subrange(0, index as int))
                     && (exists|j: int|
                         0 <= j && j < (index as int)
                         && #[trigger] raw@[j] == raw@[index as int])
@@ -848,6 +850,7 @@ vstd::prelude::verus! {
                     && !spec_distinct(raw@)
                     && 0 <= (index as int)
                     && (index as int) < raw@.len()
+                    && spec_distinct(raw@.subrange(0, index as int))
                     && (exists|j: int|
                         0 <= j && j < (index as int)
                         && #[trigger] raw@[j] == raw@[index as int])

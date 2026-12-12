@@ -705,8 +705,19 @@ verin::verus! {
         pairs.push((CabinClass::Economy, eco));
         pairs.push((CabinClass::Business, biz));
         pairs.push((CabinClass::First, first));
+        proof {
+            use verin::__private::__verus_internal::VerusClosedSet;
+            assert(pairs@[0].0.spec_index() == 0);
+            assert(pairs@[1].0.spec_index() == 1);
+            assert(pairs@[2].0.spec_index() == 2);
+        }
         match verin::TotalMap::verus_try_from_pairs(pairs) {
             Ok(tbl) => {
+                proof {
+                    assert(tbl@[0] == eco);
+                    assert(tbl@[1] == biz);
+                    assert(tbl@[2] == first);
+                }
                 let cloned = tbl.clone();
                 let doubled = cloned.map(double_u32);
                 Some(doubled)
@@ -719,6 +730,7 @@ verin::verus! {
                             assert(pairs@[0].0.spec_index() == 0);
                             assert(pairs@[1].0.spec_index() == 1);
                             assert(pairs@[2].0.spec_index() == 2);
+                            assert(false);
                         }
                         verin::TotalMapError::MissingKey(miss) => {
                             match miss {
@@ -732,6 +744,7 @@ verin::verus! {
                                     assert(pairs@[2].0.spec_index() == miss.spec_index());
                                 }
                             }
+                            assert(false);
                         }
                     }
                 }
@@ -838,9 +851,13 @@ verin::verus! {
     pub fn clone_verified_record(rec: &VerifiedRecord) -> (out: VerifiedRecord)
         ensures
             out.spec_score() == rec.spec_score(),
+            out.spec_attempts() == rec.spec_attempts(),
+            out.spec_retries() == rec.spec_retries(),
             out.spec_tags()@ == rec.spec_tags()@,
             out.spec_meta()@ == rec.spec_meta()@,
             out.spec_code()@ == rec.spec_code()@,
+            out.spec_title()@ == rec.spec_title()@,
+            out.spec_note()@ == rec.spec_note()@,
     {
         rec.clone()
     }

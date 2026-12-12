@@ -539,15 +539,27 @@ proof fn lemma_encode_utf8_ascii_prefix(chars: Seq<char>, i: int)
         forall|j: int| 0 <= j && j < i ==> (#[trigger] encode_utf8(chars)[j]) < 128u8,
     ensures
         i < chars.len(),
+        encode_utf8(chars)[i] < 128u8 ==> (chars[i] as u32) == (encode_utf8(chars)[i] as u32),
     decreases i,
 {
     assert(chars.len() > 0);
     let head = vstd::utf8::encode_scalar(chars[0] as u32);
     assert(encode_utf8(chars) == head + encode_utf8(chars.drop_first()));
-    if i > 0 {
+    let sc: u32 = chars[0] as u32;
+    if i == 0 {
+        if encode_utf8(chars)[0] < 128u8 {
+            assert(head[0] == encode_utf8(chars)[0]);
+            assert((0xC0u8 | ((sc >> 6u32) & 0x1Fu32) as u8) >= 128u8) by (bit_vector);
+            assert((0xE0u8 | ((sc >> 12u32) & 0x0Fu32) as u8) >= 128u8) by (bit_vector);
+            assert((0xF0u8 | ((sc >> 18u32) & 0x07u32) as u8) >= 128u8) by (bit_vector);
+            assert(sc < 0x80u32);
+            assert(sc < 0x80u32 ==> ((sc & 0x7Fu32) as u8) as u32 == sc) by (bit_vector);
+            assert(head[0] == (sc & 0x7Fu32) as u8);
+            assert((chars[0] as u32) == (encode_utf8(chars)[0] as u32));
+        }
+    } else {
         assert(encode_utf8(chars)[0] < 128u8);
         assert(head[0] == encode_utf8(chars)[0]);
-        let sc: u32 = chars[0] as u32;
         assert((0xC0u8 | ((sc >> 6u32) & 0x1Fu32) as u8) >= 128u8) by (bit_vector);
         assert((0xE0u8 | ((sc >> 12u32) & 0x0Fu32) as u8) >= 128u8) by (bit_vector);
         assert((0xF0u8 | ((sc >> 18u32) & 0x07u32) as u8) >= 128u8) by (bit_vector);
@@ -556,7 +568,9 @@ proof fn lemma_encode_utf8_ascii_prefix(chars: Seq<char>, i: int)
         assert forall|j: int| 0 <= j && j < i - 1 implies (#[trigger] encode_utf8(tail)[j]) < 128u8 by {
             assert(encode_utf8(tail)[j] == encode_utf8(chars)[j + 1]);
         };
+        assert(encode_utf8(tail)[i - 1] == encode_utf8(chars)[i]);
         lemma_encode_utf8_ascii_prefix(tail, i - 1);
+        assert(tail[i - 1] == chars[i]);
     }
 }
 
@@ -572,6 +586,8 @@ impl<C: VerusAsciiCharPred> VerusStrPred for EachChar<C> {
         let bytes = encode_utf8(chars);
         0 <= (err.byte_offset as int)
             && (err.byte_offset as int) < bytes.len()
+            && (err.byte_offset as int) < chars.len()
+            && err.ch == chars[err.byte_offset as int]
             && !C::spec_byte_ok(bytes[err.byte_offset as int])
             && (forall|j: int| 0 <= j && j < (err.byte_offset as int)
                 ==> C::spec_byte_ok(#[trigger] bytes[j]))
@@ -1214,6 +1230,126 @@ pub proof fn lemma_ce_days_roundtrip(year: int, month: int, day: int)
     lemma_yoe_doe_bounds(yoe, doy);
     assert((ce + 305) / 146_097 == era);
     assert((ce + 305) - era * 146_097 == doe);
+}
+
+proof fn lemma_doe_to_yoe_doy(doe: int)
+    requires
+        0 <= doe && doe < 146_097,
+    ensures
+        ({
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            0 <= yoe && yoe < 400
+                && 0 <= doy && doy <= 365
+                && (doy == 365 ==> (((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0)))
+        }),
+{
+    let d1460 = doe / 1460;
+    let d36524 = doe / 36_524;
+    let d146096 = doe / 146_096;
+    assert(d146096 == if doe == 146_096 { 1int } else { 0int });
+    if doe < 36_524 {
+        assert(d36524 == 0);
+    } else if doe < 73_048 {
+        assert(d36524 == 1);
+    } else if doe < 109_572 {
+        assert(d36524 == 2);
+    } else if doe < 146_096 {
+        assert(d36524 == 3);
+    } else {
+        assert(doe == 146_096 && d36524 == 4);
+    }
+    let yoe = (doe - d1460 + d36524 - d146096) / 365;
+    assert(0 <= yoe && yoe < 400);
+    let base = 365 * yoe + yoe / 4 - yoe / 100;
+    assert(base <= doe);
+    let doy = doe - base;
+    assert(0 <= doy);
+    if yoe == 399 {
+        assert(base == 145_731);
+        assert(doy <= 365);
+        assert((yoe + 1) % 400 == 0);
+    } else {
+        let next_base = 365 * (yoe + 1) + (yoe + 1) / 4 - (yoe + 1) / 100;
+        assert(doe < next_base);
+        assert(next_base - base == if (yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0 {
+            366int
+        } else {
+            365int
+        });
+    }
+}
+
+proof fn lemma_doy_to_mp_day(doy: int, is_leap_next: bool)
+    requires
+        0 <= doy && doy <= 365,
+        doy == 365 ==> is_leap_next,
+    ensures
+        ({
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            0 <= mp && mp < 12
+                && (153 * mp + 2) / 5 + d - 1 == doy
+                && 1 <= d
+                && d <= if mp == 11 {
+                    if is_leap_next { 29int } else { 28int }
+                } else if mp == 1 || mp == 3 || mp == 6 || mp == 8 {
+                    30int
+                } else {
+                    31int
+                }
+        }),
+{
+}
+
+/// Verified reverse round-trip bijection: every mathematical CE day maps via
+/// `spec_ce_days_to_ymd` to a valid proleptic Gregorian date whose
+/// `spec_ce_days` equals the original day.
+pub proof fn lemma_ce_days_to_ymd_roundtrip(ce: int)
+    ensures
+        ({
+            let (y, m, d) = spec_ce_days_to_ymd(ce);
+            spec_valid_ymd(y, m, d) && spec_ce_days(y, m, d) == ce
+        }),
+{
+    let z = ce + 305;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    assert(0 <= doe && doe < 146_097) by (nonlinear_arith)
+        requires
+            era == z / 146_097,
+            doe == z - era * 146_097,
+    ;
+    lemma_doe_to_yoe_doy(doe);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let is_leap_next = ((yoe + 1) % 4 == 0 && (yoe + 1) % 100 != 0) || ((yoe + 1) % 400 == 0);
+    lemma_doy_to_mp_day(doy, is_leap_next);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1int } else { 0int };
+    if mp == 11 {
+        assert(m == 2);
+        assert(year == era * 400 + (yoe + 1));
+        assert(
+            year % 4 == (yoe + 1) % 4
+                && year % 100 == (yoe + 1) % 100
+                && year % 400 == (yoe + 1) % 400
+        ) by (nonlinear_arith)
+            requires
+                year == era * 400 + (yoe + 1),
+        ;
+        assert(crate::boundary::date::spec_is_leap(year) == is_leap_next);
+    }
+    assert(crate::boundary::date::spec_valid_ymd(year, m, d));
+    assert(y / 400 == era && y - era * 400 == yoe) by (nonlinear_arith)
+        requires
+            0 <= yoe && yoe < 400,
+            y == yoe + era * 400,
+    ;
+    assert(crate::boundary::date::spec_ce_days(year, m, d) == ce);
 }
 
 proof fn lemma_yoe_days_monotone(yoe1: int, doy1: int, yoe2: int, doy2: int)

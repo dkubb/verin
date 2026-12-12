@@ -319,6 +319,12 @@ vstd::prelude::verus! {
     }
 
     impl<K: VerusClosedSet, V> TotalMap<K, V> {
+        /// Spec predicate asserting that `pairs` contains some entry for slot `s`.
+        pub open spec fn spec_pairs_cover_slot(pairs: Seq<(K, V)>, s: int) -> bool {
+            exists|j: int| 0 <= j && j < pairs.len()
+                && (#[trigger] pairs[j]).0.spec_index() == s as nat
+        }
+
         #[verifier::type_invariant]
         spec fn inv(self) -> bool {
             self.values@.len() == K::spec_count() as int
@@ -331,20 +337,30 @@ vstd::prelude::verus! {
                 out matches Ok(tbl) ==> (
                     tbl@.len() == K::spec_count() as int
                     && pairs@.len() == K::spec_count() as int
+                    && (forall|a: int, b: int| 0 <= a && a < b && b < pairs@.len() ==>
+                        (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index())
                     && (forall|k: int| 0 <= k && k < pairs@.len() ==> (
                         (#[trigger] pairs@[k]).0.spec_index() < K::spec_count()
                         && tbl@[pairs@[k].0.spec_index() as int] == pairs@[k].1
                     ))
+                    && (forall|s: int| 0 <= s && s < K::spec_count() as int ==>
+                        #[trigger] Self::spec_pairs_cover_slot(pairs@, s))
                 ),
                 out matches Err(TotalMapError::DuplicateKey(dup)) ==> (
                     exists|i: int, j: int|
                         0 <= i && i < j && j < pairs@.len()
                         && (#[trigger] pairs@[i]).0.spec_index() == dup.spec_index()
                         && (#[trigger] pairs@[j]).0.spec_index() == dup.spec_index()
+                        && (forall|a: int, b: int| 0 <= a && a < b && b < j ==>
+                            (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index())
                 ),
                 out matches Err(TotalMapError::MissingKey(miss)) ==> (
-                    forall|i: int| 0 <= i && i < pairs@.len()
-                        ==> (#[trigger] pairs@[i]).0.spec_index() != miss.spec_index()
+                    (forall|a: int, b: int| 0 <= a && a < b && b < pairs@.len() ==>
+                        (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index())
+                    && (forall|i: int| 0 <= i && i < pairs@.len()
+                        ==> (#[trigger] pairs@[i]).0.spec_index() != miss.spec_index())
+                    && (forall|s: int| 0 <= s && s < miss.spec_index() as int ==>
+                        #[trigger] Self::spec_pairs_cover_slot(pairs@, s))
                 ),
         {
             let count = K::verus_count();
@@ -405,6 +421,8 @@ vstd::prelude::verus! {
                         orig.0.spec_index() < K::spec_count()
                             && slots@[orig.0.spec_index() as int] == Some(orig.1)
                     },
+                    forall|a: int, b: int| 0 <= a && a < b && b < idx_p ==>
+                        (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index(),
                     forall|s: int| 0 <= s && s < count && (#[trigger] slots@[s]).is_some() ==> (
                         exists|j: int| 0 <= j && j < idx_p
                             && (#[trigger] pairs@[j]).0.spec_index() == s as nat
@@ -459,6 +477,17 @@ vstd::prelude::verus! {
                             }
                         }
                     };
+                    assert forall|a: int, b: int| 0 <= a && a < b && b < idx_p + 1 implies
+                        (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index()
+                    by {
+                        if b == idx_p as int {
+                            let orig_a = pairs@[a];
+                            if orig_a.0.spec_index() == key.spec_index() {
+                                assert(prev_slots[idx as int] == Some(orig_a.1));
+                                assert(false);
+                            }
+                        }
+                    };
                     assert forall|s: int|
                         0 <= s && s < count && (#[trigger] slots@[s]).is_some()
                         implies (
@@ -493,11 +522,17 @@ vstd::prelude::verus! {
                     forall|j: int| 0 <= j && j < k ==> Some(#[trigger] values@[j]) == final_slots[j],
                     forall|j: int| 0 <= j && j < k ==> (#[trigger] final_slots[j]).is_some(),
                     forall|j: int| k <= j && j < count ==> #[trigger] slots@[j] == final_slots[j],
+                    forall|a: int, b: int| 0 <= a && a < b && b < pairs@.len() ==>
+                        (#[trigger] pairs@[a]).0.spec_index() != (#[trigger] pairs@[b]).0.spec_index(),
                     forall|j: int| 0 <= j && j < pairs@.len() ==> {
                         let orig = #[trigger] pairs@[j];
                         orig.0.spec_index() < K::spec_count()
                             && final_slots[orig.0.spec_index() as int] == Some(orig.1)
                     },
+                    forall|s: int| 0 <= s && s < count && (#[trigger] final_slots[s]).is_some() ==> (
+                        exists|j: int| 0 <= j && j < pairs@.len()
+                            && (#[trigger] pairs@[j]).0.spec_index() == s as nat
+                    ),
                 decreases count - k,
             {
                 let mut tmp_slot: Option<V> = None;
@@ -513,6 +548,11 @@ vstd::prelude::verus! {
                             by {
                                 let orig = pairs@[p_idx];
                                 assert(final_slots[orig.0.spec_index() as int] == Some(orig.1));
+                            };
+                            assert forall|s: int| 0 <= s && s < miss.spec_index() as int implies
+                                #[trigger] Self::spec_pairs_cover_slot(pairs@, s)
+                            by {
+                                assert(final_slots[s].is_some());
                             };
                         }
                         return Err(TotalMapError::MissingKey(miss));
@@ -532,6 +572,11 @@ vstd::prelude::verus! {
                     assert(orig.0.spec_index() < K::spec_count());
                     assert(final_slots[orig.0.spec_index() as int] == Some(orig.1));
                     assert(Some(values@[orig.0.spec_index() as int]) == final_slots[orig.0.spec_index() as int]);
+                };
+                assert forall|s: int| 0 <= s && s < K::spec_count() as int implies
+                    #[trigger] Self::spec_pairs_cover_slot(pairs@, s)
+                by {
+                    assert(final_slots[s].is_some());
                 };
             }
             Ok(Self { values, _key: PredMarker::new() })
