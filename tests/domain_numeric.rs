@@ -525,3 +525,160 @@ fn named_const_bounds_work_across_numeric_and_index_domains() {
             .unwrap();
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn nonzero_carriers_preserve_niche_and_exclude_zero_across_all_surfaces() {
+    use core::num::{NonZero, NonZeroI8, NonZeroI32, NonZeroU8};
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NonZeroPercent(NonZeroU8);
+
+    #[verin::domain(1024..=65_535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NonZeroPort(NonZero<u16>);
+
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NonZeroDelta(NonZeroI8);
+
+    #[verin::domain(..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NonZeroSignedAtMost(NonZero<i16>);
+
+    #[verin::domain(-10..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NonZeroSignedAtLeast(NonZeroI32);
+
+    const HALF: NonZeroPercent = NonZeroPercent::const_new::<50>();
+    const HTTP_ALT: NonZeroPort = NonZeroPort::const_new::<8080>();
+    const NEG_STEP: NonZeroDelta = NonZeroDelta::const_new::<-5>();
+    const POS_STEP: NonZeroDelta = NonZeroDelta::const_new::<5>();
+
+    // Niche layout preservation: Option<Domain> stays the exact size of the carrier.
+    assert_eq!(core::mem::size_of::<Option<NonZeroPercent>>(), core::mem::size_of::<NonZeroU8>());
+    assert_eq!(core::mem::size_of::<Option<NonZeroPort>>(), core::mem::size_of::<NonZero<u16>>());
+    assert_eq!(core::mem::size_of::<Option<NonZeroDelta>>(), core::mem::size_of::<NonZeroI8>());
+
+    // Auto-canonicalization: 1..=100 on NonZeroU8 omits BelowMin; 1024..=65535 omits AboveMax.
+    let pct_err = NonZeroPercent::try_new(NonZeroU8::new(101).unwrap()).unwrap_err();
+    let NonZeroPercentError::AboveMax { value } = pct_err;
+    assert_eq!(value.get(), 101);
+
+    let port_err = NonZeroPort::try_new(NonZero::<u16>::new(80).unwrap()).unwrap_err();
+    let NonZeroPortError::BelowMin { value } = port_err;
+    assert_eq!(value.get(), 80);
+
+    // Compile-time const_new takes the underlying primitive integer and checks bounds + non-zero.
+    assert_eq!(HALF.into_inner().get(), 50);
+    assert_eq!(HTTP_ALT.as_inner().get(), 8080);
+    assert_eq!(NEG_STEP.into_inner().get(), -5);
+    assert_eq!(POS_STEP.into_inner().get(), 5);
+
+    // FromStr and Display round-trip and reject "0" at parse stage.
+    assert_eq!(HALF.to_string(), "50");
+    assert_eq!("50".parse::<NonZeroPercent>().unwrap(), HALF);
+    assert!(matches!("0".parse::<NonZeroPercent>(), Err(verin::ParseError::Parse(_))));
+    assert!(matches!("101".parse::<NonZeroPercent>(), Err(verin::ParseError::Domain(_))));
+    assert!(matches!("0".parse::<NonZeroDelta>(), Err(verin::ParseError::Parse(_))));
+    assert_eq!("-5".parse::<NonZeroDelta>().unwrap(), NEG_STEP);
+
+    assert!(NonZeroSignedAtMost::try_new(NonZero::<i16>::new(-1).unwrap()).is_ok());
+    assert!(NonZeroSignedAtMost::try_new(NonZero::<i16>::new(11).unwrap()).is_err());
+    assert!(NonZeroSignedAtLeast::try_new(NonZeroI32::new(-10).unwrap()).is_ok());
+    assert!(NonZeroSignedAtLeast::try_new(NonZeroI32::new(-11).unwrap()).is_err());
+
+    // Schema algebra: NonZeroU8 -> IntInterval { 1, 100 }; NonZeroI8 spanning 0 -> NonZeroIntInterval.
+    assert_eq!(NonZeroPercent::schema(), verin::Schema::IntInterval { min: 1, max: 100 });
+    assert_eq!(NonZeroDelta::schema(), verin::Schema::NonZeroIntInterval { min: -5, max: 5 });
+
+    #[cfg(feature = "serde")]
+    {
+        assert_eq!(serde_json::to_string(&HALF).unwrap(), "50");
+        assert_eq!(serde_json::from_str::<NonZeroPercent>("50").unwrap(), HALF);
+        assert!(serde_json::from_str::<NonZeroPercent>("0").is_err());
+        assert!(serde_json::from_str::<NonZeroPercent>("101").is_err());
+
+        assert_eq!(serde_json::to_string(&NEG_STEP).unwrap(), "-5");
+        assert_eq!(serde_json::from_str::<NonZeroDelta>("-5").unwrap(), NEG_STEP);
+        assert!(serde_json::from_str::<NonZeroDelta>("0").is_err());
+        assert!(serde_json::from_str::<NonZeroDelta>("6").is_err());
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        use std::collections::BTreeMap;
+
+        #[verin::domain(len_entries(0..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct DeltaMap(BTreeMap<NonZeroDelta, u8>);
+
+        let pct_schema = serde_json::to_value(schemars::schema_for!(NonZeroPercent)).unwrap();
+        assert_eq!(pct_schema["type"], "integer");
+        assert_eq!(pct_schema["minimum"], 1);
+        assert_eq!(pct_schema["maximum"], 100);
+        assert!(pct_schema.get("not").is_none());
+
+        let delta_schema = serde_json::to_value(schemars::schema_for!(NonZeroDelta)).unwrap();
+        assert_eq!(delta_schema["type"], "integer");
+        assert_eq!(delta_schema["minimum"], -5);
+        assert_eq!(delta_schema["maximum"], 5);
+        assert_eq!(delta_schema["not"]["const"], 0);
+
+        let compiled = jsonschema::validator_for(&delta_schema).unwrap();
+        for v in [-5_i64, -1, 1, 5] {
+            assert!(compiled.is_valid(&serde_json::json!(v)), "expected valid: {v}");
+        }
+        for bad in [-6_i64, 0, 6] {
+            assert!(!compiled.is_valid(&serde_json::json!(bad)), "expected invalid: {bad}");
+        }
+
+        let map_schema = serde_json::to_value(schemars::schema_for!(DeltaMap)).unwrap();
+        let map_validator = jsonschema::validator_for(&map_schema).unwrap();
+        assert!(map_validator.is_valid(&serde_json::json!({"-1": 1, "1": 2})));
+        assert!(!map_validator.is_valid(&serde_json::json!({"0": 1})));
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        verin::testing::assert_boundaries::<NonZeroPercent>();
+        verin::testing::assert_boundaries::<NonZeroPort>();
+        verin::testing::assert_boundaries::<NonZeroDelta>();
+        verin::testing::assert_boundaries::<NonZeroSignedAtMost>();
+        verin::testing::assert_boundaries::<NonZeroSignedAtLeast>();
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 64,
+                max_local_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[13; 32]),
+        );
+        runner
+            .run(&any::<NonZeroPercent>(), |p| {
+                prop_assert!((1..=100).contains(&p.as_inner().get()));
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<NonZeroDelta>(), |d| {
+                let v = d.as_inner().get();
+                prop_assert!((-5..=5).contains(&v) && v != 0);
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<NonZeroSignedAtMost>(), |v| {
+                let n = v.as_inner().get();
+                prop_assert!(n <= 10 && n != 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+}

@@ -420,6 +420,173 @@ macro_rules! impl_numeric_const_ctors {
 
 impl_numeric_const_ctors!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
 
+macro_rules! impl_nonzero_const_ctors {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+            impl<const MIN: i128, const MAX: i128> Refined<$ty, Within<MIN, MAX>> {
+                /// Const-compatible checked constructor for `Within<MIN, MAX>` on a `NonZero` carrier.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`RangeError::BelowMin`] or [`RangeError::AboveMax`] when out of range.
+                #[inline]
+                #[allow(clippy::cast_lossless)]
+                pub const fn const_try_new(raw: $ty) -> Result<Self, RangeError<$ty>> {
+                    force_gate::<WithinGate<$ty, MIN, MAX>>();
+                    let v = raw.get() as i128;
+                    if v < MIN {
+                        Err(RangeError::BelowMin { value: raw })
+                    } else if v > MAX {
+                        Err(RangeError::AboveMax { value: raw })
+                    } else {
+                        Ok(Self::from_proven(raw))
+                    }
+                }
+            }
+
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MIN: i128, const MAX: i128> Refined<$ty, Within<MIN, MAX>> {
+                    /// Verified checked constructor for `Within<MIN, MAX>` on a `NonZero` carrier.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, RangeError<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (MIN as int) <= (raw@ as int)
+                                && (raw@ as int) <= (MAX as int)
+                            ),
+                            out matches Err(RangeError::BelowMin { value }) ==> (
+                                value == raw && (raw@ as int) < (MIN as int)
+                            ),
+                            out matches Err(RangeError::AboveMax { value }) ==> (
+                                value == raw && (raw@ as int) > (MAX as int)
+                            ),
+                    {
+                        force_gate::<WithinGate<$ty, MIN, MAX>>();
+                        let v = raw.get() as i128;
+                        if v < MIN {
+                            Err(RangeError::BelowMin { value: raw })
+                        } else if v > MAX {
+                            Err(RangeError::AboveMax { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+            impl<const MIN: i128> Refined<$ty, AtLeast<MIN>> {
+                /// Const-compatible checked constructor for `AtLeast<MIN>` on a `NonZero` carrier.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`BelowMin`] when `raw.get() < MIN`.
+                #[inline]
+                #[allow(clippy::cast_lossless)]
+                pub const fn const_try_new(raw: $ty) -> Result<Self, BelowMin<$ty>> {
+                    force_gate::<AtLeastGate<$ty, MIN>>();
+                    if (raw.get() as i128) < MIN {
+                        Err(BelowMin { value: raw })
+                    } else {
+                        Ok(Self::from_proven(raw))
+                    }
+                }
+            }
+
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MIN: i128> Refined<$ty, AtLeast<MIN>> {
+                    /// Verified checked constructor for `AtLeast<MIN>` on a `NonZero` carrier.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, BelowMin<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (MIN as int) <= (raw@ as int)
+                            ),
+                            out matches Err(err) ==> (
+                                err == BelowMin { value: raw }
+                                && (raw@ as int) < (MIN as int)
+                            ),
+                    {
+                        force_gate::<AtLeastGate<$ty, MIN>>();
+                        if (raw.get() as i128) < MIN {
+                            Err(BelowMin { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+            impl<const MAX: i128> Refined<$ty, AtMost<MAX>> {
+                /// Const-compatible checked constructor for `AtMost<MAX>` on a `NonZero` carrier.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`AboveMax`] when `raw.get() > MAX`.
+                #[inline]
+                #[allow(clippy::cast_lossless)]
+                pub const fn const_try_new(raw: $ty) -> Result<Self, AboveMax<$ty>> {
+                    force_gate::<AtMostGate<$ty, MAX>>();
+                    if (raw.get() as i128) > MAX {
+                        Err(AboveMax { value: raw })
+                    } else {
+                        Ok(Self::from_proven(raw))
+                    }
+                }
+            }
+
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            vstd::prelude::verus! {
+                impl<const MAX: i128> Refined<$ty, AtMost<MAX>> {
+                    /// Verified checked constructor for `AtMost<MAX>` on a `NonZero` carrier.
+                    #[inline]
+                    #[allow(clippy::cast_lossless)]
+                    pub const fn const_try_new(raw: $ty) -> (out: Result<Self, AboveMax<$ty>>)
+                        ensures
+                            out matches Ok(v) ==> (
+                                v.spec_inner() == raw
+                                && (raw@ as int) <= (MAX as int)
+                            ),
+                            out matches Err(err) ==> (
+                                err == AboveMax { value: raw }
+                                && (raw@ as int) > (MAX as int)
+                            ),
+                    {
+                        force_gate::<AtMostGate<$ty, MAX>>();
+                        if (raw.get() as i128) > MAX {
+                            Err(AboveMax { value: raw })
+                        } else {
+                            Ok(Self::from_proven(raw))
+                        }
+                    }
+                }
+            }
+        )*
+    };
+}
+
+impl_nonzero_const_ctors!(
+    core::num::NonZeroI8,
+    core::num::NonZeroI16,
+    core::num::NonZeroI32,
+    core::num::NonZeroI64,
+    core::num::NonZeroI128,
+    core::num::NonZeroIsize,
+    core::num::NonZeroU8,
+    core::num::NonZeroU16,
+    core::num::NonZeroU32,
+    core::num::NonZeroU64,
+    core::num::NonZeroUsize,
+);
+
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Verified O(n^2) pairwise distinctness checker for `Vec<T>` under Verus.

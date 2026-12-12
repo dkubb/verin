@@ -63,13 +63,17 @@ fn main() {
 
 Reach for the smallest tool that expresses your invariant:
 
-1. **Numeric bounds & finite indices:** `#[verin::domain(1024..=65535)]`,
-    `#[verin::domain(..=100)]`, `#[verin::domain(index_below(4))]`,
-    `widens_to(Target)`. Carrier-pinned ranges on direct primitive integer
-    spellings (`0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`)
-    auto-canonicalize into one-sided bounds with zero dead error arms; when
-    wrapping a type alias (such as `type Octet = u8`), write explicit one-sided
-    bounds (`..=100` or `1..`) so the proc-macro knows no dead arm is needed.
+1. **Numeric bounds, `NonZero<T>`, & finite indices:**
+    `#[verin::domain(1024..=65535)]`, `#[verin::domain(..=100)]`,
+    `#[verin::domain(1..=MAX_PLACES)]`, `#[verin::domain(index_below(4))]`,
+    `widens_to(Target)`, on primitive integers or `core::num::NonZero*` /
+    `NonZero<T>` carriers (preserving `Option<Self>` niches and zero-excluding
+    signed schemas/proptests). Carrier-pinned ranges on direct primitive or
+    `NonZero*` spellings (`0..=100` or `1..=255` on `u8`, `1..=100` on
+    `NonZeroU8`, `-128..=0` on `i8`) auto-canonicalize into one-sided bounds
+    with zero dead error arms; when wrapping a type alias (such as
+    `type Octet = u8`), write explicit one-sided bounds (`..=100` or `1..`) so
+    the proc-macro knows no dead arm is needed.
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
@@ -79,19 +83,26 @@ Reach for the smallest tool that expresses your invariant:
     `no_proptest`, and `error_copy`.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
-    `#[verin::domain(len_entries(1..=16))]`. With `serde` enabled,
-    `distinct_by` requires the explicit `wire_key_preserving` opt-in asserting
-    that equal wire representations project equal keys.
-1. **Multi-field models:** `#[verin::model]` with inline `#[verin(...)]`
-    constraints, `#[verin::check(Variant, "msg", Self::method)]` (or
-    `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
-    models), fail-fast `try_new`, and bounded `try_new_all`.
+    `#[verin::domain(len_entries(1..=16))]`, including generic collection
+    domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
+    `verin::serde_caps` helpers. With `serde` enabled, `distinct_by` requires
+    the explicit `wire_key_preserving` opt-in asserting that equal wire
+    representations project equal keys.
+1. **Multi-field models:** `#[verin::model]` for composite models of existing
+    `verin` types (infallible `new`) or checked models with inline
+    `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
+    (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
+    models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
+    `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
+    controls isolate workspace feature unification across `domain`,
+    `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
     `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`..`uuid_v8`, `chrono` date
     ranges, `regex`, `unicode` NFC.
-1. **Formal proofs:** `verin::verus! { ... }` (supporting both `fn` and `impl`
-    items) with carried `#[verifier::type_invariant]` bounds and zero `vstd` in
-    plain Cargo builds.
+1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
+    `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
+    with carried `#[verifier::type_invariant]` bounds and zero `vstd` in plain
+    Cargo builds.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`, while bounded collection

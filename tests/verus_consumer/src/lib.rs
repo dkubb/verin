@@ -1658,3 +1658,34 @@ verin::verus! {
         label.as_str()
     }
 }
+
+/// Unsigned non-zero domain (`1..=100`) auto-canonicalized to `AtMost<100>`.
+#[verin::domain(1..=100)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonZeroPercent(core::num::NonZeroU8);
+
+/// Signed non-zero domain (`-10..=10`) using generic `core::num::NonZero<i16>`.
+#[verin::domain(-10..=10)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonZeroDelta(core::num::NonZero<i16>);
+
+verin::verus! {
+    /// Proves `NonZeroPercent` preserves `1 <= out <= 100` and `const_new` in Z3.
+    pub fn nonzero_percent_bounds(pct: NonZeroPercent) -> (out: u8)
+        ensures
+            1 <= out && out <= 100,
+    {
+        let _half = NonZeroPercent::const_new::<50>();
+        pct.into_inner().get()
+    }
+
+    /// Proves `NonZeroDelta` carries `-10 <= out <= 10 && out != 0` into Z3.
+    pub fn nonzero_delta_bounds(delta: NonZeroDelta) -> (out: i16)
+        ensures
+            -10i16 <= out && out <= 10i16 && out != 0i16,
+    {
+        let _neg = NonZeroDelta::const_new::<-3>();
+        let _pos = NonZeroDelta::const_new::<3>();
+        delta.as_inner().get()
+    }
+}

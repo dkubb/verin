@@ -548,6 +548,14 @@ pub enum Schema {
         /// Inclusive upper bound.
         max: i128,
     },
+    /// Punctured closed integer interval `[min, max] \ {0}` (`min < 0 && max > 0`),
+    /// used by signed `NonZeroI*` carriers whose bounds span `0`.
+    NonZeroIntInterval {
+        /// Inclusive negative lower bound (`min < 0`).
+        min: i128,
+        /// Inclusive positive upper bound (`max > 0`).
+        max: i128,
+    },
     /// Closed finite `f64` floating-point interval `[min, max]` (`min <= max`).
     FloatInterval {
         /// Inclusive finite lower bound.
@@ -1120,11 +1128,28 @@ fn intersect_float32_bounds(a1: f32, b1: f32, a2: f32, b2: f32) -> Schema {
     }
 }
 
+pub(crate) const fn int_schema_for(min: i128, max: i128, allows_zero: bool) -> Schema {
+    if allows_zero {
+        if min <= max { Schema::IntInterval { min, max } } else { Schema::Empty }
+    } else {
+        let lo = if min == 0 { 1 } else { min };
+        let hi = if max == 0 { -1 } else { max };
+        if lo > hi {
+            Schema::Empty
+        } else if lo < 0 && hi > 0 {
+            Schema::NonZeroIntInterval { min: lo, max: hi }
+        } else {
+            Schema::IntInterval { min: lo, max: hi }
+        }
+    }
+}
+
 impl Schema {
     /// Exact intersection of two schemas (`self ∩ other`).
     ///
     /// Returns [`Schema::Empty`] whenever the two domains are provably disjoint.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn intersect(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Opaque, x) | (x, Self::Opaque) => x.clone(),
@@ -1134,6 +1159,15 @@ impl Schema {
                     None => Self::Empty,
                 }
             }
+            (
+                Self::NonZeroIntInterval { min: a1, max: b1 },
+                Self::NonZeroIntInterval { min: a2, max: b2 }
+                | Self::IntInterval { min: a2, max: b2 },
+            )
+            | (
+                Self::IntInterval { min: a1, max: b1 },
+                Self::NonZeroIntInterval { min: a2, max: b2 },
+            ) => int_schema_for((*a1).max(*a2), (*b1).min(*b2), false),
             (
                 Self::FloatInterval { min: a1, max: b1 },
                 Self::FloatInterval { min: a2, max: b2 },
@@ -1230,7 +1264,11 @@ impl Schema {
     /// Denotation oracle for integer schemas.
     #[must_use]
     pub fn denotes_i128(&self, value: i128) -> bool {
-        matches!(self, Self::IntInterval { min, max } if value >= *min && value <= *max)
+        match *self {
+            Self::IntInterval { min, max } => value >= min && value <= max,
+            Self::NonZeroIntInterval { min, max } => value >= min && value <= max && value != 0,
+            _ => false,
+        }
     }
 
     /// Denotation oracle for finite float schemas.
@@ -1692,21 +1730,21 @@ pub trait PredicateSchema<T: ?Sized> {
 impl<T: Numeric, const MIN: i128, const MAX: i128> PredicateSchema<T> for Within<MIN, MAX> {
     fn schema() -> Schema {
         force_gate::<WithinGate<T, MIN, MAX>>();
-        Schema::IntInterval { min: MIN, max: MAX }
+        int_schema_for(MIN, MAX, T::ALLOWS_ZERO)
     }
 }
 
 impl<T: Numeric, const MIN: i128> PredicateSchema<T> for AtLeast<MIN> {
     fn schema() -> Schema {
         force_gate::<AtLeastGate<T, MIN>>();
-        Schema::IntInterval { min: MIN, max: T::MAX_I128 }
+        int_schema_for(MIN, T::MAX_I128, T::ALLOWS_ZERO)
     }
 }
 
 impl<T: Numeric, const MAX: i128> PredicateSchema<T> for AtMost<MAX> {
     fn schema() -> Schema {
         force_gate::<AtMostGate<T, MAX>>();
-        Schema::IntInterval { min: T::MIN_I128, max: MAX }
+        int_schema_for(T::MIN_I128, MAX, T::ALLOWS_ZERO)
     }
 }
 
@@ -2232,6 +2270,41 @@ mod tests {
                 assert_eq!(int_a.intersect(&int_touch), Schema::IntInterval { min: 10, max: 10 });
                 assert_eq!(int_a.intersect(&int_disjoint), Schema::Empty);
 
+                let nz_span = Schema::NonZeroIntInterval { min: -5, max: 5 };
+                let nz_wide = Schema::NonZeroIntInterval { min: -10, max: 2 };
+                assert_eq!(
+                    nz_span.intersect(&nz_wide),
+                    Schema::NonZeroIntInterval { min: -5, max: 2 }
+                );
+                assert_eq!(
+                    nz_span.intersect(&Schema::IntInterval { min: 0, max: 5 }),
+                    Schema::IntInterval { min: 1, max: 5 }
+                );
+                assert_eq!(
+                    Schema::IntInterval { min: -5, max: 0 }.intersect(&nz_span),
+                    Schema::IntInterval { min: -5, max: -1 }
+                );
+                assert_eq!(
+                    nz_span.intersect(&Schema::IntInterval { min: 0, max: 0 }),
+                    Schema::Empty
+                );
+                assert!(nz_span.denotes_i128(-5));
+                assert!(nz_span.denotes_i128(-1));
+                assert!(nz_span.denotes_i128(1));
+                assert!(nz_span.denotes_i128(5));
+                assert!(!nz_span.denotes_i128(0));
+                assert!(!nz_span.denotes_i128(-6));
+                assert!(!nz_span.denotes_i128(6));
+                assert_eq!(super::super::super::int_schema_for(5, 1, true), Schema::Empty);
+                assert_eq!(
+                    super::super::super::int_schema_for(1, 5, true),
+                    Schema::IntInterval { min: 1, max: 5 }
+                );
+                assert_eq!(
+                    super::super::super::int_schema_for(-5, -1, false),
+                    Schema::IntInterval { min: -5, max: -1 }
+                );
+
                 let flt_a = Schema::FloatInterval { min: 0.0, max: 1.0 };
                 let flt_b = Schema::FloatInterval { min: 0.5, max: 2.0 };
                 let flt_touch = Schema::FloatInterval { min: 1.0, max: 2.0 };
@@ -2666,6 +2739,15 @@ mod tests {
                 assert!(s.denotes_i128(7));
                 assert!(s.denotes_i128(10));
                 assert!(!s.denotes_i128(11));
+
+                let nz = Schema::NonZeroIntInterval { min: -5, max: 5 };
+                assert!(!nz.denotes_i128(-6));
+                assert!(nz.denotes_i128(-5));
+                assert!(nz.denotes_i128(-1));
+                assert!(!nz.denotes_i128(0));
+                assert!(nz.denotes_i128(1));
+                assert!(nz.denotes_i128(5));
+                assert!(!nz.denotes_i128(6));
 
                 assert!(!Schema::Empty.denotes_i128(5));
                 assert!(!Schema::Opaque.denotes_i128(5));
@@ -4235,6 +4317,20 @@ mod proptests {
                             .intersect(&Schema::IntInterval { min: 6, max: 10 }),
                         Schema::Empty
                     );
+                    let nz_a = Schema::NonZeroIntInterval { min: -10, max: 10 };
+                    let nz_b = Schema::NonZeroIntInterval { min: -4, max: 6 };
+                    let nz_inter = nz_a.intersect(&nz_b);
+                    proptest::prop_assert_eq!(
+                        nz_inter.denotes_i128(probe),
+                        nz_a.denotes_i128(probe) && nz_b.denotes_i128(probe)
+                    );
+                    let nz_with_int = nz_a.intersect(&s1);
+                    proptest::prop_assert_eq!(
+                        nz_with_int.denotes_i128(probe),
+                        nz_a.denotes_i128(probe) && s1.denotes_i128(probe)
+                    );
+                    let int_with_nz = s1.intersect(&nz_a);
+                    proptest::prop_assert_eq!(int_with_nz, nz_with_int);
 
                     #[allow(clippy::cast_precision_loss)]
                     let f1 = Schema::FloatInterval {
@@ -4707,6 +4803,12 @@ mod proptests {
                     let hi = a.max(b);
                     let s = Schema::IntInterval { min: lo, max: hi };
                     proptest::prop_assert_eq!(s.denotes_i128(probe), (lo..=hi).contains(&probe));
+                    let nz = Schema::NonZeroIntInterval { min: -(lo.abs() + 1), max: hi.abs() + 1 };
+                    proptest::prop_assert!(!nz.denotes_i128(0));
+                    proptest::prop_assert_eq!(
+                        nz.denotes_i128(probe),
+                        probe != 0 && (-(lo.abs() + 1)..=(hi.abs() + 1)).contains(&probe)
+                    );
                     proptest::prop_assert!(s.denotes_i128(lo));
                     proptest::prop_assert!(s.denotes_i128(hi));
                     proptest::prop_assert!(!s.denotes_i128(lo - 1));

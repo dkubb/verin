@@ -526,6 +526,21 @@ fn parse_int_bound(expr: &Expr) -> syn::Result<IntBound> {
 }
 
 pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
+    if let Some(prim) = crate::verus_emit::extract_nonzero_primitive(ty) {
+        return match prim {
+            "u8" => (Some(1), Some(i128::from(u8::MAX))),
+            "u16" => (Some(1), Some(i128::from(u16::MAX))),
+            "u32" => (Some(1), Some(i128::from(u32::MAX))),
+            "u64" => (Some(1), Some(i128::from(u64::MAX))),
+            "usize" => (Some(1), None),
+            "i8" => (Some(i128::from(i8::MIN)), Some(i128::from(i8::MAX))),
+            "i16" => (Some(i128::from(i16::MIN)), Some(i128::from(i16::MAX))),
+            "i32" => (Some(i128::from(i32::MIN)), Some(i128::from(i32::MAX))),
+            "i64" => (Some(i128::from(i64::MIN)), Some(i128::from(i64::MAX))),
+            "i128" => (Some(i128::MIN), Some(i128::MAX)),
+            _ => (None, None),
+        };
+    }
     match crate::verus_emit::extract_primitive_ident(ty).map(crate::unraw_ident).as_deref() {
         Some("u8") => (Some(i128::from(u8::MIN)), Some(i128::from(u8::MAX))),
         Some("u16") => (Some(i128::from(u16::MIN)), Some(i128::from(u16::MAX))),
@@ -1105,19 +1120,61 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = args.emit.serde.apply(quote! { #wire_impls #serde_impls });
     let schema_impls = args.emit.schemars.apply(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
-    let (signedness, unsigned_guard) = if known_int_bounds(inner_ty).0 == Some(0) {
-        (
+    let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
+        Some(expected_min @ (0 | 1)) => (
             IntSignedness::Unsigned,
             quote! {
                 const _: () = ::core::assert!(
-                    <#inner_ty as ::verin::Numeric>::MIN_I128 == 0,
+                    <#inner_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
                     "unsigned integer carrier expected; shadowed signed type alias is not allowed"
                 );
             },
-        )
-    } else {
-        (IntSignedness::Signed, TokenStream::new())
+        ),
+        _ => (IntSignedness::Signed, TokenStream::new()),
     };
+    let const_new_method =
+        if let Some(prim) = crate::verus_emit::extract_nonzero_primitive(inner_ty) {
+            let prim_ident = format_ident!("{prim}");
+            quote! {
+                /// Compile-time checked constant constructor.
+                ///
+                /// Zero and out-of-range constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                #vis const fn const_new<const N: ::core::primitive::#prim_ident>() -> Self {
+                    Self(const {
+                        #[allow(clippy::panic)]
+                        let #raw_var: #inner_ty =
+                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(N) {
+                                ::core::option::Option::Some(#val_var) => #val_var,
+                                ::core::option::Option::None => ::core::panic!(#panic_msg),
+                            };
+                        #[allow(clippy::panic)]
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#raw_var) {
+                            ::core::result::Result::Ok(#val_var) => #val_var,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
+                    })
+                }
+            }
+        } else {
+            quote! {
+                /// Compile-time checked constant constructor.
+                ///
+                /// Invalid constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                #vis const fn const_new<const N: #inner_ty>() -> Self {
+                    Self(const {
+                        #[allow(clippy::panic)]
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
+                            ::core::result::Result::Ok(#val_var) => #val_var,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
+                    })
+                }
+            }
+        };
     let verus_impls = emit_numeric_verus(
         vis,
         name,
@@ -1160,20 +1217,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         #try_new_map
                     }
 
-                    /// Compile-time checked constant constructor.
-                    ///
-                    /// Invalid constants fail to compile with zero runtime overhead.
-                    #[inline]
-                    #[must_use]
-                    #vis const fn const_new<const N: #inner_ty>() -> Self {
-                        Self(const {
-                            #[allow(clippy::panic)]
-                            match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
-                                ::core::result::Result::Ok(#val_var) => #val_var,
-                                ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                            }
-                        })
-                    }
+                    #const_new_method
 
                     /// Zero-cost shared borrow of the underlying value.
                     #[inline]
@@ -2034,6 +2078,54 @@ mod tests {
             .to_string();
             assert!(const_either.contains("LenChars < { MIN_CHARS } , { MAX_CHARS } >"));
             assert!(const_either.contains("LenBytesEither < 2usize , 4usize >"));
+
+            // NonZero carriers: auto-canonicalization, known_int_bounds, const_new<const N: prim>.
+            for (ty, expected_bounds) in [
+                (quote!(NonZeroU8), (Some(1_i128), Some(i128::from(u8::MAX)))),
+                (quote!(NonZeroU16), (Some(1), Some(i128::from(u16::MAX)))),
+                (quote!(NonZeroU32), (Some(1), Some(i128::from(u32::MAX)))),
+                (quote!(NonZeroU64), (Some(1), Some(i128::from(u64::MAX)))),
+                (quote!(NonZeroUsize), (Some(1), None)),
+                (quote!(NonZeroI8), (Some(i128::from(i8::MIN)), Some(i128::from(i8::MAX)))),
+                (quote!(NonZeroI16), (Some(i128::from(i16::MIN)), Some(i128::from(i16::MAX)))),
+                (quote!(NonZeroI32), (Some(i128::from(i32::MIN)), Some(i128::from(i32::MAX)))),
+                (quote!(NonZeroI64), (Some(i128::from(i64::MIN)), Some(i128::from(i64::MAX)))),
+                (quote!(NonZeroI128), (Some(i128::MIN), Some(i128::MAX))),
+                (quote!(NonZeroIsize), (None, None)),
+                (quote!(core::num::NonZero<u8>), (Some(1), Some(i128::from(u8::MAX)))),
+                (
+                    quote!(std::num::NonZero<i32>),
+                    (Some(i128::from(i32::MIN)), Some(i128::from(i32::MAX))),
+                ),
+            ] {
+                let parsed_ty: syn::Type = syn::parse2(ty).unwrap();
+                assert_eq!(super::super::known_int_bounds(&parsed_ty), expected_bounds);
+            }
+
+            let nz_u8 = expand(
+                quote!(1..=100),
+                quote!(
+                    pub struct NzPct(core::num::NonZeroU8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(nz_u8.contains(":: verin :: AtMost < 100i128 >"));
+            assert!(nz_u8.contains("const fn const_new < const N : :: core :: primitive :: u8 >"));
+            assert!(nz_u8.contains("MIN_I128 == 1i128"));
+
+            let nz_i16 = expand(
+                quote!(-5..=5),
+                quote!(
+                    pub struct NzDelta(core::num::NonZero<i16>);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(nz_i16.contains(":: verin :: Within < - 5i128 , 5i128 >"));
+            assert!(
+                nz_i16.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
+            );
         }
 
         #[test]
@@ -2558,6 +2650,24 @@ mod proptests {
                         .to_string();
                 let expected_idx = "IndexBelow < { MAX_SLOTS } >";
                 prop_assert!(const_idx.contains(expected_idx));
+
+                let nz_pct =
+                    expand(quote!(1..=100), quote!(pub struct #name(core::num::NonZeroU8);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(nz_pct.contains(":: verin :: AtMost < 100i128 >"));
+                prop_assert!(
+                    nz_pct.contains("const fn const_new < const N : :: core :: primitive :: u8 >")
+                );
+
+                let nz_delta =
+                    expand(quote!(-5..=5), quote!(pub struct #name(core::num::NonZero<i16>);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(nz_delta.contains(":: verin :: Within < - 5i128 , 5i128 >"));
+                prop_assert!(
+                    nz_delta.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
+                );
 
                 let one_widen = expand(quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);))
                     .unwrap()

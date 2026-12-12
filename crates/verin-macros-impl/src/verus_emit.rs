@@ -65,6 +65,73 @@ pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
     seg.arguments.is_empty().then_some(&seg.ident)
 }
 
+/// Extract the underlying primitive integer name (`"u8"`..`"usize"`, `"i8"`..`"isize"`,
+/// excluding `"u128"`) from a `NonZero*` alias (`NonZeroU8`, `core::num::NonZeroI32`,
+/// `std::num::NonZeroUsize`, etc.) or generic `NonZero<T>` (`core::num::NonZero<u8>`,
+/// etc.) after peeling transparent and parenthesized wrappers.
+pub(crate) fn extract_nonzero_primitive(ty: &Type) -> Option<&'static str> {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
+        return None;
+    };
+    if tp.qself.is_some() {
+        return None;
+    }
+    let seg = match tp.path.segments.len() {
+        1 => &tp.path.segments[0],
+        3 if matches!(crate::unraw_ident(&tp.path.segments[0].ident).as_str(), "core" | "std")
+            && crate::unraw_ident(&tp.path.segments[1].ident) == "num"
+            && tp.path.segments[0].arguments.is_empty()
+            && tp.path.segments[1].arguments.is_empty() =>
+        {
+            &tp.path.segments[2]
+        }
+        _ => return None,
+    };
+    let seg_name = crate::unraw_ident(&seg.ident);
+    if seg_name == "NonZero" {
+        let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
+            return None;
+        };
+        if args.args.len() != 1 {
+            return None;
+        }
+        let syn::GenericArgument::Type(inner) = &args.args[0] else {
+            return None;
+        };
+        return match extract_primitive_ident(inner).map(crate::unraw_ident).as_deref() {
+            Some("u8") => Some("u8"),
+            Some("u16") => Some("u16"),
+            Some("u32") => Some("u32"),
+            Some("u64") => Some("u64"),
+            Some("usize") => Some("usize"),
+            Some("i8") => Some("i8"),
+            Some("i16") => Some("i16"),
+            Some("i32") => Some("i32"),
+            Some("i64") => Some("i64"),
+            Some("i128") => Some("i128"),
+            Some("isize") => Some("isize"),
+            _ => None,
+        };
+    }
+    if !seg.arguments.is_empty() {
+        return None;
+    }
+    match seg_name.as_str() {
+        "NonZeroU8" => Some("u8"),
+        "NonZeroU16" => Some("u16"),
+        "NonZeroU32" => Some("u32"),
+        "NonZeroU64" => Some("u64"),
+        "NonZeroUsize" => Some("usize"),
+        "NonZeroI8" => Some("i8"),
+        "NonZeroI16" => Some("i16"),
+        "NonZeroI32" => Some("i32"),
+        "NonZeroI64" => Some("i64"),
+        "NonZeroI128" => Some("i128"),
+        "NonZeroIsize" => Some("isize"),
+        _ => None,
+    }
+}
+
 /// Returns `true` when `ty` is one of the 12 primitive integer types for which
 /// `vstd::laws_cmp::group_laws_cmp` and `vstd::std_specs::btree::group_btree_axioms`
 /// provide built-in `key_obeys_cmp_spec`.
@@ -211,14 +278,17 @@ fn bounds_expr(
     }
 }
 
-fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<Ident> {
+fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<(Ident, bool)> {
+    if let Some(prim) = extract_nonzero_primitive(inner_ty) {
+        return Some((format_ident!("{prim}"), false));
+    }
     let ident = extract_primitive_ident(inner_ty)?;
     let name = crate::unraw_ident(ident);
     matches!(
         name.as_str(),
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
     )
-    .then(|| format_ident!("{name}"))
+    .then(|| (format_ident!("{name}"), true))
 }
 
 fn const_value_gate_stmt(
@@ -226,7 +296,7 @@ fn const_value_gate_stmt(
     inner_ty: &Type,
     constraint: &NumericConstraint,
 ) -> Option<TokenStream> {
-    let ident = extract_const_gate_int_ident(inner_ty)?;
+    let (ident, allows_zero) = extract_const_gate_int_ident(inner_ty)?;
     let (min, max) = match constraint {
         NumericConstraint::Within { min, max } => {
             (min.verus_const_i128_arg(owner), max.verus_const_i128_arg(owner))
@@ -256,9 +326,15 @@ fn const_value_gate_stmt(
             (quote!(#zero), hi)
         }
     };
-    Some(quote! {
-        ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
-    })
+    if allows_zero {
+        Some(quote! {
+            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
+        })
+    } else {
+        Some(quote! {
+            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max, false>>();
+        })
+    }
 }
 
 pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
@@ -316,13 +392,61 @@ pub fn emit_numeric_verus(
     let mod_name = format_ident!("__verin_verus_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
-    let inv_on_inner = bounds_expr(name, constraint, signedness, &quote! { self.0.spec_inner() });
-    let inv_on_refined =
-        bounds_expr(name, constraint, signedness, &quote! { refined.spec_inner() });
-    let bounds_on_raw = bounds_expr(name, constraint, signedness, &quote! { raw });
+    let nonzero_prim = extract_nonzero_primitive(inner_ty);
+    let (
+        spec_inner_val,
+        spec_refined_val,
+        spec_raw_val,
+        spec_ref_out_val,
+        spec_val_out_val,
+        nonzero_broadcast,
+    ) = if nonzero_prim.is_some() {
+        (
+            quote! { self.0.spec_inner()@ },
+            quote! { refined.spec_inner()@ },
+            quote! { raw@ },
+            quote! { (*out)@ },
+            quote! { out@ },
+            quote! {
+                broadcast use ::verin::__private::vstd::std_specs::nonzero::axiom_nonzero_is_not_zero;
+            },
+        )
+    } else {
+        (
+            quote! { self.0.spec_inner() },
+            quote! { refined.spec_inner() },
+            quote! { raw },
+            quote! { *out },
+            quote! { out },
+            quote! {},
+        )
+    };
+    let base_inv_on_inner = bounds_expr(name, constraint, signedness, &spec_inner_val);
+    let base_inv_on_refined = bounds_expr(name, constraint, signedness, &spec_refined_val);
+    let inv_on_inner = if nonzero_prim.is_some() {
+        quote! { (#base_inv_on_inner) && ((#spec_inner_val as int) != 0) }
+    } else {
+        base_inv_on_inner
+    };
+    let inv_on_refined = if nonzero_prim.is_some() {
+        quote! { (#base_inv_on_refined) && ((#spec_refined_val as int) != 0) }
+    } else {
+        base_inv_on_refined
+    };
+    let bounds_on_raw = bounds_expr(name, constraint, signedness, &spec_raw_val);
     let bounds_on_n = bounds_expr(name, constraint, signedness, &quote! { N });
-    let bounds_on_ref_out = bounds_expr(name, constraint, signedness, &quote! { *out });
-    let bounds_on_val_out = bounds_expr(name, constraint, signedness, &quote! { out });
+    let base_bounds_on_ref_out = bounds_expr(name, constraint, signedness, &spec_ref_out_val);
+    let base_bounds_on_val_out = bounds_expr(name, constraint, signedness, &spec_val_out_val);
+    let bounds_on_ref_out = if nonzero_prim.is_some() {
+        quote! { (#base_bounds_on_ref_out) && ((#spec_ref_out_val as int) != 0) }
+    } else {
+        base_bounds_on_ref_out
+    };
+    let bounds_on_val_out = if nonzero_prim.is_some() {
+        quote! { (#base_bounds_on_val_out) && ((#spec_val_out_val as int) != 0) }
+    } else {
+        base_bounds_on_val_out
+    };
 
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let mod_pred_ty = crate::lift_relative_paths_for_child_mod(pred_ty.clone());
@@ -516,35 +640,89 @@ pub fn emit_numeric_verus(
 
     let const_new_method =
         const_value_gate_stmt(name, inner_ty, constraint).map(|const_gate_stmt| {
-            quote! {
-                /// Verified compile-time constant constructor requiring `N` to
-                /// satisfy the domain invariant at the call site.
-                #[inline]
-                #[must_use]
-                #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
-                    requires
-                        #bounds_on_n,
-                    ensures
-                        out@ == (N as int),
-                        #bounds_on_n,
-                {
-                    #const_gate_stmt
-                    match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(N) {
-                        ::core::result::Result::Ok(refined) => Self(refined),
-                        ::core::result::Result::Err(_) => {
-                            proof {
-                                assert(false);
+            if let Some(prim) = nonzero_prim {
+                let prim_ident = format_ident!("{prim}");
+                quote! {
+                    /// Verified compile-time constant constructor requiring `N` to
+                    /// be non-zero and satisfy the domain invariant at the call site.
+                    #[inline]
+                    #[must_use]
+                    #mvis const fn const_new<const N: ::core::primitive::#prim_ident>() -> (out: Self)
+                        requires
+                            (N as int) != 0,
+                            #bounds_on_n,
+                        ensures
+                            out@ == (N as int),
+                            (N as int) != 0,
+                            #bounds_on_n,
+                    {
+                        #const_gate_stmt
+                        let nz: #mod_inner_ty =
+                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(N) {
+                                ::core::option::Option::Some(v) => v,
+                                ::core::option::Option::None => {
+                                    proof {
+                                        assert(false);
+                                    }
+                                    loop
+                                        invariant
+                                            false,
+                                        decreases 0int,
+                                    {}
+                                }
+                            };
+                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(nz) {
+                            ::core::result::Result::Ok(refined) => Self(refined),
+                            ::core::result::Result::Err(_) => {
+                                proof {
+                                    assert(false);
+                                }
+                                loop
+                                    invariant
+                                        false,
+                                    decreases 0int,
+                                {}
                             }
-                            loop
-                                invariant
-                                    false,
-                                decreases 0int,
-                            {}
+                        }
+                    }
+                }
+            } else {
+                quote! {
+                    /// Verified compile-time constant constructor requiring `N` to
+                    /// satisfy the domain invariant at the call site.
+                    #[inline]
+                    #[must_use]
+                    #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
+                        requires
+                            #bounds_on_n,
+                        ensures
+                            out@ == (N as int),
+                            #bounds_on_n,
+                    {
+                        #const_gate_stmt
+                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(N) {
+                            ::core::result::Result::Ok(refined) => Self(refined),
+                            ::core::result::Result::Err(_) => {
+                                proof {
+                                    assert(false);
+                                }
+                                loop
+                                    invariant
+                                        false,
+                                    decreases 0int,
+                                {}
+                            }
                         }
                     }
                 }
             }
         });
+
+    let try_new_nonzero_ensures = if nonzero_prim.is_some() {
+        quote! { && ((#spec_raw_val as int) != 0) }
+    } else {
+        quote! {}
+    };
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -561,6 +739,8 @@ pub fn emit_numeric_verus(
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
+                    #nonzero_broadcast
+
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExDomainErr(#err_name);
@@ -571,7 +751,7 @@ pub fn emit_numeric_verus(
                         type V = int;
 
                         closed spec fn view(&self) -> int {
-                            self.0.spec_inner() as int
+                            #spec_inner_val as int
                         }
                     }
 
@@ -591,7 +771,7 @@ pub fn emit_numeric_verus(
                             requires
                                 #inv_on_refined,
                             ensures
-                                out@ == (refined.spec_inner() as int),
+                                out@ == (#spec_refined_val as int),
                         {
                             Self(refined)
                         }
@@ -601,8 +781,9 @@ pub fn emit_numeric_verus(
                         #mvis const fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
-                                    res@ == (raw as int)
+                                    res@ == (#spec_raw_val as int)
                                     && (#bounds_on_raw)
+                                    #try_new_nonzero_ensures
                                 ),
                                 out matches ::core::result::Result::Err(_) #imp !(#bounds_on_raw),
                         {
@@ -617,7 +798,7 @@ pub fn emit_numeric_verus(
                         #[must_use]
                         #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
                             ensures
-                                (*out as int) == self@,
+                                (#spec_ref_out_val as int) == self@,
                                 #bounds_on_ref_out,
                         {
                             proof {
@@ -631,7 +812,7 @@ pub fn emit_numeric_verus(
                         #[must_use]
                         #mvis fn into_inner(self) -> (out: #mod_inner_ty)
                             ensures
-                                (out as int) == self@,
+                                (#spec_val_out_val as int) == self@,
                                 #bounds_on_val_out,
                         {
                             proof {
@@ -2725,6 +2906,58 @@ mod tests {
             for ty in rejected {
                 assert!(extract_primitive_ident(ty).is_none());
             }
+
+            let valid_nz: &[(syn::Type, &str)] = &[
+                (syn::parse_quote!(NonZeroU8), "u8"),
+                (syn::parse_quote!(NonZeroU16), "u16"),
+                (syn::parse_quote!(NonZeroU32), "u32"),
+                (syn::parse_quote!(NonZeroU64), "u64"),
+                (syn::parse_quote!(NonZeroUsize), "usize"),
+                (syn::parse_quote!(NonZeroI8), "i8"),
+                (syn::parse_quote!(NonZeroI16), "i16"),
+                (syn::parse_quote!(NonZeroI32), "i32"),
+                (syn::parse_quote!(NonZeroI64), "i64"),
+                (syn::parse_quote!(NonZeroI128), "i128"),
+                (syn::parse_quote!(NonZeroIsize), "isize"),
+                (syn::parse_quote!(core::num::NonZeroU8), "u8"),
+                (syn::parse_quote!(::std::num::NonZeroI32), "i32"),
+                (syn::parse_quote!(NonZero<u8>), "u8"),
+                (syn::parse_quote!(NonZero<u16>), "u16"),
+                (syn::parse_quote!(NonZero<u32>), "u32"),
+                (syn::parse_quote!(NonZero<u64>), "u64"),
+                (syn::parse_quote!(NonZero<usize>), "usize"),
+                (syn::parse_quote!(NonZero<i8>), "i8"),
+                (syn::parse_quote!(NonZero<i16>), "i16"),
+                (syn::parse_quote!(NonZero<i32>), "i32"),
+                (syn::parse_quote!(NonZero<i64>), "i64"),
+                (syn::parse_quote!(NonZero<i128>), "i128"),
+                (syn::parse_quote!(NonZero<isize>), "isize"),
+                (syn::parse_quote!(core::num::NonZero<u16>), "u16"),
+                (syn::parse_quote!(::std::num::NonZero<i64>), "i64"),
+            ];
+            for (ty, expected) in valid_nz {
+                assert_eq!(super::super::extract_nonzero_primitive(ty), Some(*expected));
+            }
+            let rejected_nz: &[syn::Type] = &[
+                syn::parse_quote!(&NonZeroU8),
+                syn::parse_quote!(<u8 as Trait>::Item),
+                syn::parse_quote!(other::num::NonZeroU8),
+                syn::parse_quote!(core::other::NonZeroU8),
+                syn::parse_quote!(core<u8>::num::NonZeroU8),
+                syn::parse_quote!(core::num<u8>::NonZeroU8),
+                syn::parse_quote!(std::NonZeroU8),
+                syn::parse_quote!(NonZero),
+                syn::parse_quote!(NonZero<u8, u16>),
+                syn::parse_quote!(NonZero<'a>),
+                syn::parse_quote!(NonZero<u128>),
+                syn::parse_quote!(NonZero<bool>),
+                syn::parse_quote!(NonZeroU8<u8>),
+                syn::parse_quote!(NonZeroU128),
+                syn::parse_quote!(u8),
+            ];
+            for ty in rejected_nz {
+                assert!(super::super::extract_nonzero_primitive(ty).is_none());
+            }
         }
     }
 
@@ -2890,6 +3123,14 @@ mod tests {
             for (qual_ty, expected_gate) in [
                 (syn::parse_quote!(core::primitive::u8), "const_value_gate :: u8"),
                 (syn::parse_quote!(::std::primitive::i16), "const_value_gate :: i16"),
+                (
+                    syn::parse_quote!(core::num::NonZeroU8),
+                    "const_value_gate :: u8 < N , 1i128 , 100i128 , false >",
+                ),
+                (
+                    syn::parse_quote!(::std::num::NonZero<i16>),
+                    "const_value_gate :: i16 < N , 1i128 , 100i128 , false >",
+                ),
             ] {
                 let q_out = emit_numeric_verus(
                     &vis,
@@ -4215,6 +4456,8 @@ mod proptests {
                 for (qual_ty, expected_gate) in [
                     (syn::parse_quote!(core::primitive::u8), "const_value_gate :: u8"),
                     (syn::parse_quote!(::std::primitive::i16), "const_value_gate :: i16"),
+                    (syn::parse_quote!(core::num::NonZeroU8), "const_value_gate :: u8"),
+                    (syn::parse_quote!(::std::num::NonZero<i16>), "const_value_gate :: i16"),
                 ] {
                     let q_out = emit_numeric_verus(
                         &vis,

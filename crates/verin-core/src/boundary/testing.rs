@@ -9,6 +9,10 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+    NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+};
 use core::time::Duration;
 
 pub use ::proptest;
@@ -62,7 +66,9 @@ fn int_bounds_from_schema(
     carrier_max: i128,
 ) -> Option<(i128, i128)> {
     match *schema {
-        Schema::IntInterval { min, max } => Some((min, max)),
+        Schema::IntInterval { min, max } | Schema::NonZeroIntInterval { min, max } => {
+            Some((min, max))
+        }
         Schema::Empty => None,
         _ => Some((carrier_min, carrier_max)),
     }
@@ -472,25 +478,33 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
     dp_str_strategy(min_c, max_c, min_b, max_b, hint.discrete_byte_lens.as_deref(), plan)
 }
 
-/// Boundary-biased constructive `proptest` strategy for any [`Numeric`] carrier
-/// within inclusive bounds `min..=max`.
-///
-/// Weights exact boundary values (`min`, `max`, midpoint, `min + 1`, `max - 1`)
-/// alongside uniform interior draws so small property runs reliably probe edge
-/// conditions.
-pub fn bounded_int_strategy<T>(min: i128, max: i128) -> BoxedStrategy<T>
-where
-    T: Numeric + core::fmt::Debug + 'static,
-{
-    let lo = min.max(T::MIN_I128);
-    let hi = max.min(T::MAX_I128);
+fn bounded_i128_strategy(mut lo: i128, mut hi: i128, allows_zero: bool) -> BoxedStrategy<i128> {
+    if !allows_zero {
+        if lo == 0 {
+            lo = 1;
+        }
+        if hi == 0 {
+            hi = -1;
+        }
+    }
     if lo > hi {
         return rejecting_strategy("empty bounded integer interval");
     }
     if lo == hi {
-        return proptest::strategy::Just(lo)
-            .prop_filter_map("admissible bounded integer", T::from_i128)
-            .boxed();
+        return proptest::strategy::Just(lo).boxed();
+    }
+    if !allows_zero && lo < 0 && hi > 0 {
+        let mid_neg = lo.wrapping_add_unsigned((-1_i128).abs_diff(lo) / 2);
+        let mid_pos = 1_i128.wrapping_add_unsigned(hi.abs_diff(1) / 2);
+        let near_lo = lo.saturating_add(1).min(-1);
+        let near_hi = hi.saturating_sub(1).max(1);
+        let edges = alloc::vec![lo, near_lo, mid_neg, -1, 1, mid_pos, near_hi, hi];
+        return proptest::prop_oneof![
+            1 => proptest::sample::select(edges),
+            3 => lo..=-1_i128,
+            3 => 1_i128..=hi,
+        ]
+        .boxed();
     }
     let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
@@ -505,8 +519,22 @@ where
         1 => proptest::sample::select(edges),
         3 => lo..=hi,
     ]
-    .prop_filter_map("admissible bounded integer", T::from_i128)
     .boxed()
+}
+
+/// Boundary-biased constructive `proptest` strategy for any [`Numeric`] carrier
+/// within inclusive bounds `min..=max`.
+///
+/// Weights exact boundary values (`min`, `max`, midpoint, `min + 1`, `max - 1`)
+/// alongside uniform interior draws so small property runs reliably probe edge
+/// conditions.
+pub fn bounded_int_strategy<T>(min: i128, max: i128) -> BoxedStrategy<T>
+where
+    T: Numeric + core::fmt::Debug + 'static,
+{
+    bounded_i128_strategy(min.max(T::MIN_I128), max.min(T::MAX_I128), T::ALLOWS_ZERO)
+        .prop_filter_map("admissible bounded integer", T::from_i128)
+        .boxed()
 }
 
 fn raw_int_schema_strategy<T>(schema: &Schema) -> BoxedStrategy<T>
@@ -1525,6 +1553,8 @@ impl Arbitrary for Schema {
     fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
         let int_interval = (proptest::arbitrary::any::<i128>(), proptest::arbitrary::any::<i128>())
             .prop_map(|(a, b)| Self::IntInterval { min: a.min(b), max: a.max(b) });
+        let nonzero_int_interval = (i128::MIN..=-1_i128, 1_i128..=i128::MAX)
+            .prop_map(|(min, max)| Self::NonZeroIntInterval { min, max });
         let float_interval =
             (f64::range_strategy(-1_000.0, 1_000.0), f64::range_strategy(-1_000.0, 1_000.0))
                 .prop_map(|(a, b)| Self::FloatInterval { min: a.min(b), max: a.max(b) });
@@ -1580,6 +1610,7 @@ impl Arbitrary for Schema {
         let empty = proptest::strategy::Just(Self::Empty);
         proptest::prop_oneof![
             int_interval,
+            nonzero_int_interval,
             float_interval,
             float32_interval,
             str_schema,
@@ -1645,7 +1676,30 @@ macro_rules! impl_int_refined_sample {
     };
 }
 
-impl_int_refined_sample!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+impl_int_refined_sample!(
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroUsize,
+);
 
 impl RefinedSample for String {
     fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
@@ -1909,20 +1963,32 @@ fn assert_int_boundaries_impl(
     carrier_max: i128,
     try_ok: &mut dyn FnMut(i128) -> bool,
 ) {
-    if let Schema::IntInterval { min, max } = *schema {
+    let (min, max, excludes_zero) = match *schema {
+        Schema::IntInterval { min, max } => (min, max, false),
+        Schema::NonZeroIntInterval { min, max } => (min, max, true),
+        _ => return,
+    };
+    if excludes_zero {
+        for v in [min, -1, 1, max] {
+            assert!(try_ok(v), "schema value {v} must be accepted");
+            assert!(schema.denotes_i128(v));
+        }
+        assert!(!try_ok(0), "0 must be rejected for non-zero integer schema");
+        assert!(!schema.denotes_i128(0));
+    } else {
         let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
         for v in [min, max, mid] {
             assert!(try_ok(v), "schema value {v} must be accepted");
             assert!(schema.denotes_i128(v));
         }
-        if let Some(below) = min.checked_sub(1).filter(|&v| v >= carrier_min) {
-            assert!(!try_ok(below), "min - 1 ({below}) must be rejected");
-            assert!(!schema.denotes_i128(below));
-        }
-        if let Some(above) = max.checked_add(1).filter(|&v| v <= carrier_max) {
-            assert!(!try_ok(above), "max + 1 ({above}) must be rejected");
-            assert!(!schema.denotes_i128(above));
-        }
+    }
+    if let Some(below) = min.checked_sub(1).filter(|&v| v >= carrier_min) {
+        assert!(!try_ok(below), "min - 1 ({below}) must be rejected");
+        assert!(!schema.denotes_i128(below));
+    }
+    if let Some(above) = max.checked_add(1).filter(|&v| v <= carrier_max) {
+        assert!(!try_ok(above), "max + 1 ({above}) must be rejected");
+        assert!(!schema.denotes_i128(above));
     }
 }
 
@@ -1945,7 +2011,30 @@ macro_rules! impl_int_boundary_probe {
     };
 }
 
-impl_int_boundary_probe!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+impl_int_boundary_probe!(
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroUsize,
+);
 
 fn synthesize_utf8_str(char_count: usize, min_bytes: usize, filler: char) -> String {
     let mut extra = min_bytes.saturating_sub(char_count);
@@ -3932,6 +4021,11 @@ mod tests {
 
         #[test]
         fn probes_all_integer_widths_carrier_edges_opaque_and_strings() {
+            use core::num::{
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
+                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+            };
+
             assert_boundaries::<DomI8>();
             assert_boundaries::<DomI16>();
             assert_boundaries::<DomI32>();
@@ -3953,6 +4047,82 @@ mod tests {
             assert_boundaries::<super::super::test_support::Utf8DenseStr>();
             assert_boundaries::<super::super::test_support::Utf8WideStr>();
             assert_boundaries::<super::super::test_support::SpaceOnlyStr>();
+
+            macro_rules! probe_nonzero_dom {
+                ($dom:ident, $ty:ty, $lo:expr, $hi:expr) => {{
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                    struct $dom(crate::kernel::Refined<$ty, crate::primitive::Within<$lo, $hi>>);
+                    impl crate::kernel::Value for $dom {}
+                    impl crate::kernel::DomainType for $dom {
+                        type Raw = $ty;
+                        type Predicate = crate::primitive::Within<$lo, $hi>;
+                        type Error = crate::primitive::RangeError<$ty>;
+                        fn try_new(raw: Self::Raw) -> Result<Self, Self::Error> {
+                            crate::kernel::Refined::try_new(raw).map(Self)
+                        }
+                        fn as_inner(&self) -> &Self::Raw {
+                            self.0.as_inner()
+                        }
+                        fn into_inner(self) -> Self::Raw {
+                            self.0.into_inner()
+                        }
+                        fn as_refined(
+                            &self,
+                        ) -> &crate::kernel::Refined<Self::Raw, Self::Predicate> {
+                            &self.0
+                        }
+                        fn into_refined(
+                            self,
+                        ) -> crate::kernel::Refined<Self::Raw, Self::Predicate> {
+                            self.0
+                        }
+                        fn from_refined(
+                            r: crate::kernel::Refined<Self::Raw, Self::Predicate>,
+                        ) -> Self {
+                            Self(r)
+                        }
+                        fn schema() -> crate::algebra::Schema {
+                            <Self::Predicate as crate::algebra::PredicateSchema<Self::Raw>>::schema(
+                            )
+                        }
+                    }
+                    assert_boundaries::<$dom>();
+                    let mut runner =
+                        proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
+                            cases: 4,
+                            max_local_rejects: 0,
+                            failure_persistence: None,
+                            ..proptest::test_runner::Config::default()
+                        });
+                    let strat = <$ty as super::super::RefinedSample>::refined_strategy::<
+                        crate::primitive::Within<$lo, $hi>,
+                    >();
+                    runner
+                        .run(&strat, |r| {
+                            let d = $dom::from_refined(r);
+                            assert_eq!(*d.as_inner(), *d.as_refined().as_inner());
+                            let _ = d.into_inner();
+                            Ok(())
+                        })
+                        .unwrap();
+                    let sample =
+                        $dom::try_new(<$ty as crate::primitive::Numeric>::from_i128($hi).unwrap())
+                            .unwrap();
+                    let _ = sample.into_refined();
+                }};
+            }
+
+            probe_nonzero_dom!(DomNzI8, NonZeroI8, -5, 5);
+            probe_nonzero_dom!(DomNzI16, NonZeroI16, -5, 5);
+            probe_nonzero_dom!(DomNzI32, NonZeroI32, -5, 5);
+            probe_nonzero_dom!(DomNzI64, NonZeroI64, -5, 5);
+            probe_nonzero_dom!(DomNzI128, NonZeroI128, -5, 5);
+            probe_nonzero_dom!(DomNzIsize, NonZeroIsize, -5, 5);
+            probe_nonzero_dom!(DomNzU8, NonZeroU8, 1, 10);
+            probe_nonzero_dom!(DomNzU16, NonZeroU16, 1, 10);
+            probe_nonzero_dom!(DomNzU32, NonZeroU32, 1, 10);
+            probe_nonzero_dom!(DomNzU64, NonZeroU64, 1, 10);
+            probe_nonzero_dom!(DomNzUsize, NonZeroUsize, 1, 10);
         }
     }
 
@@ -3981,6 +4151,8 @@ mod tests {
 
         #[test]
         fn generates_values_in_bounds_including_full_i128_extremes() {
+            use core::num::{NonZeroI8, NonZeroU8};
+
             let cfg = || Config { cases: 32, failure_persistence: None, ..Config::default() };
             TestRunner::new(cfg())
                 .run(&bounded_int_strategy::<u16>(10, 20), |v| {
@@ -4038,6 +4210,48 @@ mod tests {
                 saw_mid |= v == 500_000_000;
             }
             assert!(saw_mid);
+
+            // NonZero carriers: empty (0, 0), trimmed endpoints (0..=5, -5..=0),
+            // straddling zero (-10..=10), positive-only, negative-only, and singleton.
+            let mut nz_runner = TestRunner::new(cfg());
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &bounded_int_strategy::<NonZeroI8>(0, 0),
+                    &mut nz_runner,
+                )
+                .is_err()
+            );
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<NonZeroI8>(0, 5), |v| {
+                    assert!((1..=5).contains(&v.get()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<NonZeroI8>(-5, 0), |v| {
+                    assert!((-5..=-1).contains(&v.get()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<NonZeroI8>(-10, 10), |v| {
+                    assert!((-10..=10).contains(&v.get()));
+                    assert_ne!(v.get(), 0);
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<NonZeroU8>(1, 10), |v| {
+                    assert!((1..=10).contains(&v.get()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<NonZeroU8>(7, 7), |v| {
+                    assert_eq!(v.get(), 7);
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
@@ -6466,6 +6680,8 @@ mod proptests {
 
             #[test]
             fn samples_stay_within_clamped_bounds(a in -1000_i128..=1000_i128, b in -1000_i128..=1000_i128) {
+                use core::num::{NonZeroI16, NonZeroU16};
+
                 let lo = a.min(b);
                 let hi = a.max(b);
                 let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
@@ -6486,6 +6702,41 @@ mod proptests {
                 TestRunner::new(cfg)
                     .run(&bounded_int_strategy::<i16>(lo, hi), |v| {
                         prop_assert!((lo..=hi).contains(&i128::from(v)));
+                        Ok(())
+                    })
+                    .unwrap();
+
+                let nz_cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                let mut nz_runner = TestRunner::new(nz_cfg.clone());
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &bounded_int_strategy::<NonZeroI16>(0, 0),
+                        &mut nz_runner,
+                    )
+                    .is_err()
+                );
+                TestRunner::new(nz_cfg.clone())
+                    .run(&bounded_int_strategy::<NonZeroI16>(-10, 10), |v| {
+                        prop_assert!((-10..=10).contains(&v.get()));
+                        prop_assert_ne!(v.get(), 0);
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(nz_cfg.clone())
+                    .run(&bounded_int_strategy::<NonZeroI16>(0, 10), |v| {
+                        prop_assert!((1..=10).contains(&v.get()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(nz_cfg.clone())
+                    .run(&bounded_int_strategy::<NonZeroI16>(-10, 0), |v| {
+                        prop_assert!((-10..=-1).contains(&v.get()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(nz_cfg)
+                    .run(&bounded_int_strategy::<NonZeroU16>(1, 10), |v| {
+                        prop_assert!((1..=10).contains(&v.get()));
                         Ok(())
                     })
                     .unwrap();

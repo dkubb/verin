@@ -11,29 +11,66 @@ description: >
 Follow this playbook whenever defining validated domain types, API payloads, or
 verified functions with `verin`.
 
+## 0. Prefer Structural Rust Types First, Invariants Second
+
+Before writing a `verin` predicate or Verus proof, exhaust what Rust's own
+structural type system makes unrepresentable at zero runtime and proof cost:
+
+- **Enums / ADTs over booleans & status flags:** Replace correlated `bool` or
+    `Option` fields with an `enum` whose variants carry only the data valid in
+    each state.
+- **`Option<T>` over sentinel values:** Never encode absence as `0`, `-1`, or
+    `""`.
+- **Fixed-size arrays `[T; N]` over length-checked `Vec<T>`:** Use `[T; N]`
+    when the count is statically fixed.
+- **`core::num::NonZero*` / `NonZero<T>` over unconstrained `>= 1` or `!= 0`
+    checks:** Use `NonZeroU8`..`NonZeroUsize` or `NonZeroI8`..`NonZeroIsize`
+    (preserving the `Option<Self>` niche!) instead of wrapping `u8` with `1..`
+    or `i32` with a manual non-zero guard. Combine `NonZero*` with
+    `#[verin::domain(...)]` when an upper or tighter range bound is also needed
+    (e.g., `#[verin::domain(1..=100)] pub struct NonZeroPercent(NonZeroU8);`
+    auto-canonicalizes to `AtMost<100>`, preserves `size_of::<Option<Self>>() ==
+    1`, and exposes `const_new::<50>()`).
+- **Then layer `verin` and Verus** for value-level invariants Rust's structural
+    type system cannot express (numeric ranges, normalized strings, bounded or
+    distinct collections, cross-field model invariants, and formal proofs).
+
 ## 1. Choose the Least-Power Primitive
 
-1. **Integer ranges & array indices:** Use `#[verin::domain(min..=max)]`,
-    `#[verin::domain(min..)]`, `#[verin::domain(..=max)]`, or
-    `#[verin::domain(index_below(N))]`.
-    - On a direct primitive carrier, partial ranges pinning one endpoint to
-        the carrier minimum or maximum (such as unsigned `0..=MAX`)
-        auto-canonicalize to `AtMost<MAX>` / `AtLeast<MIN>` (dropping the
-        unreachable error arm). Full-carrier ranges and aliased/opaque carrier
-        spellings keep both endpoints unless written with one-sided syntax
-        (`..=MAX` / `MIN..`).
+1. **Integer ranges, `NonZero<T>`, & array indices:** Use
+    `#[verin::domain(min..=max)]`, `#[verin::domain(min..)]`,
+    `#[verin::domain(..=max)]`, or `#[verin::domain(index_below(N))]` on
+    built-in integers (`i8..=i128`, `isize`, `u8..=u64`, `usize`) or
+    `core::num::NonZero` carriers (`NonZeroU8`..`NonZeroUsize`,
+    `NonZeroI8`..`NonZeroIsize`, or `NonZero<T>`).
+    - Named `const` path bounds are supported across numeric, `index_below`,
+        collection (`len`, `len_entries`), and string (`chars`, `bytes`)
+        domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`). When the type
+        is verified by Verus, declare referenced `const` bounds inside
+        `verin::verus! { pub const MAX: u16 = 256; }` so Z3 can inspect them.
+    - On a direct primitive or `NonZero*` carrier, partial ranges pinning one
+        endpoint to the carrier minimum or maximum (such as `0..=MAX` on `u8`
+        or `1..=MAX` on `NonZeroU8`) auto-canonicalize to `AtMost<MAX>` /
+        `AtLeast<MIN>` (dropping the unreachable error arm). On `NonZero*`
+        domains, `const_new<const N: prim>()` accepts the underlying primitive
+        integer and rejects `0` and out-of-range constants at compile time;
+        signed `NonZeroI*` ranges spanning `0` emit `not: { const: 0 }` in JSON
+        Schema and sample zero-free in `proptest`. Full-carrier ranges and
+        aliased/opaque carrier spellings keep both endpoints unless written
+        with one-sided syntax (`..=MAX` / `MIN..`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
         numeric and index `Implies` edges; invalid widenings fail to compile.
         (For `Duration` domains, use `try_weaken` for checked conversion.)
 1. **Finite closed sets:** Use `#[verin::closed_set]` with
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
-    total, panic-free indexed tables over every variant.
+    total, panic-free indexed tables over every variant. Add `no_proptest` when
+    supplying a custom `Arbitrary` impl.
 1. **Strings & relative paths:** Put ingress canonicalizers inside
     `normalize(...)` (`trim`, `trim_ascii`, `ascii_uppercase`,
     `ascii_lowercase`) and pure checks after (`chars(N)` / `chars(min..=max)`,
     `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)`, `non_empty`,
     `each_char(...)` including `ascii_hexdigit`, `ascii_hexdigit_lower`,
-    `ascii_hexdigit_upper`, `printable_line`, `normal_relative_path`,
+    `ascii_hexdigit_upper`, top-level `printable_line`, `normal_relative_path`,
     `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
     view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
     impl, and `error_copy` when a custom predicate error implements
@@ -42,12 +79,18 @@ verified functions with `verin`.
     as `#[verin::domain(250ms..=30s)]`.
 1. **Collections:** Use `len(min..=max)` + optional `distinct` /
     `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
-    `BTreeMap<K, V>`. When `min >= 1`, `.first()` and `.last()` return `&T`
-    without `Option`.
+    `BTreeMap<K, V>`, including generic collection domains such as
+    `pub struct BoundedItems<T>(Vec<T>);` and
+    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. When `min >= 1`,
+    `.first()` and `.last()` return `&T` without `Option`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
-    such as `#[verin(2025-01-01..=2035-12-31)]`), and struct-level cross-field
-    checks:
+    such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
+    cross-field checks. Models composed solely of already-validated `verin`
+    domain types (no inline `#[verin(...)]` or `#[verin::check]` clauses)
+    expand directly to infallible `new(...)` constructors, getters,
+    `into_parts()`, strict `serde`, `schemars`, `proptest`, and Verus `View` /
+    `type_invariant` forwarding. For checked models:
     - `#[verin::check(Variant, "message", exec = Self::check_fn)]` validates
         borrowed fields *before* constructing `Self` and embeds
         `CheckedModelSeal`, allowing derived `Copy`/`Clone` in plain Rust only
@@ -104,6 +147,16 @@ verified functions with `verin`.
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
+    For manual capped deserialization on custom types, reuse the helpers in
+    `verin::serde_caps` (`deserialize_capped_string`, `deserialize_capped_vec`,
+    `deserialize_capped_map`).
+- **Workspace feature-unification controls:** When a Cargo workspace unifies
+    `verin/serde` or `verin/schemars` across crates that do not depend on
+    `serde` or `schemars`, annotate `#[verin::domain(...)]`,
+    `#[verin::closed_set(...)]`, or `#[verin::model(...)]` with `no_serde`,
+    `no_schemars`, `serde_cfg(feature = "...")`, or
+    `schemars_cfg(feature = "...")` to opt out or gate generated impls on a
+    crate-local feature.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
@@ -127,14 +180,17 @@ verified functions with `verin`.
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).
-- **Optional Verus formal verification:** Wrap functions or `impl` blocks with
-    `verin::verus! { ... }`. Under plain `cargo`, specs and `proof { ... }`
-    blocks are stripped with zero `vstd` dependency. Under `cargo verus verify`
-    (with `features = ["verus"]`), Verus-eligible `#[verin::domain]`,
-    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`)
-    declarations automatically carry `#[verifier::type_invariant]` and `View` /
-    `spec_<field>` accessors into caller proofs (non-eligible shapes fall back
-    cleanly to plain Rust).
+- **Optional Verus formal verification:** Wrap functions, `impl` blocks,
+    `struct`s, `enum`s, `const`s, or `ghost struct`s with
+    `verin::verus! { ... }` (including `while` / `for` / `loop` specification
+    clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
+    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped
+    with zero `vstd` dependency. Under `cargo verus verify` (with
+    `features = ["verus"]`), Verus-eligible `#[verin::domain]`,
+    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`,
+    plus composite models) declarations automatically carry
+    `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
+    caller proofs (non-eligible shapes fall back cleanly to plain Rust).
 
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 

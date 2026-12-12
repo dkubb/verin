@@ -4,20 +4,28 @@
 use core::error::Error;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::marker::PhantomData;
+use core::num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+    NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+};
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Value, force_gate};
 
 /// Sealed trait for built-in integers supported by numeric range predicates.
 ///
-/// Covers `i8..=i128`, `isize`, `u8..=u64`, and `usize` (`u128` is excluded
-/// because it cannot widen losslessly into `i128`).
+/// Covers `i8..=i128`, `isize`, `u8..=u64`, `usize`, and their corresponding
+/// `core::num::NonZero` carriers (`u128` and `NonZeroU128` are excluded because
+/// they cannot widen losslessly into `i128`).
 pub trait Numeric: Sealed + Value + Copy + Ord + Debug + Display {
     /// Minimum representable value of `Self` as `i128`.
     const MIN_I128: i128;
 
     /// Maximum representable value of `Self` as `i128`.
     const MAX_I128: i128;
+
+    /// Whether `0` is a valid inhabitant of `Self` (`false` for `NonZero*` carriers).
+    const ALLOWS_ZERO: bool = true;
 
     /// Losslessly widen `self` into `i128`.
     fn to_i128(self) -> i128;
@@ -52,7 +60,48 @@ macro_rules! impl_numeric {
     };
 }
 
+macro_rules! impl_nonzero_numeric {
+    ($(($nz:ty, $prim:ty)),* $(,)?) => {
+        $(
+            impl Sealed for $nz {}
+            impl Numeric for $nz {
+                #[allow(clippy::cast_lossless)]
+                const MIN_I128: i128 = <$nz>::MIN.get() as i128;
+
+                #[allow(clippy::cast_lossless)]
+                const MAX_I128: i128 = <$nz>::MAX.get() as i128;
+
+                const ALLOWS_ZERO: bool = false;
+
+                #[inline]
+                #[allow(clippy::cast_lossless)]
+                fn to_i128(self) -> i128 {
+                    self.get() as i128
+                }
+
+                #[inline]
+                fn from_i128(value: i128) -> Option<Self> {
+                    <$prim>::try_from(value).ok().and_then(Self::new)
+                }
+            }
+        )*
+    };
+}
+
 impl_numeric!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+impl_nonzero_numeric!(
+    (NonZeroI8, i8),
+    (NonZeroI16, i16),
+    (NonZeroI32, i32),
+    (NonZeroI64, i64),
+    (NonZeroI128, i128),
+    (NonZeroIsize, isize),
+    (NonZeroU8, u8),
+    (NonZeroU16, u16),
+    (NonZeroU32, u32),
+    (NonZeroU64, u64),
+    (NonZeroUsize, usize),
+);
 
 /// Atomic error returned when a value falls strictly below an inclusive minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,6 +197,10 @@ impl<T: Numeric, const MIN: i128, const MAX: i128> Gate for WithinGate<T, MIN, M
         assert!(MIN <= MAX, "Within<MIN, MAX>: MIN must be <= MAX");
         assert!(MIN >= T::MIN_I128, "Within<MIN, MAX>: MIN is below carrier minimum");
         assert!(MAX <= T::MAX_I128, "Within<MIN, MAX>: MAX exceeds carrier maximum");
+        assert!(
+            T::ALLOWS_ZERO || !(MIN == 0 && MAX == 0),
+            "Within<0, 0>: non-zero carrier has no valid value in 0..=0"
+        );
     };
 }
 
@@ -233,21 +286,25 @@ pub mod const_value_gate {
     macro_rules! impl_const_value_gates {
         ($($ty:ident),* $(,)?) => {
             $(
-                /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`.
+                /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`
+                /// (and `VAL != 0` when `ALLOWS_ZERO` is `false`).
                 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
                 pub struct $ty<
                     const VAL: core::primitive::$ty,
                     const MIN: core::primitive::i128,
                     const MAX: core::primitive::i128,
+                    const ALLOWS_ZERO: bool = true,
                 >;
 
                 #[cfg(all(feature = "verus", verus_keep_ghost))]
                 vstd::prelude::verus! {
-                    /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`.
+                    /// Compile-time gate enforcing `MIN <= (VAL as i128) <= MAX`
+                    /// (and `VAL != 0` when `ALLOWS_ZERO` is `false`).
                     pub struct $ty<
                         const VAL: core::primitive::$ty,
                         const MIN: core::primitive::i128,
                         const MAX: core::primitive::i128,
+                        const ALLOWS_ZERO: bool = true,
                     >;
                 }
 
@@ -255,18 +312,21 @@ pub mod const_value_gate {
                     const VAL: core::primitive::$ty,
                     const MIN: core::primitive::i128,
                     const MAX: core::primitive::i128,
-                > Sealed for $ty<VAL, MIN, MAX>
+                    const ALLOWS_ZERO: bool,
+                > Sealed for $ty<VAL, MIN, MAX, ALLOWS_ZERO>
                 {}
 
                 impl<
                     const VAL: core::primitive::$ty,
                     const MIN: core::primitive::i128,
                     const MAX: core::primitive::i128,
-                > Gate for $ty<VAL, MIN, MAX>
+                    const ALLOWS_ZERO: bool,
+                > Gate for $ty<VAL, MIN, MAX, ALLOWS_ZERO>
                 {
                     #[allow(clippy::cast_lossless)]
                     const VALID: () = {
                         let v = VAL as core::primitive::i128;
+                        assert!(ALLOWS_ZERO || v != 0, "constant value 0 is invalid for non-zero carrier");
                         assert!(v >= MIN, "constant value is below the allowed minimum");
                         assert!(v <= MAX, "constant value exceeds the allowed maximum");
                     };

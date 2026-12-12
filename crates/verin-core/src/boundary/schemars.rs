@@ -454,6 +454,16 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             obj.insert(String::from("maximum"), i128_to_json_bound(*max, true));
             JsonSchemaVal::from(obj)
         }
+        Schema::NonZeroIntInterval { min, max } => {
+            let mut obj = Map::new();
+            obj.insert(String::from("type"), Value::from("integer"));
+            obj.insert(String::from("minimum"), i128_to_json_bound(*min, false));
+            obj.insert(String::from("maximum"), i128_to_json_bound(*max, true));
+            let mut not_zero = Map::new();
+            not_zero.insert(String::from("const"), Value::from(0_i64));
+            obj.insert(String::from("not"), Value::Object(not_zero));
+            JsonSchemaVal::from(obj)
+        }
         Schema::FloatInterval { min, max } => {
             let mut obj = Map::new();
             obj.insert(String::from("type"), Value::from("number"));
@@ -1000,6 +1010,14 @@ mod tests {
             assert_eq!(int_obj.get("type"), Some(&Value::from("integer")));
             assert_eq!(int_obj.get("minimum"), Some(&Value::from(-10_i64)));
             assert_eq!(int_obj.get("maximum"), Some(&Value::from(42_i64)));
+
+            let nz_obj =
+                into_object(schema_to_schemars(&Schema::NonZeroIntInterval { min: -10, max: 42 }))
+                    .unwrap();
+            assert_eq!(nz_obj.get("type"), Some(&Value::from("integer")));
+            assert_eq!(nz_obj.get("minimum"), Some(&Value::from(-10_i64)));
+            assert_eq!(nz_obj.get("maximum"), Some(&Value::from(42_i64)));
+            assert_eq!(nz_obj.get("not").and_then(|v| v.get("const")), Some(&Value::from(0_i64)));
 
             // Exact integer precision above 2^53 (i64 and u64) + i128 fallback.
             let big_u64 = into_object(schema_to_schemars(&Schema::IntInterval {
@@ -2617,6 +2635,16 @@ mod proptests {
                 } else {
                     prop_assert!(false);
                 }
+
+                let nz_min = -(min_i.abs() + 1);
+                let nz_max = max_i.abs() + 1;
+                let nz_val = Value::from(schema_to_schemars(&Schema::NonZeroIntInterval {
+                    min: nz_min,
+                    max: nz_max,
+                }));
+                let nz_obj = nz_val.as_object().unwrap();
+                prop_assert_eq!(nz_obj.get("type"), Some(&Value::from("integer")));
+                prop_assert_eq!(&nz_obj["not"]["const"], &Value::from(0_i64));
 
                 // Cover u64-exact (> i64::MAX) and i128-f64 fallback arms.
                 let wide_u64 = Value::from(schema_to_schemars(&Schema::IntInterval {
