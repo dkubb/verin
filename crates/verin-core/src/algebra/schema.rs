@@ -1100,6 +1100,26 @@ fn intersect_str_closed_set(
     }
 }
 
+fn intersect_float64_bounds(a1: f64, b1: f64, a2: f64, b2: f64) -> Schema {
+    if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
+        Schema::Empty
+    } else {
+        let min = a1.max(a2).max(f64::MIN);
+        let max = b1.min(b2).min(f64::MAX);
+        if min > max { Schema::Empty } else { Schema::FloatInterval { min, max } }
+    }
+}
+
+fn intersect_float32_bounds(a1: f32, b1: f32, a2: f32, b2: f32) -> Schema {
+    if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
+        Schema::Empty
+    } else {
+        let min = a1.max(a2).max(f32::MIN);
+        let max = b1.min(b2).min(f32::MAX);
+        if min > max { Schema::Empty } else { Schema::Float32Interval { min, max } }
+    }
+}
+
 impl Schema {
     /// Exact intersection of two schemas (`self ∩ other`).
     ///
@@ -1117,25 +1137,24 @@ impl Schema {
             (
                 Self::FloatInterval { min: a1, max: b1 },
                 Self::FloatInterval { min: a2, max: b2 },
-            ) => {
-                if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
-                    Self::Empty
-                } else {
-                    let min = a1.max(*a2).max(f64::MIN);
-                    let max = b1.min(*b2).min(f64::MAX);
-                    if min > max { Self::Empty } else { Self::FloatInterval { min, max } }
-                }
-            }
+            ) => intersect_float64_bounds(*a1, *b1, *a2, *b2),
             (
                 Self::Float32Interval { min: a1, max: b1 },
                 Self::Float32Interval { min: a2, max: b2 },
+            ) => intersect_float32_bounds(*a1, *b1, *a2, *b2),
+            (
+                Self::Float32Interval { min: a1, max: b1 },
+                Self::FloatInterval { min: a2, max: b2 },
+            )
+            | (
+                Self::FloatInterval { min: a2, max: b2 },
+                Self::Float32Interval { min: a1, max: b1 },
             ) => {
-                if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
+                if a2.is_nan() || b2.is_nan() {
                     Self::Empty
                 } else {
-                    let min = a1.max(*a2).max(f32::MIN);
-                    let max = b1.min(*b2).min(f32::MAX);
-                    if min > max { Self::Empty } else { Self::Float32Interval { min, max } }
+                    let (a2_32, b2_32) = crate::boundary::float::f32_inward_bounds(*a2, *b2);
+                    intersect_float32_bounds(*a1, *b1, a2_32, b2_32)
                 }
             }
             (
@@ -2261,7 +2280,8 @@ mod tests {
                     f32_a.intersect(&Schema::Float32Interval { min: 0.0, max: f32::NAN }),
                     Schema::Empty
                 );
-                assert_eq!(f32_a.intersect(&flt_a), Schema::Empty);
+                assert_eq!(f32_a.intersect(&flt_a), f32_a);
+                assert_eq!(flt_a.intersect(&f32_a), f32_a);
 
                 let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"], opaque: false };
                 let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"], opaque: false };
@@ -2271,6 +2291,37 @@ mod tests {
                     Schema::ClosedSet { variants: vec!["b", "c"], opaque: false }
                 );
                 assert_eq!(cs1.intersect(&cs3), Schema::Empty);
+
+                // Mixed Float32Interval ∩ FloatInterval (in either order) narrows f64 bounds inward to f32.
+                let f32_all = Schema::Float32Interval { min: f32::MIN, max: f32::MAX };
+                let f64_unit = Schema::FloatInterval { min: 0.0, max: 1.0 };
+                let expected_unit = Schema::Float32Interval { min: 0.0_f32, max: 1.0_f32 };
+                assert_eq!(f32_all.intersect(&f64_unit), expected_unit);
+                assert_eq!(f64_unit.intersect(&f32_all), expected_unit);
+                assert_eq!(
+                    f32_all.intersect(&Schema::FloatInterval { min: 0.1, max: 0.1 }),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::FloatInterval { min: 0.1, max: 0.1 }.intersect(&f32_all),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::Float32Interval { min: f32::NAN, max: 1.0 }.intersect(&f64_unit),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::Float32Interval { min: 0.0, max: f32::NAN }.intersect(&f64_unit),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    f32_all.intersect(&Schema::FloatInterval { min: f64::NAN, max: 1.0 }),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    f32_all.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
+                    Schema::Empty
+                );
 
                 // Str ∩ ClosedSet and ClosedSet ∩ Str preserve declaration order and exact membership.
                 let tiers =
@@ -4255,6 +4306,36 @@ mod proptests {
                             }),
                         Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
                     );
+                    let f32_all = Schema::Float32Interval { min: f32::MIN, max: f32::MAX };
+                    let f64_unit = Schema::FloatInterval { min: 0.0, max: 1.0 };
+                    proptest::prop_assert_eq!(
+                        f32_all.intersect(&f64_unit),
+                        Schema::Float32Interval { min: 0.0_f32, max: 1.0_f32 }
+                    );
+                    proptest::prop_assert_eq!(
+                        f64_unit.intersect(&f32_all),
+                        Schema::Float32Interval { min: 0.0_f32, max: 1.0_f32 }
+                    );
+                    proptest::prop_assert_eq!(
+                        f32_all.intersect(&Schema::FloatInterval { min: 0.1, max: 0.1 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Float32Interval { min: f32::NAN, max: 1.0 }.intersect(&f64_unit),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Float32Interval { min: 0.0, max: f32::NAN }.intersect(&f64_unit),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f32_all.intersect(&Schema::FloatInterval { min: f64::NAN, max: 1.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f32_all.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
+                        Schema::Empty
+                    );
                     proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
 
                     #[allow(clippy::cast_precision_loss)]
@@ -4293,7 +4374,8 @@ mod proptests {
                         f32_1.intersect(&Schema::Float32Interval { min: 0.0, max: f32::NAN }),
                         Schema::Empty
                     );
-                    proptest::prop_assert_eq!(f32_1.intersect(&f1), Schema::Empty);
+                    proptest::prop_assert_eq!(f32_1.intersect(&f1), f32_1.clone());
+                    proptest::prop_assert_eq!(f1.intersect(&f32_1), f32_1);
                 }
             }
 

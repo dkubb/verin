@@ -1933,8 +1933,8 @@ mod test_support {
             fn serialize_char(self, _v: char) -> Result<Self::Ok, Self::Error> {
                 Err(ser::Error::custom("unsupported"))
             }
-            fn serialize_str(self, _v: &str) -> Result<Self::Ok, Self::Error> {
-                Err(ser::Error::custom("unsupported"))
+            fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+                Ok(format!("{v:?}"))
             }
             fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
                 Err(ser::Error::custom("unsupported"))

@@ -3738,3 +3738,82 @@ fn string_sample_hints_preserve_literals_trim_mode_and_trimmed_path_lookahead() 
         assert_eq!(mb_tree.current().as_str().len(), 5);
     }
 }
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn recursive_vec_boxed_key_escaped_refs_and_mixed_f32_schema_regressions() {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    // 1. Recursive enum nested inside Vec<RecEnumKey> still admits its unit variant key.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    )]
+    enum VecRecKey {
+        Leaf,
+        Branch(VecRecChildren),
+    }
+    impl verin::Value for VecRecKey {}
+    impl schemars::JsonSchema for VecRecKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("VecRecKey")
+        }
+        fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let children_ref = g.subschema_for::<VecRecChildren>();
+            schemars::json_schema!({
+                "oneOf": [
+                    { "const": "Leaf" },
+                    { "type": "object", "properties": { "Branch": children_ref }, "required": ["Branch"] }
+                ]
+            })
+        }
+    }
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct VecRecChildren(BTreeMap<VecRecKey, u8>);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct BoxedRec {
+        #[verin(len_entries(0..=2))]
+        children: BTreeMap<Box<BoxedRec>, u8>,
+    }
+
+    struct LegacyUnit;
+    impl verin::Predicate<f32> for LegacyUnit {
+        type Error = ();
+        fn check(value: &f32) -> Result<(), ()> {
+            if *value >= 0.0 && *value <= 1.0 { Ok(()) } else { Err(()) }
+        }
+    }
+    impl verin::PredicateSchema<f32> for LegacyUnit {
+        fn schema() -> verin::Schema {
+            verin::Schema::FloatInterval { min: 0.0, max: 1.0 }
+        }
+    }
+
+    // 1. Recursive enum nested inside Vec<VecRecKey> still admits its unit variant key.
+    let vec_schema = serde_json::to_value(schemars::schema_for!(Vec<VecRecKey>)).unwrap();
+    let vec_val = json!([{"Branch": {"Leaf": 1}}]);
+    let decoded_vec: Vec<VecRecKey> = serde_json::from_value(vec_val.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded_vec).unwrap(), vec_val);
+    assert!(
+        jsonschema::validator_for(&vec_schema).unwrap().is_valid(&vec_val),
+        "Vec<VecRecKey> schema rejected valid unit key: {vec_schema}"
+    );
+
+    // 2. Boxed recursive model key (`BTreeMap<Box<BoxedRec>, u8>`) emits `propertyNames: false`.
+    let boxed_schema = serde_json::to_value(schemars::schema_for!(BoxedRec)).unwrap();
+    let boxed_validator = jsonschema::validator_for(&boxed_schema).unwrap();
+    assert!(boxed_validator.is_valid(&json!({"children": {}})));
+    assert!(!boxed_validator.is_valid(&json!({"children": {"k": 1}})));
+
+    // 3. Legacy f32 FloatInterval predicate intersected with Finite (`Float32Interval`) stays inhabited.
+    let s1 = <verin::And<LegacyUnit, verin::Finite> as verin::PredicateSchema<f32>>::schema();
+    let s2 = <verin::And<verin::Finite, LegacyUnit> as verin::PredicateSchema<f32>>::schema();
+    assert_eq!(s1, s2);
+    assert!(s1.denotes_f64(0.5));
+    let legacy_json = serde_json::to_value(verin::schema_to_schemars(&s1)).unwrap();
+    assert!(jsonschema::validator_for(&legacy_json).unwrap().is_valid(&json!(0.5)));
+}

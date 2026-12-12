@@ -428,14 +428,14 @@ fn verify_zero_vstd(
     let manifest = consumer.manifest().as_str();
     let out = runner.run_output(
         &Program::Tool(Tool::Cargo),
-        &["tree", "--manifest-path", manifest],
+        &["tree", "--prefix", "none", "--manifest-path", manifest],
         &[],
         Some(repo_root),
     )?;
     if !out.success {
         return Err(format!("`cargo tree` failed for {label}: {}", out.stderr.trim()));
     }
-    if out.stdout.contains("vstd") {
+    if out.stdout.lines().any(|line| line.split_whitespace().next() == Some("vstd")) {
         return Err(format!("ERROR: {label} pulled vstd into its dependency tree"));
     }
     Ok(())
@@ -1099,6 +1099,19 @@ mod tests {
                     .unwrap_err()
                     .contains("cargo tree")
             );
+
+            let mut vstd_dir = FakeRunner::default();
+            vstd_dir.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "plain_consumer v0.0.0 (/tmp/vstd-checkout/tests/plain_consumer)\nverin v0.0.0 (/tmp/vstd-checkout)\n".to_owned(),
+                stderr: String::new(),
+            }));
+            vstd_dir.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: "no_std_consumer v0.0.0 (/tmp/vstd-checkout/tests/no_std_consumer)\n".to_owned(),
+                stderr: String::new(),
+            }));
+            plain_consumers(Path::new("/tmp/vstd-checkout"), &mut vstd_dir).unwrap();
 
             let mut vstd_leak = FakeRunner::default();
             vstd_leak.push_output(Ok(CommandOutput {
@@ -1937,6 +1950,23 @@ mod proptests {
                 let mut bad_tree = FakeRunner::default();
                 bad_tree.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "x".to_owned() }));
                 prop_assert!(plain_consumers(&root, &mut bad_tree).is_err());
+
+                let mut vstd_dir = FakeRunner::default();
+                vstd_dir.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: format!(
+                        "plain_consumer v0.0.0 (/{seg}/vstd-checkout/tests/plain_consumer)\nverin v0.0.0 (/{seg}/vstd-checkout)\n"
+                    ),
+                    stderr: String::new(),
+                }));
+                vstd_dir.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: format!(
+                        "no_std_consumer v0.0.0 (/{seg}/vstd-checkout/tests/no_std_consumer)\n"
+                    ),
+                    stderr: String::new(),
+                }));
+                prop_assert!(plain_consumers(&root, &mut vstd_dir).is_ok());
 
                 let mut vstd_leak = FakeRunner::default();
                 vstd_leak.push_output(Ok(CommandOutput { success: true, stdout: "ok".to_owned(), stderr: String::new() }));

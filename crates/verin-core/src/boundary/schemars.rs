@@ -1,10 +1,13 @@
 //! `schemars` JSON Schema / `OpenAPI` adapter derived directly from
 //! [`crate::Schema`].
 
+extern crate std;
+
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::any::TypeId;
+use std::cell::RefCell;
 
 pub use ::schemars;
 use schemars::Schema as JsonSchemaVal;
@@ -150,8 +153,35 @@ fn int_range_regex(lo: i128, hi: i128) -> String {
     alloc::format!("^(?:{})$", parts.join("|"))
 }
 
-const ACTIVE_MODEL_SENTINEL_PREFIX: &str = "__verin_active_model_";
-const ACTIVE_MODEL_BACKFILL_KEY: &str = "__verin_active_backfill";
+#[derive(Clone, PartialEq, Eq)]
+enum ActiveModelState {
+    Entered,
+    ResolvingRef,
+    Resolved(String),
+}
+
+struct ActiveModelEntry {
+    schema_id: Cow<'static, str>,
+    state: ActiveModelState,
+}
+
+std::thread_local! {
+    static ACTIVE_MODELS: RefCell<Vec<ActiveModelEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ActiveModelGuard;
+
+impl Drop for ActiveModelGuard {
+    fn drop(&mut self) {
+        ACTIVE_MODELS.with(|stack| {
+            drop(stack.borrow_mut().pop());
+        });
+    }
+}
+
+fn is_active_model_id(schema_id: &str) -> bool {
+    ACTIVE_MODELS.with(|stack| stack.borrow().iter().any(|e| e.schema_id.as_ref() == schema_id))
+}
 
 fn defs_ref_prefix(generator: &SchemarsGenerator) -> String {
     let path = generator.settings().definitions_path.as_ref();
@@ -160,9 +190,53 @@ fn defs_ref_prefix(generator: &SchemarsGenerator) -> String {
     alloc::format!("#{path}/")
 }
 
-fn is_active_model_ref(defs: &Map<String, Value>, ref_str: &str) -> bool {
-    defs.iter()
-        .any(|(k, v)| k.starts_with(ACTIVE_MODEL_SENTINEL_PREFIX) && v.as_str() == Some(ref_str))
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_ref_name(encoded: &str) -> Option<String> {
+    let bytes = encoded.as_bytes();
+    let mut raw = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            raw.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            raw.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(raw).ok()?;
+    let mut out = String::with_capacity(decoded.len());
+    let mut chars = decoded.chars();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            match chars.next() {
+                Some('0') | None => out.push('~'),
+                Some('1') => out.push('/'),
+                Some(other) => {
+                    out.push('~');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+fn resolved_def_name(ref_str: &str, ref_prefix: &str) -> Option<String> {
+    decode_ref_name(ref_str.strip_prefix(ref_prefix)?)
 }
 
 fn is_non_string_keyable_value(
@@ -171,32 +245,21 @@ fn is_non_string_keyable_value(
     ref_prefix: &str,
     follow_ref: bool,
 ) -> bool {
-    if val.as_bool() == Some(false) {
+    if follow_ref && val.as_bool() == Some(false) {
         return true;
     }
     let Some(obj) = val.as_object() else {
         return false;
     };
-    if obj.contains_key(ACTIVE_MODEL_BACKFILL_KEY) {
-        return true;
-    }
     if let Some(ty) = obj.get("type").and_then(Value::as_str) {
         return matches!(ty, "object" | "array" | "null");
     }
-    if follow_ref {
-        if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-            if ref_str == "#" {
-                return is_active_model_ref(defs, "#");
-            }
-            if let Some(name) = ref_str.strip_prefix(ref_prefix) {
-                if is_active_model_ref(defs, ref_str) {
-                    return true;
-                }
-                if let Some(target) = defs.get(name) {
-                    return is_non_string_keyable_value(target, defs, ref_prefix, false);
-                }
-            }
-        }
+    if follow_ref
+        && let Some(ref_str) = obj.get("$ref").and_then(Value::as_str)
+        && let Some(name) = resolved_def_name(ref_str, ref_prefix)
+        && let Some(target) = defs.get(&name)
+    {
+        return is_non_string_keyable_value(target, defs, ref_prefix, false);
     }
     for combinator in ["anyOf", "oneOf"] {
         if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
@@ -211,6 +274,9 @@ fn is_non_string_keyable_value(
 
 fn integer_not_property_names(obj: &Map<String, Value>) -> Option<Value> {
     let not_obj = obj.get("not").and_then(Value::as_object)?;
+    if not_obj.len() != 1 {
+        return None;
+    }
     if let Some(n) = not_obj.get("const").and_then(json_int_i128) {
         let mut out = Map::new();
         out.insert(String::from("const"), Value::String(n.to_string()));
@@ -235,8 +301,8 @@ fn resolve_key_object<'a>(
 ) -> Option<&'a Map<String, Value>> {
     let obj = key_schema.as_object()?;
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        let name = ref_str.strip_prefix(ref_prefix)?;
-        return defs.get(name).and_then(Value::as_object);
+        let name = resolved_def_name(ref_str, ref_prefix)?;
+        return defs.get(&name).and_then(Value::as_object);
     }
     Some(obj)
 }
@@ -695,54 +761,65 @@ pub fn uuid_version_schemars<const V: u8>() -> JsonSchemaVal {
 }
 
 fn model_schema_guarded_impl(
-    type_id: TypeId,
+    schema_id: Cow<'static, str>,
     generator: &mut SchemarsGenerator,
     reentrant_ref: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
     build: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
 ) -> JsonSchemaVal {
-    let sentinel = alloc::format!("{ACTIVE_MODEL_SENTINEL_PREFIX}{type_id:?}");
-    if let Some(prev) = generator.definitions().get(&sentinel).cloned() {
-        if let Some(target) = prev.as_str() {
-            let mut obj = Map::new();
-            obj.insert(String::from("$ref"), Value::String(String::from(target)));
-            return JsonSchemaVal::from(obj);
-        }
-        if prev.as_bool() == Some(true) {
-            let mut obj = Map::new();
-            obj.insert(String::from(ACTIVE_MODEL_BACKFILL_KEY), Value::String(sentinel));
-            return JsonSchemaVal::from(obj);
-        }
-        generator.definitions_mut().insert(sentinel.clone(), Value::Bool(true));
-        let ref_schema = reentrant_ref(generator);
-        if let Some(target) =
-            ref_schema.as_object().and_then(|o| o.get("$ref")).and_then(Value::as_str)
-        {
-            generator.definitions_mut().insert(sentinel, Value::String(String::from(target)));
-            return ref_schema;
-        }
-        generator.definitions_mut().insert(sentinel, Value::String(String::from("#")));
-        let mut obj = Map::new();
-        obj.insert(String::from("$ref"), Value::String(String::from("#")));
-        return JsonSchemaVal::from(obj);
-    }
-    let ref_prefix = defs_ref_prefix(generator);
-    generator.definitions_mut().insert(sentinel.clone(), Value::Null);
-    let schema = build(generator);
-    let removed = generator.definitions_mut().remove(&sentinel);
-    if let Some(target_ref) = removed.as_ref().and_then(Value::as_str) {
-        if let Some(def_name) = target_ref.strip_prefix(ref_prefix.as_str()) {
-            let needs_backfill =
-                generator.definitions().get(def_name).and_then(Value::as_object).is_some_and(|o| {
-                    o.get(ACTIVE_MODEL_BACKFILL_KEY).and_then(Value::as_str)
-                        == Some(sentinel.as_str())
-                        || o.get("$ref").and_then(Value::as_str) == Some(target_ref)
+    let existing = ACTIVE_MODELS.with(|stack| {
+        let s = stack.borrow();
+        s.iter()
+            .rposition(|e| e.schema_id.as_ref() == schema_id.as_ref())
+            .map(|idx| (idx, s[idx].state.clone()))
+    });
+    if let Some((idx, prev)) = existing {
+        match prev {
+            ActiveModelState::Resolved(target) => {
+                let mut obj = Map::new();
+                obj.insert(String::from("$ref"), Value::String(target));
+                return JsonSchemaVal::from(obj);
+            }
+            ActiveModelState::ResolvingRef => {
+                return JsonSchemaVal::from(false);
+            }
+            ActiveModelState::Entered => {
+                ACTIVE_MODELS.with(|stack| {
+                    stack.borrow_mut()[idx].state = ActiveModelState::ResolvingRef;
                 });
-            if needs_backfill {
-                generator
-                    .definitions_mut()
-                    .insert(String::from(def_name), Value::from(schema.clone()));
+                let ref_schema = reentrant_ref(generator);
+                let target = ref_schema
+                    .as_object()
+                    .and_then(|o| o.get("$ref"))
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                let resolved_ref = target.clone().unwrap_or_else(|| String::from("#"));
+                ACTIVE_MODELS.with(|stack| {
+                    stack.borrow_mut()[idx].state = ActiveModelState::Resolved(resolved_ref);
+                });
+                if target.is_some() {
+                    return ref_schema;
+                }
+                let mut obj = Map::new();
+                obj.insert(String::from("$ref"), Value::String(String::from("#")));
+                return JsonSchemaVal::from(obj);
             }
         }
+    }
+    let ref_prefix = defs_ref_prefix(generator);
+    let entry_idx = ACTIVE_MODELS.with(|stack| {
+        let mut s = stack.borrow_mut();
+        let idx = s.len();
+        s.push(ActiveModelEntry { schema_id, state: ActiveModelState::Entered });
+        idx
+    });
+    let guard = ActiveModelGuard;
+    let schema = build(generator);
+    let final_state = ACTIVE_MODELS.with(|stack| stack.borrow()[entry_idx].state.clone());
+    drop(guard);
+    if let ActiveModelState::Resolved(target_ref) = final_state
+        && let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix)
+    {
+        generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
     }
     schema
 }
@@ -752,12 +829,12 @@ fn model_schema_guarded_impl(
 /// fields where `schemars` inlines the map and calls the key's `json_schema`
 /// directly).
 #[must_use]
-pub fn model_schema_guarded<T: schemars::JsonSchema + 'static>(
+pub fn model_schema_guarded<T: schemars::JsonSchema>(
     generator: &mut SchemarsGenerator,
     mut build: impl FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
 ) -> JsonSchemaVal {
     model_schema_guarded_impl(
-        TypeId::of::<T>(),
+        T::schema_id(),
         generator,
         &mut |g| g.subschema_for::<T>(),
         &mut build,
@@ -814,34 +891,33 @@ fn model_map_schemars_with_prefix(
     defs: &Map<String, Value>,
     ref_prefix: &str,
     val_schema: JsonSchemaVal,
-    key_is_active_model: bool,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("object"));
     obj.insert(String::from("minProperties"), Value::from(min_entries));
     obj.insert(String::from("maxProperties"), Value::from(max_entries));
     obj.insert(String::from("additionalProperties"), Value::from(val_schema));
-    if key_is_active_model {
-        obj.insert(String::from("propertyNames"), Value::Bool(false));
-    } else if let Some(prop_names) = key_schema_to_property_names(key_schema, defs, ref_prefix) {
+    if let Some(prop_names) = key_schema_to_property_names(key_schema, defs, ref_prefix) {
         obj.insert(String::from("propertyNames"), prop_names);
     }
     JsonSchemaVal::from(obj)
 }
 
-/// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
-/// directly from `generator`, avoiding temporary local bindings in macro output.
-#[must_use]
-pub fn model_map_schemars_for<K: schemars::JsonSchema + 'static, V: schemars::JsonSchema>(
+fn model_map_schemars_for_impl(
     min_entries: usize,
     max_entries: usize,
+    key_schema_id: &str,
+    subschema_k: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
+    subschema_v: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
     generator: &mut SchemarsGenerator,
 ) -> JsonSchemaVal {
-    let key_schema = generator.subschema_for::<K>();
-    let val_schema = generator.subschema_for::<V>();
+    let key_schema = if is_active_model_id(key_schema_id) {
+        JsonSchemaVal::from(false)
+    } else {
+        subschema_k(generator)
+    };
+    let val_schema = subschema_v(generator);
     let ref_prefix = defs_ref_prefix(generator);
-    let key_sentinel = alloc::format!("{ACTIVE_MODEL_SENTINEL_PREFIX}{:?}", TypeId::of::<K>());
-    let key_is_active_model = generator.definitions().contains_key(&key_sentinel);
     model_map_schemars_with_prefix(
         min_entries,
         max_entries,
@@ -849,7 +925,24 @@ pub fn model_map_schemars_for<K: schemars::JsonSchema + 'static, V: schemars::Js
         generator.definitions(),
         &ref_prefix,
         val_schema,
-        key_is_active_model,
+    )
+}
+
+/// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
+/// directly from `generator`, avoiding temporary local bindings in macro output.
+#[must_use]
+pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
+    min_entries: usize,
+    max_entries: usize,
+    generator: &mut SchemarsGenerator,
+) -> JsonSchemaVal {
+    model_map_schemars_for_impl(
+        min_entries,
+        max_entries,
+        &K::schema_id(),
+        &mut SchemarsGenerator::subschema_for::<K>,
+        &mut SchemarsGenerator::subschema_for::<V>,
+        generator,
     )
 }
 
@@ -871,7 +964,6 @@ pub fn model_map_schemars(
         defs,
         "#/$defs/",
         val_schema,
-        false,
     )
 }
 
@@ -1555,6 +1647,22 @@ mod tests {
             }
         }
 
+        struct BoxedRecMapKey;
+        impl schemars::JsonSchema for BoxedRecMapKey {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("BoxedRecMapKey")
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(g, |g| {
+                    model_map_schemars_for::<alloc::boxed::Box<Self>, u8>(0, 2, g)
+                })
+            }
+        }
+
+        fn borrowed_key_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+            model_map_schemars_for::<&str, u8>(0, 4, g)
+        }
+
         #[test]
         fn emits_bounded_map_schema_directly_from_generator() {
             let mut generator = SchemarsGenerator::default();
@@ -1582,6 +1690,18 @@ mod tests {
                     .into_root_schema_for::<RecMapKey>(),
             );
             assert_eq!(root_rec["propertyNames"], Value::Bool(false));
+
+            // Transparent delegates (`Box<RecMapKey>`) share `RecMapKey::schema_id()` and stay non-string-keyable.
+            let boxed_rec = Value::from(
+                schemars::generate::SchemaSettings::draft2020_12()
+                    .into_generator()
+                    .into_root_schema_for::<BoxedRecMapKey>(),
+            );
+            assert_eq!(boxed_rec["propertyNames"], Value::Bool(false));
+
+            // Borrowed non-'static key compiles cleanly in `model_map_schemars_for`.
+            let borrowed_map = Value::from(borrowed_key_schema(&mut SchemarsGenerator::default()));
+            assert_eq!(borrowed_map["propertyNames"]["type"], Value::from("string"));
         }
     }
 
@@ -2081,69 +2201,62 @@ mod tests {
                 ))["propertyNames"],
                 Value::Bool(false)
             );
-            let mut active_defs = Map::new();
-            active_defs.insert(
-                String::from("__verin_active_model_test"),
-                Value::String(String::from("#/$defs/InProgress")),
-            );
-            active_defs.insert(String::from("InProgress"), Value::Bool(false));
-            let mut backfill_def = Map::new();
-            backfill_def.insert(
-                String::from("__verin_active_backfill"),
-                Value::String(String::from("__verin_active_model_test")),
-            );
-            active_defs.insert(String::from("BackfillKey"), Value::Object(backfill_def));
-            active_defs.insert(String::from("UserAnyKey"), Value::Bool(true));
-            active_defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
+            let mut defs = Map::new();
+            defs.insert(String::from("InProgress"), Value::Bool(false));
+            let mut user_annotated = Map::new();
+            user_annotated.insert(String::from("type"), Value::from("string"));
+            user_annotated.insert(String::from("__verin_active_backfill"), Value::Bool(true));
+            defs.insert(String::from("AnnotatedStr"), Value::Object(user_annotated));
+            defs.insert(String::from("UserAnyKey"), Value::Bool(true));
+            defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
             let mut any_obj_def = Map::new();
             any_obj_def.insert(
                 String::from("anyOf"),
                 Value::Array(alloc::vec![Value::Object(obj_branch)]),
             );
-            active_defs.insert(String::from("AnyObjDef"), Value::Object(any_obj_def));
+            defs.insert(String::from("AnyObjDef"), Value::Object(any_obj_def));
             let mut cycle_def = Map::new();
             cycle_def.insert(String::from("$ref"), Value::from("#/$defs/SelfCycleRef"));
-            active_defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
+            defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
+            let mut slash_str = Map::new();
+            slash_str.insert(String::from("type"), Value::from("string"));
+            defs.insert(String::from("K/K~x%a"), Value::Object(slash_str.clone()));
+            defs.insert(
+                String::from("K~1K~0x%25a"),
+                Value::Object({
+                    let mut m = Map::new();
+                    m.insert(String::from("type"), Value::from("object"));
+                    m
+                }),
+            );
+            defs.insert(String::from("K K"), Value::Object(slash_str.clone()));
+            defs.insert(
+                String::from("K%20K"),
+                Value::Object({
+                    let mut m = Map::new();
+                    m.insert(String::from("type"), Value::from("boolean"));
+                    m
+                }),
+            );
+            defs.insert(String::from("Trailing~"), Value::Object(slash_str.clone()));
+            defs.insert(String::from("Literal~z"), Value::Object(slash_str.clone()));
+            defs.insert(String::from("Pct%ZZ"), Value::Object(slash_str.clone()));
+            defs.insert(String::from("Pct%2Z"), Value::Object(slash_str.clone()));
+            defs.insert(String::from("Trunc%2"), Value::Object(slash_str));
             let mut root_ref = Map::new();
             root_ref.insert(String::from("$ref"), Value::from("#"));
-            // A non-root active sentinel (`#/$defs/InProgress`) must NOT mark root `#` non-string-keyable.
-            assert_eq!(
-                Value::from(model_map_schemars(
-                    0,
-                    2,
-                    &JsonSchemaVal::from(root_ref.clone()),
-                    &active_defs,
-                    JsonSchemaVal::from(true),
-                ))
-                .get("propertyNames"),
-                None
-            );
-            let mut root_active_defs = active_defs.clone();
-            root_active_defs.insert(
-                String::from("__verin_active_model_root"),
-                Value::String(String::from("#")),
-            );
-            assert_eq!(
-                Value::from(model_map_schemars(
-                    0,
-                    2,
-                    &JsonSchemaVal::from(root_ref.clone()),
-                    &root_active_defs,
-                    JsonSchemaVal::from(true),
-                ))["propertyNames"],
-                Value::Bool(false)
-            );
             assert_eq!(
                 Value::from(model_map_schemars(
                     0,
                     2,
                     &JsonSchemaVal::from(root_ref),
-                    &empty_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
                 ))
                 .get("propertyNames"),
                 None
             );
+            // A `$ref` pointing to `false` (schemars's temporary cycle placeholder) omits `propertyNames`.
             let mut prog_ref = Map::new();
             prog_ref.insert(String::from("$ref"), Value::from("#/$defs/InProgress"));
             assert_eq!(
@@ -2151,23 +2264,121 @@ mod tests {
                     0,
                     2,
                     &JsonSchemaVal::from(prog_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
-                ))["propertyNames"],
-                Value::Bool(false)
+                ))
+                .get("propertyNames"),
+                None
             );
-            let mut pending_backfill_ref = Map::new();
-            pending_backfill_ref.insert(String::from("$ref"), Value::from("#/$defs/BackfillKey"));
+            // A consumer schema carrying `__verin_active_backfill` is never mistaken for a sentinel.
+            let mut annotated_ref = Map::new();
+            annotated_ref.insert(String::from("$ref"), Value::from("#/$defs/AnnotatedStr"));
             assert_eq!(
                 Value::from(model_map_schemars(
                     0,
                     2,
-                    &JsonSchemaVal::from(pending_backfill_ref),
-                    &active_defs,
+                    &JsonSchemaVal::from(annotated_ref),
+                    &defs,
                     JsonSchemaVal::from(true),
-                ))["propertyNames"],
-                Value::Bool(false)
+                ))["propertyNames"]["type"],
+                Value::from("string")
             );
+            // Escaped JSON Pointer (`~1`, `~0`) and percent-encoded (`%20`, `%25`, `%2f`, `%2F`) refs resolve cleanly.
+            for escaped in [
+                "#/$defs/K~1K~0x%25a",
+                "#/$defs/K%2fK~0x%25a",
+                "#/$defs/K%2FK~0x%25a",
+                "#/$defs/K%20K",
+                "#/$defs/Trailing~",
+                "#/$defs/Literal~z",
+                "#/$defs/Pct%ZZ",
+                "#/$defs/Pct%2Z",
+                "#/$defs/Trunc%2",
+            ] {
+                let mut ref_obj = Map::new();
+                ref_obj.insert(String::from("$ref"), Value::from(escaped));
+                assert_eq!(
+                    Value::from(model_map_schemars(
+                        0,
+                        2,
+                        &JsonSchemaVal::from(ref_obj),
+                        &defs,
+                        JsonSchemaVal::from(true),
+                    ))["propertyNames"]["type"],
+                    Value::from("string"),
+                    "failed to resolve escaped ref {escaped}"
+                );
+            }
+            // Invalid UTF-8 percent-escape in `$ref` fails cleanly without matching.
+            let mut bad_utf8_ref = Map::new();
+            bad_utf8_ref.insert(String::from("$ref"), Value::from("#/$defs/%FF"));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(bad_utf8_ref),
+                    &defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+            // Integer `not` with sibling keywords (e.g. `maximum: 0`) omits `not` to remain a sound superset.
+            let mut int_not_sibling = Map::new();
+            int_not_sibling.insert(String::from("type"), Value::from("integer"));
+            int_not_sibling.insert(String::from("minimum"), Value::from(1));
+            int_not_sibling.insert(String::from("maximum"), Value::from(255));
+            let mut not_with_max = Map::new();
+            not_with_max.insert(
+                String::from("enum"),
+                Value::Array(alloc::vec![Value::from(0), Value::from(1)]),
+            );
+            not_with_max.insert(String::from("maximum"), Value::from(0));
+            int_not_sibling.insert(String::from("not"), Value::Object(not_with_max));
+            let sibling_pn = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(int_not_sibling),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(sibling_pn["propertyNames"].get("not"), None);
+            let mut int_not_non_int = Map::new();
+            int_not_non_int.insert(String::from("type"), Value::from("integer"));
+            int_not_non_int.insert(String::from("minimum"), Value::from(1));
+            int_not_non_int.insert(String::from("maximum"), Value::from(255));
+            let mut not_str_enum = Map::new();
+            not_str_enum.insert(String::from("enum"), Value::Array(alloc::vec![Value::from("x")]));
+            int_not_non_int.insert(String::from("not"), Value::Object(not_str_enum));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(int_not_non_int),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"]
+                    .get("not"),
+                None
+            );
+
+            let mut not_min = Map::new();
+            not_min.insert(String::from("minimum"), Value::from(5));
+            let mut int_not_min = Map::new();
+            int_not_min.insert(String::from("type"), Value::from("integer"));
+            int_not_min.insert(String::from("not"), Value::Object(not_min));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(int_not_min),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"]
+                    .get("not"),
+                None
+            );
+
             let mut user_any_ref = Map::new();
             user_any_ref.insert(String::from("$ref"), Value::from("#/$defs/UserAnyKey"));
             assert_eq!(
@@ -2175,7 +2386,7 @@ mod tests {
                     0,
                     2,
                     &JsonSchemaVal::from(user_any_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
                 ))
                 .get("propertyNames"),
@@ -2188,7 +2399,7 @@ mod tests {
                     0,
                     2,
                     &JsonSchemaVal::from(done_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
                 ))["propertyNames"],
                 Value::Bool(false)
@@ -2200,7 +2411,7 @@ mod tests {
                     0,
                     2,
                     &JsonSchemaVal::from(any_def_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
                 ))["propertyNames"],
                 Value::Bool(false)
@@ -2210,7 +2421,7 @@ mod tests {
                     0,
                     2,
                     &JsonSchemaVal::from(cycle_def),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(true),
                 ))
                 .get("propertyNames"),
@@ -3597,90 +3808,150 @@ mod proptests {
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(&one_of_v["propertyNames"], &Value::Bool(false));
-                let mut active_defs = Map::new();
-                active_defs.insert(
-                    String::from("__verin_active_model_prop"),
-                    Value::String(String::from("#/$defs/InProgress")),
-                );
-                active_defs.insert(String::from("InProgress"), Value::Bool(false));
-                let mut backfill_def = Map::new();
-                backfill_def.insert(
-                    String::from("__verin_active_backfill"),
-                    Value::String(String::from("__verin_active_model_prop")),
-                );
-                active_defs.insert(String::from("BackfillKey"), Value::Object(backfill_def));
-                active_defs.insert(String::from("UserAnyKey"), Value::Bool(true));
-                active_defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
+                let mut defs = Map::new();
+                defs.insert(String::from("InProgress"), Value::Bool(false));
+                let mut annotated_def = Map::new();
+                annotated_def.insert(String::from("type"), Value::from("string"));
+                annotated_def.insert(String::from("__verin_active_backfill"), Value::Bool(true));
+                defs.insert(String::from("AnnotatedStr"), Value::Object(annotated_def));
+                defs.insert(String::from("UserAnyKey"), Value::Bool(true));
+                defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
                 let mut any_obj_def = Map::new();
                 any_obj_def.insert(
                     String::from("anyOf"),
                     Value::Array(alloc::vec![Value::Object(obj_branch)]),
                 );
-                active_defs.insert(String::from("AnyObjDef"), Value::Object(any_obj_def));
+                defs.insert(String::from("AnyObjDef"), Value::Object(any_obj_def));
                 let mut cycle_def = Map::new();
                 cycle_def.insert(String::from("$ref"), Value::from("#/$defs/SelfCycleRef"));
-                active_defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
+                defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
+                let mut slash_str = Map::new();
+                slash_str.insert(String::from("type"), Value::from("string"));
+                defs.insert(String::from("K/K~x%a"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("K K"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("Trailing~"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("Literal~z"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("Pct%ZZ"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("Pct%2Z"), Value::Object(slash_str.clone()));
+                defs.insert(String::from("Trunc%2"), Value::Object(slash_str));
                 let mut root_ref = Map::new();
                 root_ref.insert(String::from("$ref"), Value::from("#"));
-                let root_ref_child_active = Value::from(model_map_schemars(
-                    min,
-                    max,
-                    &JsonSchemaVal::from(root_ref.clone()),
-                    &active_defs,
-                    JsonSchemaVal::from(flag),
-                ));
-                prop_assert_eq!(
-                    root_ref_child_active.as_object().unwrap().get("propertyNames"),
-                    None
-                );
-                let mut root_active_defs = active_defs.clone();
-                root_active_defs.insert(
-                    String::from("__verin_active_model_root"),
-                    Value::String(String::from("#")),
-                );
-                let root_ref_active = Value::from(model_map_schemars(
-                    min,
-                    max,
-                    &JsonSchemaVal::from(root_ref.clone()),
-                    &root_active_defs,
-                    JsonSchemaVal::from(flag),
-                ));
-                prop_assert_eq!(&root_ref_active["propertyNames"], &Value::Bool(false));
-                let root_ref_idle = Value::from(model_map_schemars(
+                let root_ref_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(root_ref),
-                    &empty_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(root_ref_idle.as_object().unwrap().get("propertyNames"), None);
+                prop_assert_eq!(root_ref_v.as_object().unwrap().get("propertyNames"), None);
                 let mut prog_ref = Map::new();
                 prog_ref.insert(String::from("$ref"), Value::from("#/$defs/InProgress"));
                 let prog_ref_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(prog_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&prog_ref_v["propertyNames"], &Value::Bool(false));
-                let mut pending_backfill_ref = Map::new();
-                pending_backfill_ref.insert(String::from("$ref"), Value::from("#/$defs/BackfillKey"));
-                let pending_backfill_v = Value::from(model_map_schemars(
+                prop_assert_eq!(prog_ref_v.as_object().unwrap().get("propertyNames"), None);
+                let mut annotated_ref = Map::new();
+                annotated_ref.insert(String::from("$ref"), Value::from("#/$defs/AnnotatedStr"));
+                let annotated_v = Value::from(model_map_schemars(
                     min,
                     max,
-                    &JsonSchemaVal::from(pending_backfill_ref),
-                    &active_defs,
+                    &JsonSchemaVal::from(annotated_ref),
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&pending_backfill_v["propertyNames"], &Value::Bool(false));
-                let mut user_any_ref = Map::new();
+                prop_assert_eq!(&annotated_v["propertyNames"]["type"], &Value::from("string"));
+                for escaped in [
+                    "#/$defs/K~1K~0x%25a",
+                    "#/$defs/K%2fK~0x%25a",
+                    "#/$defs/K%2FK~0x%25a",
+                    "#/$defs/K%20K",
+                    "#/$defs/Trailing~",
+                    "#/$defs/Literal~z",
+                    "#/$defs/Pct%ZZ",
+                    "#/$defs/Trunc%2",
+                ] {
+                    let mut ref_obj = Map::new();
+                    ref_obj.insert(String::from("$ref"), Value::from(escaped));
+                    let v = Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(ref_obj),
+                        &defs,
+                        JsonSchemaVal::from(flag),
+                    ));
+                    prop_assert_eq!(&v["propertyNames"]["type"], &Value::from("string"));
+                }
+                let mut bad_utf8_ref = Map::new();
+                bad_utf8_ref.insert(String::from("$ref"), Value::from("#/$defs/%FF"));
+                let bad_utf8_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(bad_utf8_ref),
+                    &defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(bad_utf8_v.as_object().unwrap().get("propertyNames"), None);
+                let mut int_not_sibling = Map::new();
+                int_not_sibling.insert(String::from("type"), Value::from("integer"));
+                int_not_sibling.insert(String::from("minimum"), Value::from(1));
+                int_not_sibling.insert(String::from("maximum"), Value::from(255));
+                let mut not_with_max = Map::new();
+                not_with_max.insert(String::from("const"), Value::from(1));
+                not_with_max.insert(String::from("maximum"), Value::from(0));
+                int_not_sibling.insert(String::from("not"), Value::Object(not_with_max));
+                let sibling_pn = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(int_not_sibling),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(sibling_pn["propertyNames"].get("not"), None);
+                let mut int_not_non_int = Map::new();
+                int_not_non_int.insert(String::from("type"), Value::from("integer"));
+                int_not_non_int.insert(String::from("minimum"), Value::from(1));
+                int_not_non_int.insert(String::from("maximum"), Value::from(255));
+                let mut not_str_enum = Map::new();
+                not_str_enum
+                    .insert(String::from("enum"), Value::Array(alloc::vec![Value::from("x")]));
+                int_not_non_int.insert(String::from("not"), Value::Object(not_str_enum));
+                let non_int_pn = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(int_not_non_int),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(non_int_pn["propertyNames"].get("not"), None);
+
+                let mut not_min = Map::new();
+            not_min.insert(String::from("minimum"), Value::from(5));
+            let mut int_not_min = Map::new();
+            int_not_min.insert(String::from("type"), Value::from("integer"));
+            int_not_min.insert(String::from("not"), Value::Object(not_min));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(int_not_min),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"]
+                    .get("not"),
+                None
+            );
+
+            let mut user_any_ref = Map::new();
                 user_any_ref.insert(String::from("$ref"), Value::from("#/$defs/UserAnyKey"));
                 let user_any_ref_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(user_any_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(user_any_ref_v.as_object().unwrap().get("propertyNames"), None);
@@ -3690,7 +3961,7 @@ mod proptests {
                     min,
                     max,
                     &JsonSchemaVal::from(done_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(&done_ref_v["propertyNames"], &Value::Bool(false));
@@ -3700,7 +3971,7 @@ mod proptests {
                     min,
                     max,
                     &JsonSchemaVal::from(any_def_ref),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(&any_def_ref_v["propertyNames"], &Value::Bool(false));
@@ -3708,7 +3979,7 @@ mod proptests {
                     min,
                     max,
                     &JsonSchemaVal::from(cycle_def),
-                    &active_defs,
+                    &defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(cycle_def_v.as_object().unwrap().get("propertyNames"), None);
