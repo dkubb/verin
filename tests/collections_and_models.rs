@@ -992,3 +992,95 @@ fn panicking_model_check_drops_owned_fields_across_all_routes() {
 
     assert_eq!(UNWIND_DROPS.load(Ordering::SeqCst), expected);
 }
+
+#[cfg(feature = "proptest")]
+#[test]
+fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payloads() {
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRunner};
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueU16s(Vec<u16>);
+
+    #[verin::domain(len(1..=1), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SingleUniqueU16(Vec<u16>);
+
+    #[verin::domain(len(0..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoolSet(Vec<bool>);
+
+    #[verin::domain(len_entries(1..=1))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SingleEntryMap(BTreeMap<bool, u16>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedMap(BTreeMap<u16, u16>);
+
+    fn unwrap_fail<T: core::fmt::Debug>(err: TestError<T>) -> T {
+        match err {
+            TestError::Fail(_, val) => Some(val),
+            TestError::Abort(_) => None,
+        }
+        .expect("expected shrunk TestError::Fail")
+    }
+
+    let runner = || {
+        TestRunner::new_with_rng(
+            Config { failure_persistence: None, cases: 32, ..Config::default() },
+            proptest::test_runner::TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]),
+        )
+    };
+
+    // 1. Rejected deletions never cycle: tuple partner shrinks all the way to 100.
+    let (shrunk_v, shrunk_partner) = unwrap_fail(
+        runner()
+            .run(&(any::<UniqueU16s>(), any::<u16>()), |(v, partner)| {
+                prop_assert!(v.as_inner().len() < 2 || partner < 100);
+                Ok(())
+            })
+            .unwrap_err(),
+    );
+    assert_eq!(shrunk_v.as_inner().len(), 2);
+    assert_eq!(shrunk_partner, 100);
+
+    let (shrunk_m, shrunk_map_partner) = unwrap_fail(
+        runner()
+            .run(&(any::<BoundedMap>(), any::<u16>()), |(m, partner)| {
+                prop_assert!(m.as_inner().len() < 2 || partner < 100);
+                Ok(())
+            })
+            .unwrap_err(),
+    );
+    assert_eq!(shrunk_m.as_inner().len(), 2);
+    assert_eq!(shrunk_map_partner, 100);
+
+    // 2. Per-position deletion isolates a failing final element ([false, true] -> [true]).
+    let shrunk_tail = unwrap_fail(
+        runner()
+            .run(&any::<BoolSet>(), |v| {
+                prop_assert!(!v.as_inner().contains(&true));
+                Ok(())
+            })
+            .unwrap_err(),
+    );
+    assert_eq!(shrunk_tail.as_inner(), &[true]);
+
+    // 3. Fixed-length-1 distinct vec and map simplify their payloads to 0.
+    let shrunk_vec = unwrap_fail(
+        runner()
+            .run(&any::<SingleUniqueU16>(), |_| Err(TestCaseError::fail("always")))
+            .unwrap_err(),
+    );
+    assert_eq!(shrunk_vec.as_inner(), &[0]);
+
+    let shrunk_map = unwrap_fail(
+        runner().run(&any::<SingleEntryMap>(), |_| Err(TestCaseError::fail("always"))).unwrap_err(),
+    );
+    assert_eq!(shrunk_map.as_inner().len(), 1);
+    assert_eq!(shrunk_map.as_inner().values().copied().next(), Some(0));
+}
