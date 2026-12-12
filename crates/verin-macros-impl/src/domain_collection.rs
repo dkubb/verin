@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
-use crate::bounds::OrderedRange;
+use crate::bounds::{UsizeBound, UsizeRange};
 use crate::schema_emit::{
     VecDistinctMode, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
     emit_vec_json_schema,
@@ -24,9 +24,9 @@ pub struct CollectionDomainArgs {
 }
 
 pub enum CollectionKind {
-    VecLen { len: OrderedRange<usize>, distinct: Option<VecDistinct> },
+    VecLen { len: UsizeRange, distinct: Option<VecDistinct> },
     VecDistinctOnly(VecDistinct),
-    Map { len_entries: OrderedRange<usize> },
+    Map { len_entries: UsizeRange },
 }
 
 pub enum VecDistinct {
@@ -119,7 +119,11 @@ pub fn expand_collection_domain_with_emit(
     match &args.kind {
         CollectionKind::Map { len_entries } => {
             let (min, max) = (len_entries.min(), len_entries.max());
-            let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
+            let min_const = min.const_usize_arg(name);
+            let max_const = max.const_usize_arg(name);
+            let min_rt = min.runtime_usize_expr(name);
+            let max_rt = max.runtime_usize_expr(name);
+            let pred_ty = quote! { ::verin::LenEntries<#min_const, #max_const> };
             let kv = extract_map_kv_types_opt(inner_ty);
             let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
             let (key_ty, val_ty): (Type, Type) = if let Some((k, v)) = kv.filter(|_| is_generic) {
@@ -143,26 +147,29 @@ pub fn expand_collection_domain_with_emit(
             };
             let struct_where = crate::extend_where_clause(base_where, &struct_extra);
             let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
-            let refined_serde = emit_refined_serde_with_generics(
-                name,
-                generics,
-                inner_ty,
-                &pred_ty,
-                &struct_extra,
-            );
+            let refined_serde =
+                emit_refined_serde_with_generics(name, generics, inner_ty, &pred_ty, &struct_extra);
             let serde_impls = emit.serde.apply(quote! { #wire_impls #refined_serde });
             let schema_impls = emit.schemars.apply(emit_map_json_schema(
                 name,
                 generics,
                 &struct_extra,
                 inner_ty,
-                min,
-                max,
+                &min_rt,
+                &max_rt,
             ));
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
             } else {
-                emit_map_arbitrary(name, generics, &struct_extra, &key_ty, &val_ty, min, max)
+                emit_map_arbitrary(
+                    name,
+                    generics,
+                    &struct_extra,
+                    &key_ty,
+                    &val_ty,
+                    &min_rt,
+                    &max_rt,
+                )
             };
             let plain_struct_and_impl = quote! {
                 #(#attrs)*
@@ -219,18 +226,17 @@ pub fn expand_collection_domain_with_emit(
                     }
                 };
             };
-            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv
-                .filter(|(k, v)| is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v)))
-            {
-                let verus_tokens = emit_map_verus(
-                    vis, name, generics, attrs, inner_ty, k, v, min, max, &err_name,
-                );
+            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv.filter(|(k, v)| {
+                is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v))
+            }) {
+                let verus_tokens =
+                    emit_map_verus(vis, name, generics, attrs, inner_ty, k, v, min, max, &err_name);
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
                 (plain_struct_and_impl, TokenStream::new())
             };
             quote! {
-                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
 
                 /// Domain validation error returned when constructing this map.
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -362,7 +368,7 @@ pub fn expand_collection_domain_with_emit(
 
 #[derive(Clone, Copy)]
 enum VecSpec<'a> {
-    Len(usize, usize, Option<&'a VecDistinct>),
+    Len(&'a UsizeBound, &'a UsizeBound, Option<&'a VecDistinct>),
     DistinctOnly(&'a VecDistinct),
 }
 
@@ -489,7 +495,9 @@ fn expand_vec_domain(
     // `distinct` / `distinct_by` is vacuously satisfied and omitting the
     // unreachable `Duplicate` check + error variant avoids dead match arms.
     let spec = match spec {
-        VecSpec::Len(min, max, Some(_)) if max <= 1 => VecSpec::Len(min, max, None),
+        VecSpec::Len(min, max, Some(_)) if max.lit_value().is_some_and(|m| m <= 1) => {
+            VecSpec::Len(min, max, None)
+        }
         other => other,
     };
 
@@ -513,8 +521,11 @@ fn expand_vec_domain(
 
     let (pred_ty, map_err_expr, is_non_empty) = match spec {
         VecSpec::Len(min, max, distinct) => {
+            let min_const = min.const_usize_arg(name);
+            let max_const = max.const_usize_arg(name);
+            let non_empty = min.lit_value().is_some_and(|m| m >= 1);
             gates.push(quote! {
-                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+                const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
             });
             err_variants.push(quote! {
                 /// Collection length fell outside the allowed range.
@@ -528,7 +539,7 @@ fn expand_vec_domain(
                     ::core::write!(#fmt_var, "collection length {} is out of allowed range", #actual_var)
                 }
             });
-            let lp = quote! { ::verin::LenItems<#min, #max> };
+            let lp = quote! { ::verin::LenItems<#min_const, #max_const> };
             match distinct {
                 Some(d) => {
                     let dp = build_distinct_tokens(
@@ -556,7 +567,7 @@ fn expand_vec_domain(
                                 }
                             }
                         },
-                        min >= 1,
+                        non_empty,
                     )
                 }
                 None => (
@@ -568,7 +579,7 @@ fn expand_vec_domain(
                             }
                         }
                     },
-                    min >= 1,
+                    non_empty,
                 ),
             }
         }
@@ -627,30 +638,29 @@ fn expand_vec_domain(
     );
     let serde_impls = if emit_serde {
         let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
-        let refined_serde = emit_refined_serde_with_generics(
-            name,
-            generics,
-            inner_ty,
-            &pred_ty,
-            &struct_extra,
-        );
+        let refined_serde =
+            emit_refined_serde_with_generics(name, generics, inner_ty, &pred_ty, &struct_extra);
         emit.serde.apply(quote! { #wire_impls #refined_serde })
     } else {
         TokenStream::new()
     };
     let (schema_min, schema_max, schema_unique) = match spec {
-        VecSpec::Len(min, max, distinct) => {
-            (min, Some(max), matches!(distinct, Some(VecDistinct::Ord)))
+        VecSpec::Len(min, max, distinct) => (
+            min.runtime_usize_expr(name),
+            Some(max.runtime_usize_expr(name)),
+            matches!(distinct, Some(VecDistinct::Ord)),
+        ),
+        VecSpec::DistinctOnly(distinct) => {
+            (quote!(0usize), None, matches!(distinct, VecDistinct::Ord))
         }
-        VecSpec::DistinctOnly(distinct) => (0, None, matches!(distinct, VecDistinct::Ord)),
     };
     let schema_impls = emit.schemars.apply(emit_vec_json_schema(
         name,
         generics,
         &struct_extra,
         elem_ty,
-        schema_min,
-        schema_max,
+        &schema_min,
+        schema_max.as_ref(),
         schema_unique,
     ));
     let arb_impl = if no_proptest {
@@ -658,8 +668,8 @@ fn expand_vec_domain(
     } else {
         let (arb_min, arb_max, distinct_mode) = match spec {
             VecSpec::Len(min, max, distinct) => (
-                min,
-                max,
+                min.runtime_usize_expr(name),
+                max.runtime_usize_expr(name),
                 match distinct {
                     Some(VecDistinct::Ord) => VecDistinctMode::DistinctOrd,
                     Some(VecDistinct::By { key_fn, .. }) => VecDistinctMode::DistinctBy(key_fn),
@@ -667,8 +677,8 @@ fn expand_vec_domain(
                 },
             ),
             VecSpec::DistinctOnly(d) => (
-                0,
-                16,
+                quote!(0usize),
+                quote!(16usize),
                 match d {
                     VecDistinct::Ord => VecDistinctMode::DistinctOrd,
                     VecDistinct::By { key_fn, .. } => VecDistinctMode::DistinctBy(key_fn),
@@ -680,8 +690,8 @@ fn expand_vec_domain(
             generics,
             &struct_extra,
             elem_ty,
-            arb_min,
-            arb_max,
+            &arb_min,
+            &arb_max,
             distinct_mode,
         )
     };
@@ -1008,7 +1018,13 @@ mod tests {
             let alias_map_ty: syn::Type = syn::parse_quote!(MyMapAlias);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
-            let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+            let r = |lo: usize, hi: usize| {
+                crate::bounds::UsizeRange::try_new(
+                    crate::bounds::UsizeBound::Lit(lo),
+                    crate::bounds::UsizeBound::Lit(hi),
+                )
+                .unwrap()
+            };
             let no_gen = syn::Generics::default();
 
             let scalar_map_out = expand_collection_domain(
@@ -1376,7 +1392,11 @@ mod tests {
             let no_gen = syn::Generics::default();
             let args = CollectionDomainArgs {
                 kind: CollectionKind::VecLen {
-                    len: crate::bounds::OrderedRange::try_new(1, 4).unwrap(),
+                    len: crate::bounds::UsizeRange::try_new(
+                        crate::bounds::UsizeBound::Lit(1),
+                        crate::bounds::UsizeBound::Lit(4),
+                    )
+                    .unwrap(),
                     distinct: None,
                 },
                 no_proptest: false,
@@ -1517,7 +1537,13 @@ mod proptests {
                 let alias_ty: syn::Type = syn::parse_quote!(CustomMap);
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
-                let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+                let r = |lo: usize, hi: usize| {
+                crate::bounds::UsizeRange::try_new(
+                    crate::bounds::UsizeBound::Lit(lo),
+                    crate::bounds::UsizeBound::Lit(hi),
+                )
+                .unwrap()
+            };
                 let no_gen = syn::Generics::default();
                 let range = r(min, max);
                 let m = expand_collection_domain(
@@ -1527,7 +1553,7 @@ mod proptests {
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: range },
+                        kind: CollectionKind::Map { len_entries: range.clone() },
                         no_proptest: false,
                     },
                 )
@@ -1541,7 +1567,7 @@ mod proptests {
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: range },
+                        kind: CollectionKind::Map { len_entries: range.clone() },
                         no_proptest: true,
                     },
                 )
@@ -1555,7 +1581,7 @@ mod proptests {
                     &[],
                     &alias_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: range },
+                        kind: CollectionKind::Map { len_entries: range.clone() },
                         no_proptest: false,
                     },
                 )
@@ -1576,7 +1602,7 @@ mod proptests {
                     &[],
                     &vec_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::VecLen { len: range, distinct: None },
+                        kind: CollectionKind::VecLen { len: range.clone(), distinct: None },
                         no_proptest: true,
                     },
                 )
@@ -1693,9 +1719,9 @@ mod proptests {
                 let bad_val_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, Item>);
                 let str_vec_ty: syn::Type = syn::parse_quote!(Vec<String>);
                 for (ty, kind) in [
-                    (str_map_ty, CollectionKind::Map { len_entries: range }),
-                    (bad_val_map_ty, CollectionKind::Map { len_entries: range }),
-                    (qual_ty, CollectionKind::VecLen { len: range, distinct: None }),
+                    (str_map_ty, CollectionKind::Map { len_entries: range.clone() }),
+                    (bad_val_map_ty, CollectionKind::Map { len_entries: range.clone() }),
+                    (qual_ty, CollectionKind::VecLen { len: range.clone(), distinct: None }),
                     (
                         str_vec_ty.clone(),
                         CollectionKind::VecLen {
@@ -1738,7 +1764,7 @@ mod proptests {
                     &[],
                     &gen_vec_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::VecLen { len: range, distinct: None },
+                        kind: CollectionKind::VecLen { len: range.clone(), distinct: None },
                         no_proptest: false,
                     },
                 )
@@ -1787,7 +1813,7 @@ mod proptests {
                     &[],
                     &gen_int_map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: range },
+                        kind: CollectionKind::Map { len_entries: range.clone() },
                         no_proptest: false,
                     },
                 )
@@ -1804,7 +1830,7 @@ mod proptests {
                     &[],
                     &gen_kv_map_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::Map { len_entries: range },
+                        kind: CollectionKind::Map { len_entries: range.clone() },
                         no_proptest: false,
                     },
                 )

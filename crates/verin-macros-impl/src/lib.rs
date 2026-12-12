@@ -240,7 +240,9 @@ mod tests {
 
         #[test]
         fn applies_default_never_cfg_and_empty_tokens() {
-            let body = quote!(const X: u8 = 1;);
+            let body = quote!(
+                const X: u8 = 1;
+            );
             assert_eq!(EmitControl::Default.apply(body.clone()).to_string(), body.to_string());
             assert!(EmitControl::Never.apply(body.clone()).is_empty());
             assert!(EmitControl::Cfg(quote!(feature = "serde")).apply(quote!()).is_empty());

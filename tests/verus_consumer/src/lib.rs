@@ -1577,3 +1577,84 @@ verin::verus! {
         table.len()
     }
 }
+
+verin::verus! {
+    /// Shared named upper bound for `ConstPlaceId`.
+    pub const MAX_PLACES: u16 = 256;
+
+    /// Shared named index bound for `ConstSlotIndex`.
+    pub const MAX_SLOTS: usize = 8;
+
+    /// Shared named collection length bound for `ConstItems` and `ConstTable`.
+    pub const MAX_CONST_ITEMS: usize = 32;
+
+    /// Shared named character length bound for `ConstLabel`.
+    pub const MAX_LABEL_CHARS: usize = 16;
+}
+
+/// Numeric domain using a named `const` upper bound (`1..=MAX_PLACES`).
+#[verin::domain(1..=MAX_PLACES)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConstPlaceId(u16);
+
+/// Index domain using a named `const` bound (`index_below(MAX_SLOTS)`).
+#[verin::domain(index_below(MAX_SLOTS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConstSlotIndex(usize);
+
+/// Generic collection domain using a named `const` upper bound (`len(0..=MAX_CONST_ITEMS)`).
+#[verin::domain(len(0..=MAX_CONST_ITEMS))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstItems<Item>(Vec<Item>);
+
+/// Map domain using a named `const` upper bound (`len_entries(0..=MAX_CONST_ITEMS)`).
+#[verin::domain(len_entries(0..=MAX_CONST_ITEMS))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstTable<V>(BTreeMap<u32, V>);
+
+/// String domain using a named `const` upper bound (`chars(1..=MAX_LABEL_CHARS)`).
+#[verin::domain(chars(1..=MAX_LABEL_CHARS))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstLabel(String);
+
+verin::verus! {
+    /// Proves that `ConstPlaceId` carries `1 <= self@ <= MAX_PLACES` into Z3.
+    pub fn const_place_id_within_limit(id: ConstPlaceId) -> (out: u16)
+        ensures
+            1 <= out && out <= MAX_PLACES,
+    {
+        *id.as_inner()
+    }
+
+    /// Proves that `ConstSlotIndex` safely indexes `[u8; MAX_SLOTS]`.
+    pub fn const_slot_lookup(idx: ConstSlotIndex, slots: &[u8; MAX_SLOTS]) -> (out: u8)
+        ensures
+            out == slots[idx@],
+    {
+        *idx.get_from(slots)
+    }
+
+    /// Proves that `ConstItems<Item>` carries `self@.len() <= MAX_CONST_ITEMS`.
+    pub fn const_items_bounded<Item: verin::Value>(items: &ConstItems<Item>) -> (out: usize)
+        ensures
+            out <= MAX_CONST_ITEMS,
+    {
+        items.as_inner().len()
+    }
+
+    /// Proves that `ConstTable<V>` carries `self@.len() <= MAX_CONST_ITEMS`.
+    pub fn const_table_bounded<V: verin::Value>(table: &ConstTable<V>) -> (out: usize)
+        ensures
+            out <= MAX_CONST_ITEMS,
+    {
+        table.len()
+    }
+
+    /// Proves that `ConstLabel` carries `1 <= chars.len() <= MAX_LABEL_CHARS`.
+    pub fn const_label_non_empty(label: &ConstLabel) -> (out: &str)
+        ensures
+            1 <= out@.len() && out@.len() <= MAX_LABEL_CHARS,
+    {
+        label.as_str()
+    }
+}

@@ -1,5 +1,9 @@
 //! Proof-carrying bound primitives shared across macro parsers and emitters.
 
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::Ident;
+
 /// Inclusive range `[min, max]` guaranteed to satisfy `min <= max` by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OrderedRange<T> {
@@ -50,6 +54,144 @@ impl<T: Copy> DistinctPair<T> {
     /// Second value.
     pub(crate) const fn second(self) -> T {
         self.second
+    }
+}
+
+/// Signed integer range endpoint: either a compile-time `i128` literal or a
+/// named `const` path (e.g. `MAX_PLACES`, `crate::limits::MAX`, `Self::MAX`).
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum IntBound {
+    Lit(i128),
+    Const(Box<syn::ExprPath>),
+}
+
+impl IntBound {
+    pub(crate) const fn lit_value(&self) -> Option<i128> {
+        match self {
+            Self::Lit(v) => Some(*v),
+            Self::Const(_) => None,
+        }
+    }
+
+    pub(crate) fn const_i128_arg(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => {
+                let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                quote!({ #resolved as ::core::primitive::i128 })
+            }
+        }
+    }
+
+    pub(crate) fn verus_const_i128_arg(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => {
+                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+                    quote!(#path),
+                    owner,
+                ));
+                quote!({ #lifted as ::core::primitive::i128 })
+            }
+        }
+    }
+
+    pub(crate) fn verus_int_expr(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!((#v as int)),
+            Self::Const(path) => {
+                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+                    quote!(#path),
+                    owner,
+                ));
+                quote!(((#lifted as ::core::primitive::i128) as int))
+            }
+        }
+    }
+}
+
+/// Non-negative `usize` bound endpoint: either a literal `usize` or a named
+/// `const` path of type `usize`.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum UsizeBound {
+    Lit(usize),
+    Const(Box<syn::ExprPath>),
+}
+
+impl UsizeBound {
+    pub(crate) const fn lit_value(&self) -> Option<usize> {
+        match self {
+            Self::Lit(v) => Some(*v),
+            Self::Const(_) => None,
+        }
+    }
+
+    pub(crate) fn const_usize_arg(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => {
+                let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                quote!({ #resolved })
+            }
+        }
+    }
+
+    pub(crate) fn runtime_usize_expr(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => crate::replace_self_tokens(quote!(#path), owner),
+        }
+    }
+
+    pub(crate) fn verus_usize_expr(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => crate::lift_relative_paths_for_child_mod(
+                crate::replace_self_tokens(quote!(#path), owner),
+            ),
+        }
+    }
+
+    pub(crate) fn verus_const_usize_arg(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(v) => quote!(#v),
+            Self::Const(path) => {
+                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+                    quote!(#path),
+                    owner,
+                ));
+                quote!({ #lifted })
+            }
+        }
+    }
+}
+
+/// Inclusive `usize` range `[min, max]` where literal endpoints are guaranteed
+/// ordered (`min <= max`) at macro-parse time and `const` path endpoints are
+/// checked at compile time by `LenGate`.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) struct UsizeRange {
+    min: UsizeBound,
+    max: UsizeBound,
+}
+
+impl UsizeRange {
+    pub(crate) fn try_new(min: UsizeBound, max: UsizeBound) -> Option<Self> {
+        match (min.lit_value(), max.lit_value()) {
+            (Some(lo), Some(hi)) if lo > hi => None,
+            _ => Some(Self { min, max }),
+        }
+    }
+
+    pub(crate) const fn min(&self) -> &UsizeBound {
+        &self.min
+    }
+
+    pub(crate) const fn max(&self) -> &UsizeBound {
+        &self.max
     }
 }
 
@@ -271,6 +413,69 @@ mod proptests {
                     let pair = DistinctPair::try_new(a, a + delta).unwrap();
                     prop_assert_eq!(pair.second(), a + delta);
                 }
+            }
+        }
+    }
+
+    mod symbolic_bounds {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::{IntBound, UsizeBound, UsizeRange};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn renders_lit_and_const_bounds_and_validates_usize_range(
+                lo in 0_usize..100,
+                span in 0_usize..100,
+                v in -1000_i128..1000,
+            ) {
+                let owner = format_ident!("Dom");
+                let cpath: syn::ExprPath = syn::parse_quote!(super::MAX_VAL);
+                let ib_lit = IntBound::Lit(v);
+                let ib_const = IntBound::Const(Box::new(cpath.clone()));
+                prop_assert_eq!(ib_lit.lit_value(), Some(v));
+                prop_assert_eq!(ib_const.lit_value(), None);
+                prop_assert!(
+                    ib_lit.const_i128_arg(&owner).to_string().replace(' ', "").contains(&v.to_string())
+                );
+                prop_assert!(ib_const.const_i128_arg(&owner).to_string().contains("super :: MAX_VAL"));
+                prop_assert!(
+                    ib_lit
+                        .verus_const_i128_arg(&owner)
+                        .to_string()
+                        .replace(' ', "")
+                        .contains(&v.to_string())
+                );
+                prop_assert!(ib_const.verus_const_i128_arg(&owner).to_string().contains("super :: super :: MAX_VAL"));
+                prop_assert!(ib_lit.verus_int_expr(&owner).to_string().contains("as int"));
+                prop_assert!(ib_const.verus_int_expr(&owner).to_string().contains("super :: super :: MAX_VAL"));
+
+                let ub_lit = UsizeBound::Lit(lo);
+                let ub_hi = UsizeBound::Lit(lo + span);
+                let ub_const = UsizeBound::Const(Box::new(cpath));
+                prop_assert_eq!(ub_lit.lit_value(), Some(lo));
+                prop_assert_eq!(ub_const.lit_value(), None);
+                prop_assert!(ub_lit.const_usize_arg(&owner).to_string().contains(&lo.to_string()));
+                prop_assert!(ub_const.const_usize_arg(&owner).to_string().contains("super :: MAX_VAL"));
+                prop_assert!(ub_lit.runtime_usize_expr(&owner).to_string().contains(&lo.to_string()));
+                prop_assert!(ub_const.runtime_usize_expr(&owner).to_string().contains("super :: MAX_VAL"));
+                prop_assert!(ub_lit.verus_usize_expr(&owner).to_string().contains(&lo.to_string()));
+                prop_assert!(ub_const.verus_usize_expr(&owner).to_string().contains("super :: super :: MAX_VAL"));
+                prop_assert!(ub_lit.verus_const_usize_arg(&owner).to_string().contains(&lo.to_string()));
+                prop_assert!(ub_const.verus_const_usize_arg(&owner).to_string().contains("super :: super :: MAX_VAL"));
+
+                let r = UsizeRange::try_new(ub_lit.clone(), ub_hi).unwrap();
+                prop_assert_eq!(r.min().lit_value(), Some(lo));
+                prop_assert_eq!(r.max().lit_value(), Some(lo + span));
+                prop_assert!(UsizeRange::try_new(ub_lit, ub_const).is_some());
+                prop_assert!(UsizeRange::try_new(UsizeBound::Lit(lo + span + 1), UsizeBound::Lit(lo)).is_none());
             }
         }
     }

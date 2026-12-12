@@ -164,7 +164,9 @@ pub(crate) fn emit_refined_serde_with_generics(
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let impl_params = &generics.params;
     let mut ser_extra = struct_extra_where.to_vec();
-    ser_extra.push(quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Serialize });
+    ser_extra.push(
+        quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Serialize },
+    );
     let ser_where = crate::extend_where_clause(base_where, &ser_extra);
     let mut de_extra = struct_extra_where.to_vec();
     de_extra.push(quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Deserialize<'de> });
@@ -833,7 +835,9 @@ mod tests {
                 assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >"));
                 assert!(colliding_rendered.contains("impl < __VerinWireMarker_ > :: verin :: WireInjective < __VerinWireMarker_ > for __VerinWireMarker"));
                 assert!(generic.contains("impl < T , __VerinWireMarker > :: verin :: WireInjective < __VerinWireMarker > for Bytes < T >"));
-                assert!(generic.contains("Vec < T > : :: verin :: NonNullWire < __VerinWireMarker >"));
+                assert!(
+                    generic.contains("Vec < T > : :: verin :: NonNullWire < __VerinWireMarker >")
+                );
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -860,8 +864,12 @@ mod tests {
             let generic = emit_wire_key_preserving(&checker, &gen_t, &gen_elem).to_string();
             #[cfg(feature = "serde")]
             {
-                assert!(rendered.contains("WireKeyPreserving < LineItem > for __VerinDistinctItems"));
-                assert!(generic.contains("impl < T > :: verin :: WireKeyPreserving < T > for __VerinDistinctItems"));
+                assert!(
+                    rendered.contains("WireKeyPreserving < LineItem > for __VerinDistinctItems")
+                );
+                assert!(generic.contains(
+                    "impl < T > :: verin :: WireKeyPreserving < T > for __VerinDistinctItems"
+                ));
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -885,9 +893,8 @@ mod tests {
             let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let gen_ty: syn::Type = syn::parse_quote!(Vec<T>);
             let gen_pred = quote!(::verin::LenItems<0, 8>);
-            let generic =
-                emit_refined_serde_with_generics(&name, &gen_t, &gen_ty, &gen_pred, &[])
-                    .to_string();
+            let generic = emit_refined_serde_with_generics(&name, &gen_t, &gen_ty, &gen_pred, &[])
+                .to_string();
             #[cfg(feature = "serde")]
             {
                 assert!(rendered.contains("Serialize for Percent"));

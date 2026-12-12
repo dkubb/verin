@@ -536,10 +536,7 @@ fn loop_header_skeleton(
         ts.extend(core::iter::once(tt));
         k += 1;
     }
-    ts.extend(core::iter::once(TokenTree::Group(Group::new(
-        Delimiter::Brace,
-        TokenStream::new(),
-    ))));
+    ts.extend(core::iter::once(TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))));
     ts
 }
 
@@ -564,8 +561,10 @@ fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'
             TokenTree::Group(g)
                 if g.delimiter() == Delimiter::Brace
                     && k > head + 1
-                    && syn::parse2::<syn::ExprWhile>(loop_header_skeleton(tokens, head, None, k))
-                        .is_ok() =>
+                    && syn::parse2::<syn::ExprWhile>(loop_header_skeleton(
+                        tokens, head, None, k,
+                    ))
+                    .is_ok() =>
             {
                 return None;
             }
@@ -657,12 +656,7 @@ fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite<'_>> 
                 return None;
             }
             let (body_idx, body) = find_loop_body_brace(tokens, i + 1)?;
-            Some(LoopRewrite {
-                strip_iter_name: None,
-                clause_start: Some(i + 1),
-                body_idx,
-                body,
-            })
+            Some(LoopRewrite { strip_iter_name: None, clause_start: Some(i + 1), body_idx, body })
         }
         "while" => find_while_rewrite(tokens, i),
         "for" => find_for_rewrite(tokens, i),
@@ -1134,7 +1128,10 @@ fn parse_verus_vis_item(
 
     loop {
         if let Ok(fn_tok) = input.parse::<Token![fn]>() {
-            return Ok((parse_verus_fn_body(attrs, &vis, is_ghost, &rust_quals, fn_tok, input)?, None));
+            return Ok((
+                parse_verus_fn_body(attrs, &vis, is_ghost, &rust_quals, fn_tok, input)?,
+                None,
+            ));
         }
         if let Ok(const_tok) = input.parse::<Token![const]>() {
             if input.peek(Token![fn]) {

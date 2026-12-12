@@ -156,8 +156,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
     let serde_impls = emit.serde.apply(emit_closed_set_serde(name, max_wire_bytes));
     let schema_impls = emit.schemars.apply(emit_closed_set_json_schema(name));
-    let arb_impls =
-        if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
+    let arb_impls = if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
     let verus_mod = quote::format_ident!("__verin_verus_closed_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();

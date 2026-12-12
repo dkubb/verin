@@ -1432,8 +1432,7 @@ fn composite_model_composes_existing_verin_types() {
         seq: LocalSeq,
     }
 
-    const GENESIS: EventId =
-        EventId::new(ProducerId::const_new::<1>(), LocalSeq::const_new::<1>());
+    const GENESIS: EventId = EventId::new(ProducerId::const_new::<1>(), LocalSeq::const_new::<1>());
     assert_eq!(*GENESIS.producer().as_inner(), 1);
     assert_eq!(*GENESIS.seq().as_inner(), 1);
     let (p, s) = GENESIS.into_parts();
@@ -1628,4 +1627,92 @@ fn public_capped_serde_helpers_enforce_bounds() {
     assert!(serde_json::from_str::<CustomCappedStr>("\"abcd\"").is_err());
     assert_eq!(serde_json::from_str::<CustomCappedMap>(r#"{"a":1}"#).unwrap().0.len(), 1);
     assert!(serde_json::from_str::<CustomCappedMap>(r#"{"a":1,"b":2}"#).is_err());
+}
+
+#[test]
+fn named_const_bounds_work_for_collections_and_strings() {
+    use std::collections::BTreeMap;
+
+    const MAX_ITEMS: usize = 3;
+    const MAX_ENTRIES: usize = 2;
+    const MAX_CHARS: usize = 4;
+    const MAX_BYTES: usize = 5;
+
+    #[verin::domain(len(1..=MAX_ITEMS))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConstVec<Item>(Vec<Item>);
+
+    #[verin::domain(len_entries(0..=MAX_ENTRIES))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConstMap<K, V>(BTreeMap<K, V>);
+
+    #[verin::domain(chars(1..=MAX_CHARS), bytes(1..=MAX_BYTES))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConstStr(String);
+
+    let v = ConstVec::try_new(vec![10_u8, 20, 30]).unwrap();
+    assert_eq!(*v.first(), 10);
+    assert!(ConstVec::<u8>::try_new(vec![]).is_err());
+    assert!(ConstVec::try_new(vec![1_u8, 2, 3, 4]).is_err());
+
+    let mut raw = BTreeMap::new();
+    raw.insert("k1".to_owned(), 1_u8);
+    raw.insert("k2".to_owned(), 2_u8);
+    let m = ConstMap::try_new(raw).unwrap();
+    assert_eq!(m.len(), 2);
+
+    let s = ConstStr::try_new("abcd".to_owned()).unwrap();
+    assert_eq!(s.as_str(), "abcd");
+    assert!(ConstStr::try_new(String::new()).is_err());
+    assert!(ConstStr::try_new("abcde".to_owned()).is_err());
+    assert!(ConstStr::try_new("ééé".to_owned()).is_err());
+
+    #[cfg(feature = "serde")]
+    {
+        assert_eq!(serde_json::from_str::<ConstVec<u8>>("[1,2]").unwrap().as_inner(), &[1, 2]);
+        assert!(serde_json::from_str::<ConstVec<u8>>("[1,2,3,4]").is_err());
+        assert_eq!(serde_json::from_str::<ConstStr>("\"hi\"").unwrap().as_str(), "hi");
+        assert!(serde_json::from_str::<ConstStr>("\"abcdef\"").is_err());
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let vs = serde_json::to_value(schemars::schema_for!(ConstVec<u8>)).unwrap();
+        assert_eq!(vs["minItems"], 1);
+        assert_eq!(vs["maxItems"], 3);
+        let ms = serde_json::to_value(schemars::schema_for!(ConstMap<String, u8>)).unwrap();
+        assert_eq!(ms["maxProperties"], 2);
+        let ss = serde_json::to_value(schemars::schema_for!(ConstStr)).unwrap();
+        assert_eq!(ss["minLength"], 1);
+        assert_eq!(ss["maxLength"], 4);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 32,
+                max_local_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]),
+        );
+        runner
+            .run(&any::<ConstVec<u8>>(), |cv| {
+                prop_assert!((1..=MAX_ITEMS).contains(&cv.as_inner().len()));
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<ConstStr>(), |cs| {
+                prop_assert!((1..=MAX_CHARS).contains(&cs.as_str().chars().count()));
+                prop_assert!((1..=MAX_BYTES).contains(&cs.as_str().len()));
+                Ok(())
+            })
+            .unwrap();
+    }
 }

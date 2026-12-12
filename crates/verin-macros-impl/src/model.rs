@@ -1216,7 +1216,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .collect();
     let serde_impls =
         emit.serde.apply(emit_model_serde(name, &serde_fields, has_date_fields, is_composite));
-    let schema_impls = emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields));
+    let schema_impls =
+        emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields));
     let arb_impls = if no_proptest {
         TokenStream::new()
     } else {

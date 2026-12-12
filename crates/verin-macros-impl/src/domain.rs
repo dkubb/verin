@@ -10,7 +10,7 @@ use syn::{
     UnOp, Visibility, parenthesized,
 };
 
-use crate::bounds::OrderedRange;
+use crate::bounds::{IntBound, UsizeBound, UsizeRange};
 use crate::domain_boundary::{
     BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
     expand_boundary_domain_with_emit, looks_like_float_or_decimal_range,
@@ -25,7 +25,8 @@ use crate::domain_duration::{
 };
 use crate::domain_str::{
     StrDomainArgs, StrPredSpec, expand_string_domain_with_emit, parse_bytes_spec, parse_chars_spec,
-    parse_custom_predicate, parse_each_char, parse_normalizers, parse_usize_range,
+    parse_custom_predicate, parse_each_char, parse_normalizers, parse_usize_bound_expr,
+    parse_usize_bound_range,
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
 use crate::serde_emit::{emit_refined_serde, emit_wire_injective};
@@ -40,10 +41,10 @@ enum DomainKind {
 }
 
 pub(crate) enum NumericConstraint {
-    Within(OrderedRange<i128>),
-    AtLeast(i128),
-    AtMost(i128),
-    IndexBelow(verin_core::Refined<usize, verin_core::AtLeast<1>>),
+    Within { min: IntBound, max: IntBound },
+    AtLeast(IntBound),
+    AtMost(IntBound),
+    IndexBelow(UsizeBound),
 }
 
 struct DomainArgs {
@@ -64,9 +65,9 @@ impl Parse for DomainArgs {
         let mut no_proptest = false;
         let mut error_copy = false;
         let mut emit = crate::EmitControls::default();
-        let mut vec_len: Option<OrderedRange<usize>> = None;
+        let mut vec_len: Option<UsizeRange> = None;
         let mut vec_distinct: Option<VecDistinct> = None;
-        let mut map_len: Option<OrderedRange<usize>> = None;
+        let mut map_len: Option<UsizeRange> = None;
         let mut dec_range: Option<(DecimalLit, DecimalLit)> = None;
         let mut max_scale: Option<DecimalScale> = None;
         let mut finite = false;
@@ -74,208 +75,213 @@ impl Parse for DomainArgs {
         let mut uuid_version: Option<Rfc9562Version> = None;
 
         while !input.is_empty() {
-            if let Ok(ident) = input.parse::<Ident>() {
+            let clause_ident = if input.peek2(Token![..]) || input.peek2(Token![::]) {
+                None
+            } else {
+                input.parse::<Ident>().ok()
+            };
+            if let Some(ident) = clause_ident {
                 if !emit.parse_clause(&ident, input, "#[verin::domain]")? {
                     match ident.to_string().as_str() {
-                    "index_below" => {
-                        if num_constraint.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate primary constraint in `#[verin::domain]`",
-                            ));
-                        }
-                        let content;
-                        parenthesized!(content in input);
-                        let lit: syn::LitInt = content.parse()?;
-                        crate::reject_non_rust_int_suffix(
-                            lit.suffix(),
-                            lit.span(),
-                            "`index_below(...)`",
-                        )?;
-                        let n: usize = lit.base10_parse()?;
-                        let refined_n =
-                            verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(n)
-                                .map_err(|_| {
-                                    syn::Error::new(
-                                        lit.span(),
-                                        "`index_below(0)` leaves no valid index; bound must be > 0",
-                                    )
-                                })?;
-                        if !content.is_empty() {
-                            return Err(
-                                content.error("unexpected extra tokens inside `index_below(...)`")
-                            );
-                        }
-                        num_constraint = Some(NumericConstraint::IndexBelow(refined_n));
-                    }
-                    "widens_to" => {
-                        let content;
-                        parenthesized!(content in input);
-                        let raw_targets = crate::drain_tokens(&content);
-                        let targets: Punctuated<Type, Token![,]> = syn::parse::Parser::parse2(
-                            Punctuated::parse_separated_nonempty,
-                            crate::preserve_expr_none_groups(raw_targets),
-                        )?;
-                        for target in targets {
-                            let normalized = crate::peel_type_wrappers(&target).clone();
-                            let key = crate::canonical_type_key(&normalized);
-                            if !widens_to_keys.insert(key) {
-                                let display = quote!(#normalized).to_string();
-                                return Err(syn::Error::new(
-                                    target.span(),
-                                    format!("duplicate `widens_to` target `{display}`"),
-                                ));
-                            }
-                            widens_to.push(normalized);
-                        }
-                    }
-                    "normalize" => {
-                        let (first, rest) = parse_normalizers(input)?;
-                        str_norms.push(first);
-                        str_norms.extend(rest);
-                    }
-                    "chars" => {
-                        str_preds.push(parse_chars_spec(input)?);
-                    }
-                    "bytes" => {
-                        str_preds.push(parse_bytes_spec(input)?);
-                    }
-                    "non_empty" => {
-                        str_preds.push(StrPredSpec::NonEmpty);
-                    }
-                    "each_char" => {
-                        let (first, rest) = parse_each_char(input)?;
-                        str_preds.push(StrPredSpec::EachChar(first, rest));
-                    }
-                    "printable_line" => {
-                        str_preds.push(StrPredSpec::PrintableLine);
-                    }
-                    "normal_relative_path" => {
-                        str_preds.push(StrPredSpec::NormalRelativePath);
-                    }
-                    "predicate" => {
-                        str_preds.push(parse_custom_predicate(input)?);
-                    }
-                    "borrowed" => {
-                        if borrowed.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `borrowed = ...` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        let _: Token![=] = input.parse()?;
-                        borrowed = Some(input.parse::<Ident>()?);
-                    }
-                    "no_proptest" => {
-                        no_proptest = true;
-                    }
-                    "error_copy" => {
-                        error_copy = true;
-                    }
-                    "len" => {
-                        if vec_len.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `len(...)` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        vec_len = Some(parse_usize_range(input)?);
-                    }
-                    "len_entries" => {
-                        if map_len.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `len_entries(...)` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        map_len = Some(parse_usize_range(input)?);
-                    }
-                    "distinct" => {
-                        if vec_distinct.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `distinct` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        vec_distinct = Some(VecDistinct::Ord);
-                    }
-                    "distinct_by" => {
-                        if vec_distinct.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `distinct` / `distinct_by` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        let content;
-                        parenthesized!(content in input);
-                        let inner_tokens = crate::drain_tokens(&content);
-                        let preserved = crate::preserve_expr_none_groups(
-                            crate::peel_outer_none_groups(inner_tokens),
-                        );
-                        let (key_fn, wire_key_preserving): (syn::ExprPath, bool) =
-                            syn::parse::Parser::parse2(
-                                |inner: ParseStream<'_>| -> syn::Result<(syn::ExprPath, bool)> {
-                                    let path: syn::ExprPath = inner.parse()?;
-                                    let mut wire_preserving = false;
-                                    if inner.parse::<Token![,]>().is_ok() {
-                                        let flag: Ident = inner.parse()?;
-                                        if flag != "wire_key_preserving" {
-                                            return Err(syn::Error::new(
-                                                flag.span(),
-                                                "unknown `distinct_by` option; expected `wire_key_preserving`",
-                                            ));
-                                        }
-                                        wire_preserving = true;
-                                    }
-                                    if !inner.is_empty() {
-                                        return Err(inner.error(
-                                            "unexpected extra tokens inside `distinct_by(...)`",
-                                        ));
-                                    }
-                                    Ok((path, wire_preserving))
-                                },
-                                preserved,
-                            )?;
-                        vec_distinct = Some(VecDistinct::By { key_fn, wire_key_preserving });
-                    }
-                    "max_scale" => {
-                        if max_scale.is_some() {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                "duplicate `max_scale` clause in `#[verin::domain]`",
-                            ));
-                        }
-                        let _: Token![=] = input.parse()?;
-                        let lit: syn::LitInt = input.parse()?;
-                        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "`max_scale`")?;
-                        let scale: u32 = lit.base10_parse()?;
-                        let refined_scale = DecimalScale::const_try_new(scale).map_err(|_| {
-                            syn::Error::new(lit.span(), "`max_scale` must be <= 28 for `Decimal`")
-                        })?;
-                        max_scale = Some(refined_scale);
-                    }
-                    "finite" => {
-                        finite = true;
-                    }
-                    "http_url" => {
-                        http_url = true;
-                    }
-                    other => {
-                        if let Some(v) = Rfc9562Version::from_clause(other) {
-                            if uuid_version.is_some() {
+                        "index_below" => {
+                            if num_constraint.is_some() {
                                 return Err(syn::Error::new(
                                     ident.span(),
-                                    "duplicate UUID version clause in `#[verin::domain]`",
+                                    "duplicate primary constraint in `#[verin::domain]`",
                                 ));
                             }
-                            uuid_version = Some(v);
-                        } else {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                format!("unrecognized `#[verin::domain]` clause `{ident}`"),
-                            ));
+                            let content;
+                            parenthesized!(content in input);
+                            let bound_expr: Expr = content.parse()?;
+                            if !content.is_empty() {
+                                return Err(content
+                                    .error("unexpected extra tokens inside `index_below(...)`"));
+                            }
+                            let bound = parse_usize_bound_expr(&bound_expr, "`index_below(...)`")?;
+                            if bound.lit_value() == Some(0) {
+                                return Err(syn::Error::new(
+                                    bound_expr.span(),
+                                    "`index_below(0)` leaves no valid index; bound must be > 0",
+                                ));
+                            }
+                            num_constraint = Some(NumericConstraint::IndexBelow(bound));
                         }
-                    }
+                        "widens_to" => {
+                            let content;
+                            parenthesized!(content in input);
+                            let raw_targets = crate::drain_tokens(&content);
+                            let targets: Punctuated<Type, Token![,]> = syn::parse::Parser::parse2(
+                                Punctuated::parse_separated_nonempty,
+                                crate::preserve_expr_none_groups(raw_targets),
+                            )?;
+                            for target in targets {
+                                let normalized = crate::peel_type_wrappers(&target).clone();
+                                let key = crate::canonical_type_key(&normalized);
+                                if !widens_to_keys.insert(key) {
+                                    let display = quote!(#normalized).to_string();
+                                    return Err(syn::Error::new(
+                                        target.span(),
+                                        format!("duplicate `widens_to` target `{display}`"),
+                                    ));
+                                }
+                                widens_to.push(normalized);
+                            }
+                        }
+                        "normalize" => {
+                            let (first, rest) = parse_normalizers(input)?;
+                            str_norms.push(first);
+                            str_norms.extend(rest);
+                        }
+                        "chars" => {
+                            str_preds.push(parse_chars_spec(input)?);
+                        }
+                        "bytes" => {
+                            str_preds.push(parse_bytes_spec(input)?);
+                        }
+                        "non_empty" => {
+                            str_preds.push(StrPredSpec::NonEmpty);
+                        }
+                        "each_char" => {
+                            let (first, rest) = parse_each_char(input)?;
+                            str_preds.push(StrPredSpec::EachChar(first, rest));
+                        }
+                        "printable_line" => {
+                            str_preds.push(StrPredSpec::PrintableLine);
+                        }
+                        "normal_relative_path" => {
+                            str_preds.push(StrPredSpec::NormalRelativePath);
+                        }
+                        "predicate" => {
+                            str_preds.push(parse_custom_predicate(input)?);
+                        }
+                        "borrowed" => {
+                            if borrowed.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `borrowed = ...` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            let _: Token![=] = input.parse()?;
+                            borrowed = Some(input.parse::<Ident>()?);
+                        }
+                        "no_proptest" => {
+                            no_proptest = true;
+                        }
+                        "error_copy" => {
+                            error_copy = true;
+                        }
+                        "len" => {
+                            if vec_len.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `len(...)` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            vec_len = Some(parse_usize_bound_range(input)?);
+                        }
+                        "len_entries" => {
+                            if map_len.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `len_entries(...)` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            map_len = Some(parse_usize_bound_range(input)?);
+                        }
+                        "distinct" => {
+                            if vec_distinct.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `distinct` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            vec_distinct = Some(VecDistinct::Ord);
+                        }
+                        "distinct_by" => {
+                            if vec_distinct.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `distinct` / `distinct_by` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            let content;
+                            parenthesized!(content in input);
+                            let inner_tokens = crate::drain_tokens(&content);
+                            let preserved = crate::preserve_expr_none_groups(
+                                crate::peel_outer_none_groups(inner_tokens),
+                            );
+                            let (key_fn, wire_key_preserving): (syn::ExprPath, bool) =
+                                syn::parse::Parser::parse2(
+                                    |inner: ParseStream<'_>| -> syn::Result<(syn::ExprPath, bool)> {
+                                        let path: syn::ExprPath = inner.parse()?;
+                                        let mut wire_preserving = false;
+                                        if inner.parse::<Token![,]>().is_ok() {
+                                            let flag: Ident = inner.parse()?;
+                                            if flag != "wire_key_preserving" {
+                                                return Err(syn::Error::new(
+                                                    flag.span(),
+                                                    "unknown `distinct_by` option; expected `wire_key_preserving`",
+                                                ));
+                                            }
+                                            wire_preserving = true;
+                                        }
+                                        if !inner.is_empty() {
+                                            return Err(inner.error(
+                                                "unexpected extra tokens inside `distinct_by(...)`",
+                                            ));
+                                        }
+                                        Ok((path, wire_preserving))
+                                    },
+                                    preserved,
+                                )?;
+                            vec_distinct = Some(VecDistinct::By { key_fn, wire_key_preserving });
+                        }
+                        "max_scale" => {
+                            if max_scale.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `max_scale` clause in `#[verin::domain]`",
+                                ));
+                            }
+                            let _: Token![=] = input.parse()?;
+                            let lit: syn::LitInt = input.parse()?;
+                            crate::reject_non_rust_int_suffix(
+                                lit.suffix(),
+                                lit.span(),
+                                "`max_scale`",
+                            )?;
+                            let scale: u32 = lit.base10_parse()?;
+                            let refined_scale =
+                                DecimalScale::const_try_new(scale).map_err(|_| {
+                                    syn::Error::new(
+                                        lit.span(),
+                                        "`max_scale` must be <= 28 for `Decimal`",
+                                    )
+                                })?;
+                            max_scale = Some(refined_scale);
+                        }
+                        "finite" => {
+                            finite = true;
+                        }
+                        "http_url" => {
+                            http_url = true;
+                        }
+                        other => {
+                            if let Some(v) = Rfc9562Version::from_clause(other) {
+                                if uuid_version.is_some() {
+                                    return Err(syn::Error::new(
+                                        ident.span(),
+                                        "duplicate UUID version clause in `#[verin::domain]`",
+                                    ));
+                                }
+                                uuid_version = Some(v);
+                            } else {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    format!("unrecognized `#[verin::domain]` clause `{ident}`"),
+                                ));
+                            }
+                        }
                     }
                 }
             } else {
@@ -321,16 +327,24 @@ impl Parse for DomainArgs {
         };
         let (num_constraint, boundary_kind) = match (num_constraint, boundary_kind) {
             (
-                Some(NumericConstraint::Within(range)),
+                Some(NumericConstraint::Within { min, max }),
                 Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
-            ) => (
-                None,
-                Some(BoundaryDomainArgs::DecimalRange {
-                    min: DecimalLit { mantissa: range.min(), scale: DECIMAL_SCALE_ZERO },
-                    max: DecimalLit { mantissa: range.max(), scale: DECIMAL_SCALE_ZERO },
-                    max_scale: Some(ms),
-                }),
-            ),
+            ) => match (min.lit_value(), max.lit_value()) {
+                (Some(lo), Some(hi)) => (
+                    None,
+                    Some(BoundaryDomainArgs::DecimalRange {
+                        min: DecimalLit { mantissa: lo, scale: DECIMAL_SCALE_ZERO },
+                        max: DecimalLit { mantissa: hi, scale: DECIMAL_SCALE_ZERO },
+                        max_scale: Some(ms),
+                    }),
+                ),
+                _ => {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "decimal range bounds require numeric literals",
+                    ));
+                }
+            },
             other => other,
         };
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
@@ -453,18 +467,23 @@ fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn:
 fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
     match (&range.start, &range.limits, &range.end) {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
-            let min = parse_i128_expr(start)?;
-            let max = parse_i128_expr(end)?;
-            let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
-                syn::Error::new(range.span(), "numeric range minimum must be <= maximum")
-            })?;
-            Ok(NumericConstraint::Within(ordered))
+            let min = parse_int_bound(start)?;
+            let max = parse_int_bound(end)?;
+            if let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value()) {
+                if lo > hi {
+                    return Err(syn::Error::new(
+                        range.span(),
+                        "numeric range minimum must be <= maximum",
+                    ));
+                }
+            }
+            Ok(NumericConstraint::Within { min, max })
         }
         (None, RangeLimits::Closed(_), Some(end)) => {
-            Ok(NumericConstraint::AtMost(parse_i128_expr(end)?))
+            Ok(NumericConstraint::AtMost(parse_int_bound(end)?))
         }
         (Some(start), RangeLimits::HalfOpen(_), None) => {
-            Ok(NumericConstraint::AtLeast(parse_i128_expr(start)?))
+            Ok(NumericConstraint::AtLeast(parse_int_bound(start)?))
         }
         (_, RangeLimits::HalfOpen(_), Some(_)) => Err(syn::Error::new(
             range.span(),
@@ -476,26 +495,33 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
     }
 }
 
-fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
+fn parse_int_bound(expr: &Expr) -> syn::Result<IntBound> {
     match crate::peel_expr_group(expr) {
         // Positive `Lit::Int` endpoints with non-Rust suffixes are already
         // routed to `parse_duration_range` by `looks_like_duration_range`.
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
             .base10_digits()
             .parse::<i128>()
+            .map(IntBound::Lit)
             .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(inner) {
                 crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
                 let neg = format!("-{}", lit.base10_digits());
-                neg.parse::<i128>().map_err(|err| {
+                neg.parse::<i128>().map(IntBound::Lit).map_err(|err| {
                     syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
                 })
             } else {
-                Err(syn::Error::new(expr.span(), "expected an integer literal bound"))
+                Err(syn::Error::new(
+                    expr.span(),
+                    "expected an integer literal or `const` path bound",
+                ))
             }
         }
-        _ => Err(syn::Error::new(expr.span(), "expected an integer literal bound")),
+        Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
+            Ok(IntBound::Const(Box::new(path.clone())))
+        }
+        _ => Err(syn::Error::new(expr.span(), "expected an integer literal or `const` path bound")),
     }
 }
 
@@ -588,12 +614,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let (raw_constraint, widens_to, no_proptest) = match args.kind {
         DomainKind::String(str_args) => {
             return Ok(expand_string_domain_with_emit(
-                vis,
-                name,
-                attrs,
-                inner_ty,
-                &str_args,
-                &args.emit,
+                vis, name, attrs, inner_ty, &str_args, &args.emit,
             ));
         }
         DomainKind::Duration { constraint: dur, no_proptest } => {
@@ -644,12 +665,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // aliases (e.g. `use core::primitive::i64 as i32`) can never widen a range.
     let (known_min, known_max) = known_int_bounds(inner_ty);
     let (constraint, canon_guard) = match raw_constraint {
-        NumericConstraint::Within(range)
-            if known_min == Some(range.min()) && known_max != Some(range.max()) =>
+        NumericConstraint::Within { min, max }
+            if min.lit_value().is_some()
+                && known_min == min.lit_value()
+                && known_max != max.lit_value() =>
         {
-            let expected_min = range.min();
+            let expected_min = min.lit_value().unwrap_or(0);
             (
-                NumericConstraint::AtMost(range.max()),
+                NumericConstraint::AtMost(max),
                 quote! {
                     const _: () = ::core::assert!(
                         <#inner_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
@@ -658,12 +681,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 },
             )
         }
-        NumericConstraint::Within(range)
-            if known_max == Some(range.max()) && known_min != Some(range.min()) =>
+        NumericConstraint::Within { min, max }
+            if max.lit_value().is_some()
+                && known_max == max.lit_value()
+                && known_min != min.lit_value() =>
         {
-            let expected_max = range.max();
+            let expected_max = max.lit_value().unwrap_or(0);
             (
-                NumericConstraint::AtLeast(range.min()),
+                NumericConstraint::AtLeast(min),
                 quote! {
                     const _: () = ::core::assert!(
                         <#inner_ty as ::verin::Numeric>::MAX_I128 == #expected_max,
@@ -702,12 +727,16 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     ]);
 
     let (pred_ty, gate_ty, err_def, try_new_map, verus_try_new_map, extra_methods) =
-        match constraint {
-            NumericConstraint::Within(range) => {
-                let (min, max) = (range.min(), range.max());
+        match &constraint {
+            NumericConstraint::Within { min, max } => {
+                let min_arg = min.const_i128_arg(name);
+                let max_arg = max.const_i128_arg(name);
+                let v_min_arg = min.verus_const_i128_arg(name);
+                let v_max_arg = max.verus_const_i128_arg(name);
+                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
                 (
-                    quote! { ::verin::Within<#min, #max> },
-                    quote! { ::verin::__private::WithinGate<#inner_ty, #min, #max> },
+                    quote! { ::verin::Within<#min_arg, #max_arg> },
+                    quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
                     quote! {
                         /// Domain validation error returned when constructing this type.
                         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -745,7 +774,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         };
                     },
                     quote! {
-                        match ::verin::Refined::<#inner_ty, ::verin::Within<#min, #max>>::const_try_new(#raw_var) {
+                        match ::verin::Refined::<#inner_ty, ::verin::Within<#min_arg, #max_arg>>::const_try_new(#raw_var) {
                             ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                             ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
                                 ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
@@ -756,7 +785,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         }
                     },
                     quote! {
-                        match ::verin::Refined::<#inner_ty, ::verin::Within<#min, #max>>::const_try_new(raw) {
+                        match ::verin::Refined::<#mod_inner_ty, ::verin::Within<#v_min_arg, #v_max_arg>>::const_try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
                                 ::core::result::Result::Err(#err_name::BelowMin { value })
@@ -769,106 +798,117 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     quote! {},
                 )
             }
-            NumericConstraint::AtLeast(min) => (
-                quote! { ::verin::AtLeast<#min> },
-                quote! { ::verin::__private::AtLeastGate<#inner_ty, #min> },
-                quote! {
-                    /// Domain validation error returned when constructing this type.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                    #[allow(clippy::exhaustive_enums)]
-                    #vis enum #err_name {
-                        /// Value fell below the allowed inclusive minimum.
-                        BelowMin {
-                            /// Rejected value.
-                            value: #inner_ty,
-                        },
-                    }
+            NumericConstraint::AtLeast(min) => {
+                let min_arg = min.const_i128_arg(name);
+                let v_min_arg = min.verus_const_i128_arg(name);
+                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
+                (
+                    quote! { ::verin::AtLeast<#min_arg> },
+                    quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
+                    quote! {
+                        /// Domain validation error returned when constructing this type.
+                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                        #[allow(clippy::exhaustive_enums)]
+                        #vis enum #err_name {
+                            /// Value fell below the allowed inclusive minimum.
+                            BelowMin {
+                                /// Rejected value.
+                                value: #inner_ty,
+                            },
+                        }
 
-                    const _: () = {
-                        #local_masks
+                        const _: () = {
+                            #local_masks
 
-                        impl ::core::fmt::Display for #err_name {
-                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                match self {
-                                    Self::BelowMin { value: #val_var } => {
-                                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                            impl ::core::fmt::Display for #err_name {
+                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                    match self {
+                                        Self::BelowMin { value: #val_var } => {
+                                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                                        }
                                     }
                                 }
                             }
+
+                            impl ::core::error::Error for #err_name {}
+                        };
+                    },
+                    quote! {
+                        match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#min_arg>>::const_try_new(#raw_var) {
+                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                            ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
+                                ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
+                            }
+                        }
+                    },
+                    quote! {
+                        match ::verin::Refined::<#mod_inner_ty, ::verin::AtLeast<#v_min_arg>>::const_try_new(raw) {
+                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                            ::core::result::Result::Err(::verin::BelowMin { value }) => {
+                                ::core::result::Result::Err(#err_name::BelowMin { value })
+                            }
+                        }
+                    },
+                    quote! {},
+                )
+            }
+            NumericConstraint::AtMost(max) => {
+                let max_arg = max.const_i128_arg(name);
+                let v_max_arg = max.verus_const_i128_arg(name);
+                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
+                (
+                    quote! { ::verin::AtMost<#max_arg> },
+                    quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
+                    quote! {
+                        /// Domain validation error returned when constructing this type.
+                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                        #[allow(clippy::exhaustive_enums)]
+                        #vis enum #err_name {
+                            /// Value exceeded the allowed inclusive maximum.
+                            AboveMax {
+                                /// Rejected value.
+                                value: #inner_ty,
+                            },
                         }
 
-                        impl ::core::error::Error for #err_name {}
-                    };
-                },
-                quote! {
-                    match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#min>>::const_try_new(#raw_var) {
-                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
-                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
-                        }
-                    }
-                },
-                quote! {
-                    match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#min>>::const_try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(::verin::BelowMin { value }) => {
-                            ::core::result::Result::Err(#err_name::BelowMin { value })
-                        }
-                    }
-                },
-                quote! {},
-            ),
-            NumericConstraint::AtMost(max) => (
-                quote! { ::verin::AtMost<#max> },
-                quote! { ::verin::__private::AtMostGate<#inner_ty, #max> },
-                quote! {
-                    /// Domain validation error returned when constructing this type.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                    #[allow(clippy::exhaustive_enums)]
-                    #vis enum #err_name {
-                        /// Value exceeded the allowed inclusive maximum.
-                        AboveMax {
-                            /// Rejected value.
-                            value: #inner_ty,
-                        },
-                    }
+                        const _: () = {
+                            #local_masks
 
-                    const _: () = {
-                        #local_masks
-
-                        impl ::core::fmt::Display for #err_name {
-                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                match self {
-                                    Self::AboveMax { value: #val_var } => {
-                                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                            impl ::core::fmt::Display for #err_name {
+                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                    match self {
+                                        Self::AboveMax { value: #val_var } => {
+                                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        impl ::core::error::Error for #err_name {}
-                    };
-                },
-                quote! {
-                    match ::verin::Refined::<#inner_ty, ::verin::AtMost<#max>>::const_try_new(#raw_var) {
-                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
-                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
+                            impl ::core::error::Error for #err_name {}
+                        };
+                    },
+                    quote! {
+                        match ::verin::Refined::<#inner_ty, ::verin::AtMost<#max_arg>>::const_try_new(#raw_var) {
+                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                            ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
+                                ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
+                            }
                         }
-                    }
-                },
-                quote! {
-                    match ::verin::Refined::<#inner_ty, ::verin::AtMost<#max>>::const_try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(::verin::AboveMax { value }) => {
-                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                    },
+                    quote! {
+                        match ::verin::Refined::<#mod_inner_ty, ::verin::AtMost<#v_max_arg>>::const_try_new(raw) {
+                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+                            ::core::result::Result::Err(::verin::AboveMax { value }) => {
+                                ::core::result::Result::Err(#err_name::AboveMax { value })
+                            }
                         }
-                    }
-                },
-                quote! {},
-            ),
-            NumericConstraint::IndexBelow(n) => {
-                let n = *n.as_inner();
+                    },
+                    quote! {},
+                )
+            }
+            NumericConstraint::IndexBelow(bound) => {
+                let n = bound.const_usize_arg(name);
+                let v_n = bound.verus_const_usize_arg(name);
                 (
                     quote! { ::verin::IndexBelow<#n> },
                     quote! { ::verin::__private::IndexGate<#n> },
@@ -909,7 +949,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         }
                     },
                     quote! {
-                        match ::verin::Refined::<usize, ::verin::IndexBelow<#n>>::const_try_new(raw) {
+                        match ::verin::Refined::<usize, ::verin::IndexBelow<#v_n>>::const_try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::IndexOutOfRange { value }) => {
                                 ::core::result::Result::Err(#err_name::OutOfRange { value })
@@ -1259,21 +1299,38 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
 #[cfg(test)]
 mod test_support {
+    use quote::quote;
+
     use super::{DomainKind, NumericConstraint};
+    use crate::bounds::{IntBound, UsizeBound};
     use crate::domain_boundary::BoundaryDomainArgs;
     use crate::domain_collection::{CollectionKind, VecDistinct};
     use crate::domain_duration::DurationConstraint;
+
+    fn fmt_int(b: &IntBound) -> String {
+        match b {
+            IntBound::Lit(v) => v.to_string(),
+            IntBound::Const(p) => quote!(#p).to_string(),
+        }
+    }
+
+    fn fmt_usize(b: &UsizeBound) -> String {
+        match b {
+            UsizeBound::Lit(v) => v.to_string(),
+            UsizeBound::Const(p) => quote!(#p).to_string(),
+        }
+    }
 
     pub(super) fn summarize(kind: &DomainKind) -> String {
         match kind {
             DomainKind::Numeric { constraint, widens_to, no_proptest } => {
                 let c = match constraint {
-                    NumericConstraint::AtMost(hi) => format!("AtMost({hi})"),
-                    NumericConstraint::AtLeast(lo) => format!("AtLeast({lo})"),
-                    NumericConstraint::Within(range) => {
-                        format!("Within({},{})", range.min(), range.max())
+                    NumericConstraint::AtMost(hi) => format!("AtMost({})", fmt_int(hi)),
+                    NumericConstraint::AtLeast(lo) => format!("AtLeast({})", fmt_int(lo)),
+                    NumericConstraint::Within { min, max } => {
+                        format!("Within({},{})", fmt_int(min), fmt_int(max))
                     }
-                    NumericConstraint::IndexBelow(n) => format!("IndexBelow({})", n.as_inner()),
+                    NumericConstraint::IndexBelow(n) => format!("IndexBelow({})", fmt_usize(n)),
                 };
                 format!("Num:{c}:w={}:np={no_proptest}", widens_to.len())
             }
@@ -1306,7 +1363,7 @@ mod test_support {
                             Some(VecDistinct::By { wire_key_preserving: false, .. }) => "By",
                             Some(VecDistinct::By { wire_key_preserving: true, .. }) => "ByWire",
                         };
-                        format!("VecLen({},{},{d})", len.min(), len.max())
+                        format!("VecLen({},{},{d})", fmt_usize(len.min()), fmt_usize(len.max()))
                     }
                     CollectionKind::VecDistinctOnly(d) => match d {
                         VecDistinct::Ord => "VecDist(Ord)".to_owned(),
@@ -1318,7 +1375,11 @@ mod test_support {
                         }
                     },
                     CollectionKind::Map { len_entries } => {
-                        format!("Map({},{})", len_entries.min(), len_entries.max())
+                        format!(
+                            "Map({},{})",
+                            fmt_usize(len_entries.min()),
+                            fmt_usize(len_entries.max())
+                        )
                     }
                 };
                 format!("Col:{k}:np={}", c.no_proptest)
@@ -1357,6 +1418,7 @@ mod tests {
             use super::super::super::test_support::summarize;
 
             #[test]
+            #[allow(clippy::too_many_lines)]
             fn parses_all_valid_domain_argument_families() {
                 let parse = |ts| summarize(&syn::parse2::<DomainArgs>(ts).unwrap().kind);
                 assert_eq!(parse(quote!(..=100)), "Num:AtMost(100):w=0:np=false");
@@ -1367,6 +1429,21 @@ mod tests {
                 assert_eq!(parse(quote!(5..)), "Num:AtLeast(5):w=0:np=false");
                 assert_eq!(parse(quote!(-5..)), "Num:AtLeast(-5):w=0:np=false");
                 assert_eq!(parse(quote!(index_below(4))), "Num:IndexBelow(4):w=0:np=false");
+                assert_eq!(parse(quote!(0..=MAX_PLACES)), "Num:Within(0,MAX_PLACES):w=0:np=false");
+                assert_eq!(
+                    parse(quote!(MIN_PLACES..=MAX_PLACES)),
+                    "Num:Within(MIN_PLACES,MAX_PLACES):w=0:np=false"
+                );
+                assert_eq!(parse(quote!(..=MAX_PLACES)), "Num:AtMost(MAX_PLACES):w=0:np=false");
+                assert_eq!(parse(quote!(MIN_PLACES..)), "Num:AtLeast(MIN_PLACES):w=0:np=false");
+                assert_eq!(
+                    parse(quote!(crate::limits::MIN_PLACES..=crate::limits::MAX_PLACES)),
+                    "Num:Within(crate :: limits :: MIN_PLACES,crate :: limits :: MAX_PLACES):w=0:np=false"
+                );
+                assert_eq!(
+                    parse(quote!(index_below(MAX_SLOTS))),
+                    "Num:IndexBelow(MAX_SLOTS):w=0:np=false"
+                );
                 assert_eq!(
                     parse(quote!(1..=5, widens_to(A, B), no_proptest)),
                     "Num:Within(1,5):w=2:np=true"
@@ -1467,19 +1544,49 @@ mod tests {
                     (quote!(0..=10, 1..=5), "duplicate range constraint"),
                     (quote!(0..=10 1..=5), ""),
                     (quote!(index_below(0)), "must be > 0"),
+                    (quote!(index_below()), ""),
                     (quote!(index_below(4), index_below(8)), "duplicate primary constraint"),
                     (quote!(0..=10, index_below(4)), "duplicate primary constraint"),
                     (quote!(index_below(4 5)), "unexpected extra tokens"),
                     (quote!(index_below("x")), ""),
                     (quote!(index_below(999999999999999999999999999999)), ""),
                     (quote!(1..=5, widens_to()), ""),
-                    (quote!("bad"..=10), "expected an integer literal bound"),
-                    (quote!(-"bad"..=10), "expected an integer literal bound"),
+                    (quote!("bad"..=10), "expected an integer literal or `const` path bound"),
+                    (quote!(-"bad"..=10), "expected an integer literal or `const` path bound"),
+                    (
+                        quote!(<u8 as Trait>::MAX..=10),
+                        "expected an integer literal or `const` path bound",
+                    ),
+                    (
+                        quote!(
+                            #[allow(dead_code)]
+                            MAX..=10
+                        ),
+                        "expected an integer literal or `const` path bound",
+                    ),
+                    (quote!(len(10..=2)), "length range minimum must be <= maximum"),
+                    (quote!(len(1..=4 extra)), "unexpected extra tokens inside length range"),
                     (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
                     (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
-                    (quote!(0..="bad"), "expected an integer literal bound"),
-                    (quote!(..="bad"), "expected an integer literal bound"),
-                    (quote!("bad"..), "expected an integer literal bound"),
+                    (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
+                    (quote!(..="bad"), "expected an integer literal or `const` path bound"),
+                    (quote!("bad"..), "expected an integer literal or `const` path bound"),
+                    (
+                        quote!(1..=MAX_PLACES, max_scale = 2),
+                        "decimal range bounds require numeric literals",
+                    ),
+                    (
+                        quote!(MIN_PLACES..=10, max_scale = 2),
+                        "decimal range bounds require numeric literals",
+                    ),
+                    (
+                        quote!(..=MAX_PLACES, max_scale = 2),
+                        "cannot mix incompatible constraint families",
+                    ),
+                    (
+                        quote!(MIN_PLACES.., max_scale = 2),
+                        "cannot mix incompatible constraint families",
+                    ),
                     (quote!(normalize()), ""),
                     (quote!(normalize(trim)), "requires at least one predicate clause"),
                     (quote!(borrowed = CodeRef), "requires at least one predicate clause"),
@@ -1874,9 +1981,63 @@ mod tests {
             assert!(!gated_num.contains("JsonSchema for GatedNum"));
             #[cfg(feature = "serde")]
             assert!(gated_num.contains("# [cfg (feature = \"wire\")]"));
+
+            let const_num = expand(
+                quote!(1..=MAX_PLACES),
+                quote!(
+                    pub struct ConstPlace(u16);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(const_num.contains("MAX_PLACES as :: core :: primitive :: i128"));
+
+            let const_both = expand(
+                quote!(MIN_PLACES..=MAX_PLACES),
+                quote!(
+                    pub struct ConstRange(u16);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(const_both.contains("MIN_PLACES as :: core :: primitive :: i128"));
+            assert!(const_both.contains("MAX_PLACES as :: core :: primitive :: i128"));
+
+            let const_idx = expand(
+                quote!(index_below(MAX_SLOTS)),
+                quote!(
+                    pub struct ConstIdx(usize);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(const_idx.contains("IndexBelow < { MAX_SLOTS } >"));
+
+            let const_str = expand(
+                quote!(chars(MIN_CHARS..=MAX_CHARS), bytes(1..=MAX_BYTES), each_char(ascii_digit)),
+                quote!(
+                    pub struct ConstStr(String);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(const_str.contains("LenChars < { MIN_CHARS } , { MAX_CHARS } >"));
+            assert!(const_str.contains("LenBytes < 1usize , { MAX_BYTES } >"));
+
+            let const_either = expand(
+                quote!(chars(MIN_CHARS..=MAX_CHARS), bytes(2 | 4), each_char(ascii_digit)),
+                quote!(
+                    pub struct ConstEither(String);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(const_either.contains("LenChars < { MIN_CHARS } , { MAX_CHARS } >"));
+            assert!(const_either.contains("LenBytesEither < 2usize , 4usize >"));
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn rejects_invalid_struct_shapes_and_invalid_args() {
             for (attr, item) in [
                 (
@@ -2158,19 +2319,36 @@ mod proptests {
                         (quote!(0..=10, 1..=5), "duplicate range constraint"),
                         (quote!(0..=10 1..=5), ""),
                         (quote!(index_below(0)), "must be > 0"),
+                    (quote!(index_below()), ""),
                         (quote!(index_below(4), index_below(8)), "duplicate primary constraint"),
                         (quote!(0..=10, index_below(4)), "duplicate primary constraint"),
                         (quote!(index_below(4 5)), "unexpected extra tokens"),
                         (quote!(index_below("x")), ""),
                         (quote!(index_below(999999999999999999999999999999)), ""),
                         (quote!(1..=5, widens_to()), ""),
-                        (quote!("bad"..=10), "expected an integer literal bound"),
-                        (quote!(-"bad"..=10), "expected an integer literal bound"),
+                        (quote!("bad"..=10), "expected an integer literal or `const` path bound"),
+                        (quote!(-"bad"..=10), "expected an integer literal or `const` path bound"),
                         (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
                         (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
-                        (quote!(0..="bad"), "expected an integer literal bound"),
-                        (quote!(..="bad"), "expected an integer literal bound"),
-                        (quote!("bad"..), "expected an integer literal bound"),
+                        (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
+                        (quote!(..="bad"), "expected an integer literal or `const` path bound"),
+                        (quote!("bad"..), "expected an integer literal or `const` path bound"),
+                        (
+                            quote!(1..=MAX_PLACES, max_scale = 2),
+                            "decimal range bounds require numeric literals",
+                        ),
+                        (
+                            quote!(MIN_PLACES..=10, max_scale = 2),
+                            "decimal range bounds require numeric literals",
+                        ),
+                        (
+                            quote!(..=MAX_PLACES, max_scale = 2),
+                            "cannot mix incompatible constraint families",
+                        ),
+                        (
+                            quote!(MIN_PLACES.., max_scale = 2),
+                            "cannot mix incompatible constraint families",
+                        ),
                         (quote!(normalize()), ""),
                         (quote!(normalize(trim)), "requires at least one predicate clause"),
                         (quote!(borrowed = #ref_ty), "requires at least one predicate clause"),
@@ -2366,6 +2544,20 @@ mod proptests {
                     .to_string();
                 prop_assert!(idx_dom.contains(":: verin :: IndexBelow"));
                 prop_assert!(idx_dom.contains("fn get_from"));
+
+                let const_num =
+                    expand(quote!(MIN_PLACES..=MAX_PLACES), quote!(pub struct #name(u16);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(const_num.contains("MIN_PLACES as :: core :: primitive :: i128"));
+                prop_assert!(const_num.contains("MAX_PLACES as :: core :: primitive :: i128"));
+
+                let const_idx =
+                    expand(quote!(index_below(MAX_SLOTS)), quote!(pub struct #name(usize);))
+                        .unwrap()
+                        .to_string();
+                let expected_idx = "IndexBelow < { MAX_SLOTS } >";
+                prop_assert!(const_idx.contains(expected_idx));
 
                 let one_widen = expand(quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);))
                     .unwrap()

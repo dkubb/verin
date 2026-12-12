@@ -173,8 +173,8 @@ pub mod __private {
     pub use verin_core::vstd::prelude::verus;
     #[cfg(feature = "serde")]
     pub use verin_core::{
-        CapPolicy, RefinedFieldSeed, StrCap, deserialize_capped_map, deserialize_capped_string,
-        deserialize_capped_vec, deserialize_normalized_str,
+        CapPolicy, RefinedFieldSeed, StrCap, StrLenCap, deserialize_capped_map,
+        deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
     };
     #[cfg(feature = "chrono")]
     pub use verin_core::{DateBoundGate, DateRangeGate};

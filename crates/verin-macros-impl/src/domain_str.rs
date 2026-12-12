@@ -8,7 +8,7 @@ use syn::{
     Expr, ExprLit, ExprRange, Ident, Lit, RangeLimits, Token, Type, Visibility, parenthesized,
 };
 
-use crate::bounds::{DistinctPair, OrderedRange};
+use crate::bounds::{DistinctPair, OrderedRange, UsizeBound, UsizeRange};
 use crate::schema_emit::{
     emit_domain_json_schema, emit_str_arbitrary_from_pred, emit_str_discrete_json_schema,
 };
@@ -38,14 +38,25 @@ pub enum CharAtom {
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum StrPredSpec {
-    Chars(usize, usize),
-    Bytes(usize, usize),
+    Chars(UsizeBound, UsizeBound),
+    Bytes(UsizeBound, UsizeBound),
     BytesEither(DistinctPair<usize>),
     NonEmpty,
     EachChar(CharAtom, Vec<CharAtom>),
     PrintableLine,
     NormalRelativePath,
     Custom(Ident, Box<Type>),
+}
+
+#[cfg(test)]
+impl StrPredSpec {
+    fn chars_lit(min: usize, max: usize) -> Self {
+        Self::Chars(UsizeBound::Lit(min), UsizeBound::Lit(max))
+    }
+
+    fn bytes_lit(min: usize, max: usize) -> Self {
+        Self::Bytes(UsizeBound::Lit(min), UsizeBound::Lit(max))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -158,19 +169,16 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
     let fork = content.fork();
-    if let Ok(lit) = fork.parse::<syn::LitInt>() {
-        if !fork.peek(Token![..]) {
-            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
-            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "`chars(...)`")?;
-            let n: usize = lit.base10_parse()?;
-            if !content.is_empty() {
-                return Err(content.error("unexpected extra tokens inside `chars(...)`"));
-            }
-            return Ok(StrPredSpec::Chars(n, n));
-        }
+    if fork.parse::<ExprRange>().is_ok() && fork.is_empty() {
+        let (min, max) = parse_inclusive_bound_range(&content)?;
+        return Ok(StrPredSpec::Chars(min, max));
     }
-    let (min, max) = parse_inclusive_range(&content)?;
-    Ok(StrPredSpec::Chars(min, max))
+    let exact_expr: Expr = content.parse()?;
+    if !content.is_empty() {
+        return Err(content.error("unexpected extra tokens inside `chars(...)`"));
+    }
+    let exact = parse_usize_bound_expr(&exact_expr, "`chars(...)`")?;
+    Ok(StrPredSpec::Chars(exact.clone(), exact))
 }
 
 pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
@@ -178,33 +186,53 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     parenthesized!(content in input);
     let fork = content.fork();
     if let Ok(first) = fork.parse::<syn::LitInt>() {
-        if !fork.peek(Token![..]) {
+        if fork.parse::<Token![|]>().is_ok() {
             syn::parse::discouraged::Speculative::advance_to(&content, &fork);
             crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
             let a: usize = first.base10_parse()?;
-            if content.parse::<Token![|]>().is_ok() {
-                let second: syn::LitInt = content.parse()?;
-                crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
-                let b: usize = second.base10_parse()?;
-                if !content.is_empty() {
-                    return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
-                }
-                let pair = DistinctPair::try_new(a, b).ok_or_else(|| {
-                    syn::Error::new(
-                        second.span(),
-                        "`bytes(A | B)` requires two distinct lengths; use `bytes(N)` for a single exact length",
-                    )
-                })?;
-                return Ok(StrPredSpec::BytesEither(pair));
-            }
+            let second: syn::LitInt = content.parse()?;
+            crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
+            let b: usize = second.base10_parse()?;
             if !content.is_empty() {
-                return Err(content.error("unexpected extra tokens inside `bytes(...)`"));
+                return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
             }
-            return Ok(StrPredSpec::Bytes(a, a));
+            let pair = DistinctPair::try_new(a, b).ok_or_else(|| {
+                syn::Error::new(
+                    second.span(),
+                    "`bytes(A | B)` requires two distinct lengths; use `bytes(N)` for a single exact length",
+                )
+            })?;
+            return Ok(StrPredSpec::BytesEither(pair));
         }
     }
-    let (min, max) = parse_inclusive_range(&content)?;
-    Ok(StrPredSpec::Bytes(min, max))
+    let fork_range = content.fork();
+    if fork_range.parse::<ExprRange>().is_ok() && fork_range.is_empty() {
+        let (min, max) = parse_inclusive_bound_range(&content)?;
+        return Ok(StrPredSpec::Bytes(min, max));
+    }
+    let exact_expr: Expr = content.parse()?;
+    if !content.is_empty() {
+        return Err(content.error("unexpected extra tokens inside `bytes(...)`"));
+    }
+    let exact = parse_usize_bound_expr(&exact_expr, "`bytes(...)`")?;
+    Ok(StrPredSpec::Bytes(exact.clone(), exact))
+}
+
+fn parse_inclusive_bound_range(content: ParseStream<'_>) -> syn::Result<(UsizeBound, UsizeBound)> {
+    let range: ExprRange = content.parse()?;
+    if !content.is_empty() {
+        return Err(content.error("unexpected extra tokens inside length range"));
+    }
+    match (&range.start, &range.limits, &range.end) {
+        (Some(start), RangeLimits::Closed(_), Some(end)) => Ok((
+            parse_usize_bound_expr(start, "length bound")?,
+            parse_usize_bound_expr(end, "length bound")?,
+        )),
+        _ => Err(syn::Error::new(
+            range.span(),
+            "length constraints require an inclusive `MIN..=MAX` range",
+        )),
+    }
 }
 
 fn parse_inclusive_range(content: ParseStream<'_>) -> syn::Result<(usize, usize)> {
@@ -230,6 +258,31 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usi
     let (min, max) = parse_inclusive_range(&content)?;
     OrderedRange::try_new(min, max)
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
+}
+
+pub(crate) fn parse_usize_bound_range(input: ParseStream<'_>) -> syn::Result<UsizeRange> {
+    let content;
+    parenthesized!(content in input);
+    let span = content.span();
+    let (min, max) = parse_inclusive_bound_range(&content)?;
+    UsizeRange::try_new(min, max)
+        .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
+}
+
+pub(crate) fn parse_usize_bound_expr(expr: &Expr, ctx: &str) -> syn::Result<UsizeBound> {
+    match crate::peel_expr_group(expr) {
+        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), ctx)?;
+            Ok(UsizeBound::Lit(lit.base10_parse::<usize>()?))
+        }
+        Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
+            Ok(UsizeBound::Const(Box::new(path.clone())))
+        }
+        _ => Err(syn::Error::new(
+            expr.span(),
+            "expected a non-negative integer literal or `const` path",
+        )),
+    }
 }
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
@@ -260,6 +313,12 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
                 "ascii_hexdigit" => CharAtom::AsciiHexDigit,
                 "ascii_hexdigit_lower" => CharAtom::AsciiHexLower,
                 "ascii_hexdigit_upper" => CharAtom::AsciiHexUpper,
+                "printable_line" => {
+                    return Err(syn::Error::new(
+                        id.span(),
+                        "use top-level `printable_line` instead of `each_char(printable_line)`",
+                    ));
+                }
                 other => {
                     return Err(syn::Error::new(
                         id.span(),
@@ -532,6 +591,7 @@ fn compile_path_pred(
 #[allow(clippy::too_many_lines)]
 fn compile_single_pred(
     spec: &StrPredSpec,
+    owner: &Ident,
     err_name: &Ident,
     f_var: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
@@ -542,6 +602,8 @@ fn compile_single_pred(
     let err_var = crate::hygienic_ident("__verin_err");
     match spec {
         StrPredSpec::Chars(min, max) => {
+            let min = min.const_usize_arg(owner);
+            let max = max.const_usize_arg(owner);
             let pat = wrapper(quote!(::verin::CharLenError { actual }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenChars<#min, #max>),
@@ -570,6 +632,8 @@ fn compile_single_pred(
             }
         }
         StrPredSpec::Bytes(min, max) => {
+            let min = min.const_usize_arg(owner);
+            let max = max.const_usize_arg(owner);
             let pat = wrapper(quote!(::verin::ByteLenError { actual }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytes<#min, #max>),
@@ -742,19 +806,20 @@ fn compile_single_pred(
 fn compile_pred_list(
     first: &StrPredSpec,
     rest: &[&StrPredSpec],
+    owner: &Ident,
     err_name: &Ident,
     f_var: &Ident,
     fold_fn: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
     let [next, tail @ ..] = rest else {
-        return compile_single_pred(first, err_name, f_var, wrapper);
+        return compile_single_pred(first, owner, err_name, f_var, wrapper);
     };
     let left_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Left(#inner)));
     let right_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Right(#inner)));
 
-    let left = compile_single_pred(first, err_name, f_var, &left_wrap);
-    let right = compile_pred_list(next, tail, err_name, f_var, fold_fn, &right_wrap);
+    let left = compile_single_pred(first, owner, err_name, f_var, &left_wrap);
+    let right = compile_pred_list(next, tail, owner, err_name, f_var, fold_fn, &right_wrap);
 
     let l_ty = left.pred_ty;
     let r_ty = right.pred_ty;
@@ -784,12 +849,16 @@ fn compile_pred_list(
     }
 }
 
-fn pred_schema_expr(pred: &StrPredSpec) -> TokenStream {
+fn pred_schema_expr(pred: &StrPredSpec, owner: &Ident) -> TokenStream {
     match pred {
         StrPredSpec::Chars(min, max) => {
+            let min = min.const_usize_arg(owner);
+            let max = max.const_usize_arg(owner);
             quote!(<::verin::LenChars<#min, #max> as ::verin::StrSchemaOf>::str_schema())
         }
         StrPredSpec::Bytes(min, max) => {
+            let min = min.const_usize_arg(owner);
+            let max = max.const_usize_arg(owner);
             quote!(<::verin::LenBytes<#min, #max> as ::verin::StrSchemaOf>::str_schema())
         }
         StrPredSpec::BytesEither(pair) => {
@@ -857,9 +926,11 @@ fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
 }
 
 fn guarantees_non_empty(pred: &StrPredSpec) -> bool {
-    match *pred {
+    match pred {
         StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
-        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
+        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => {
+            min.lit_value().is_some_and(|m| m > 0)
+        }
         StrPredSpec::BytesEither(pair) => pair.first().min(pair.second()) > 0,
         _ => false,
     }
@@ -889,7 +960,14 @@ pub fn expand_string_domain(
     inner_ty: &Type,
     args: &StrDomainArgs,
 ) -> TokenStream {
-    expand_string_domain_with_emit(vis, name, attrs, inner_ty, args, &crate::EmitControls::default())
+    expand_string_domain_with_emit(
+        vis,
+        name,
+        attrs,
+        inner_ty,
+        args,
+        &crate::EmitControls::default(),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -925,10 +1003,15 @@ pub fn expand_string_domain_with_emit(
     let fold_fn = crate::hygienic_ident("__verin_fold");
     let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
     let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
-    let compiled =
-        compile_pred_list(&args.first_pred, &pruned_rest, &err_name, &f_var, &fold_fn, &|inner| {
-            inner
-        });
+    let compiled = compile_pred_list(
+        &args.first_pred,
+        &pruned_rest,
+        name,
+        &err_name,
+        &f_var,
+        &fold_fn,
+        &|inner| inner,
+    );
     let fold_helper = if pruned_rest.is_empty() {
         TokenStream::new()
     } else {
@@ -977,17 +1060,52 @@ pub fn expand_string_domain_with_emit(
         }
     };
 
+    let has_const_len = args.predicates().any(|p| match p {
+        StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
+            lo.lit_value().is_none() || hi.lit_value().is_none()
+        }
+        _ => false,
+    });
+
     #[cfg(feature = "serde")]
-    let cap_expr = {
+    let cap_expr = if has_const_len {
+        let folded = args.predicates().fold(
+            quote!(::verin::__private::StrLenCap::Uncapped),
+            |acc, pred| match pred {
+                StrPredSpec::Bytes(min, max) => {
+                    let lo = min.runtime_usize_expr(name);
+                    let hi = max.runtime_usize_expr(name);
+                    quote!((#acc).intersect(::verin::__private::StrLenCap::BytesRange { min: #lo, max: #hi }))
+                }
+                StrPredSpec::BytesEither(pair) => {
+                    let (a, b) = (pair.first(), pair.second());
+                    quote!((#acc).intersect(::verin::__private::StrLenCap::bytes_pair(#a, #b)))
+                }
+                StrPredSpec::Chars(min, max) => {
+                    let lo = min.runtime_usize_expr(name);
+                    let hi = max.runtime_usize_expr(name);
+                    quote!((#acc).intersect(::verin::__private::StrLenCap::CharsRange { min: #lo, max: #hi }))
+                }
+                _ => acc,
+            },
+        );
+        quote!((#folded).into_str_cap())
+    } else {
         let cap = args
             .predicates()
             .fold(verin_core::StrLenCap::Uncapped, |acc, pred| {
-                let next = match *pred {
-                    StrPredSpec::Bytes(min, max) => verin_core::StrLenCap::BytesRange { min, max },
+                let next = match pred {
+                    StrPredSpec::Bytes(min, max) => verin_core::StrLenCap::BytesRange {
+                        min: min.lit_value().unwrap_or(0),
+                        max: max.lit_value().unwrap_or(0),
+                    },
                     StrPredSpec::BytesEither(pair) => {
                         verin_core::StrLenCap::bytes_pair(pair.first(), pair.second())
                     }
-                    StrPredSpec::Chars(min, max) => verin_core::StrLenCap::CharsRange { min, max },
+                    StrPredSpec::Chars(min, max) => verin_core::StrLenCap::CharsRange {
+                        min: min.lit_value().unwrap_or(0),
+                        max: max.lit_value().unwrap_or(0),
+                    },
                     _ => return acc,
                 };
                 acc.intersect(next)
@@ -1001,7 +1119,8 @@ pub fn expand_string_domain_with_emit(
     };
     #[cfg(not(feature = "serde"))]
     let cap_expr = TokenStream::new();
-    let serde_impls = emit.serde.apply(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
+    let serde_impls =
+        emit.serde.apply(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -1044,25 +1163,27 @@ pub fn expand_string_domain_with_emit(
         }),
         None => combined_charset,
     };
-    let discrete_ascii_lens: Option<Vec<usize>> = if combined_charset.allow_non_ascii {
-        None
-    } else {
-        bytes_either_lens.as_ref().map(|lens| {
-            lens.iter()
-                .copied()
-                .filter(|&len| {
-                    (len == 0 || !combined_charset.is_empty())
-                        && args.predicates().all(|p| match *p {
-                            StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
-                                len >= lo && len <= hi
-                            }
-                            StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => len >= 1,
-                            _ => true,
-                        })
-                })
-                .collect()
-        })
-    };
+    let discrete_ascii_lens: Option<Vec<usize>> =
+        if combined_charset.allow_non_ascii || has_const_len {
+            None
+        } else {
+            bytes_either_lens.as_ref().map(|lens| {
+                lens.iter()
+                    .copied()
+                    .filter(|&len| {
+                        (len == 0 || !combined_charset.is_empty())
+                            && args.predicates().all(|p| match p {
+                                StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
+                                    len >= lo.lit_value().unwrap_or(0)
+                                        && len <= hi.lit_value().unwrap_or(usize::MAX)
+                                }
+                                StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => len >= 1,
+                                _ => true,
+                            })
+                    })
+                    .collect()
+            })
+        };
     let schema_impls = emit.schemars.apply(match discrete_ascii_lens.as_deref() {
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
@@ -1107,8 +1228,8 @@ pub fn expand_string_domain_with_emit(
     };
 
     let base_schema_expr =
-        args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred), |acc, pred| {
-            let next = pred_schema_expr(pred);
+        args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred, name), |acc, pred| {
+            let next = pred_schema_expr(pred, name);
             quote!(::verin::Schema::intersect(&(#acc), &(#next)))
         });
     let schema_expr = match &post_pred_ty {
@@ -1607,11 +1728,11 @@ mod tests {
             #[test]
             fn returns_expected_keys_for_every_predicate_variant() {
                 assert_eq!(
-                    StrPredSpec::Chars(1, 8).builtin_variant_keys(),
+                    StrPredSpec::chars_lit(1, 8).builtin_variant_keys(),
                     &[BuiltinVariantKey::CharLen]
                 );
                 assert_eq!(
-                    StrPredSpec::Bytes(1, 8).builtin_variant_keys(),
+                    StrPredSpec::bytes_lit(1, 8).builtin_variant_keys(),
                     &[BuiltinVariantKey::ByteLen]
                 );
                 assert_eq!(
@@ -1696,13 +1817,17 @@ mod tests {
 
         #[test]
         fn parses_exact_and_range_chars_and_rejects_invalid_inputs() {
-            assert_eq!(parse_chars_spec.parse2(quote!((3))).unwrap(), StrPredSpec::Chars(3, 3));
-            assert_eq!(parse_chars_spec.parse2(quote!((3..=8))).unwrap(), StrPredSpec::Chars(3, 8));
+            assert_eq!(parse_chars_spec.parse2(quote!((3))).unwrap(), StrPredSpec::chars_lit(3, 3));
+            assert_eq!(
+                parse_chars_spec.parse2(quote!((3..=8))).unwrap(),
+                StrPredSpec::chars_lit(3, 8)
+            );
 
             for bad in [
                 quote!(3),
                 quote!((999999999999999999999999999999999999)),
                 quote!((42 extra)),
+                quote!(()),
                 quote!((1..8)),
                 quote!(("a"..=8)),
                 quote!((1..="b")),
@@ -1725,14 +1850,17 @@ mod tests {
 
         #[test]
         fn parses_exact_either_and_range_bytes_and_rejects_invalid_inputs() {
-            assert_eq!(parse_bytes_spec.parse2(quote!((40))).unwrap(), StrPredSpec::Bytes(40, 40));
+            assert_eq!(
+                parse_bytes_spec.parse2(quote!((40))).unwrap(),
+                StrPredSpec::bytes_lit(40, 40)
+            );
             assert_eq!(
                 parse_bytes_spec.parse2(quote!((40 | 64))).unwrap(),
                 StrPredSpec::BytesEither(DistinctPair::try_new(40, 64).unwrap())
             );
             assert_eq!(
                 parse_bytes_spec.parse2(quote!((1..=16))).unwrap(),
-                StrPredSpec::Bytes(1, 16)
+                StrPredSpec::bytes_lit(1, 16)
             );
 
             for bad in [
@@ -1746,7 +1874,10 @@ mod tests {
                 quote!((40 | 999999999999999999999999999999999999)),
                 quote!((1..16)),
                 quote!((1..=16 extra)),
+                quote!(()),
                 quote!((40foo)),
+                quote!((40foo | 64)),
+                quote!((999999999999999999999999999999999999 | 64)),
                 quote!((40 | 64foo)),
                 quote!((1foo..=16)),
             ] {
@@ -1786,6 +1917,18 @@ mod tests {
                 quote!((1foo..=10)),
             ] {
                 assert!(parse_usize_range.parse2(bad).is_err());
+            }
+
+            for bad in [
+                quote!((10..=1)),
+                quote!((1..=10 extra)),
+                quote!((<u8 as Trait>::MAX..=10)),
+                quote!(
+                    (#[allow(dead_code)]
+                    MAX..=10)
+                ),
+            ] {
+                assert!(super::super::parse_usize_bound_range.parse2(bad).is_err());
             }
         }
     }
@@ -1829,6 +1972,13 @@ mod tests {
             let (lit_first, lit_rest) = parse_each_char.parse2(quote!(('_'|))).unwrap();
             assert_eq!(lit_first, CharAtom::Literal('_'));
             assert_eq!(lit_rest, []);
+
+            let pl_err = parse_each_char.parse2(quote!((printable_line))).unwrap_err().to_string();
+            assert!(
+                pl_err.contains(
+                    "use top-level `printable_line` instead of `each_char(printable_line)`"
+                )
+            );
 
             for bad in [
                 quote!(ascii_digit),
@@ -1920,9 +2070,9 @@ mod tests {
                         StrNorm::AsciiUppercase,
                         StrNorm::AsciiLowercase,
                     ],
-                    first_pred: StrPredSpec::Chars(3, 8),
+                    first_pred: StrPredSpec::chars_lit(3, 8),
                     rest_preds: vec![
-                        StrPredSpec::Bytes(1, 16),
+                        StrPredSpec::bytes_lit(1, 16),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::EachChar(
                             CharAtom::AsciiUppercase,
@@ -2041,7 +2191,7 @@ mod tests {
                             CharAtom::Literal('x'),
                             vec![CharAtom::Literal('猫')],
                         ),
-                        StrPredSpec::Chars(1, 16),
+                        StrPredSpec::chars_lit(1, 16),
                         StrPredSpec::Custom(
                             format_ident!("Extra"),
                             Box::new(syn::parse_quote!(MyPred)),
@@ -2068,7 +2218,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 8),
+                    first_pred: StrPredSpec::chars_lit(1, 8),
                     rest_preds: vec![StrPredSpec::Custom(
                         format_ident!("Extra"),
                         Box::new(syn::parse_quote!(MyPred)),
@@ -2092,7 +2242,7 @@ mod tests {
                     normalizers: vec![],
                     first_pred: StrPredSpec::NormalRelativePath,
                     rest_preds: vec![
-                        StrPredSpec::Chars(3, 3),
+                        StrPredSpec::chars_lit(3, 3),
                         StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
                     ],
                     borrowed: None,
@@ -2113,7 +2263,7 @@ mod tests {
                     normalizers: vec![],
                     first_pred: StrPredSpec::NormalRelativePath,
                     rest_preds: vec![
-                        StrPredSpec::Chars(1, 1),
+                        StrPredSpec::chars_lit(1, 1),
                         StrPredSpec::EachChar(CharAtom::Literal(':'), vec![]),
                     ],
                     borrowed: None,
@@ -2255,8 +2405,8 @@ mod tests {
 
             // Redundant trailing `non_empty` after an earlier non-empty guarantee is pruned.
             for (first_pred, rest_preds, expect_empty_variant, expect_non_empty_pred) in [
-                (StrPredSpec::Chars(1, 2), vec![StrPredSpec::NonEmpty], false, false),
-                (StrPredSpec::Bytes(1, 4), vec![StrPredSpec::NonEmpty], false, false),
+                (StrPredSpec::chars_lit(1, 2), vec![StrPredSpec::NonEmpty], false, false),
+                (StrPredSpec::bytes_lit(1, 4), vec![StrPredSpec::NonEmpty], false, false),
                 (
                     StrPredSpec::BytesEither(crate::bounds::DistinctPair::try_new(40, 64).unwrap()),
                     vec![StrPredSpec::NonEmpty],
@@ -2264,14 +2414,14 @@ mod tests {
                     false,
                 ),
                 (StrPredSpec::NormalRelativePath, vec![StrPredSpec::NonEmpty], true, false),
-                (StrPredSpec::Chars(0, 2), vec![StrPredSpec::NonEmpty], true, true),
+                (StrPredSpec::chars_lit(0, 2), vec![StrPredSpec::NonEmpty], true, true),
                 (
                     StrPredSpec::BytesEither(crate::bounds::DistinctPair::try_new(0, 4).unwrap()),
                     vec![StrPredSpec::NonEmpty],
                     true,
                     true,
                 ),
-                (StrPredSpec::NonEmpty, vec![StrPredSpec::Chars(1, 2)], true, true),
+                (StrPredSpec::NonEmpty, vec![StrPredSpec::chars_lit(1, 2)], true, true),
             ] {
                 let rendered = expand_string_domain(
                     &vis,
@@ -2309,7 +2459,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                     borrowed: None,
                     no_proptest: false,
@@ -2327,7 +2477,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(
                         CharAtom::Literal('a'),
                         vec![CharAtom::Literal('é')],
@@ -2349,7 +2499,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::Literal('a'), vec![CharAtom::Literal('é')]),
                         StrPredSpec::EachChar(CharAtom::Literal('b'), vec![CharAtom::Literal('é')]),
@@ -2379,7 +2529,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 8),
+                    first_pred: StrPredSpec::chars_lit(1, 8),
                     rest_preds: vec![],
                     borrowed: None,
                     no_proptest: false,
@@ -2420,7 +2570,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![StrNorm::Trim],
-                    first_pred: StrPredSpec::Chars(1, 8),
+                    first_pred: StrPredSpec::chars_lit(1, 8),
                     rest_preds: vec![],
                     borrowed: Some(format_ident!("CheckRef")),
                     no_proptest: false,
@@ -2459,7 +2609,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![StrNorm::AsciiUppercase],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
                     no_proptest: false,
@@ -2475,7 +2625,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![StrNorm::AsciiUppercase],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                     borrowed: None,
                     no_proptest: false,
@@ -2493,7 +2643,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![StrNorm::AsciiLowercase],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                     borrowed: None,
                     no_proptest: false,
@@ -2509,7 +2659,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![StrNorm::AsciiLowercase],
-                    first_pred: StrPredSpec::Chars(1, 4),
+                    first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
                     no_proptest: false,
@@ -2554,8 +2704,8 @@ mod tests {
                         crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
                     ),
                     rest_preds: vec![
-                        StrPredSpec::Chars(2, 3),
-                        StrPredSpec::Bytes(1, 3),
+                        StrPredSpec::chars_lit(2, 3),
+                        StrPredSpec::bytes_lit(1, 3),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
@@ -2581,7 +2731,7 @@ mod tests {
                     ),
                     rest_preds: vec![
                         StrPredSpec::NonEmpty,
-                        StrPredSpec::Chars(1, 3),
+                        StrPredSpec::chars_lit(1, 3),
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
@@ -2631,7 +2781,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Chars(1, 5),
+                    first_pred: StrPredSpec::chars_lit(1, 5),
                     rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
@@ -2690,7 +2840,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Bytes(0, 5),
+                    first_pred: StrPredSpec::bytes_lit(0, 5),
                     rest_preds: vec![
                         StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
@@ -2786,7 +2936,7 @@ mod tests {
                 &str_ty,
                 &StrDomainArgs {
                     normalizers: vec![],
-                    first_pred: StrPredSpec::Bytes(1, 3),
+                    first_pred: StrPredSpec::bytes_lit(1, 3),
                     rest_preds: vec![
                         StrPredSpec::BytesEither(
                             crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),
@@ -2825,9 +2975,9 @@ mod tests {
                         StrNorm::AsciiUppercase,
                         StrNorm::AsciiLowercase,
                     ],
-                    first_pred: StrPredSpec::Bytes(1, 8),
+                    first_pred: StrPredSpec::bytes_lit(1, 8),
                     rest_preds: vec![
-                        StrPredSpec::Chars(1, 8),
+                        StrPredSpec::chars_lit(1, 8),
                         StrPredSpec::NonEmpty,
                         StrPredSpec::PrintableLine,
                         StrPredSpec::NormalRelativePath,
@@ -3004,11 +3154,11 @@ mod proptests {
                 ) {
                     let max = min + span;
                     prop_assert_eq!(
-                        StrPredSpec::Chars(min, max).builtin_variant_keys(),
+                        StrPredSpec::chars_lit(min, max).builtin_variant_keys(),
                         &[BuiltinVariantKey::CharLen]
                     );
                     prop_assert_eq!(
-                        StrPredSpec::Bytes(min, max).builtin_variant_keys(),
+                        StrPredSpec::bytes_lit(min, max).builtin_variant_keys(),
                         &[BuiltinVariantKey::ByteLen]
                     );
                     prop_assert_eq!(
@@ -3098,13 +3248,15 @@ mod proptests {
             fn parses_exact_and_inclusive_char_bounds(a in 0usize..200usize, span in 0usize..200usize) {
                 let b = a + span;
                 let exact = parse_chars_spec.parse2(quote!((#a))).unwrap();
-                prop_assert_eq!(exact, StrPredSpec::Chars(a, a));
+                prop_assert_eq!(exact, StrPredSpec::chars_lit(a, a));
 
                 let range = parse_chars_spec.parse2(quote!((#a..=#b))).unwrap();
-                prop_assert_eq!(range, StrPredSpec::Chars(a, b));
+                prop_assert_eq!(range, StrPredSpec::chars_lit(a, b));
+                prop_assert!(parse_chars_spec.parse2(quote!((MIN_N..=MAX_N))).is_ok());
 
                 for bad in [
                     quote!(#a),
+                    quote!(()),
                     quote!((999999999999999999999999999999999999)),
                     quote!((#a extra)),
                     quote!((#a..#b)),
@@ -3144,7 +3296,7 @@ mod proptests {
                 let b = a + span;
                 let b_distinct = a + span + 1;
                 let exact = parse_bytes_spec.parse2(quote!((#a))).unwrap();
-                prop_assert_eq!(exact, StrPredSpec::Bytes(a, a));
+                prop_assert_eq!(exact, StrPredSpec::bytes_lit(a, a));
 
                 let either = parse_bytes_spec.parse2(quote!((#a | #b_distinct))).unwrap();
                 prop_assert_eq!(
@@ -3153,20 +3305,24 @@ mod proptests {
                 );
 
                 let range = parse_bytes_spec.parse2(quote!((#a..=#b))).unwrap();
-                prop_assert_eq!(range, StrPredSpec::Bytes(a, b));
+                prop_assert_eq!(range, StrPredSpec::bytes_lit(a, b));
+                prop_assert!(parse_bytes_spec.parse2(quote!((MIN_N..=MAX_N))).is_ok());
 
                 for bad in [
                     quote!(#a),
+                    quote!(()),
                     quote!(("x")),
                     quote!((#a extra)),
                     quote!((#a | #a)),
                     quote!((#a | #b_distinct extra)),
                     quote!((#a | "x")),
                     quote!((999999999999999999999999999999999999)),
+                    quote!((999999999999999999999999999999999999 | 64)),
                     quote!((#a | 999999999999999999999999999999999999)),
                     quote!((#a..#b)),
                     quote!((#a..=#b extra)),
                     quote!((40foo)),
+                    quote!((40foo | 64)),
                     quote!((40 | 64foo)),
                     quote!((1foo..=#b)),
                 ] {
@@ -3253,6 +3409,10 @@ mod proptests {
                     )))
                     .unwrap();
                 prop_assert_eq!(rest.len(), 8);
+
+                let pl_err =
+                    parse_each_char.parse2(quote!((printable_line))).unwrap_err().to_string();
+                prop_assert!(pl_err.contains("top-level `printable_line`"));
 
                 let bad_id = format_ident!("class_{suffix}");
                 for bad in [
@@ -3397,9 +3557,9 @@ mod proptests {
                             StrNorm::AsciiUppercase,
                             StrNorm::AsciiLowercase,
                         ],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![
-                            StrPredSpec::Bytes(min, max_bytes),
+                            StrPredSpec::bytes_lit(min, max_bytes),
                             StrPredSpec::NonEmpty,
                             StrPredSpec::EachChar(
                                 CharAtom::AsciiUppercase,
@@ -3509,7 +3669,7 @@ mod proptests {
                         normalizers: vec![],
                         first_pred: StrPredSpec::NormalRelativePath,
                         rest_preds: vec![
-                            StrPredSpec::Chars(3, 3),
+                            StrPredSpec::chars_lit(3, 3),
                             StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
                         ],
                         borrowed: None,
@@ -3532,8 +3692,8 @@ mod proptests {
                             crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
                         ),
                         rest_preds: vec![
-                            StrPredSpec::Chars(2, 3),
-                            StrPredSpec::Bytes(1, 3),
+                            StrPredSpec::chars_lit(2, 3),
+                            StrPredSpec::bytes_lit(1, 3),
                             StrPredSpec::NonEmpty,
                             StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                         ],
@@ -3559,7 +3719,7 @@ mod proptests {
                     ),
                     rest_preds: vec![
                         StrPredSpec::NonEmpty,
-                        StrPredSpec::Chars(1, 3),
+                        StrPredSpec::chars_lit(1, 3),
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
@@ -3734,7 +3894,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![StrNorm::AsciiUppercase],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(
                             CharAtom::AsciiUppercase,
                             vec![CharAtom::AsciiDigit],
@@ -3765,7 +3925,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![StrNorm::AsciiUppercase],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                         borrowed: None,
                         no_proptest: false,
@@ -3782,7 +3942,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![StrNorm::AsciiLowercase],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                         borrowed: None,
                         no_proptest: false,
@@ -3799,7 +3959,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![StrNorm::AsciiLowercase],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                         borrowed: None,
                         no_proptest: false,
@@ -3856,7 +4016,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![StrNorm::Trim],
-                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![],
                         borrowed: Some(format_ident!("TrimRef{suffix}")),
                         no_proptest: false,
@@ -3895,7 +4055,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(1, 2),
+                        first_pred: StrPredSpec::chars_lit(1, 2),
                         rest_preds: vec![StrPredSpec::NonEmpty],
                         borrowed: None,
                         no_proptest: false,
@@ -3912,7 +4072,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(0, 2),
+                        first_pred: StrPredSpec::chars_lit(0, 2),
                         rest_preds: vec![StrPredSpec::NonEmpty],
                         borrowed: None,
                         no_proptest: false,
@@ -3929,7 +4089,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(1, 4),
+                        first_pred: StrPredSpec::chars_lit(1, 4),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                         borrowed: None,
                         no_proptest: false,
@@ -3947,7 +4107,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(1, 4),
+                        first_pred: StrPredSpec::chars_lit(1, 4),
                         rest_preds: vec![StrPredSpec::EachChar(
                             CharAtom::Literal('a'),
                             vec![CharAtom::Literal('é')],
@@ -3969,7 +4129,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(1, 4),
+                        first_pred: StrPredSpec::chars_lit(1, 4),
                         rest_preds: vec![
                             StrPredSpec::EachChar(
                                 CharAtom::Literal('a'),
@@ -4008,7 +4168,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Bytes(1, max_bytes),
+                        first_pred: StrPredSpec::bytes_lit(1, max_bytes),
                         rest_preds: vec![
                             StrPredSpec::NonEmpty,
                             StrPredSpec::PrintableLine,
@@ -4039,7 +4199,7 @@ mod proptests {
                         ],
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![
-                            StrPredSpec::Chars(min, max_bytes),
+                            StrPredSpec::chars_lit(min, max_bytes),
                             StrPredSpec::EachChar(
                                 CharAtom::AsciiUppercase,
                                 vec![CharAtom::Literal('-')],
@@ -4091,7 +4251,7 @@ mod proptests {
                 for bad_uninhabited in [
                     StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Chars(min, max_bytes),
+                        first_pred: StrPredSpec::chars_lit(min, max_bytes),
                         rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
@@ -4134,7 +4294,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Bytes(0, max_bytes),
+                        first_pred: StrPredSpec::bytes_lit(0, max_bytes),
                         rest_preds: vec![
                             StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![]),
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
@@ -4222,7 +4382,7 @@ mod proptests {
                     &str_ty,
                     &StrDomainArgs {
                         normalizers: vec![],
-                        first_pred: StrPredSpec::Bytes(1, 3),
+                        first_pred: StrPredSpec::bytes_lit(1, 3),
                         rest_preds: vec![
                             StrPredSpec::BytesEither(
                                 crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),

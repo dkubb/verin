@@ -437,3 +437,91 @@ fn total_map_preserves_value_covariance_and_try_map_revalidates_carrier() {
     let rechecked: Result<TargetRefined, ()> = same.try_map(|_| Tag(PhantomData));
     assert!(rechecked.is_err());
 }
+
+#[test]
+fn named_const_bounds_work_across_numeric_and_index_domains() {
+    const MIN_PLACES: u16 = 2;
+    const MAX_PLACES: u16 = 12;
+    const MAX_SLOTS: usize = 4;
+
+    #[verin::domain(1..=MAX_PLACES)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PlaceId(u16);
+
+    #[verin::domain(MIN_PLACES..=MAX_PLACES)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct BandedPlace(u16);
+
+    #[verin::domain(..=MAX_PLACES)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AtMostPlace(u16);
+
+    #[verin::domain(MIN_PLACES..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AtLeastPlace(u16);
+
+    #[verin::domain(index_below(MAX_SLOTS))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SlotIdx(usize);
+
+    assert_eq!(PlaceId::const_new::<1>().into_inner(), 1);
+    assert_eq!(PlaceId::const_new::<MAX_PLACES>().into_inner(), MAX_PLACES);
+    assert!(PlaceId::try_new(0).is_err());
+    assert!(PlaceId::try_new(MAX_PLACES + 1).is_err());
+
+    assert_eq!(BandedPlace::const_new::<MIN_PLACES>().into_inner(), MIN_PLACES);
+    assert!(BandedPlace::try_new(1).is_err());
+    assert!(BandedPlace::try_new(13).is_err());
+
+    assert_eq!(AtMostPlace::try_new(0).unwrap().into_inner(), 0);
+    assert!(AtMostPlace::try_new(13).is_err());
+    assert!(AtLeastPlace::try_new(1).is_err());
+    assert_eq!(AtLeastPlace::try_new(2).unwrap().into_inner(), 2);
+
+    let arr = [10_u8, 20, 30, 40];
+    let slot = SlotIdx::const_new::<3>();
+    assert_eq!(*slot.get_from(&arr), 40);
+    assert!(SlotIdx::try_new(MAX_SLOTS).is_err());
+
+    #[cfg(feature = "serde")]
+    {
+        let p = PlaceId::const_new::<5>();
+        assert_eq!(serde_json::from_str::<PlaceId>("5").unwrap(), p);
+        assert!(serde_json::from_str::<PlaceId>("13").is_err());
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let s = serde_json::to_value(schemars::schema_for!(PlaceId)).unwrap();
+        assert_eq!(s["minimum"], 1);
+        assert_eq!(s["maximum"], 12);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 32,
+                max_local_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
+        );
+        runner
+            .run(&any::<PlaceId>(), |p| {
+                prop_assert!((1..=MAX_PLACES).contains(p.as_inner()));
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<SlotIdx>(), |s| {
+                prop_assert!(*s.as_inner() < MAX_SLOTS);
+                Ok(())
+            })
+            .unwrap();
+    }
+}

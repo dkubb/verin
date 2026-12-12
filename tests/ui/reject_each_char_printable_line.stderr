@@ -1,0 +1,5 @@
+error: use top-level `printable_line` instead of `each_char(printable_line)`
+ --> tests/ui/reject_each_char_printable_line.rs:1:27
+  |
+1 | #[verin::domain(each_char(printable_line))]
+  |                           ^^^^^^^^^^^^^^

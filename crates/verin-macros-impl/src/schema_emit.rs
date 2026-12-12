@@ -219,8 +219,8 @@ pub fn emit_vec_json_schema(
     generics: &syn::Generics,
     struct_extra_where: &[TokenStream],
     elem_ty: &Type,
-    min_items: usize,
-    max_items: Option<usize>,
+    min_items: &TokenStream,
+    max_items: Option<&TokenStream>,
     unique_items: bool,
 ) -> TokenStream {
     let gen_param = crate::hygienic_ident("__verin_generator");
@@ -258,8 +258,8 @@ pub fn emit_vec_json_schema(
     _generics: &syn::Generics,
     _struct_extra_where: &[TokenStream],
     _elem_ty: &Type,
-    _min_items: usize,
-    _max_items: Option<usize>,
+    _min_items: &TokenStream,
+    _max_items: Option<&TokenStream>,
     _unique_items: bool,
 ) -> TokenStream {
     TokenStream::new()
@@ -273,8 +273,8 @@ pub fn emit_map_json_schema(
     generics: &syn::Generics,
     struct_extra_where: &[TokenStream],
     map_ty: &Type,
-    min_entries: usize,
-    max_entries: usize,
+    min_entries: &TokenStream,
+    max_entries: &TokenStream,
 ) -> TokenStream {
     let gen_param = crate::hygienic_ident("__verin_generator");
     let mut extra_where = struct_extra_where.to_vec();
@@ -309,8 +309,8 @@ pub fn emit_map_json_schema(
     _generics: &syn::Generics,
     _struct_extra_where: &[TokenStream],
     _map_ty: &Type,
-    _min_entries: usize,
-    _max_entries: usize,
+    _min_entries: &TokenStream,
+    _max_entries: &TokenStream,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -588,8 +588,8 @@ pub fn emit_vec_arbitrary(
     generics: &syn::Generics,
     struct_extra_where: &[TokenStream],
     elem_ty: &Type,
-    min_len: usize,
-    max_len: usize,
+    min_len: &TokenStream,
+    max_len: &TokenStream,
     distinct: VecDistinctMode<'_>,
 ) -> TokenStream {
     let mut extra_where = struct_extra_where.to_vec();
@@ -637,8 +637,8 @@ pub fn emit_vec_arbitrary(
     _generics: &syn::Generics,
     _struct_extra_where: &[TokenStream],
     _elem_ty: &Type,
-    _min_len: usize,
-    _max_len: usize,
+    _min_len: &TokenStream,
+    _max_len: &TokenStream,
     _distinct: VecDistinctMode<'_>,
 ) -> TokenStream {
     TokenStream::new()
@@ -652,8 +652,8 @@ pub fn emit_map_arbitrary(
     struct_extra_where: &[TokenStream],
     key_ty: &Type,
     val_ty: &Type,
-    min_len: usize,
-    max_len: usize,
+    min_len: &TokenStream,
+    max_len: &TokenStream,
 ) -> TokenStream {
     let mut extra_where = struct_extra_where.to_vec();
     if !generics.params.is_empty() {
@@ -682,8 +682,8 @@ pub fn emit_map_arbitrary(
     _struct_extra_where: &[TokenStream],
     _key_ty: &Type,
     _val_ty: &Type,
-    _min_len: usize,
-    _max_len: usize,
+    _min_len: &TokenStream,
+    _max_len: &TokenStream,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     mod emit_vec_json_schema {
-        use quote::format_ident;
+        use quote::{format_ident, quote};
 
         use super::super::emit_vec_json_schema;
 
@@ -1071,12 +1071,29 @@ mod tests {
             let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let elem_ty: syn::Type = syn::parse_quote!(u16);
             let gen_elem: syn::Type = syn::parse_quote!(T);
-            let bounded =
-                emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, 1, Some(5), true).to_string();
+            let bounded = emit_vec_json_schema(
+                &name,
+                &no_gen,
+                &[],
+                &elem_ty,
+                &quote!(1usize),
+                Some(&quote!(5usize)),
+                true,
+            )
+            .to_string();
             let unbounded =
-                emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, 0, None, false).to_string();
-            let generic =
-                emit_vec_json_schema(&name, &gen_t, &[], &gen_elem, 0, Some(8), false).to_string();
+                emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, &quote!(0usize), None, false)
+                    .to_string();
+            let generic = emit_vec_json_schema(
+                &name,
+                &gen_t,
+                &[],
+                &gen_elem,
+                &quote!(0usize),
+                Some(&quote!(MAX_ITEMS)),
+                false,
+            )
+            .to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(bounded.contains("model_schema_guarded"));
@@ -1085,6 +1102,7 @@ mod tests {
                 assert!(bounded.contains("subschema_for :: < u16 >"));
                 assert!(unbounded.contains("Option :: None"));
                 assert!(generic.contains("Ids_for_{}"));
+                assert!(generic.contains("MAX_ITEMS"));
                 assert!(generic.contains("T : :: verin :: __private :: schemars :: JsonSchema"));
             }
             #[cfg(not(feature = "schemars"))]
@@ -1097,7 +1115,7 @@ mod tests {
     }
 
     mod emit_map_json_schema {
-        use quote::format_ident;
+        use quote::{format_ident, quote};
 
         use super::super::emit_map_json_schema;
 
@@ -1108,8 +1126,24 @@ mod tests {
             let gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
             let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
             let gen_map: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
-            let rendered = emit_map_json_schema(&name, &no_gen, &[], &map_ty, 1, 8).to_string();
-            let generic = emit_map_json_schema(&name, &gen_kv, &[], &gen_map, 0, 4).to_string();
+            let rendered = emit_map_json_schema(
+                &name,
+                &no_gen,
+                &[],
+                &map_ty,
+                &quote!(1usize),
+                &quote!(8usize),
+            )
+            .to_string();
+            let generic = emit_map_json_schema(
+                &name,
+                &gen_kv,
+                &[],
+                &gen_map,
+                &quote!(0usize),
+                &quote!(MAX_ENTRIES),
+            )
+            .to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(rendered.contains("model_schema_guarded"));
@@ -1118,6 +1152,7 @@ mod tests {
                 assert!(rendered.contains("MapCarrier > :: Key"));
                 assert!(rendered.contains("MapCarrier > :: Value"));
                 assert!(generic.contains("Headers_for_{}_and_{}"));
+                assert!(generic.contains("MAX_ENTRIES"));
             }
             #[cfg(not(feature = "schemars"))]
             {
@@ -1218,13 +1253,16 @@ mod tests {
             let elem: syn::Type = syn::parse_quote!(u16);
             let gen_elem: syn::Type = syn::parse_quote!(T);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
+            let min_ts = quote::quote!(1usize);
+            let max_ts = quote::quote!(4usize);
+            let zero_ts = quote::quote!(0usize);
             let plain = emit_vec_arbitrary(
                 &name,
                 &no_gen,
                 &[],
                 &elem,
-                1,
-                4,
+                &min_ts,
+                &max_ts,
                 VecDistinctMode::Unrestricted,
             )
             .to_string();
@@ -1233,8 +1271,8 @@ mod tests {
                 &no_gen,
                 &[],
                 &elem,
-                1,
-                4,
+                &min_ts,
+                &max_ts,
                 VecDistinctMode::DistinctOrd,
             )
             .to_string();
@@ -1243,8 +1281,8 @@ mod tests {
                 &no_gen,
                 &[],
                 &elem,
-                1,
-                4,
+                &min_ts,
+                &max_ts,
                 VecDistinctMode::DistinctBy(&key_fn),
             )
             .to_string();
@@ -1253,8 +1291,8 @@ mod tests {
                 &gen_t,
                 &[],
                 &gen_elem,
-                0,
-                4,
+                &zero_ts,
+                &max_ts,
                 VecDistinctMode::Unrestricted,
             )
             .to_string();
@@ -1263,8 +1301,8 @@ mod tests {
                 &gen_t,
                 &[],
                 &gen_elem,
-                0,
-                4,
+                &zero_ts,
+                &max_ts,
                 VecDistinctMode::DistinctOrd,
             )
             .to_string();
@@ -1273,8 +1311,8 @@ mod tests {
                 &gen_t,
                 &[],
                 &gen_elem,
-                0,
-                4,
+                &zero_ts,
+                &max_ts,
                 VecDistinctMode::DistinctBy(&key_fn),
             )
             .to_string();
@@ -1314,8 +1352,26 @@ mod tests {
             let v: syn::Type = syn::parse_quote!(u8);
             let gk: syn::Type = syn::parse_quote!(K);
             let gv: syn::Type = syn::parse_quote!(V);
-            let rendered = emit_map_arbitrary(&name, &no_gen, &[], &k, &v, 0, 8).to_string();
-            let generic = emit_map_arbitrary(&name, &gen_kv, &[], &gk, &gv, 0, 8).to_string();
+            let rendered = emit_map_arbitrary(
+                &name,
+                &no_gen,
+                &[],
+                &k,
+                &v,
+                &quote::quote!(0usize),
+                &quote::quote!(8usize),
+            )
+            .to_string();
+            let generic = emit_map_arbitrary(
+                &name,
+                &gen_kv,
+                &[],
+                &gk,
+                &gv,
+                &quote::quote!(0usize),
+                &quote::quote!(8usize),
+            )
+            .to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(rendered.contains("Arbitrary for Headers"));
@@ -1764,13 +1820,31 @@ mod proptests {
                 let gen_t: syn::Generics = syn::parse_quote!(<T>);
                 let elem_ty: syn::Type = syn::parse_quote!(u16);
                 let gen_elem: syn::Type = syn::parse_quote!(T);
-                let max = max_opt.map(|span| min + span);
-                let rendered =
-                    emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, min, max, unique)
-                        .to_string();
-                let generic =
-                    emit_vec_json_schema(&name, &gen_t, &[], &gen_elem, min, max, unique)
-                        .to_string();
+                let max = max_opt.map(|span| {
+                    let hi = min + span;
+                    quote::quote!(#hi)
+                });
+                let min_ts = quote::quote!(#min);
+                let rendered = emit_vec_json_schema(
+                    &name,
+                    &no_gen,
+                    &[],
+                    &elem_ty,
+                    &min_ts,
+                    max.as_ref(),
+                    unique,
+                )
+                .to_string();
+                let generic = emit_vec_json_schema(
+                    &name,
+                    &gen_t,
+                    &[],
+                    &gen_elem,
+                    &min_ts,
+                    max.as_ref(),
+                    unique,
+                )
+                .to_string();
                 #[cfg(feature = "schemars")]
                 {
                     let needle = "_for_{}";
@@ -1813,10 +1887,14 @@ mod proptests {
                 let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
                 let gen_map: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
                 let max = min + span;
+                let min_ts = quote::quote!(#min);
+                let max_ts = quote::quote!(#max);
                 let rendered =
-                    emit_map_json_schema(&name, &no_gen, &[], &map_ty, min, max).to_string();
+                    emit_map_json_schema(&name, &no_gen, &[], &map_ty, &min_ts, &max_ts)
+                        .to_string();
                 let generic =
-                    emit_map_json_schema(&name, &gen_kv, &[], &gen_map, min, max).to_string();
+                    emit_map_json_schema(&name, &gen_kv, &[], &gen_map, &min_ts, &max_ts)
+                        .to_string();
                 #[cfg(feature = "schemars")]
                 {
                     let bounds_frag = format!("{min}usize , {max}usize");
@@ -1981,13 +2059,16 @@ mod proptests {
                 let elem: syn::Type = syn::parse_quote!(u8);
                 let gen_elem: syn::Type = syn::parse_quote!(T);
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
+                let min_ts = quote::quote!(#min);
+                let max = min + 4;
+                let max_ts = quote::quote!(#max);
                 let plain = emit_vec_arbitrary(
                     &name,
                     &no_gen,
                     &[],
                     &elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::Unrestricted,
                 )
                 .to_string();
@@ -1996,8 +2077,8 @@ mod proptests {
                     &no_gen,
                     &[],
                     &elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::DistinctOrd,
                 )
                 .to_string();
@@ -2006,8 +2087,8 @@ mod proptests {
                     &no_gen,
                     &[],
                     &elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::DistinctBy(&key_fn),
                 )
                 .to_string();
@@ -2016,8 +2097,8 @@ mod proptests {
                     &gen_t,
                     &[],
                     &gen_elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::Unrestricted,
                 )
                 .to_string();
@@ -2026,8 +2107,8 @@ mod proptests {
                     &gen_t,
                     &[],
                     &gen_elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::DistinctOrd,
                 )
                 .to_string();
@@ -2036,8 +2117,8 @@ mod proptests {
                     &gen_t,
                     &[],
                     &gen_elem,
-                    min,
-                    min + 4,
+                    &min_ts,
+                    &max_ts,
                     VecDistinctMode::DistinctBy(&key_fn),
                 )
                 .to_string();
@@ -2085,10 +2166,13 @@ mod proptests {
                 let v: syn::Type = syn::parse_quote!(u16);
                 let gk: syn::Type = syn::parse_quote!(K);
                 let gv: syn::Type = syn::parse_quote!(V);
+                let min_ts = quote::quote!(#min);
+                let max = min + 4;
+                let max_ts = quote::quote!(#max);
                 let rendered =
-                    emit_map_arbitrary(&name, &no_gen, &[], &k, &v, min, min + 4).to_string();
+                    emit_map_arbitrary(&name, &no_gen, &[], &k, &v, &min_ts, &max_ts).to_string();
                 let generic =
-                    emit_map_arbitrary(&name, &gen_kv, &[], &gk, &gv, min, min + 4).to_string();
+                    emit_map_arbitrary(&name, &gen_kv, &[], &gk, &gv, &min_ts, &max_ts).to_string();
                 #[cfg(feature = "proptest")]
                 {
                     prop_assert!(rendered.contains("map_domain_strategy"));

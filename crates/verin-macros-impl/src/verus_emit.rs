@@ -9,6 +9,7 @@ use proc_macro2::{Punct, Spacing, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use syn::{Attribute, Ident, Type, Visibility};
 
+use crate::bounds::UsizeBound;
 use crate::domain::NumericConstraint;
 
 /// Compute visibility for items declared inside a private child module
@@ -171,32 +172,40 @@ pub enum IntSignedness {
 }
 
 fn bounds_expr(
+    owner: &Ident,
     constraint: &NumericConstraint,
     signedness: IntSignedness,
     expr: &TokenStream,
 ) -> TokenStream {
-    match *constraint {
-        NumericConstraint::Within(range) => {
-            let (min, max) = (range.min(), range.max());
+    match constraint {
+        NumericConstraint::Within { min, max } => {
+            let min_e = min.verus_int_expr(owner);
+            let max_e = max.verus_int_expr(owner);
             quote! {
-                (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int)
+                #min_e <= (#expr as int) && (#expr as int) <= #max_e
             }
         }
-        NumericConstraint::AtLeast(min) => quote! {
-            (#min as int) <= (#expr as int)
-        },
-        NumericConstraint::AtMost(max) => match signedness {
-            IntSignedness::Unsigned => quote! {
-                0 <= (#expr as int) && (#expr as int) <= (#max as int)
-            },
-            IntSignedness::Signed => quote! {
-                (#expr as int) <= (#max as int)
-            },
-        },
-        NumericConstraint::IndexBelow(n) => {
-            let n = *n.as_inner();
+        NumericConstraint::AtLeast(min) => {
+            let min_e = min.verus_int_expr(owner);
             quote! {
-                0 <= (#expr as int) && (#expr as int) < (#n as int)
+                #min_e <= (#expr as int)
+            }
+        }
+        NumericConstraint::AtMost(max) => {
+            let max_e = max.verus_int_expr(owner);
+            match signedness {
+                IntSignedness::Unsigned => quote! {
+                    0 <= (#expr as int) && (#expr as int) <= #max_e
+                },
+                IntSignedness::Signed => quote! {
+                    (#expr as int) <= #max_e
+                },
+            }
+        }
+        NumericConstraint::IndexBelow(n) => {
+            let n_e = n.verus_usize_expr(owner);
+            quote! {
+                0 <= (#expr as int) && (#expr as int) < (#n_e as int)
             }
         }
     }
@@ -212,13 +221,40 @@ fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<Ident> {
     .then(|| format_ident!("{name}"))
 }
 
-fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Option<TokenStream> {
+fn const_value_gate_stmt(
+    owner: &Ident,
+    inner_ty: &Type,
+    constraint: &NumericConstraint,
+) -> Option<TokenStream> {
     let ident = extract_const_gate_int_ident(inner_ty)?;
     let (min, max) = match constraint {
-        NumericConstraint::Within(range) => (range.min(), range.max()),
-        NumericConstraint::AtLeast(lo) => (*lo, i128::MAX),
-        NumericConstraint::AtMost(hi) => (i128::MIN, *hi),
-        NumericConstraint::IndexBelow(n) => (0_i128, (*n.as_inner() - 1) as i128),
+        NumericConstraint::Within { min, max } => {
+            (min.verus_const_i128_arg(owner), max.verus_const_i128_arg(owner))
+        }
+        NumericConstraint::AtLeast(lo) => {
+            let i128_max = i128::MAX;
+            (lo.verus_const_i128_arg(owner), quote!(#i128_max))
+        }
+        NumericConstraint::AtMost(hi) => {
+            let i128_min = i128::MIN;
+            (quote!(#i128_min), hi.verus_const_i128_arg(owner))
+        }
+        NumericConstraint::IndexBelow(n) => {
+            let zero = 0_i128;
+            let hi = match n {
+                UsizeBound::Lit(v) => {
+                    let m = (*v - 1) as i128;
+                    quote!(#m)
+                }
+                UsizeBound::Const(path) => {
+                    let lifted = crate::lift_relative_paths_for_child_mod(
+                        crate::replace_self_tokens(quote!(#path), owner),
+                    );
+                    quote!({ (#lifted as ::core::primitive::i128) - 1 })
+                }
+            };
+            (quote!(#zero), hi)
+        }
     };
     Some(quote! {
         ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
@@ -280,14 +316,16 @@ pub fn emit_numeric_verus(
     let mod_name = format_ident!("__verin_verus_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
-    let inv_on_inner = bounds_expr(constraint, signedness, &quote! { self.0.spec_inner() });
-    let inv_on_refined = bounds_expr(constraint, signedness, &quote! { refined.spec_inner() });
-    let bounds_on_raw = bounds_expr(constraint, signedness, &quote! { raw });
-    let bounds_on_n = bounds_expr(constraint, signedness, &quote! { N });
-    let bounds_on_ref_out = bounds_expr(constraint, signedness, &quote! { *out });
-    let bounds_on_val_out = bounds_expr(constraint, signedness, &quote! { out });
+    let inv_on_inner = bounds_expr(name, constraint, signedness, &quote! { self.0.spec_inner() });
+    let inv_on_refined =
+        bounds_expr(name, constraint, signedness, &quote! { refined.spec_inner() });
+    let bounds_on_raw = bounds_expr(name, constraint, signedness, &quote! { raw });
+    let bounds_on_n = bounds_expr(name, constraint, signedness, &quote! { N });
+    let bounds_on_ref_out = bounds_expr(name, constraint, signedness, &quote! { *out });
+    let bounds_on_val_out = bounds_expr(name, constraint, signedness, &quote! { out });
 
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
+    let mod_pred_ty = crate::lift_relative_paths_for_child_mod(pred_ty.clone());
     let verus_widen = match widens_to {
         [] => quote! {},
         [single] => {
@@ -332,16 +370,17 @@ pub fn emit_numeric_verus(
         }
     };
 
-    let extra_verus_methods = match *constraint {
-        NumericConstraint::IndexBelow(n) => {
-            let n = *n.as_inner();
+    let extra_verus_methods = match constraint {
+        NumericConstraint::IndexBelow(bound) => {
+            let n = bound.verus_const_usize_arg(name);
+            let n_expr = bound.verus_usize_expr(name);
             quote! {
                 /// Verified panic-free shared indexing into `[T; N]`.
                 #[inline]
                 #[must_use]
                 #mvis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
                     ensures
-                        0 <= self@ && self@ < (#n as int),
+                        0 <= self@ && self@ < (#n_expr as int),
                         *out == array[self@],
                 {
                     proof {
@@ -354,7 +393,7 @@ pub fn emit_numeric_verus(
                 #[inline]
                 #mvis fn set_in<T>(&self, array: &mut [T; #n], value: T)
                     ensures
-                        0 <= self@ && self@ < (#n as int),
+                        0 <= self@ && self@ < (#n_expr as int),
                         final(array)@ == old(array)@.update(self@, value),
                 {
                     proof {
@@ -371,10 +410,10 @@ pub fn emit_numeric_verus(
                         out matches ::core::option::Option::Some(res) #imp (
                             res@ == self@ + (rhs as int)
                             && 0 <= res@
-                            && res@ < (#n as int)
+                            && res@ < (#n_expr as int)
                         ),
                         out matches ::core::option::Option::None #imp (
-                            self@ + (rhs as int) >= (#n as int)
+                            self@ + (rhs as int) >= (#n_expr as int)
                         ),
                 {
                     proof {
@@ -394,7 +433,7 @@ pub fn emit_numeric_verus(
                         out matches ::core::option::Option::Some(res) #imp (
                             res@ == self@ - (rhs as int)
                             && 0 <= res@
-                            && res@ < (#n as int)
+                            && res@ < (#n_expr as int)
                         ),
                         out matches ::core::option::Option::None #imp (
                             self@ < (rhs as int)
@@ -410,7 +449,7 @@ pub fn emit_numeric_verus(
                 }
             }
         }
-        NumericConstraint::Within(_)
+        NumericConstraint::Within { .. }
         | NumericConstraint::AtLeast(_)
         | NumericConstraint::AtMost(_) => quote! {},
     };
@@ -430,8 +469,8 @@ pub fn emit_numeric_verus(
         } else {
             quote! {}
         };
-        let idx_mut = if let NumericConstraint::IndexBelow(n) = *constraint {
-            let n = *n.as_inner();
+        let idx_mut = if let NumericConstraint::IndexBelow(bound) = constraint {
+            let n = bound.const_usize_arg(name);
             quote! {
                 /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
                 #[inline]
@@ -475,36 +514,37 @@ pub fn emit_numeric_verus(
         quote! {}
     };
 
-    let const_new_method = const_value_gate_stmt(inner_ty, constraint).map(|const_gate_stmt| {
-        quote! {
-            /// Verified compile-time constant constructor requiring `N` to
-            /// satisfy the domain invariant at the call site.
-            #[inline]
-            #[must_use]
-            #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
-                requires
-                    #bounds_on_n,
-                ensures
-                    out@ == (N as int),
-                    #bounds_on_n,
-            {
-                #const_gate_stmt
-                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::const_try_new(N) {
-                    ::core::result::Result::Ok(refined) => Self(refined),
-                    ::core::result::Result::Err(_) => {
-                        proof {
-                            assert(false);
+    let const_new_method =
+        const_value_gate_stmt(name, inner_ty, constraint).map(|const_gate_stmt| {
+            quote! {
+                /// Verified compile-time constant constructor requiring `N` to
+                /// satisfy the domain invariant at the call site.
+                #[inline]
+                #[must_use]
+                #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
+                    requires
+                        #bounds_on_n,
+                    ensures
+                        out@ == (N as int),
+                        #bounds_on_n,
+                {
+                    #const_gate_stmt
+                    match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(N) {
+                        ::core::result::Result::Ok(refined) => Self(refined),
+                        ::core::result::Result::Err(_) => {
+                            proof {
+                                assert(false);
+                            }
+                            loop
+                                invariant
+                                    false,
+                                decreases 0int,
+                            {}
                         }
-                        loop
-                            invariant
-                                false,
-                            decreases 0int,
-                        {}
                     }
                 }
             }
-        }
-    });
+        });
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -546,7 +586,7 @@ pub fn emit_numeric_verus(
                         #[doc(hidden)]
                         #[inline]
                         #mvis fn __verin_from_refined(
-                            refined: ::verin::Refined<#mod_inner_ty, #pred_ty>,
+                            refined: ::verin::Refined<#mod_inner_ty, #mod_pred_ty>,
                         ) -> (out: Self)
                             requires
                                 #inv_on_refined,
@@ -1438,13 +1478,13 @@ pub fn emit_composite_model_verus(
 
 /// Collection-domain constraint kind supported by automatic Verus emission.
 #[derive(Clone, Copy)]
-pub enum VecVerusKind {
+pub enum VecVerusKind<'a> {
     /// Bounded length `min..=max` without distinctness.
-    Len(usize, usize),
+    Len(&'a UsizeBound, &'a UsizeBound),
     /// Pairwise distinct elements without length bounds.
     Distinct,
     /// Bounded length `min..=max` combined with pairwise distinct elements.
-    LenDistinct(usize, usize),
+    LenDistinct(&'a UsizeBound, &'a UsizeBound),
 }
 
 /// Emit automatic Verus `#[verifier::type_invariant]` + `View<V = Seq<u8>>`
@@ -1470,10 +1510,11 @@ pub fn emit_str_verus(
         Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
         None => user_pred_ty.clone(),
     };
+    let mod_inner_pred_ty = crate::lift_relative_paths_for_child_mod(inner_pred_ty.clone());
     let verus_try_new_call = if post_pred_ty.is_some() {
-        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_post(raw))
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new_post(raw))
     } else {
-        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw))
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new(raw))
     };
     let verus_ref_err_def = ref_err_name.map(|ref_err| {
         quote! {
@@ -1517,9 +1558,9 @@ pub fn emit_str_verus(
         out matches ::core::result::Result::Ok(res) #imp (
             res.spec_chars() == #norm_spec_expr
             && res@ == encode_utf8(#norm_spec_expr)
-            && <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
+            && <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
         ),
-        out matches ::core::result::Result::Err(_) #imp !<#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+        out matches ::core::result::Result::Err(_) #imp !<#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
             #norm_spec_expr
         ),
     };
@@ -1579,7 +1620,7 @@ pub fn emit_str_verus(
 
                     #[verifier::type_invariant]
                     spec fn verin_type_invariant(self) -> bool {
-                        <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                        <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                             self.0.spec_inner()@
                         )
                     }
@@ -1591,13 +1632,13 @@ pub fn emit_str_verus(
                             out matches ::core::result::Result::Ok(res) #imp (
                                 res.spec_chars() == raw@
                                 && res@ == encode_utf8(raw@)
-                                && <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
+                                && <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
                             ),
-                            out matches ::core::result::Result::Err(_) #imp !<#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                            out matches ::core::result::Result::Err(_) #imp !<#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                                 raw@
                             ),
                     {
-                        match ::verin::Refined::<&'a str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
+                        match ::verin::Refined::<&'a str, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new_ref(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(err) => ::core::result::Result::Err(#borrowed_err_match),
                         }
@@ -1610,7 +1651,7 @@ pub fn emit_str_verus(
                         ensures
                             out@ == self.spec_chars(),
                             out.spec_bytes() == self@,
-                            <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                            <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                     {
                         proof {
                             use_type_invariant(self);
@@ -1686,7 +1727,7 @@ pub fn emit_str_verus(
 
                         #[verifier::type_invariant]
                         spec fn verin_type_invariant(self) -> bool {
-                            <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                            <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                                 self.0.spec_inner()@
                             )
                         }
@@ -1713,7 +1754,7 @@ pub fn emit_str_verus(
                             ensures
                                 out@ == self.spec_chars(),
                                 out.spec_bytes() == self@,
-                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(self);
@@ -1728,7 +1769,7 @@ pub fn emit_str_verus(
                             ensures
                                 out@ == self.spec_chars(),
                                 encode_utf8(out@) == self@,
-                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(self);
@@ -1743,7 +1784,7 @@ pub fn emit_str_verus(
                             ensures
                                 out@ == self.spec_chars(),
                                 encode_utf8(out@) == self@,
-                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
                                 use_type_invariant(&self);
@@ -1772,7 +1813,7 @@ pub fn emit_vec_verus(
     pred_ty: &TokenStream,
     err_name: &Ident,
     err_variants: &[TokenStream],
-    kind: VecVerusKind,
+    kind: VecVerusKind<'_>,
     map_err_expr: &TokenStream,
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_vec_{}", crate::unraw_ident(name));
@@ -1781,6 +1822,7 @@ pub fn emit_vec_verus(
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let mod_elem_ty = crate::lift_relative_paths_for_child_mod(quote!(#elem_ty));
+    let mod_pred_ty = crate::lift_relative_paths_for_child_mod(pred_ty.clone());
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let struct_where = if is_generic {
@@ -1825,26 +1867,30 @@ pub fn emit_vec_verus(
 
     let (inv_on_seq, needs_eq, is_non_empty, try_new_err_ensures, try_push_err_ensures) = match kind
     {
-        VecVerusKind::Len(min, max) => (
-            quote! {
-                (#min as int) <= seq.len() && seq.len() <= (#max as int)
-            },
-            false,
-            min >= 1,
-            quote! {
-                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                    (actual as int) == raw@.len()
-                    && (raw@.len() < (#min as int) || raw@.len() > (#max as int))
-                ),
-            },
-            quote! {
-                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                    final(self)@ == old(self)@
-                    && old(self)@.len() == (#max as int)
-                    && (actual as int) == (if #max == usize::MAX { usize::MAX as int } else { (#max as int) + 1 })
-                ),
-            },
-        ),
+        VecVerusKind::Len(min, max) => {
+            let min_e = min.verus_usize_expr(name);
+            let max_e = max.verus_usize_expr(name);
+            (
+                quote! {
+                    (#min_e as int) <= seq.len() && seq.len() <= (#max_e as int)
+                },
+                false,
+                min.lit_value().is_some_and(|m| m >= 1),
+                quote! {
+                    out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                        (actual as int) == raw@.len()
+                        && (raw@.len() < (#min_e as int) || raw@.len() > (#max_e as int))
+                    ),
+                },
+                quote! {
+                    out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                        final(self)@ == old(self)@
+                        && old(self)@.len() == (#max_e as int)
+                        && (actual as int) == (if #max_e == usize::MAX { usize::MAX as int } else { (#max_e as int) + 1 })
+                    ),
+                },
+            )
+        }
         VecVerusKind::Distinct => (
             quote! {
                 ::verin::__private::__verus_internal::spec_distinct(seq)
@@ -1870,45 +1916,49 @@ pub fn emit_vec_verus(
                 ),
             },
         ),
-        VecVerusKind::LenDistinct(min, max) => (
-            quote! {
-                (#min as int) <= seq.len()
-                    && seq.len() <= (#max as int)
-                    && ::verin::__private::__verus_internal::spec_distinct(seq)
-            },
-            true,
-            min >= 1,
-            quote! {
-                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                    (actual as int) == raw@.len()
-                    && (raw@.len() < (#min as int) || raw@.len() > (#max as int))
-                ),
-                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
-                    (#min as int) <= raw@.len()
-                    && raw@.len() <= (#max as int)
-                    && !::verin::__private::__verus_internal::spec_distinct(raw@)
-                    && 0 <= (index as int)
-                    && (index as int) < raw@.len()
-                    && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
-                    && (exists|j: int|
-                        0 <= j && j < (index as int)
-                        && #[trigger] raw@[j] == raw@[index as int])
-                ),
-            },
-            quote! {
-                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                    final(self)@ == old(self)@
-                    && old(self)@.len() == (#max as int)
-                    && (actual as int) == (if #max == usize::MAX { usize::MAX as int } else { (#max as int) + 1 })
-                ),
-                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
-                    final(self)@ == old(self)@
-                    && old(self)@.len() < (#max as int)
-                    && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
-                    && (index as int) == old(self)@.len()
-                ),
-            },
-        ),
+        VecVerusKind::LenDistinct(min, max) => {
+            let min_e = min.verus_usize_expr(name);
+            let max_e = max.verus_usize_expr(name);
+            (
+                quote! {
+                    (#min_e as int) <= seq.len()
+                        && seq.len() <= (#max_e as int)
+                        && ::verin::__private::__verus_internal::spec_distinct(seq)
+                },
+                true,
+                min.lit_value().is_some_and(|m| m >= 1),
+                quote! {
+                    out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                        (actual as int) == raw@.len()
+                        && (raw@.len() < (#min_e as int) || raw@.len() > (#max_e as int))
+                    ),
+                    out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                        (#min_e as int) <= raw@.len()
+                        && raw@.len() <= (#max_e as int)
+                        && !::verin::__private::__verus_internal::spec_distinct(raw@)
+                        && 0 <= (index as int)
+                        && (index as int) < raw@.len()
+                        && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
+                        && (exists|j: int|
+                            0 <= j && j < (index as int)
+                            && #[trigger] raw@[j] == raw@[index as int])
+                    ),
+                },
+                quote! {
+                    out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                        final(self)@ == old(self)@
+                        && old(self)@.len() == (#max_e as int)
+                        && (actual as int) == (if #max_e == usize::MAX { usize::MAX as int } else { (#max_e as int) + 1 })
+                    ),
+                    out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                        final(self)@ == old(self)@
+                        && old(self)@.len() < (#max_e as int)
+                        && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
+                        && (index as int) == old(self)@.len()
+                    ),
+                },
+            )
+        }
     };
 
     let broadcast_eq = if needs_eq {
@@ -2116,7 +2166,7 @@ pub fn emit_vec_verus(
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                                 #try_new_err_ensures
                         {
-                            match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_new(raw) {
+                            match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
                             }
@@ -2173,8 +2223,8 @@ pub fn emit_map_verus(
     inner_ty: &Type,
     key_ty: &Type,
     val_ty: &Type,
-    min: usize,
-    max: usize,
+    min: &UsizeBound,
+    max: &UsizeBound,
     err_name: &Ident,
 ) -> TokenStream {
     let mod_name = format_ident!("__verin_verus_map_{}", crate::unraw_ident(name));
@@ -2184,6 +2234,12 @@ pub fn emit_map_verus(
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let mod_key_ty = crate::lift_relative_paths_for_child_mod(quote!(#key_ty));
     let mod_val_ty = crate::lift_relative_paths_for_child_mod(quote!(#val_ty));
+    let min_const = min.const_usize_arg(name);
+    let max_const = max.const_usize_arg(name);
+    let mod_min_const = min.verus_const_usize_arg(name);
+    let mod_max_const = max.verus_const_usize_arg(name);
+    let mod_min_expr = min.verus_usize_expr(name);
+    let mod_max_expr = max.verus_usize_expr(name);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let struct_where = if is_generic {
@@ -2257,7 +2313,7 @@ pub fn emit_map_verus(
                 #(#verus_attrs)*
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
-                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, ::verin::LenEntries<#min, #max>>) #struct_where;
+                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>) #struct_where;
             }
 
             #[allow(non_snake_case, unused_imports, unreachable_pub)]
@@ -2287,7 +2343,7 @@ pub fn emit_map_verus(
                     impl #impl_generics #name #ty_generics #mod_struct_where {
                         /// Mathematical invariant carried by this map domain type.
                         #mvis open spec fn spec_invariant(m: Map<#mod_key_ty, #mod_val_ty>) -> bool {
-                            (#min as nat) <= m.len() && m.len() <= (#max as nat)
+                            (#mod_min_expr as nat) <= m.len() && m.len() <= (#mod_max_expr as nat)
                         }
 
                         #[verifier::type_invariant]
@@ -2308,7 +2364,7 @@ pub fn emit_map_verus(
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                         {
                             broadcast use group_btree_axioms;
-                            match ::verin::Refined::<#mod_inner_ty, ::verin::LenEntries<#min, #max>>::verus_try_new(raw) {
+                            match ::verin::Refined::<#mod_inner_ty, ::verin::LenEntries<#mod_min_const, #mod_max_const>>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(::verin::LenError { actual }) => {
                                     ::core::result::Result::Err(#err_name::Len { actual })
@@ -2720,6 +2776,7 @@ mod tests {
         use quote::{format_ident, quote};
 
         use super::super::{IntSignedness, emit_numeric_verus};
+        use crate::bounds::{IntBound, UsizeBound};
         use crate::domain::NumericConstraint;
 
         #[test]
@@ -2749,7 +2806,7 @@ mod tests {
                 &u8_ty,
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
-                &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
+                &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                 IntSignedness::Unsigned,
                 &try_new,
                 std::slice::from_ref(&target_a),
@@ -2774,7 +2831,7 @@ mod tests {
                 &i8_ty,
                 &quote!(::verin::AtLeast<-5>),
                 &err_name,
-                &NumericConstraint::AtLeast(-5),
+                &NumericConstraint::AtLeast(IntBound::Lit(-5)),
                 IntSignedness::Signed,
                 &try_new,
                 &[target_a.clone(), target_b, non_path],
@@ -2793,7 +2850,7 @@ mod tests {
                 &u8_ty,
                 &quote!(::verin::AtMost<100>),
                 &err_name,
-                &NumericConstraint::AtMost(100),
+                &NumericConstraint::AtMost(IntBound::Lit(100)),
                 IntSignedness::Unsigned,
                 &try_new,
                 &[],
@@ -2811,7 +2868,7 @@ mod tests {
                 &i8_ty,
                 &quote!(::verin::AtMost<0>),
                 &err_name,
-                &NumericConstraint::AtMost(0),
+                &NumericConstraint::AtMost(IntBound::Lit(0)),
                 IntSignedness::Signed,
                 &try_new,
                 &[],
@@ -2841,9 +2898,7 @@ mod tests {
                     &qual_ty,
                     &quote!(::verin::Within<1, 100>),
                     &err_name,
-                    &NumericConstraint::Within(
-                        crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
-                    ),
+                    &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                     IntSignedness::Signed,
                     &try_new,
                     &[],
@@ -2870,9 +2925,7 @@ mod tests {
                     &fallback_ty,
                     &quote!(::verin::Within<1, 100>),
                     &err_name,
-                    &NumericConstraint::Within(
-                        crate::bounds::OrderedRange::try_new(1, 100).unwrap(),
-                    ),
+                    &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                     IntSignedness::Signed,
                     &try_new,
                     &[],
@@ -2903,7 +2956,7 @@ mod tests {
                 &u8_ty,
                 &quote!(::verin::Within<1, 100>),
                 &err_name,
-                &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(1, 100).unwrap()),
+                &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                 IntSignedness::Unsigned,
                 &try_new,
                 std::slice::from_ref(&target_a),
@@ -2925,9 +2978,7 @@ mod tests {
                 &syn::parse_quote!(usize),
                 &quote!(::verin::IndexBelow<4>),
                 &err_name,
-                &NumericConstraint::IndexBelow(
-                    verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
-                ),
+                &NumericConstraint::IndexBelow(UsizeBound::Lit(4)),
                 IntSignedness::Unsigned,
                 &try_new,
                 &[],
@@ -2956,9 +3007,7 @@ mod tests {
                 &usize_ty,
                 &quote!(::verin::IndexBelow<4>),
                 &err_name,
-                &NumericConstraint::IndexBelow(
-                    verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(4).unwrap(),
-                ),
+                &NumericConstraint::IndexBelow(UsizeBound::Lit(4)),
                 IntSignedness::Unsigned,
                 &try_new,
                 &[],
@@ -2973,6 +3022,23 @@ mod tests {
             assert!(idx_out.contains("out matches :: core :: option :: Option :: None ==> ("));
             assert!(idx_out.contains("const_value_gate :: usize < N , 0i128 , 3i128 >"));
 
+            let const_idx_out = emit_numeric_verus(
+                &vis,
+                &name,
+                &[],
+                &usize_ty,
+                &quote!(::verin::IndexBelow<{ MAX_SLOTS }>),
+                &err_name,
+                &NumericConstraint::IndexBelow(UsizeBound::Const(Box::new(syn::parse_quote!(
+                    MAX_SLOTS
+                )))),
+                IntSignedness::Unsigned,
+                &try_new,
+                &[],
+            )
+            .to_string();
+            assert!(const_idx_out.contains("MAX_SLOTS"));
+
             for fallback_ty in [
                 syn::parse_quote!((u8,)),
                 syn::parse_quote!(crate::Alias),
@@ -2985,9 +3051,7 @@ mod tests {
                     &fallback_ty,
                     &quote!(::verin::Within<0, 10>),
                     &err_name,
-                    &NumericConstraint::Within(
-                        crate::bounds::OrderedRange::try_new(0, 10).unwrap(),
-                    ),
+                    &NumericConstraint::Within { min: IntBound::Lit(0), max: IntBound::Lit(10) },
                     IntSignedness::Unsigned,
                     &try_new,
                     &[],
@@ -3427,8 +3491,12 @@ mod tests {
             let gen_val: syn::Type = syn::parse_quote!(V);
             let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
 
+            let b0 = crate::bounds::UsizeBound::Lit(0);
+            let b1 = crate::bounds::UsizeBound::Lit(1);
+            let b4 = crate::bounds::UsizeBound::Lit(4);
+            let b8 = crate::bounds::UsizeBound::Lit(8);
             let out = emit_map_verus(
-                &vis, &name, &no_gen, &attrs, &inner_ty, &key_ty, &val_ty, 1, 4, &err_name,
+                &vis, &name, &no_gen, &attrs, &inner_ty, &key_ty, &val_ty, &b1, &b4, &err_name,
             )
             .to_string();
             assert!(out.contains("verin_type_invariant"));
@@ -3440,7 +3508,7 @@ mod tests {
             assert!(out.contains("verus_clone_map"));
 
             let gen_out = emit_map_verus(
-                &vis, &name, &gen_v, &attrs, &gen_inner, &key_ty, &gen_val, 0, 8, &err_name,
+                &vis, &name, &gen_v, &attrs, &gen_inner, &key_ty, &gen_val, &b0, &b8, &err_name,
             )
             .to_string();
             assert!(gen_out.contains("reject_recursive_types (V)"));
@@ -3455,8 +3523,8 @@ mod tests {
                 &inner_ty,
                 &key_ty,
                 &val_ty,
-                1,
-                4,
+                &b1,
+                &b4,
                 &err_name,
             )
             .to_string();
@@ -3468,6 +3536,7 @@ mod tests {
         use quote::{format_ident, quote};
 
         use super::super::{VecVerusKind, emit_vec_verus};
+        use crate::bounds::UsizeBound;
 
         #[test]
         #[allow(clippy::too_many_lines)]
@@ -3487,6 +3556,10 @@ mod tests {
                 [quote!(Len { actual: usize },), quote!(Duplicate { index: usize },)];
             let attrs_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+            let b0 = UsizeBound::Lit(0);
+            let b1 = UsizeBound::Lit(1);
+            let b4 = UsizeBound::Lit(4);
+            let b16 = UsizeBound::Lit(16);
 
             let len_non_empty = emit_vec_verus(
                 &vis,
@@ -3498,7 +3571,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::Len(1, 4),
+                VecVerusKind::Len(&b1, &b4),
                 &map_err,
             )
             .to_string();
@@ -3519,7 +3592,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::Len(0, 16),
+                VecVerusKind::Len(&b0, &b16),
                 &map_err,
             )
             .to_string();
@@ -3536,7 +3609,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::Len(0, 4),
+                VecVerusKind::Len(&b0, &b4),
                 &map_err,
             )
             .to_string();
@@ -3573,7 +3646,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::LenDistinct(0, 4),
+                VecVerusKind::LenDistinct(&b0, &b4),
                 &map_err,
             )
             .to_string();
@@ -3592,7 +3665,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::LenDistinct(1, 4),
+                VecVerusKind::LenDistinct(&b1, &b4),
                 &map_err,
             )
             .to_string();
@@ -3613,6 +3686,8 @@ mod tests {
             let map_err = quote!(IdsError::Len { actual: err.actual });
             let err_variants = [quote!(Len { actual: usize },)];
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
+            let b1 = UsizeBound::Lit(1);
+            let b4 = UsizeBound::Lit(4);
 
             let priv_vis: syn::Visibility = syn::Visibility::Inherited;
             let priv_vec = emit_vec_verus(
@@ -3625,7 +3700,7 @@ mod tests {
                 &pred_ty,
                 &err_name,
                 &err_variants,
-                VecVerusKind::Len(1, 4),
+                VecVerusKind::Len(&b1, &b4),
                 &map_err,
             )
             .to_string();
@@ -4074,6 +4149,7 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::{IntSignedness, emit_numeric_verus};
+        use crate::bounds::{IntBound, UsizeBound};
         use crate::domain::NumericConstraint;
 
         proptest! {
@@ -4118,7 +4194,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
-                    &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
+                    &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                     IntSignedness::Signed,
                     &try_new,
                     std::slice::from_ref(&target_a),
@@ -4147,7 +4223,7 @@ mod proptests {
                         &qual_ty,
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
-                        &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
+                        &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                         IntSignedness::Signed,
                         &try_new,
                         &[],
@@ -4175,7 +4251,7 @@ mod proptests {
                         &fallback_ty,
                         &quote!(::verin::Within<#lo, #hi>),
                         &err_name,
-                        &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
+                        &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                         IntSignedness::Signed,
                         &try_new,
                         &[],
@@ -4193,7 +4269,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::AtLeast<#lo>),
                     &err_name,
-                    &NumericConstraint::AtLeast(lo),
+                    &NumericConstraint::AtLeast(IntBound::Lit(lo)),
                     IntSignedness::Signed,
                     &try_new,
                     &[target_a.clone(), target_b, non_path],
@@ -4212,7 +4288,7 @@ mod proptests {
                     &u8_ty,
                     &quote!(::verin::AtMost<#hi>),
                     &err_name,
-                    &NumericConstraint::AtMost(hi),
+                    &NumericConstraint::AtMost(IntBound::Lit(hi)),
                     IntSignedness::Unsigned,
                     &try_new,
                     &[],
@@ -4230,7 +4306,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::AtMost<#hi>),
                     &err_name,
-                    &NumericConstraint::AtMost(hi),
+                    &NumericConstraint::AtMost(IntBound::Lit(hi)),
                     IntSignedness::Signed,
                     &try_new,
                     &[],
@@ -4248,12 +4324,7 @@ mod proptests {
                     &usize_ty,
                     &quote!(::verin::IndexBelow<#idx_bound>),
                     &err_name,
-                    &NumericConstraint::IndexBelow(
-                        verin_core::Refined::<usize, verin_core::AtLeast<1>>::const_try_new(
-                            idx_bound,
-                        )
-                        .unwrap(),
-                    ),
+                    &NumericConstraint::IndexBelow(UsizeBound::Lit(idx_bound)),
                     IntSignedness::Unsigned,
                     &try_new,
                     &[],
@@ -4268,6 +4339,23 @@ mod proptests {
                 );
                 prop_assert!(idx.contains("out matches :: core :: option :: Option :: None ==> ("));
 
+                let const_idx = emit_numeric_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &usize_ty,
+                    &quote!(::verin::IndexBelow<{ MAX_SLOTS }>),
+                    &err_name,
+                    &NumericConstraint::IndexBelow(UsizeBound::Const(Box::new(syn::parse_quote!(
+                        MAX_SLOTS
+                    )))),
+                    IntSignedness::Unsigned,
+                    &try_new,
+                    &[],
+                )
+                .to_string();
+                prop_assert!(const_idx.contains("MAX_SLOTS"));
+
                 let priv_vis: syn::Visibility = syn::Visibility::Inherited;
                 let priv_w = emit_numeric_verus(
                     &priv_vis,
@@ -4276,7 +4364,7 @@ mod proptests {
                     &i8_ty,
                     &quote!(::verin::Within<#lo, #hi>),
                     &err_name,
-                    &NumericConstraint::Within(crate::bounds::OrderedRange::try_new(lo, hi).unwrap()),
+                    &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                     IntSignedness::Signed,
                     &try_new,
                     std::slice::from_ref(&target_a),
@@ -4669,9 +4757,11 @@ mod proptests {
                 let attrs_clone: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Debug, Clone)])];
 
+                let b_min = crate::bounds::UsizeBound::Lit(min);
+                let b_max = crate::bounds::UsizeBound::Lit(max);
                 let out = emit_map_verus(
-                    &vis, &name, &no_gen, &attrs_plain, &inner_ty, &key_ty, &val_ty, min, max,
-                    &err_name,
+                    &vis, &name, &no_gen, &attrs_plain, &inner_ty, &key_ty, &val_ty, &b_min,
+                    &b_max, &err_name,
                 )
                 .to_string();
                 prop_assert!(out.contains("verin_type_invariant"));
@@ -4682,15 +4772,15 @@ mod proptests {
                 prop_assert!(!out.contains("verus_clone_map"));
 
                 let out_clone = emit_map_verus(
-                    &vis, &name, &no_gen, &attrs_clone, &inner_ty, &key_ty, &val_ty, min, max,
-                    &err_name,
+                    &vis, &name, &no_gen, &attrs_clone, &inner_ty, &key_ty, &val_ty, &b_min,
+                    &b_max, &err_name,
                 )
                 .to_string();
                 prop_assert!(out_clone.contains("verus_clone_map"));
 
                 let out_gen = emit_map_verus(
-                    &vis, &name, &gen_v, &attrs_clone, &gen_inner, &key_ty, &gen_val, min, max,
-                    &err_name,
+                    &vis, &name, &gen_v, &attrs_clone, &gen_inner, &key_ty, &gen_val, &b_min,
+                    &b_max, &err_name,
                 )
                 .to_string();
                 prop_assert!(out_gen.contains("reject_recursive_types (V)"));
@@ -4704,6 +4794,7 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::{VecVerusKind, emit_vec_verus};
+        use crate::bounds::UsizeBound;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -4739,6 +4830,9 @@ mod proptests {
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 let expected_len_err = format!("{err_name} :: Len {{ actual }}");
                 let expected_dup_err = format!("{err_name} :: Duplicate {{ index }}");
+                let b0 = UsizeBound::Lit(0);
+                let b1 = UsizeBound::Lit(1);
+                let b_hi = UsizeBound::Lit(hi);
 
                 let l1 = emit_vec_verus(
                     &vis,
@@ -4750,7 +4844,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::Len(1, hi),
+                    VecVerusKind::Len(&b1, &b_hi),
                     &map_err,
                 )
                 .to_string();
@@ -4771,7 +4865,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::Len(0, hi),
+                    VecVerusKind::Len(&b0, &b_hi),
                     &map_err,
                 )
                 .to_string();
@@ -4788,7 +4882,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::Len(0, hi),
+                    VecVerusKind::Len(&b0, &b_hi),
                     &map_err,
                 )
                 .to_string();
@@ -4825,7 +4919,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::LenDistinct(0, hi),
+                    VecVerusKind::LenDistinct(&b0, &b_hi),
                     &map_err,
                 )
                 .to_string();
@@ -4844,7 +4938,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::LenDistinct(1, hi),
+                    VecVerusKind::LenDistinct(&b1, &b_hi),
                     &map_err,
                 )
                 .to_string();
@@ -4863,7 +4957,7 @@ mod proptests {
                     &pred_ty,
                     &err_name,
                     &err_variants,
-                    VecVerusKind::Len(1, hi),
+                    VecVerusKind::Len(&b1, &b_hi),
                     &map_err,
                 )
                 .to_string();
