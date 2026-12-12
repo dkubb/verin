@@ -3375,3 +3375,149 @@ fn json_schema_soundness_and_precision_regressions() {
         assert!(serde_json::from_str::<NonZeroU32Map>(r#"{"0":1}"#).is_err());
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recursive_schema_identity_and_custom_definitions_path() {
+    mod inner {
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+        pub struct Node {
+            #[verin(1..=10)]
+            id: u8,
+            children: Vec<Node>,
+        }
+    }
+
+    macro_rules! holder {
+        ($name:ident) => {
+            #[verin::model(no_proptest)]
+            #[derive(Debug, Eq, PartialEq)]
+            struct $name {
+                keys: BTreeMap<inner::Node, u8>,
+                #[verin(1..=10)]
+                id: u8,
+                node: inner::Node,
+            }
+        };
+    }
+    holder!(Node);
+    holder!(Node2);
+    holder!(Parent);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq)]
+    struct Earlier {
+        node: inner::Node,
+        #[verin(1..=10)]
+        id: u8,
+        keys: BTreeMap<inner::Node, u8>,
+    }
+
+    #[verin::domain(2..=4, no_proptest)]
+    #[derive(Debug, Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+    struct SmallKey(u8);
+
+    #[verin::domain(len_entries(0..=4), no_proptest)]
+    #[derive(Debug, Eq, PartialEq)]
+    struct SmallMap(BTreeMap<SmallKey, u8>);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct RecMap {
+        #[verin(len_entries(0..=2))]
+        children: BTreeMap<RecMap, u8>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq)]
+    struct RecParent {
+        #[verin(len(0..=2))]
+        children: Vec<RecMap>,
+    }
+
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    #[derive(Debug, PartialEq)]
+    enum CollidingNever {}
+
+    impl schemars::JsonSchema for CollidingNever {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("Node")
+        }
+        fn schema_id() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("schema_and_proptest::CollidingNever")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::Schema::from(false)
+        }
+    }
+
+    fn check_all_paths<T: schemars::JsonSchema>(pos: &serde_json::Value, neg: &serde_json::Value) {
+        for (draft7, path) in
+            [(false, "/$defs"), (false, "/components/schemas"), (true, "/definitions")]
+        {
+            let mut settings = if draft7 {
+                schemars::generate::SchemaSettings::draft07()
+            } else {
+                schemars::generate::SchemaSettings::draft2020_12()
+            };
+            settings.definitions_path = path.into();
+            let schema = settings.into_generator().into_root_schema_for::<T>();
+            let raw_schema = serde_json::to_value(&schema).unwrap();
+            let validator = jsonschema::validator_for(&raw_schema).unwrap();
+            assert!(validator.is_valid(pos), "expected valid at {path}: {raw_schema}");
+            assert!(!validator.is_valid(neg), "expected invalid at {path}: {raw_schema}");
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    fn check_serde_and_paths<
+        T: schemars::JsonSchema
+            + serde::Serialize
+            + serde::de::DeserializeOwned
+            + core::fmt::Debug
+            + PartialEq,
+    >(
+        pos: &serde_json::Value,
+        neg: &serde_json::Value,
+    ) {
+        let v: T = serde_json::from_value(pos.clone()).unwrap();
+        let wire = serde_json::to_string(&v).unwrap();
+        assert_eq!(&serde_json::from_str::<serde_json::Value>(&wire).unwrap(), pos);
+        assert_eq!(serde_json::from_str::<T>(&wire).unwrap(), v);
+        assert!(serde_json::from_value::<T>(neg.clone()).is_err());
+        check_all_paths::<T>(pos, neg);
+    }
+
+    #[cfg(not(feature = "serde"))]
+    fn check_serde_and_paths<T: schemars::JsonSchema>(
+        pos: &serde_json::Value,
+        neg: &serde_json::Value,
+    ) {
+        check_all_paths::<T>(pos, neg);
+    }
+
+    let ok = json!({"keys":{},"id":1,"node":{"id":2,"children":[{"id":3,"children":[]}]}});
+    let mut bad = ok.clone();
+    bad["node"]["id"] = json!(0);
+
+    check_serde_and_paths::<Parent>(&ok, &bad);
+    check_serde_and_paths::<Earlier>(&ok, &bad);
+    let ok_list = json!([ok]);
+    let bad_list = json!([bad]);
+    check_serde_and_paths::<Vec<Parent>>(&ok_list, &bad_list);
+    check_serde_and_paths::<Vec<Node>>(&ok_list, &bad_list);
+    check_serde_and_paths::<Vec<Node2>>(&ok_list, &bad_list);
+    check_serde_and_paths::<(Vec<CollidingNever>, Parent)>(&json!([[], ok]), &json!([[], bad]));
+    check_serde_and_paths::<(Parent, Vec<CollidingNever>)>(&json!([ok, []]), &json!([bad, []]));
+    check_serde_and_paths::<SmallMap>(&json!({"2": 3}), &json!({"8": 3}));
+
+    let rec_empty = json!({"children":{}});
+    let rec_nonempty = json!({"children":{"k":1}});
+    check_serde_and_paths::<RecMap>(&rec_empty, &rec_nonempty);
+    check_serde_and_paths::<Vec<RecMap>>(&json!([rec_empty]), &json!([rec_nonempty]));
+    check_serde_and_paths::<RecParent>(
+        &json!({"children":[{"children":{}}]}),
+        &json!({"children":[{"children":{"k":1}}]}),
+    );
+}
