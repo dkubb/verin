@@ -46,6 +46,17 @@ pub trait CheckValueFields {
     fn __verin_check_fields();
 }
 
+/// Hidden trait used by `#[derive(verin::Value)]` to assert `T: Value + ?Sized`
+/// via an associated constant without introducing any local function, type
+/// parameter, or bare `Sized` reference in caller scope.
+#[doc(hidden)]
+pub trait AssertValue: Value {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: Value + ?Sized> AssertValue for T {}
+
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
         $(impl Value for $ty {})*

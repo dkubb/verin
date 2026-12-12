@@ -41,6 +41,63 @@ pub fn drain_tokens(input: syn::parse::ParseStream<'_>) -> TokenStream {
     out
 }
 
+pub(crate) fn is_macro_invocation_head(
+    id: &syn::Ident,
+    bang: &proc_macro2::Punct,
+    group: &Group,
+) -> bool {
+    bang.as_char() == '!'
+        && group.delimiter() != Delimiter::None
+        && !matches!(
+            id.to_string().as_str(),
+            "if" | "else"
+                | "while"
+                | "match"
+                | "return"
+                | "break"
+                | "in"
+                | "yield"
+                | "let"
+                | "for"
+                | "loop"
+                | "const"
+                | "static"
+                | "async"
+                | "unsafe"
+                | "move"
+                | "ref"
+                | "mut"
+                | "as"
+                | "where"
+                | "dyn"
+                | "impl"
+                | "fn"
+                | "pub"
+                | "use"
+                | "mod"
+                | "type"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "extern"
+        )
+}
+
+pub(crate) fn none_group_needs_parens(inner: &TokenStream) -> bool {
+    syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| {
+        !matches!(
+            peel_expr_group(&expr),
+            syn::Expr::Path(_)
+                | syn::Expr::Lit(_)
+                | syn::Expr::Paren(_)
+                | syn::Expr::Tuple(_)
+                | syn::Expr::Array(_)
+                | syn::Expr::Block(_)
+                | syn::Expr::Macro(_)
+        )
+    })
+}
+
 /// Convert non-macro `Delimiter::None` groups that wrap compound Rust
 /// expressions (such as a forwarded `$limit:expr` expanding to `1 + 1`) into
 /// explicit `(...)` parentheses so operator precedence (`$limit * 2` =>
@@ -53,8 +110,8 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
     while i < items.len() {
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2)),
-            (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
-                if bang.as_char() == '!'
+            (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+                if is_macro_invocation_head(id, bang, g)
         ) {
             out.extend_from_slice(&items[i..i + 3]);
             i += 3;
@@ -63,19 +120,11 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
         match &items[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
                 let inner = preserve_expr_none_groups(g.stream());
-                let needs_parens = syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| {
-                    !matches!(
-                        peel_expr_group(&expr),
-                        syn::Expr::Path(_)
-                            | syn::Expr::Lit(_)
-                            | syn::Expr::Paren(_)
-                            | syn::Expr::Tuple(_)
-                            | syn::Expr::Array(_)
-                            | syn::Expr::Block(_)
-                            | syn::Expr::Macro(_)
-                    )
-                });
-                let delim = if needs_parens { Delimiter::Parenthesis } else { Delimiter::None };
+                let delim = if none_group_needs_parens(&inner) {
+                    Delimiter::Parenthesis
+                } else {
+                    Delimiter::None
+                };
                 let mut ng = Group::new(delim, inner);
                 ng.set_span(g.span());
                 out.push(TokenTree::Group(ng));
@@ -480,6 +529,26 @@ mod tests {
             .into_iter()
             .collect();
             assert_eq!(preserve_expr_none_groups(non_mac_ts).to_string(), "x + (1 + 1)");
+
+            // `if ! $e` where `$e` is a `Delimiter::None` group is negation, NOT a macro invocation.
+            let if_not_ref: TokenStream = [
+                TokenTree::Ident(format_ident!("if")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(Delimiter::None, quote!(&Limit))),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(if_not_ref).to_string(), "if ! (& Limit)");
+
+            // Non-keyword ident + `!` + `Delimiter::None` is also not a macro call.
+            let non_delim_bang: TokenStream = [
+                TokenTree::Ident(format_ident!("foo")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(add_group.clone()),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(non_delim_bang).to_string(), "foo ! (1 + 1)");
 
             // Macro payload must stay verbatim with Delimiter::None intact.
             let mac_ts: TokenStream = [
@@ -1123,6 +1192,31 @@ mod proptests {
                 .collect();
                 let expected_non_mac = format!("x + ({a}u8 + {b}u8)");
                 prop_assert_eq!(preserve_expr_none_groups(non_mac_ts).to_string(), expected_non_mac);
+
+                let if_not_ref: TokenStream = [
+                    TokenTree::Ident(format_ident!("if")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Group(Group::new(Delimiter::None, quote!(&Limit))),
+                ]
+                .into_iter()
+                .collect();
+                prop_assert_eq!(
+                    preserve_expr_none_groups(if_not_ref).to_string(),
+                    "if ! (& Limit)"
+                );
+
+                let non_delim_bang: TokenStream = [
+                    TokenTree::Ident(format_ident!("foo")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Group(add_group.clone()),
+                ]
+                .into_iter()
+                .collect();
+                let expected_non_delim = format!("foo ! ({a}u8 + {b}u8)");
+                prop_assert_eq!(
+                    preserve_expr_none_groups(non_delim_bang).to_string(),
+                    expected_non_delim
+                );
 
                 let mac_ts: TokenStream = [
                     TokenTree::Ident(format_ident!("select")),

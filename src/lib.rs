@@ -143,8 +143,8 @@ pub mod __private {
     #[cfg(all(feature = "proptest", feature = "url"))]
     pub use verin_core::http_url_strategy;
     pub use verin_core::kernel::{
-        CheckValueFields, CheckedModelSeal, Gate, Implies, ModelSeal, SelfRefModelSeal, force_gate,
-        validate_candidate,
+        AssertValue, CheckValueFields, CheckedModelSeal, Gate, Implies, ModelSeal,
+        SelfRefModelSeal, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,

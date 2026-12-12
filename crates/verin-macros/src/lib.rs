@@ -56,6 +56,12 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
 /// `decreases`, named returns `-> (out: T)`, and `proof { ... }` blocks) that
 /// verify under `cargo verus verify` and compile cleanly under plain `cargo`
 /// with zero Verus dependency and zero runtime overhead.
+///
+/// Under plain `cargo`, standalone `proof { ... }` / `proof { ... };`
+/// statements (including any outer attributes attached directly to them) are
+/// erased as Verus ghost proof blocks; avoid naming an ordinary zero-field
+/// struct `proof` with a `Drop` side effect as a bare `proof {};` statement
+/// inside `verin::verus!`.
 #[proc_macro]
 pub fn verus(input: TokenStream) -> TokenStream {
     let ts: proc_macro2::TokenStream = input.into();

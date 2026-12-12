@@ -430,13 +430,43 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                 proof {};
                 9
             }
+            pub fn explicit_unit_ret() -> () {
+                proof {}
+            }
+            pub fn nested_if_unit_proof(flag: bool) {
+                if flag {
+                    proof {}
+                }
+            }
+            pub fn attributed_proof_does_not_skip_next() -> u8 {
+                let mut n = 0_u8;
+                #[cfg(any())]
+                proof {};
+                n += 1;
+                n
+            }
         }
     }
+
+    macro_rules! verus_fwd_mul {
+        ($e:expr) => {
+            verin::verus! {
+                fn forwarded_mul() -> u8 {
+                    $e * 2
+                }
+            }
+        };
+    }
+    verus_fwd_mul!(1 + 2);
 
     assert_eq!(wrapped_sub(), plain_sub());
     assert_eq!(wrapped_mul(), plain_mul());
     assert_eq!(wrapped_idx(), plain_idx());
     no_proof_struct_in_scope::trailing_unit_proof();
     no_proof_struct_in_scope::semicolon_unit_proof();
+    no_proof_struct_in_scope::explicit_unit_ret();
+    no_proof_struct_in_scope::nested_if_unit_proof(true);
+    assert_eq!(no_proof_struct_in_scope::attributed_proof_does_not_skip_next(), 1);
     assert_eq!(no_proof_struct_in_scope::semicolon_before_val(), 9);
+    assert_eq!(forwarded_mul(), 6);
 }

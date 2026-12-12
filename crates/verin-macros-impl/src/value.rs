@@ -55,13 +55,10 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let field_checks = if field_tys.is_empty() {
         TokenStream::new()
     } else {
-        let assert_fn = crate::hygienic_ident("__verin_assert_value");
-        let t_param = crate::hygienic_ident("__VerinValueT");
         quote! {
             impl #impl_generics ::verin::__private::CheckValueFields for #name #ty_generics #where_clause {
                 fn __verin_check_fields() {
-                    fn #assert_fn<#t_param: ::verin::Value + ?Sized>() {}
-                    #( #assert_fn::<#field_tys>(); )*
+                    #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
                 }
             }
         }
@@ -100,9 +97,11 @@ mod tests {
             .to_string();
             assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where T : :: verin :: Value { }"));
             assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , N > where T : :: verin :: Value"));
-            assert!(named.contains("__verin_assert_value :: < & 'a u8 > ()"));
-            assert!(named.contains("__verin_assert_value :: < [T ; N] > ()"));
-            assert!(named.contains("__verin_assert_value :: < Option < Box < Self > > > ()"));
+            assert!(named.contains("< & 'a u8 as :: verin :: __private :: AssertValue > :: CHECK"));
+            assert!(named.contains("< [T ; N] as :: verin :: __private :: AssertValue > :: CHECK"));
+            assert!(named.contains(
+                "< Option < Box < Self > > as :: verin :: __private :: AssertValue > :: CHECK"
+            ));
 
             let tuple = expand(quote!(
                 struct Pair(u8, u16);
@@ -110,7 +109,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(tuple.contains(":: verin :: Value for Pair { }"));
-            assert!(tuple.contains("__verin_assert_value :: < u16 > ()"));
+            assert!(tuple.contains("< u16 as :: verin :: __private :: AssertValue > :: CHECK"));
 
             let unit = expand(quote!(
                 struct Unit;
@@ -118,7 +117,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(unit.contains(":: verin :: Value for Unit { }"));
-            assert!(!unit.contains("__verin_assert_value"));
+            assert!(!unit.contains("AssertValue"));
         }
 
         #[test]
@@ -135,8 +134,8 @@ mod tests {
             assert!(rendered.contains(
                 "impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
             ));
-            assert!(rendered.contains("__verin_assert_value :: < u8 > ()"));
-            assert!(rendered.contains("__verin_assert_value :: < T > ()"));
+            assert!(rendered.contains("< u8 as :: verin :: __private :: AssertValue > :: CHECK"));
+            assert!(rendered.contains("< T as :: verin :: __private :: AssertValue > :: CHECK"));
         }
 
         #[test]
@@ -178,7 +177,10 @@ mod proptests {
                 let s_out = expand(quote!(struct #s_name { #(#field_names: u8),* })).unwrap().to_string();
                 let expected_s = format!(":: verin :: Value for {s_name} {{ }}");
                 prop_assert!(s_out.contains(&expected_s));
-                prop_assert_eq!(s_out.matches("__verin_assert_value :: < u8 > ()").count(), field_count);
+                prop_assert_eq!(
+                    s_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
+                    field_count
+                );
 
                 let g_name = format_ident!("Gen{suffix}");
                 let g_out = expand(quote!(struct #g_name<'a, T, const N: usize>(&'a [T; N], Option<Box<Self>>);))
@@ -192,14 +194,22 @@ mod proptests {
                 );
                 prop_assert!(g_out.contains(&expected_g));
                 prop_assert!(g_out.contains(&expected_check));
-                prop_assert!(g_out.contains("__verin_assert_value :: < Option < Box < Self > > > ()"));
+                prop_assert!(g_out.contains(
+                    "< Option < Box < Self > > as :: verin :: __private :: AssertValue > :: CHECK"
+                ));
 
                 let t_name = format_ident!("Tuple{suffix}");
                 let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();
                 let expected_t = format!(":: verin :: Value for {t_name} {{ }}");
                 prop_assert!(t_out.contains(&expected_t));
-                prop_assert_eq!(t_out.matches("__verin_assert_value :: < u8 > ()").count(), 1);
-                prop_assert_eq!(t_out.matches("__verin_assert_value :: < u16 > ()").count(), 1);
+                prop_assert_eq!(
+                    t_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
+                    1
+                );
+                prop_assert_eq!(
+                    t_out.matches("< u16 as :: verin :: __private :: AssertValue > :: CHECK").count(),
+                    1
+                );
 
                 let e_name = format_ident!("Enum{suffix}");
                 let e_out = expand(quote!(
@@ -213,8 +223,14 @@ mod proptests {
                 .to_string();
                 let expected_e = format!(":: verin :: Value for {e_name} {{ }}");
                 prop_assert!(e_out.contains(&expected_e));
-                prop_assert_eq!(e_out.matches("__verin_assert_value :: < u8 > ()").count(), 1);
-                prop_assert_eq!(e_out.matches("__verin_assert_value :: < u16 > ()").count(), field_count);
+                prop_assert_eq!(
+                    e_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
+                    1
+                );
+                prop_assert_eq!(
+                    e_out.matches("< u16 as :: verin :: __private :: AssertValue > :: CHECK").count(),
+                    field_count
+                );
 
                 let u_name = format_ident!("Union{suffix}");
                 let union_err = expand(quote!(union #u_name { a: u8, b: i8 })).is_err();

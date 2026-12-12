@@ -103,15 +103,33 @@ fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
     quote!(#where_tok #predicates)
 }
 
+fn is_unexpected_item_boundary(tt: &TokenTree, input: ParseStream<'_>) -> bool {
+    match tt {
+        TokenTree::Punct(p) => {
+            p.as_char() == ';'
+                || (p.as_char() == '#'
+                    && input
+                        .fork()
+                        .parse::<Group>()
+                        .is_ok_and(|g| g.delimiter() == Delimiter::Bracket))
+        }
+        TokenTree::Ident(id) => match id.to_string().as_str() {
+            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "static" | "use" | "extern"
+            | "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
+            "fn" => input.fork().parse::<syn::Ident>().is_ok(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if let TokenTree::Punct(ref p) = tt {
-            if p.as_char() == ';' {
-                return Err(syn::Error::new(
-                    p.span(),
-                    "`verin::verus!` requires a `{ ... }` body on ghost functions (bodiless `;` declarations are not allowed)",
-                ));
-            }
+        if is_unexpected_item_boundary(&tt, input) {
+            return Err(syn::Error::new(
+                tt.span(),
+                "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
+            ));
         }
         if let TokenTree::Group(body) = tt {
             if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
@@ -140,6 +158,12 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
         ));
     }
     while let Ok(tt) = input.parse::<TokenTree>() {
+        if is_unexpected_item_boundary(&tt, input) {
+            return Err(syn::Error::new(
+                tt.span(),
+                "`verin::verus!` requires a `{ ... }` body on exec functions before any `;` or subsequent item",
+            ));
+        }
         if let TokenTree::Group(body) = tt {
             if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
                 return Ok(body);
@@ -176,11 +200,8 @@ fn opaque_macro_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
     }
     match (tokens.get(i + 2), tokens.get(i + 3)) {
         (Some(TokenTree::Ident(_)), Some(TokenTree::Group(_))) if id == "macro_rules" => Some(4),
-        (Some(TokenTree::Group(_)), _)
-            if !matches!(
-                id.to_string().as_str(),
-                "if" | "else" | "while" | "match" | "return" | "break" | "in"
-            ) =>
+        (Some(TokenTree::Group(g)), _)
+            if crate::parse_util::is_macro_invocation_head(id, bang, g) =>
         {
             Some(3)
         }
@@ -245,6 +266,29 @@ fn is_verus_proof_block(
     (!is_rust_struct_lit_or_pat(&tokens[i], group)).then_some(2)
 }
 
+fn pop_trailing_outer_attrs(out: &mut Vec<TokenTree>) {
+    while let [.., TokenTree::Punct(p), TokenTree::Group(g)] = out.as_slice() {
+        if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket {
+            out.truncate(out.len() - 2);
+        } else {
+            break;
+        }
+    }
+}
+
+fn nested_brace_is_unit_tail(tokens: &[TokenTree], i: usize, enclosing_unit_tail: bool) -> bool {
+    match tokens.get(i + 1) {
+        None => enclosing_unit_tail,
+        Some(TokenTree::Punct(p)) => p.as_char() == ';' || p.as_char() == '#',
+        Some(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            if s == "else" { enclosing_unit_tail } else { s != "as" }
+        }
+        Some(TokenTree::Literal(_)) => true,
+        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
+    }
+}
+
 fn strip_proof_blocks(
     stream: TokenStream,
     in_brace_block: bool,
@@ -265,15 +309,29 @@ fn strip_proof_blocks(
             continue;
         }
         if let Some(proof_len) = is_verus_proof_block(&tokens, i, in_brace_block, is_unit_tail) {
+            pop_trailing_outer_attrs(&mut out);
             i += proof_len;
             continue;
         }
         match &tokens[i] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                let inner = strip_proof_blocks(g.stream(), false, false);
+                let delim = if crate::parse_util::none_group_needs_parens(&inner) {
+                    Delimiter::Parenthesis
+                } else {
+                    Delimiter::None
+                };
+                let mut rebuilt = Group::new(delim, inner);
+                rebuilt.set_span(g.span());
+                out.push(TokenTree::Group(rebuilt));
+            }
             TokenTree::Group(g) => {
                 let inner_is_brace = g.delimiter() == Delimiter::Brace;
+                let inner_unit_tail =
+                    inner_is_brace && nested_brace_is_unit_tail(&tokens, i, is_unit_tail);
                 let mut rebuilt = Group::new(
                     g.delimiter(),
-                    strip_proof_blocks(g.stream(), inner_is_brace, false),
+                    strip_proof_blocks(g.stream(), inner_is_brace, inner_unit_tail),
                 );
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
@@ -388,21 +446,23 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
         return Ok(TokenStream::new());
     }
 
-    let ret_tokens = if let Ok(arrow) = input.parse::<Token![->]>() {
-        if let Some(named_ty) = try_parse_named_return(input) {
-            quote!(#arrow #named_ty)
+    let (ret_tokens, is_unit_ret) = if let Ok(arrow) = input.parse::<Token![->]>() {
+        let ty = if let Some(named_ty) = try_parse_named_return(input) {
+            named_ty
         } else {
-            let ty: syn::Type = input.parse()?;
-            quote!(#arrow #ty)
-        }
+            input.parse::<syn::Type>()?
+        };
+        let unit =
+            matches!(crate::peel_type_wrappers(&ty), syn::Type::Tuple(t) if t.elems.is_empty());
+        (quote!(#arrow #ty), unit)
     } else {
-        TokenStream::new()
+        (TokenStream::new(), true)
     };
 
     let where_tokens = parse_verus_where_clause(input);
     let body = consume_clauses_and_body(input)?;
 
-    let plain_body = strip_proof_blocks(body.stream(), true, ret_tokens.is_empty());
+    let plain_body = strip_proof_blocks(body.stream(), true, is_unit_ret);
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -677,7 +737,6 @@ mod tests {
                         (a, b, c, d, e)
                     }
                     fn empty_proof_follow_kinds() -> u8 {
-                        #[allow(unused)]
                         { let _ = 1; }
                         let x = 1;
                         x
@@ -859,9 +918,7 @@ mod tests {
                         a + (b) + c + output! {}
                     }
                     fn ordinary_proof_syntax(proof: bool, base: proof) -> u64 {
-                        if proof {
-                            #[allow(dead_code)]
-                        }
+                        if proof {}
                         let _ = proof { x: 1 };
                         let _ = [proof {}];
                         drop(proof {});
@@ -924,10 +981,74 @@ mod tests {
                 quote!(fn bad_named_ret() -> (out: u64, extra) {}),
                 quote!(spec fn ghost_no_body(x: int) -> int),
                 "spec fn ghost_semi() -> bool; pub fn kept() -> bool { true }".parse().unwrap(),
+                "spec fn ghost_pub() -> bool pub fn kept() -> bool { true }".parse().unwrap(),
+                "spec fn ghost_fn() -> bool fn kept() -> bool { true }".parse().unwrap(),
+                "spec fn ghost_attr() -> bool #[allow(unused)] fn kept() -> bool { true }"
+                    .parse()
+                    .unwrap(),
+                "fn exec_semi(x: u8) requires x > 0; fn kept() -> bool { true }".parse().unwrap(),
+                "fn exec_pub(x: u8) requires x > 0 pub fn kept() -> bool { true }".parse().unwrap(),
+                "fn exec_fn(x: u8) requires x > 0 fn kept() -> bool { true }".parse().unwrap(),
+                "fn exec_attr(x: u8) requires x > 0 #[allow(unused)] fn kept() -> bool { true }"
+                    .parse()
+                    .unwrap(),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
             }
+
+            // Valid `fn(...)` type inside ghost/exec clause is NOT an item boundary;
+            // explicit `-> ()`, nested unit blocks, attributed proofs, and forwarded None groups work.
+            let add_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(1 + 2),
+            ));
+            let atom_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(x),
+            ));
+            let rich = quote! {
+                spec fn ghost_with_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
+                fn exec_with_fn_ty(f: fn(u8) -> u8) -> u8 requires true && (f as usize) != 0 { f(1) }
+                fn explicit_unit() -> () { proof {} }
+                fn nested_unit_branches(c: bool) {
+                    if c { proof {} } else { proof {} }
+                    { proof {} };
+                    { proof {} }
+                    #[allow(unused)]
+                    { proof {} }
+                    { proof {} } 1;
+                    { proof {} } let _ = 1;
+                    { proof {} } { let _ = 2; }
+                }
+                fn attr_proof_erased() -> u8 {
+                    #![allow(unused)]
+                    proof {};
+                    let mut n = 0;
+                    #[cfg(any())]
+                    proof {};
+                    n += 1;
+                    n
+                }
+                fn non_attr_before_proof() {
+                    # {}
+                    proof {};
+                }
+                fn nested_non_unit(c: bool) -> proof {
+                    let _ = { proof {} } as u8;
+                    if c { proof {} } else { proof {} }
+                }
+                fn forwarded_none_groups(x: u8) -> u8 {
+                    #add_none * 2 + #atom_none
+                }
+            };
+            let out = expand(&rich).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn explicit_unit () -> () { }"));
+            assert!(plain.contains("if c { } else { }"));
+            assert!(!plain.contains("cfg (any ())"));
+            assert!(plain.contains("(1 + 2) * 2 + x"));
+            assert!(plain.contains("let _ = { proof { } } as u8 ;"));
         }
     }
 }
@@ -1192,7 +1313,7 @@ mod proptests {
                             a + (b) + c + output! {}
                         }
                         fn ordinary_proof(proof: bool, base: proof) -> u64 {
-                            if proof { #[allow(dead_code)] }
+                            if proof {}
                             let _ = proof { x: 1 };
                             let _ = [proof {}];
                             drop(proof {});
@@ -1232,7 +1353,6 @@ mod proptests {
                             (a, b, c, d, e)
                         }
                         fn empty_proof_follow_kinds() -> u8 {
-                            #[allow(unused)]
                             { let _ = 1; }
                             let x = 1;
                             x
@@ -1279,10 +1399,81 @@ mod proptests {
                     format!("spec fn {fn_name}() -> bool; pub fn kept() -> bool {{ true }}")
                         .parse()
                         .unwrap(),
+                    format!("spec fn {fn_name}() -> bool pub fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
+                    format!("spec fn {fn_name}() -> bool fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
+                    format!("spec fn {fn_name}() -> bool #[allow(unused)] fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
+                    format!("fn {fn_name}(x: u8) requires x > 0; fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
+                    format!("fn {fn_name}(x: u8) requires x > 0 fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());
                 }
+
+                let add_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(#bound + 1),
+                ));
+                let atom_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(x),
+                ));
+                let extra = quote! {
+                    spec fn ghost_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
+                    fn exec_fn_ty(f: fn(u8) -> u8) -> u8 requires true { f(1) }
+                    fn explicit_unit() -> () { proof {} }
+                    fn nested_unit_branches(c: bool) {
+                        if c { proof {} } else { proof {} }
+                        { proof {} };
+                        { proof {} }
+                        #[allow(unused)]
+                        { proof {} }
+                        { proof {} } 1;
+                        { proof {} } let _ = 1;
+                        { proof {} } { let _ = 2; }
+                    }
+                    fn attr_proof_erased() -> u8 {
+                        #![allow(unused)]
+                        proof {};
+                        let mut n = 0;
+                        #[cfg(any())]
+                        proof {};
+                        n += 1;
+                        n
+                    }
+                    fn non_attr_before_proof() {
+                        # {}
+                        proof {};
+                    }
+                    fn nested_non_unit(c: bool) -> proof {
+                        let _ = { proof {} } as u8;
+                        if c { proof {} } else { proof {} }
+                    }
+                    fn fwd_none(x: u64) -> u64 {
+                        #add_none * 2 + #atom_none
+                    }
+                };
+                let extra_out = expand(&extra).unwrap().to_string();
+                let (extra_plain, _) =
+                    extra_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected_fwd = format!("({bound}u64 + 1) * 2 + x");
+                let needle_unit = "fn explicit_unit () -> () { }";
+                let needle_branch = "if c { } else { }";
+                let needle_cast = "let _ = { proof { } } as u8 ;";
+                prop_assert!(extra_plain.contains(needle_unit));
+                prop_assert!(extra_plain.contains(needle_branch));
+                prop_assert!(!extra_plain.contains("cfg (any ())"));
+                prop_assert!(extra_plain.contains(&expected_fwd));
+                prop_assert!(extra_plain.contains(needle_cast));
             }
         }
     }

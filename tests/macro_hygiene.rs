@@ -1747,27 +1747,46 @@ mod error_and_codec_regressions {
 }
 
 /// Forwarded `&Limit` `$e:expr` fragments must preserve reference binding (`(&Limit).bound()` == 3,
-/// never `&Limit.bound()` == 9), and structs named `__VerinCheckValueFields` must derive `Value`.
+/// never `&Limit.bound()` == 9) including after `if !`, and `#[derive(verin::Value)]` must compile
+/// cleanly alongside local `struct __VerinCheckValueFields`, `struct Sized`, and const generics
+/// named `__verin_assert_value`.
+#[allow(non_upper_case_globals)]
 mod forwarded_ref_and_value_name_hygiene {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
     #[allow(dead_code)]
     struct __VerinCheckValueFields(u8);
 
+    #[allow(dead_code)]
+    struct Sized;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    #[allow(dead_code, non_upper_case_globals)]
+    struct ConstGenericHygiene<const __verin_assert_value: usize> {
+        arr: [u8; __verin_assert_value],
+    }
+
     struct Limit;
 
     trait Bound {
         fn bound(self) -> u8;
+        fn allow(self) -> bool;
     }
 
     impl Bound for Limit {
         fn bound(self) -> u8 {
             9
         }
+        fn allow(self) -> bool {
+            true
+        }
     }
 
     impl Bound for &Limit {
         fn bound(self) -> u8 {
             3
+        }
+        fn allow(self) -> bool {
+            false
         }
     }
 
@@ -1783,6 +1802,22 @@ mod forwarded_ref_and_value_name_hygiene {
             struct RefChecked {
                 val: u8,
             }
+
+            #[verin::model(no_proptest)]
+            #[verin::check(
+                                                                Disallowed,
+                                                                "disallowed by reference trait",
+                                                                exec = |_v: &u8| {
+                                                                    if !$e.allow() {
+                                                                        return false;
+                                                                    }
+                                                                    true
+                                                                }
+                                                            )]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct IfNotRefChecked {
+                val: u8,
+            }
         };
     }
 
@@ -1791,9 +1826,12 @@ mod forwarded_ref_and_value_name_hygiene {
     #[test]
     fn forwarded_ref_expr_preserves_reference_method_dispatch_and_value_name_is_hygienic() {
         assert_eq!(__VerinCheckValueFields(1).0, 1);
+        assert_eq!(ConstGenericHygiene::<2> { arr: [1, 2] }.arr, [1, 2]);
         assert!(RefChecked::try_new(3).is_ok());
         assert!(RefChecked::try_new(4).is_err());
         assert!(RefChecked::try_new(9).is_err());
         assert!(RefChecked::try_new_all(4).is_err());
+        assert!(IfNotRefChecked::try_new(1).is_err());
+        assert!(IfNotRefChecked::try_new_all(1).is_err());
     }
 }

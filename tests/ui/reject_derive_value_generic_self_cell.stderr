@@ -16,9 +16,11 @@ error[E0277]: `<X<T> as Store>::Field` is not a `verin::Value` (immutable carrie
              (A, B, C, D, E, F)
              (A, B, C, D, E, F, G)
            and $N others
-note: required by a bound in `__verin_assert_value`
-  --> tests/ui/reject_derive_value_generic_self_cell.rs:7:10
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
    |
- 7 | #[derive(verin::Value)]
-   |          ^^^^^^^^^^^^ required by this bound in `__verin_assert_value`
-   = note: this error originates in the derive macro `verin::Value` (in Nightly builds, run with -Z macro-backtrace for more info)
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor.
+   |     const CHECK: () = ();
+   |
