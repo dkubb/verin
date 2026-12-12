@@ -28,8 +28,9 @@ pub mod verus_attr;
 mod verus_emit;
 
 pub(crate) use parse_util::{
-    is_rust_int_suffix, reject_conditional_member_attr, reject_lit_suffix,
+    hygienic_ident, is_rust_int_suffix, reject_conditional_member_attr, reject_lit_suffix,
     reject_non_rust_float_suffix, reject_non_rust_int_suffix, reject_where_clause,
+    replace_self_tokens,
 };
 
 /// Return the identifier name with any leading `r#` raw-identifier prefix stripped.

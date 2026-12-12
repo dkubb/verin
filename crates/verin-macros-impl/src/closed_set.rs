@@ -147,6 +147,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let ext_eq = verus_ext_eq();
     let view_spec_vis =
         if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let idx_var = crate::hygienic_ident("__verin_idx");
+    let val_var = crate::hygienic_ident("__verin_v");
+    let fmt_var = crate::hygienic_ident("__verin_f");
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -356,7 +360,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             /// Canonical wire string for this variant.
             #[inline]
             #[must_use]
-            #vis const fn as_str(self) -> &'static str {
+            #vis const fn as_str(self) -> &'static ::core::primitive::str {
                 match self {
                     #(Self::#idents => #wires,)*
                 }
@@ -375,10 +379,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ///
             /// Returns [`::verin::ClosedSetError`] when `raw` does not match any variant.
             #[inline]
-            #vis fn parse(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                match raw {
+            #vis fn parse(
+                #raw_var: &::core::primitive::str,
+            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                match #raw_var {
                     #(#wires => ::core::result::Result::Ok(Self::#idents),)*
-                    _ => ::core::result::Result::Err(::verin::ClosedSetError::new(raw)),
+                    _ => ::core::result::Result::Err(::verin::ClosedSetError::new(#raw_var)),
                 }
             }
         }
@@ -388,14 +394,21 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 /// Proof-carrying zero-based index in `0..COUNT`.
                 #[inline]
                 #[must_use]
-                #vis const fn refined_index(self) -> ::verin::Refined<usize, ::verin::IndexBelow<#count>> {
+                #vis const fn refined_index(
+                    self,
+                ) -> ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>> {
                     match self {
                         #(Self::#idents => {
-                            const IDX: ::verin::Refined<usize, ::verin::IndexBelow<#count>> =
-                                match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(#indices) {
-                                    ::core::result::Result::Ok(v) => v,
-                                    ::core::result::Result::Err(_) => ::core::panic!("closed_set index < COUNT"),
-                                };
+                            const IDX: ::verin::Refined<
+                                ::core::primitive::usize,
+                                ::verin::IndexBelow<#count>,
+                            > = match ::verin::Refined::<
+                                ::core::primitive::usize,
+                                ::verin::IndexBelow<#count>,
+                            >::const_try_new(#indices) {
+                                ::core::result::Result::Ok(#val_var) => #val_var,
+                                ::core::result::Result::Err(_) => ::core::panic!("closed_set index < COUNT"),
+                            };
                             IDX
                         })*
                     }
@@ -404,7 +417,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 /// Zero-based variant index in `0..COUNT` (dual-mode parity with Verus).
                 #[inline]
                 #[must_use]
-                #vis const fn verus_index(&self) -> usize {
+                #vis const fn verus_index(&self) -> ::core::primitive::usize {
                     match self {
                         #(Self::#idents => #indices,)*
                     }
@@ -413,8 +426,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 /// Checked lookup from zero-based index to variant (dual-mode parity with Verus).
                 #[inline]
                 #[must_use]
-                #vis const fn verus_from_index(idx: usize) -> ::core::option::Option<Self> {
-                    match idx {
+                #vis const fn verus_from_index(
+                    #idx_var: ::core::primitive::usize,
+                ) -> ::core::option::Option<Self> {
+                    match #idx_var {
                         #(#indices => ::core::option::Option::Some(Self::#idents),)*
                         _ => ::core::option::Option::None,
                     }
@@ -423,16 +438,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 /// Canonical wire bytes for this variant (dual-mode parity with Verus).
                 #[inline]
                 #[must_use]
-                #vis const fn verus_as_bytes(&self) -> &'static [u8] {
+                #vis const fn verus_as_bytes(&self) -> &'static [::core::primitive::u8] {
                     ::core::primitive::str::as_bytes(Self::as_str(*self))
                 }
 
                 /// Canonical wire-byte parser (dual-mode parity with Verus).
                 #[inline]
                 #[must_use]
-                #vis fn verus_parse_bytes(raw: &[u8]) -> ::core::option::Option<Self> {
+                #vis fn verus_parse_bytes(
+                    #raw_var: &[::core::primitive::u8],
+                ) -> ::core::option::Option<Self> {
                     #(
-                        if ::verin::bytes_eq(raw, #wire_byte_lits) {
+                        if ::verin::bytes_eq(#raw_var, #wire_byte_lits) {
                             return ::core::option::Option::Some(Self::#idents);
                         }
                     )*
@@ -442,17 +459,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         impl ::verin::ClosedSet for #name {
-            const COUNT: usize = #count;
+            const COUNT: ::core::primitive::usize = #count;
 
             #[inline]
-            fn index(self) -> usize {
+            fn index(self) -> ::core::primitive::usize {
                 match self {
                     #(Self::#idents => #indices,)*
                 }
             }
 
             #[inline]
-            fn as_str(self) -> &'static str {
+            fn as_str(self) -> &'static ::core::primitive::str {
                 Self::as_str(self)
             }
 
@@ -462,31 +479,35 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
 
             #[inline]
-            fn parse(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(raw)
+            fn parse(
+                #raw_var: &::core::primitive::str,
+            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                Self::parse(#raw_var)
             }
         }
 
-        impl ::core::convert::AsRef<str> for #name {
+        impl ::core::convert::AsRef<::core::primitive::str> for #name {
             #[inline]
-            fn as_ref(&self) -> &str {
+            fn as_ref(&self) -> &::core::primitive::str {
                 Self::as_str(*self)
             }
         }
 
         impl ::core::fmt::Display for #name {
             #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Formatter::write_str(f, Self::as_str(*self))
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Formatter::write_str(#fmt_var, Self::as_str(*self))
             }
         }
 
-        impl ::core::convert::TryFrom<&str> for #name {
+        impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
             type Error = ::verin::ClosedSetError<Self>;
 
             #[inline]
-            fn try_from(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(raw)
+            fn try_from(
+                #raw_var: &::core::primitive::str,
+            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                Self::parse(#raw_var)
             }
         }
 
@@ -494,8 +515,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             type Err = ::verin::ClosedSetError<Self>;
 
             #[inline]
-            fn from_str(raw: &str) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(raw)
+            fn from_str(
+                #raw_var: &::core::primitive::str,
+            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                Self::parse(#raw_var)
             }
         }
 
@@ -556,7 +579,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(pub_out.contains("impl :: verin :: ClosedSet for Color"));
-            assert!(pub_out.contains("const COUNT : usize = 2usize"));
+            assert!(pub_out.contains("const COUNT : :: core :: primitive :: usize = 2usize"));
             assert!(pub_out.contains("\"red\""));
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));

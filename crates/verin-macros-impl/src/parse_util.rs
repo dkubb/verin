@@ -1,8 +1,38 @@
 //! Shared literal-suffix, `where`-clause, and conditional-attribute validators
 //! used across `#[verin::domain]`, `#[verin::model]`, and `#[verin::closed_set]`.
 
-use proc_macro2::Span;
+use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
+
+/// Create a hygiene-isolated (`Span::mixed_site()`) identifier for internal
+/// macro parameters, locals, and helper items so caller constants, types, and
+/// callbacks cannot collide with or be shadowed by generated bindings.
+pub fn hygienic_ident(name: &str) -> syn::Ident {
+    syn::Ident::new(name, Span::mixed_site())
+}
+
+/// Replace every `Self` keyword token inside `tokens` with `replacement` so
+/// model field types like `Option<Box<Self>>` and `[u8; Self::SIZE]` remain
+/// valid inside free const assertions and generated Serde visitor impls.
+pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|tt| match tt {
+            TokenTree::Ident(ref id) if id == "Self" => {
+                let mut rep = replacement.clone();
+                rep.set_span(id.span());
+                TokenTree::Ident(rep)
+            }
+            TokenTree::Group(g) => {
+                let mut ng =
+                    Group::new(g.delimiter(), replace_self_tokens(g.stream(), replacement));
+                ng.set_span(g.span());
+                TokenTree::Group(ng)
+            }
+            other => other,
+        })
+        .collect()
+}
 
 /// Returns `true` when `suffix` is a standard Rust primitive integer literal suffix.
 pub fn is_rust_int_suffix(suffix: &str) -> bool {
@@ -126,6 +156,36 @@ pub fn reject_conditional_member_attr(attr: &syn::Attribute, member_kind: &str) 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod hygienic_ident {
+        use super::super::hygienic_ident;
+
+        #[test]
+        fn preserves_identifier_spelling() {
+            assert_eq!(hygienic_ident("__verin_raw").to_string(), "__verin_raw");
+            assert_eq!(hygienic_ident("__verin_f").to_string(), "__verin_f");
+        }
+    }
+
+    mod replace_self_tokens {
+        use quote::{format_ident, quote};
+
+        use super::super::replace_self_tokens;
+
+        #[test]
+        fn replaces_nested_and_grouped_self_tokens_without_touching_others() {
+            let node = format_ident!("Node");
+            assert_eq!(
+                replace_self_tokens(quote!(Option<Box<Self>>), &node).to_string(),
+                "Option < Box < Node >>"
+            );
+            assert_eq!(
+                replace_self_tokens(quote!([u8; Self::SIZE]), &node).to_string(),
+                "[u8 ; Node :: SIZE]"
+            );
+            assert_eq!(replace_self_tokens(quote!(u8), &node).to_string(), "u8");
+        }
+    }
+
     mod is_rust_int_suffix {
         use super::super::is_rust_int_suffix;
 
@@ -247,6 +307,54 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod hygienic_ident {
+        use proptest::prelude::*;
+
+        use super::super::hygienic_ident;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_any_generated_identifier_name(n in 0_u32..500_u32) {
+                let raw = format!("__verin_{n}");
+                prop_assert_eq!(hygienic_ident(&raw).to_string(), raw);
+            }
+        }
+    }
+
+    mod replace_self_tokens {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::replace_self_tokens;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn rewrites_self_in_nested_types_and_arrays(n in 1_u32..500_u32) {
+                let name = format_ident!("Rec{n}");
+                let rec = replace_self_tokens(quote!(Option<Box<Self>>), &name).to_string();
+                let arr = replace_self_tokens(quote!([u8; Self::SIZE]), &name).to_string();
+                let plain = replace_self_tokens(quote!(u16), &name).to_string();
+                let expected_rec = format!("Option < Box < {name} >>");
+                let expected_arr = format!("[u8 ; {name} :: SIZE]");
+                prop_assert_eq!(rec, expected_rec);
+                prop_assert_eq!(arr, expected_arr);
+                prop_assert_eq!(plain, "u16");
+            }
+        }
+    }
+
     mod is_rust_int_suffix {
         use proptest::prelude::*;
 

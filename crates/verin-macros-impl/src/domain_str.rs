@@ -429,12 +429,17 @@ struct CompiledPred {
     gate_assert: TokenStream,
     variants: Vec<ErrorVariantSpec>,
     map_arms: Vec<TokenStream>,
+    map_fn: TokenStream,
 }
 
 fn compile_path_pred(
     err_name: &Ident,
+    f_var: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
+    let err_var = crate::hygienic_ident("__verin_err");
+    let byte_offset_var = crate::hygienic_ident("__verin_byte_offset");
+    let byte_var = crate::hygienic_ident("__verin_byte");
     let p_empty = wrapper(quote!(::verin::PathError::Empty));
     let p_byte = wrapper(quote!(::verin::PathError::ForbiddenByte { byte_offset, byte }));
     let p_abs = wrapper(quote!(::verin::PathError::AbsoluteRoot));
@@ -449,42 +454,42 @@ fn compile_path_pred(
                 key: VariantKey::Builtin(BuiltinVariantKey::Empty),
                 def: quote! { /// Path was empty.
                 Empty, },
-                display: quote! { Self::Empty => ::core::fmt::Formatter::write_str(f, "path must not be empty"), },
+                display: quote! { Self::Empty => ::core::fmt::Formatter::write_str(#f_var, "path must not be empty"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::ForbiddenByte),
                 def: quote! { /// Path contained a backslash, NUL, or control byte.
                 ForbiddenByte {
                     /// Byte offset of the first offending byte.
-                    byte_offset: usize,
+                    byte_offset: ::core::primitive::usize,
                     /// Offending byte value.
-                    byte: u8,
+                    byte: ::core::primitive::u8,
                 }, },
-                display: quote! { Self::ForbiddenByte { byte_offset, byte } => ::core::write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}"), },
+                display: quote! { Self::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var } => ::core::write!(#f_var, "forbidden path byte 0x{:02x} at offset {}", #byte_var, #byte_offset_var), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::AbsoluteRoot),
                 def: quote! { /// Path began with an absolute root or drive prefix.
                 AbsoluteRoot, },
-                display: quote! { Self::AbsoluteRoot => ::core::fmt::Formatter::write_str(f, "path must be relative, not absolute"), },
+                display: quote! { Self::AbsoluteRoot => ::core::fmt::Formatter::write_str(#f_var, "path must be relative, not absolute"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::EmptySegment),
                 def: quote! { /// Path contained an empty segment.
                 EmptySegment, },
-                display: quote! { Self::EmptySegment => ::core::fmt::Formatter::write_str(f, "path must not contain empty segments"), },
+                display: quote! { Self::EmptySegment => ::core::fmt::Formatter::write_str(#f_var, "path must not contain empty segments"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::CurrentSegment),
                 def: quote! { /// Path contained a `.` segment.
                 CurrentSegment, },
-                display: quote! { Self::CurrentSegment => ::core::fmt::Formatter::write_str(f, "normalized path must not contain `.` segments"), },
+                display: quote! { Self::CurrentSegment => ::core::fmt::Formatter::write_str(#f_var, "normalized path must not contain `.` segments"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::ParentSegment),
                 def: quote! { /// Path contained a `..` traversal segment.
                 ParentSegment, },
-                display: quote! { Self::ParentSegment => ::core::fmt::Formatter::write_str(f, "path must not contain `..` parent segments"), },
+                display: quote! { Self::ParentSegment => ::core::fmt::Formatter::write_str(#f_var, "path must not contain `..` parent segments"), },
             },
         ],
         map_arms: vec![
@@ -495,6 +500,18 @@ fn compile_path_pred(
             quote! { #p_cur => #err_name::CurrentSegment, },
             quote! { #p_par => #err_name::ParentSegment, },
         ],
+        map_fn: quote! {
+            |#err_var| match #err_var {
+                ::verin::PathError::Empty => #err_name::Empty,
+                ::verin::PathError::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var } => {
+                    #err_name::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }
+                }
+                ::verin::PathError::AbsoluteRoot => #err_name::AbsoluteRoot,
+                ::verin::PathError::EmptySegment => #err_name::EmptySegment,
+                ::verin::PathError::CurrentSegment => #err_name::CurrentSegment,
+                ::verin::PathError::ParentSegment => #err_name::ParentSegment,
+            }
+        },
     }
 }
 
@@ -502,8 +519,13 @@ fn compile_path_pred(
 fn compile_single_pred(
     spec: &StrPredSpec,
     err_name: &Ident,
+    f_var: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let byte_offset_var = crate::hygienic_ident("__verin_byte_offset");
+    let ch_var = crate::hygienic_ident("__verin_ch");
+    let err_var = crate::hygienic_ident("__verin_err");
     match spec {
         StrPredSpec::Chars(min, max) => {
             let pat = wrapper(quote!(::verin::CharLenError { actual }));
@@ -516,18 +538,21 @@ fn compile_single_pred(
                         /// Character count fell outside the allowed range.
                         CharLen {
                             /// Observed Unicode scalar count.
-                            actual: usize,
+                            actual: ::core::primitive::usize,
                         },
                     },
                     display: quote! {
-                        Self::CharLen { actual } => {
-                            ::core::write!(f, "character count {actual} is out of allowed range")
+                        Self::CharLen { actual: #actual_var } => {
+                            ::core::write!(#f_var, "character count {} is out of allowed range", #actual_var)
                         }
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::CharLen { actual },
                 }],
+                map_fn: quote! {
+                    |::verin::CharLenError { actual: #actual_var }| #err_name::CharLen { actual: #actual_var }
+                },
             }
         }
         StrPredSpec::Bytes(min, max) => {
@@ -541,18 +566,21 @@ fn compile_single_pred(
                         /// UTF-8 byte length fell outside the allowed range.
                         ByteLen {
                             /// Observed UTF-8 byte length.
-                            actual: usize,
+                            actual: ::core::primitive::usize,
                         },
                     },
                     display: quote! {
-                        Self::ByteLen { actual } => {
-                            ::core::write!(f, "byte length {actual} is out of allowed range")
+                        Self::ByteLen { actual: #actual_var } => {
+                            ::core::write!(#f_var, "byte length {} is out of allowed range", #actual_var)
                         }
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
+                map_fn: quote! {
+                    |::verin::ByteLenError { actual: #actual_var }| #err_name::ByteLen { actual: #actual_var }
+                },
             }
         }
         StrPredSpec::BytesEither(pair) => {
@@ -567,18 +595,21 @@ fn compile_single_pred(
                         /// UTF-8 byte length was not one of the allowed lengths.
                         ByteLen {
                             /// Observed UTF-8 byte length.
-                            actual: usize,
+                            actual: ::core::primitive::usize,
                         },
                     },
                     display: quote! {
-                        Self::ByteLen { actual } => {
-                            ::core::write!(f, "byte length {actual} is out of allowed range")
+                        Self::ByteLen { actual: #actual_var } => {
+                            ::core::write!(#f_var, "byte length {} is out of allowed range", #actual_var)
                         }
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::ByteLen { actual },
                 }],
+                map_fn: quote! {
+                    |::verin::ByteLenError { actual: #actual_var }| #err_name::ByteLen { actual: #actual_var }
+                },
             }
         }
         StrPredSpec::NonEmpty => {
@@ -593,12 +624,15 @@ fn compile_single_pred(
                         Empty,
                     },
                     display: quote! {
-                        Self::Empty => ::core::fmt::Formatter::write_str(f, "string must not be empty"),
+                        Self::Empty => ::core::fmt::Formatter::write_str(#f_var, "string must not be empty"),
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::Empty,
                 }],
+                map_fn: quote! {
+                    |::verin::EmptyError| #err_name::Empty
+                },
             }
         }
         StrPredSpec::EachChar(first, rest) => {
@@ -613,20 +647,25 @@ fn compile_single_pred(
                         /// Character violated the allowed character class.
                         InvalidChar {
                             /// UTF-8 byte offset of the offending character.
-                            byte_offset: usize,
+                            byte_offset: ::core::primitive::usize,
                             /// Offending character.
-                            ch: char,
+                            ch: ::core::primitive::char,
                         },
                     },
                     display: quote! {
-                        Self::InvalidChar { byte_offset, ch } => {
-                            ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
+                        Self::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var } => {
+                            ::core::write!(#f_var, "invalid character {:?} at byte offset {}", #ch_var, #byte_offset_var)
                         }
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
+                map_fn: quote! {
+                    |::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }| {
+                        #err_name::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var }
+                    }
+                },
             }
         }
         StrPredSpec::PrintableLine => {
@@ -640,23 +679,28 @@ fn compile_single_pred(
                         /// Character was not single-line printable ASCII.
                         InvalidChar {
                             /// UTF-8 byte offset of the offending character.
-                            byte_offset: usize,
+                            byte_offset: ::core::primitive::usize,
                             /// Offending character.
-                            ch: char,
+                            ch: ::core::primitive::char,
                         },
                     },
                     display: quote! {
-                        Self::InvalidChar { byte_offset, ch } => {
-                            ::core::write!(f, "invalid character {ch:?} at byte offset {byte_offset}")
+                        Self::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var } => {
+                            ::core::write!(#f_var, "invalid character {:?} at byte offset {}", #ch_var, #byte_offset_var)
                         }
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::InvalidChar { byte_offset, ch },
                 }],
+                map_fn: quote! {
+                    |::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }| {
+                        #err_name::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var }
+                    }
+                },
             }
         }
-        StrPredSpec::NormalRelativePath => compile_path_pred(err_name, wrapper),
+        StrPredSpec::NormalRelativePath => compile_path_pred(err_name, f_var, wrapper),
         StrPredSpec::Custom(variant_ident, ty) => {
             let pat = wrapper(quote!(err));
             CompiledPred {
@@ -666,15 +710,16 @@ fn compile_single_pred(
                     key: VariantKey::Custom(variant_ident.to_string()),
                     def: quote! {
                         /// Custom domain predicate rejection.
-                        #variant_ident(<#ty as ::verin::Predicate<str>>::Error),
+                        #variant_ident(<#ty as ::verin::Predicate<::core::primitive::str>>::Error),
                     },
                     display: quote! {
-                        Self::#variant_ident(err) => ::core::fmt::Display::fmt(err, f),
+                        Self::#variant_ident(#err_var) => ::core::fmt::Display::fmt(#err_var, #f_var),
                     },
                 }],
                 map_arms: vec![quote! {
                     #pat => #err_name::#variant_ident(err),
                 }],
+                map_fn: quote!(#err_name::#variant_ident),
             }
         }
     }
@@ -684,21 +729,26 @@ fn compile_pred_list(
     first: &StrPredSpec,
     rest: &[&StrPredSpec],
     err_name: &Ident,
+    f_var: &Ident,
+    fold_fn: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
     let [next, tail @ ..] = rest else {
-        return compile_single_pred(first, err_name, wrapper);
+        return compile_single_pred(first, err_name, f_var, wrapper);
     };
     let left_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Left(#inner)));
     let right_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Right(#inner)));
 
-    let left = compile_single_pred(first, err_name, &left_wrap);
-    let right = compile_pred_list(next, tail, err_name, &right_wrap);
+    let left = compile_single_pred(first, err_name, f_var, &left_wrap);
+    let right = compile_pred_list(next, tail, err_name, f_var, fold_fn, &right_wrap);
 
     let l_ty = left.pred_ty;
     let r_ty = right.pred_ty;
     let l_gate = left.gate_assert;
     let r_gate = right.gate_assert;
+    let l_fn = left.map_fn;
+    let r_fn = right.map_fn;
+    let err_var = crate::hygienic_ident("__verin_err");
 
     let mut variants = left.variants;
     for spec in right.variants {
@@ -714,6 +764,9 @@ fn compile_pred_list(
         gate_assert: quote!(#l_gate #r_gate),
         variants,
         map_arms,
+        map_fn: quote! {
+            |#err_var| #fold_fn(#err_var, #l_fn, #r_fn)
+        },
     }
 }
 
@@ -799,13 +852,49 @@ pub fn expand_string_domain(
     args: &StrDomainArgs,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+    let f_var = crate::hygienic_ident("__verin_fmt");
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let inner_var = crate::hygienic_ident("__verin_inner");
+    let v_var = crate::hygienic_ident("__verin_v");
+    let fold_fn = crate::hygienic_ident("__verin_fold");
+    let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
     let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
-    let compiled = compile_pred_list(&args.first_pred, &pruned_rest, &err_name, &|inner| inner);
+    let compiled =
+        compile_pred_list(&args.first_pred, &pruned_rest, &err_name, &f_var, &fold_fn, &|inner| {
+            inner
+        });
+    let fold_helper = if pruned_rest.is_empty() {
+        TokenStream::new()
+    } else {
+        let l_ty = crate::hygienic_ident("__VerinL");
+        let r_ty = crate::hygienic_ident("__VerinR");
+        let o_ty = crate::hygienic_ident("__VerinOut");
+        let e_arg = crate::hygienic_ident("__verin_e");
+        let l_arg = crate::hygienic_ident("__verin_on_l");
+        let r_arg = crate::hygienic_ident("__verin_on_r");
+        let x_var = crate::hygienic_ident("__verin_x");
+        quote! {
+            #[inline]
+            fn #fold_fn<#l_ty, #r_ty, #o_ty>(
+                #e_arg: ::verin::Either<#l_ty, #r_ty>,
+                #l_arg: impl ::core::ops::FnOnce(#l_ty) -> #o_ty,
+                #r_arg: impl ::core::ops::FnOnce(#r_ty) -> #o_ty,
+            ) -> #o_ty {
+                match #e_arg {
+                    ::verin::Either::Left(#x_var) => #l_arg(#x_var),
+                    ::verin::Either::Right(#x_var) => #r_arg(#x_var),
+                }
+            }
+        }
+    };
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
     let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) =
         compiled.variants.into_iter().map(|spec| (spec.def, spec.display)).unzip();
     let map_arms = compiled.map_arms;
+    let map_fn = compiled.map_fn;
 
     let norm_plan = plan_effective_normalizers(&args.normalizers);
     let post_pred_ty = norm_plan.as_ref().map(|p| p.post_pred_ty.clone());
@@ -817,10 +906,10 @@ pub fn expand_string_domain(
     let try_new_call = match &norm_plan {
         Some(plan) => {
             let norm_ty = &plan.norm_ty;
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new_normalized_post::<#norm_ty>(raw))
+            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new_normalized_post::<#norm_ty>(#raw_var))
         }
         None => {
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new(raw))
+            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new(#raw_var))
         }
     };
 
@@ -978,47 +1067,63 @@ pub fn expand_string_domain(
     };
 
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
-        let (ref_err_def, ref_err_ty, ref_err_match) = if let Some(ref_err) = &ref_err_name {
-            (
-                quote! {
-                    /// Borrowed view validation error returned when constructing this view without allocation.
-                    #err_derives
-                    #[allow(clippy::exhaustive_enums)]
-                    #vis enum #ref_err {
-                        /// Borrowed input was not already in canonical normalized form.
-                        NotNormalized,
-                        /// Borrowed input violated a domain predicate.
-                        Domain(#err_name),
-                    }
-                },
-                quote!(#ref_err),
-                quote! {
-                    match err {
-                        ::verin::Either::Left(inner) => #ref_err::Domain(match inner {
-                            #(#map_arms)*
-                        }),
-                        ::verin::Either::Right(_) => #ref_err::NotNormalized,
-                    }
-                },
-            )
-        } else {
-            (
-                TokenStream::new(),
-                quote!(#err_name),
-                quote! {
-                    match err {
-                        #(#map_arms)*
-                    }
-                },
-            )
-        };
+        let (ref_err_def, ref_err_ty, ref_fold_helper, ref_map_fn) =
+            if let Some(ref_err) = &ref_err_name {
+                let l_ty = crate::hygienic_ident("__VerinL");
+                let r_ty = crate::hygienic_ident("__VerinR");
+                let m_ty = crate::hygienic_ident("__VerinMid");
+                let o_ty = crate::hygienic_ident("__VerinOut");
+                let e_arg = crate::hygienic_ident("__verin_e");
+                let map_arg = crate::hygienic_ident("__verin_map");
+                let wrap_arg = crate::hygienic_ident("__verin_wrap");
+                let r_arg = crate::hygienic_ident("__verin_on_r");
+                let x_var = crate::hygienic_ident("__verin_x");
+                (
+                    quote! {
+                        /// Borrowed view validation error returned when constructing this view without allocation.
+                        #err_derives
+                        #[allow(clippy::exhaustive_enums)]
+                        #vis enum #ref_err {
+                            /// Borrowed input was not already in canonical normalized form.
+                            NotNormalized,
+                            /// Borrowed input violated a domain predicate.
+                            Domain(#err_name),
+                        }
+                    },
+                    quote!(#ref_err),
+                    quote! {
+                        #[inline]
+                        fn #fold_ref_fn<#l_ty, #r_ty, #m_ty, #o_ty>(
+                            #e_arg: ::verin::Either<#l_ty, #r_ty>,
+                            #map_arg: impl ::core::ops::FnOnce(#l_ty) -> #m_ty,
+                            #wrap_arg: impl ::core::ops::FnOnce(#m_ty) -> #o_ty,
+                            #r_arg: impl ::core::ops::FnOnce(#r_ty) -> #o_ty,
+                        ) -> #o_ty {
+                            match #e_arg {
+                                ::verin::Either::Left(#x_var) => #wrap_arg(#map_arg(#x_var)),
+                                ::verin::Either::Right(#x_var) => #r_arg(#x_var),
+                            }
+                        }
+                    },
+                    quote! {
+                        |#err_var| #fold_ref_fn(
+                            #err_var,
+                            #map_fn,
+                            #ref_err::Domain,
+                            |_| #ref_err::NotNormalized,
+                        )
+                    },
+                )
+            } else {
+                (TokenStream::new(), quote!(#err_name), TokenStream::new(), map_fn.clone())
+            };
         let plain_borrowed_struct_and_impl = quote! {
             #ref_err_def
 
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
             #[repr(transparent)]
-            #vis struct #ref_name<'a>(::verin::Refined<&'a str, #rule_ty>);
+            #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
 
             impl<'a> #ref_name<'a> {
                 /// Validate a borrowed `&str` directly with zero heap allocation.
@@ -1027,17 +1132,22 @@ pub fn expand_string_domain(
                 ///
                 /// Returns an error variant when `raw` violates the domain invariant.
                 #[inline]
-                #vis fn try_new(raw: &'a str) -> ::core::result::Result<Self, #ref_err_ty> {
-                    match ::verin::Refined::<&'a str, #rule_ty>::try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(err) => ::core::result::Result::Err(#ref_err_match),
-                    }
+                #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, #ref_err_ty> {
+                    #fold_helper
+                    #ref_fold_helper
+                    ::core::result::Result::map_err(
+                        ::core::result::Result::map(
+                            ::verin::Refined::<&'a ::core::primitive::str, #rule_ty>::try_new(#raw_var),
+                            Self,
+                        ),
+                        #ref_map_fn,
+                    )
                 }
 
                 /// Borrow the validated string slice.
                 #[inline]
                 #[must_use]
-                #vis const fn as_str(&self) -> &'a str {
+                #vis const fn as_str(&self) -> &'a ::core::primitive::str {
                     *::verin::Refined::as_inner(&self.0)
                 }
             }
@@ -1059,13 +1169,13 @@ pub fn expand_string_domain(
         let ref_err_trait_impls = if let Some(ref_err) = &ref_err_name {
             quote! {
                 impl ::core::fmt::Display for #ref_err {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                         match self {
                             Self::NotNormalized => ::core::fmt::Formatter::write_str(
-                                f,
+                                #f_var,
                                 "string is not in canonical normalized form",
                             ),
-                            Self::Domain(inner) => ::core::fmt::Display::fmt(inner, f),
+                            Self::Domain(#inner_var) => ::core::fmt::Display::fmt(#inner_var, #f_var),
                         }
                     }
                 }
@@ -1074,8 +1184,8 @@ pub fn expand_string_domain(
 
                 impl ::core::convert::From<#err_name> for #ref_err {
                     #[inline]
-                    fn from(err: #err_name) -> Self {
-                        Self::Domain(err)
+                    fn from(#err_var: #err_name) -> Self {
+                        Self::Domain(#err_var)
                     }
                 }
             }
@@ -1088,33 +1198,34 @@ pub fn expand_string_domain(
 
             impl ::verin::Value for #ref_name<'_> {}
 
-            impl ::core::convert::AsRef<str> for #ref_name<'_> {
+            impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
                 #[inline]
-                fn as_ref(&self) -> &str {
+                fn as_ref(&self) -> &::core::primitive::str {
                     Self::as_str(self)
                 }
             }
 
-            impl ::core::borrow::Borrow<str> for #ref_name<'_> {
+            impl ::core::borrow::Borrow<::core::primitive::str> for #ref_name<'_> {
                 #[inline]
-                fn borrow(&self) -> &str {
+                fn borrow(&self) -> &::core::primitive::str {
                     Self::as_str(self)
                 }
             }
 
             impl ::core::fmt::Display for #ref_name<'_> {
                 #[inline]
-                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    ::core::fmt::Formatter::write_str(f, Self::as_str(self))
+                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Formatter::write_str(#f_var, Self::as_str(self))
                 }
             }
 
-            impl<'a> ::core::convert::TryFrom<&'a str> for #ref_name<'a> {
+            #[allow(clippy::infallible_try_from)]
+            impl<'a> ::core::convert::TryFrom<&'a ::core::primitive::str> for #ref_name<'a> {
                 type Error = #ref_err_ty;
 
                 #[inline]
-                fn try_from(raw: &'a str) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(raw)
+                fn try_from(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
                 }
             }
         }
@@ -1135,19 +1246,18 @@ pub fn expand_string_domain(
             ///
             /// Returns an error variant when `raw` violates the domain invariant.
             #[inline]
-            #vis fn try_new(raw: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
-                match #try_new_call {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(err) => ::core::result::Result::Err(match err {
-                        #(#map_arms)*
-                    }),
-                }
+            #vis fn try_new(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
+                #fold_helper
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map(#try_new_call, Self),
+                    #map_fn,
+                )
             }
 
             /// Zero-cost shared `&str` borrow of the validated string.
             #[inline]
             #[must_use]
-            #vis fn as_str(&self) -> &str {
+            #vis fn as_str(&self) -> &::core::primitive::str {
                 ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
 
@@ -1197,7 +1307,7 @@ pub fn expand_string_domain(
         TokenStream::new()
     };
 
-    let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |#v_var| #v_var };
     let carrier_check = quote! {
         #[allow(clippy::implicit_return)]
         const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
@@ -1215,7 +1325,7 @@ pub fn expand_string_domain(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     #(#display_arms)*
                 }
@@ -1235,8 +1345,8 @@ pub fn expand_string_domain(
             type Error = #err_name;
 
             #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
 
             #[inline]
@@ -1260,8 +1370,8 @@ pub fn expand_string_domain(
             }
 
             #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
+            fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                Self(#refined_var)
             }
 
             #[inline]
@@ -1271,46 +1381,48 @@ pub fn expand_string_domain(
             #sample_hint_method
         }
 
-        impl ::core::convert::AsRef<str> for #name {
+        impl ::core::convert::AsRef<::core::primitive::str> for #name {
             #[inline]
-            fn as_ref(&self) -> &str {
+            fn as_ref(&self) -> &::core::primitive::str {
                 ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
 
-        impl ::core::borrow::Borrow<str> for #name {
+        impl ::core::borrow::Borrow<::core::primitive::str> for #name {
             #[inline]
-            fn borrow(&self) -> &str {
+            fn borrow(&self) -> &::core::primitive::str {
                 ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
 
         impl ::core::fmt::Display for #name {
             #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 ::core::fmt::Formatter::write_str(
-                    f,
+                    #f_var,
                     ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
                 )
             }
         }
 
+        #[allow(clippy::infallible_try_from)]
         impl ::core::convert::TryFrom<::verin::__private::String> for #name {
             type Error = #err_name;
 
             #[inline]
-            fn try_from(raw: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_from(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
         }
 
-        impl ::core::convert::TryFrom<&str> for #name {
+        #[allow(clippy::infallible_try_from)]
+        impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
             type Error = #err_name;
 
             #[inline]
-            fn try_from(raw: &str) -> ::core::result::Result<Self, Self::Error> {
+            fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
                 Self::try_new(
-                    <::verin::__private::String as ::core::convert::From<&str>>::from(raw),
+                    <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
                 )
             }
         }
@@ -1319,9 +1431,9 @@ pub fn expand_string_domain(
             type Err = #err_name;
 
             #[inline]
-            fn from_str(raw: &str) -> ::core::result::Result<Self, Self::Err> {
+            fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                 Self::try_new(
-                    <::verin::__private::String as ::core::convert::From<&str>>::from(raw),
+                    <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
                 )
             }
         }
@@ -1708,11 +1820,11 @@ mod tests {
             .to_string();
             assert!(
                 full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> String = | v | v ;"
+                    "const _ : fn (:: verin :: __private :: String) -> String = | __verin_v | __verin_v ;"
                 )
             );
             assert!(full.contains(
-                "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (raw)"
+                "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (__verin_raw)"
             ));
             assert!(full.contains("pub enum CodeRefError"));
             assert!(full.contains("LenChars < 3usize , 8usize >"));
@@ -1881,7 +1993,7 @@ mod tests {
             )
             .to_string();
             assert!(either.contains("LenBytesEither < 40usize , 64usize >"));
-            assert!(either.contains(":: try_new (raw)"));
+            assert!(either.contains(":: try_new (__verin_raw)"));
             assert!(!either.contains("try_new_normalized"));
             assert!(!either.contains("as_domain_ref"));
             assert!(either.contains(
@@ -1935,7 +2047,7 @@ mod tests {
             )
             .to_string();
             assert!(plain_arb.contains("StrRule < :: verin :: NonEmpty >"));
-            assert!(plain_arb.contains(":: try_new (raw)"));
+            assert!(plain_arb.contains(":: try_new (__verin_raw)"));
             assert!(!plain_arb.contains("try_new_normalized"));
             assert!(!plain_arb.contains("as_domain_ref"));
             assert!(plain_arb.contains(
@@ -2060,6 +2172,186 @@ mod tests {
             )
             .to_string();
             assert!(!disjoint_ascii_with_non_ascii.contains("Arbitrary for Accent"));
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn enforces_caps_case_intersection_printable_path_verus_and_sample_hint_invariants() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Check");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+            let custom_ty: syn::Type = syn::parse_quote!(MyCheck);
+
+            // Chars-only cap emits StrCap::Chars and __str_sample_hint.
+            let chars_only = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Chars(1, 8),
+                    rest_preds: vec![],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!chars_only.contains("compile_error !"));
+            #[cfg(feature = "serde")]
+            assert!(chars_only.contains("StrCap :: Chars (8usize)"));
+            #[cfg(feature = "proptest")]
+            assert!(chars_only.contains("fn __str_sample_hint"));
+
+            // Custom predicate suppresses __str_sample_hint and verus gating on borrowed view.
+            let custom_borrowed = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::AsciiUppercase],
+                    first_pred: StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
+                    rest_preds: vec![],
+                    borrowed: Some(format_ident!("CheckRef")),
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!custom_borrowed.contains("fn __str_sample_hint"));
+            assert!(!custom_borrowed.contains("__verin_if_not_verus"));
+
+            // Unicode Trim disables Verus gating even when predicates are Verus-eligible.
+            let trim_borrowed = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::Trim],
+                    first_pred: StrPredSpec::Chars(1, 8),
+                    rest_preds: vec![],
+                    borrowed: Some(format_ident!("CheckRef")),
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!trim_borrowed.contains("__verin_if_not_verus"));
+
+            // PrintableLine + non-printable EachChar => compile_error.
+            let printable_conflict = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![
+                        StrPredSpec::PrintableLine,
+                        StrPredSpec::EachChar(CharAtom::Literal('\n'), vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(printable_conflict.contains("compile_error !"));
+
+            // EffectiveCase::Upper rejects lowercase-only, admits uppercase-only.
+            let upper_conflict = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::AsciiUppercase],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(upper_conflict.contains("compile_error !"));
+            let upper_ok = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::AsciiUppercase],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!upper_ok.contains("compile_error !"));
+
+            // EffectiveCase::Lower rejects uppercase-only, admits lowercase-only.
+            let lower_conflict = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::AsciiLowercase],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(lower_conflict.contains("compile_error !"));
+            let lower_ok = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::AsciiLowercase],
+                    first_pred: StrPredSpec::Chars(1, 4),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!lower_ok.contains("compile_error !"));
+
+            // NormalRelativePath with '.' | 'é' has allow_non_ascii=true so Arbitrary stays enabled.
+            let dot_plus_unicode_path = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![StrPredSpec::EachChar(
+                        CharAtom::Literal('.'),
+                        vec![CharAtom::Literal('é')],
+                    )],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!dot_plus_unicode_path.contains("compile_error !"));
+            #[cfg(feature = "proptest")]
+            assert!(dot_plus_unicode_path.contains("Arbitrary for Check"));
         }
 
         #[test]
@@ -2816,10 +3108,10 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> String = | v | v ;"
+                    "const _ : fn (:: verin :: __private :: String) -> String = | __verin_v | __verin_v ;"
                 ));
                 prop_assert!(full.contains(
-                    "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (raw)"
+                    "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (__verin_raw)"
                 ));
                 prop_assert!(full.contains(&expected_len_chars));
                 prop_assert!(full.contains(&expected_len_bytes));
@@ -2967,7 +3259,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(either.contains(&expected_len_either));
-                prop_assert!(either.contains(":: try_new (raw)"));
+                prop_assert!(either.contains(":: try_new (__verin_raw)"));
                 prop_assert!(!either.contains("try_new_normalized"));
                 prop_assert!(!either.contains("as_domain_ref"));
                 prop_assert!(either.contains(&copy_err));
@@ -2989,7 +3281,7 @@ mod proptests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![StrPredSpec::Custom(
                             format_ident!("MyCheck"),
-                            Box::new(custom_ty),
+                            Box::new(custom_ty.clone()),
                         )],
                         borrowed: None,
                         no_proptest: true,
@@ -3017,8 +3309,186 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(plain.contains("StrRule < :: verin :: NonEmpty >"));
-                prop_assert!(plain.contains(":: try_new (raw)"));
+                prop_assert!(plain.contains(":: try_new (__verin_raw)"));
                 prop_assert!(!plain.contains("try_new_normalized"));
+
+                let plain_borrowed = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![],
+                        borrowed: Some(format_ident!("PlainRef{suffix}")),
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                let expected_plain_ref = format!("pub struct PlainRef{suffix}");
+                prop_assert!(plain_borrowed.contains(&expected_plain_ref));
+                prop_assert!(!plain_borrowed.contains("NotNormalized"));
+
+                let upper_only = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::AsciiUppercase],
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![StrPredSpec::EachChar(
+                            CharAtom::AsciiUppercase,
+                            vec![CharAtom::AsciiDigit],
+                        )],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(upper_only.contains("ToAsciiUppercase"));
+                prop_assert!(!upper_only.contains("compile_error !"));
+                #[cfg(feature = "serde")]
+                {
+                    let expected_chars_cap = format!("StrCap :: Chars ({max_chars}usize)");
+                    prop_assert!(upper_only.contains(&expected_chars_cap));
+                }
+                #[cfg(feature = "proptest")]
+                prop_assert!(upper_only.contains("fn __str_sample_hint"));
+                prop_assert!(!full.contains("fn __str_sample_hint"));
+
+                let upper_conflict = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::AsciiUppercase],
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(upper_conflict.contains("compile_error !"));
+
+                let lower_ok = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::AsciiLowercase],
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!lower_ok.contains("compile_error !"));
+
+                let lower_conflict = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::AsciiLowercase],
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(lower_conflict.contains("compile_error !"));
+
+                let printable_conflict = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NonEmpty,
+                        rest_preds: vec![
+                            StrPredSpec::PrintableLine,
+                            StrPredSpec::EachChar(CharAtom::Literal('\n'), vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(printable_conflict.contains("compile_error !"));
+
+                let custom_borrowed = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::AsciiUppercase],
+                        first_pred: StrPredSpec::Custom(
+                            format_ident!("MyCheck"),
+                            Box::new(custom_ty.clone()),
+                        ),
+                        rest_preds: vec![],
+                        borrowed: Some(format_ident!("CustomRef{suffix}")),
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!custom_borrowed.contains("__verin_if_not_verus"));
+
+                let trim_borrowed = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::Trim],
+                        first_pred: StrPredSpec::Chars(min, max_chars),
+                        rest_preds: vec![],
+                        borrowed: Some(format_ident!("TrimRef{suffix}")),
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!trim_borrowed.contains("__verin_if_not_verus"));
+
+                let dot_unicode_path = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![StrPredSpec::EachChar(
+                            CharAtom::Literal('.'),
+                            vec![CharAtom::Literal('é')],
+                        )],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!dot_unicode_path.contains("compile_error !"));
+                #[cfg(feature = "proptest")]
+                prop_assert!(dot_unicode_path.contains("Arbitrary for"));
 
                 let pruned = expand_string_domain(
                     &vis,

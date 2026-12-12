@@ -675,6 +675,7 @@ pub fn emit_model_verus(
     clean_fields: &[TokenStream],
     field_idents: &[Ident],
     field_tys: &[Type],
+    seal_ident: &Ident,
     err_name: &Ident,
     field_checks: &[ModelVerusField],
     checks: &[ModelVerusCheck<'_>],
@@ -822,7 +823,7 @@ pub fn emit_model_verus(
                     }
                     Self {
                         #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
-                        __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                        #seal_ident: ::verin::__private::ModelSeal::new(),
                     }
                 }
             }
@@ -839,7 +840,7 @@ pub fn emit_model_verus(
                     #(#clean_fields,)*
                     /// Private construction seal preventing derive bypasses.
                     #[doc(hidden)]
-                    __verin_model_seal: ::verin::__private::ModelSeal,
+                    #seal_ident: ::verin::__private::ModelSeal,
                 }
             }
 
@@ -887,7 +888,7 @@ pub fn emit_model_verus(
                             #(#exec_checks)*
                             ::core::result::Result::Ok(Self {
                                 #(#field_idents,)*
-                                __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                                #seal_ident: ::verin::__private::ModelSeal::new(),
                             })
                         }
 
@@ -941,7 +942,7 @@ pub fn emit_model_verus(
                                 ::core::option::Option::None => {
                                     ::core::result::Result::Ok(Self {
                                 #(#field_idents,)*
-                                __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                                #seal_ident: ::verin::__private::ModelSeal::new(),
                             })
                                 }
                             }
@@ -2352,6 +2353,7 @@ mod tests {
                 vec![syn::parse_quote!(#[derive(Copy, Clone)])];
             let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
+            let seal_ident = format_ident!("__verin_model_seal");
             let single_out = emit_model_verus(
                 &vis,
                 &name,
@@ -2359,6 +2361,7 @@ mod tests {
                 &clean1,
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
+                &seal_ident,
                 &err_name,
                 &[],
                 &checks,
@@ -2383,6 +2386,7 @@ mod tests {
                 &clean2,
                 &[f1.clone(), f2],
                 &[usize_ty.clone(), usize_ty.clone()],
+                &seal_ident,
                 &err_name,
                 &field_checks,
                 &checks,
@@ -2409,6 +2413,7 @@ mod tests {
                 &clean1,
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
+                &seal_ident,
                 &err_name,
                 &field_checks,
                 &[],
@@ -2431,6 +2436,7 @@ mod tests {
                 &clean1,
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
+                &seal_ident,
                 &err_name,
                 &[],
                 &checks,
@@ -2449,6 +2455,7 @@ mod tests {
                 &clean1,
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
+                &seal_ident,
                 &err_name,
                 &field_checks,
                 &[],
@@ -2465,6 +2472,7 @@ mod tests {
                 &clean1,
                 std::slice::from_ref(&f1),
                 std::slice::from_ref(&usize_ty),
+                &seal_ident,
                 &err_name,
                 &field_checks,
                 &[],
@@ -3380,6 +3388,7 @@ mod proptests {
                     vec![syn::parse_quote!(#[derive(Copy, Clone)])];
                 let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
+                let seal_ident = format_ident!("__verin_model_seal");
                 let s_out = emit_model_verus(
                     &vis,
                     &name,
@@ -3387,6 +3396,7 @@ mod proptests {
                     &clean1,
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
+                    &seal_ident,
                     &err_name,
                     &[],
                     &checks,
@@ -3414,6 +3424,7 @@ mod proptests {
                     &clean2,
                     &[f1.clone(), f2.clone()],
                     &[usize_ty.clone(), usize_ty.clone()],
+                    &seal_ident,
                     &err_name,
                     &field_checks,
                     &checks,
@@ -3438,6 +3449,7 @@ mod proptests {
                     &clean1,
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
+                    &seal_ident,
                     &err_name,
                     &field_checks,
                     &[],
@@ -3456,6 +3468,7 @@ mod proptests {
                     &clean1,
                     std::slice::from_ref(&f1),
                     std::slice::from_ref(&usize_ty),
+                    &seal_ident,
                     &err_name,
                     &[],
                     &checks,

@@ -310,6 +310,9 @@ fn emit_domain_standard_impls(
     pred_ty: &TokenStream,
     err_name: &Ident,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let fmt_var = crate::hygienic_ident("__verin_f");
     quote! {
         impl ::verin::Value for #name {}
 
@@ -319,8 +322,8 @@ fn emit_domain_standard_impls(
             type Error = #err_name;
 
             #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
 
             #[inline]
@@ -344,8 +347,10 @@ fn emit_domain_standard_impls(
             }
 
             #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
+            fn from_refined(
+                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+            ) -> Self {
+                Self(#refined_var)
             }
 
             #[inline]
@@ -370,8 +375,8 @@ fn emit_domain_standard_impls(
 
         impl ::core::fmt::Display for #name {
             #[inline]
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, f)
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, #fmt_var)
             }
         }
 
@@ -379,8 +384,8 @@ fn emit_domain_standard_impls(
             type Error = #err_name;
 
             #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
         }
     }
@@ -398,6 +403,11 @@ fn expand_float_range(
     max_num: i64,
     max_den: u64,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let val_var = crate::hygienic_ident("__verin_val");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let str_var = crate::hygienic_ident("__verin_s");
     let pred_ty = quote! { ::verin::FloatInRange<#min_num, #min_den, #max_num, #max_den> };
     let gate_ty = quote! {
         ::verin::__private::FloatCarrierRangeGate<#inner_ty, #min_num, #min_den, #max_num, #max_den>
@@ -433,19 +443,19 @@ fn expand_float_range(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     Self::IsNan => {
-                        ::core::fmt::Formatter::write_str(f, "floating-point value must not be NaN")
+                        ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must not be NaN")
                     }
                     Self::IsInfinite => {
-                        ::core::fmt::Formatter::write_str(f, "floating-point value must be finite")
+                        ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must be finite")
                     }
-                    Self::BelowMin { value } => {
-                        ::core::write!(f, "value {value} is below the allowed minimum")
+                    Self::BelowMin { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
                     }
-                    Self::AboveMax { value } => {
-                        ::core::write!(f, "value {value} exceeds the allowed maximum")
+                    Self::AboveMax { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
                     }
                 }
             }
@@ -461,20 +471,20 @@ fn expand_float_range(
             ///
             /// Returns an error variant when `raw` violates the float invariant.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                    ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                     ::core::result::Result::Err(::verin::FloatRangeError::IsNan) => {
                         ::core::result::Result::Err(#err_name::IsNan)
                     }
                     ::core::result::Result::Err(::verin::FloatRangeError::IsInfinite) => {
                         ::core::result::Result::Err(#err_name::IsInfinite)
                     }
-                    ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value }) => {
-                        ::core::result::Result::Err(#err_name::BelowMin { value })
+                    ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var }) => {
+                        ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                     }
-                    ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value }) => {
-                        ::core::result::Result::Err(#err_name::AboveMax { value })
+                    ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value: #val_var }) => {
+                        ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                     }
                 }
             }
@@ -500,12 +510,12 @@ fn expand_float_range(
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
 
             #[inline]
-            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = ::core::result::Result::map_err(
-                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                let #raw_var = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
                     ::verin::ParseError::Parse,
                 )?;
-                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
+                ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
             }
         }
 
@@ -522,6 +532,10 @@ fn expand_float_finite(
     inner_ty: &Type,
     err_name: &Ident,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let str_var = crate::hygienic_ident("__verin_s");
     let pred_ty = quote! { ::verin::Finite };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
@@ -542,13 +556,13 @@ fn expand_float_finite(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     Self::IsNan => {
-                        ::core::fmt::Formatter::write_str(f, "floating-point value must not be NaN")
+                        ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must not be NaN")
                     }
                     Self::IsInfinite => {
-                        ::core::fmt::Formatter::write_str(f, "floating-point value must be finite")
+                        ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must be finite")
                     }
                 }
             }
@@ -564,9 +578,9 @@ fn expand_float_finite(
             ///
             /// Returns `IsNan` or `IsInfinite` when `raw` is non-finite.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                    ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                     ::core::result::Result::Err(::verin::FiniteError::IsNan) => {
                         ::core::result::Result::Err(#err_name::IsNan)
                     }
@@ -597,12 +611,12 @@ fn expand_float_finite(
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
 
             #[inline]
-            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = ::core::result::Result::map_err(
-                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                let #raw_var = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
                     ::verin::ParseError::Parse,
                 )?;
-                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
+                ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
             }
         }
 
@@ -620,6 +634,13 @@ fn expand_decimal(
     err_name: &Ident,
     spec: DecimalSpec,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let val_var = crate::hygienic_ident("__verin_val");
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let str_var = crate::hygienic_ident("__verin_s");
     let mut gates = Vec::new();
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
@@ -651,11 +672,11 @@ fn expand_decimal(
             },
         });
         display_arms.push(quote! {
-            Self::BelowMin { value } => {
-                ::core::write!(f, "value {value} is below the allowed minimum")
+            Self::BelowMin { value: #val_var } => {
+                ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
             }
-            Self::AboveMax { value } => {
-                ::core::write!(f, "value {value} exceeds the allowed maximum")
+            Self::AboveMax { value: #val_var } => {
+                ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
             }
         });
         quote! { ::verin::DecimalInRange<#min_m, #min_s, #max_m, #max_s> }
@@ -675,12 +696,12 @@ fn expand_decimal(
             /// Value had more fractional decimal digits than allowed.
             ScaleExceedsMax {
                 /// Observed fractional scale.
-                actual: u32,
+                actual: ::core::primitive::u32,
             },
         });
         display_arms.push(quote! {
-            Self::ScaleExceedsMax { actual } => {
-                ::core::write!(f, "decimal scale {actual} exceeds allowed maximum")
+            Self::ScaleExceedsMax { actual: #actual_var } => {
+                ::core::write!(#fmt_var, "decimal scale {} exceeds allowed maximum", #actual_var)
             }
         });
         quote! { ::verin::DecimalMaxScale<#ms> }
@@ -703,15 +724,15 @@ fn expand_decimal(
             (
                 quote! { ::verin::And<#rp, #sp> },
                 quote! {
-                    match err {
-                        ::verin::Either::Left(::verin::RangeError::BelowMin { value }) => {
-                            #err_name::BelowMin { value }
+                    match #err_var {
+                        ::verin::Either::Left(::verin::RangeError::BelowMin { value: #val_var }) => {
+                            #err_name::BelowMin { value: #val_var }
                         }
-                        ::verin::Either::Left(::verin::RangeError::AboveMax { value }) => {
-                            #err_name::AboveMax { value }
+                        ::verin::Either::Left(::verin::RangeError::AboveMax { value: #val_var }) => {
+                            #err_name::AboveMax { value: #val_var }
                         }
-                        ::verin::Either::Right(::verin::DecimalScaleError { actual }) => {
-                            #err_name::ScaleExceedsMax { actual }
+                        ::verin::Either::Right(::verin::DecimalScaleError { actual: #actual_var }) => {
+                            #err_name::ScaleExceedsMax { actual: #actual_var }
                         }
                     }
                 },
@@ -722,9 +743,13 @@ fn expand_decimal(
             (
                 rp,
                 quote! {
-                    match err {
-                        ::verin::RangeError::BelowMin { value } => #err_name::BelowMin { value },
-                        ::verin::RangeError::AboveMax { value } => #err_name::AboveMax { value },
+                    match #err_var {
+                        ::verin::RangeError::BelowMin { value: #val_var } => {
+                            #err_name::BelowMin { value: #val_var }
+                        }
+                        ::verin::RangeError::AboveMax { value: #val_var } => {
+                            #err_name::AboveMax { value: #val_var }
+                        }
                     }
                 },
             )
@@ -734,8 +759,10 @@ fn expand_decimal(
             (
                 sp,
                 quote! {
-                    match err {
-                        ::verin::DecimalScaleError { actual } => #err_name::ScaleExceedsMax { actual },
+                    match #err_var {
+                        ::verin::DecimalScaleError { actual: #actual_var } => {
+                            #err_name::ScaleExceedsMax { actual: #actual_var }
+                        }
                     }
                 },
             )
@@ -761,7 +788,7 @@ fn expand_decimal(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     #(#display_arms)*
                 }
@@ -778,10 +805,10 @@ fn expand_decimal(
             ///
             /// Returns an error variant when `raw` violates range or scale bounds.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err),
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                    ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                    ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err),
                 }
             }
 
@@ -806,12 +833,12 @@ fn expand_decimal(
             type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
 
             #[inline]
-            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = ::core::result::Result::map_err(
-                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                let #raw_var = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
                     ::verin::ParseError::Parse,
                 )?;
-                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
+                ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
             }
         }
 
@@ -828,6 +855,11 @@ fn expand_http_url(
     inner_ty: &Type,
     err_name: &Ident,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let str_var = crate::hygienic_ident("__verin_s");
     let pred_ty = quote! { ::verin::HttpUrl };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
     let serde_impls = emit_url_serde(name);
@@ -844,7 +876,7 @@ fn expand_http_url(
             /// Raw or canonical URL exceeded 2,048 bytes.
             TooLong {
                 /// Observed byte length.
-                actual: usize,
+                actual: ::core::primitive::usize,
             },
             /// Input could not be parsed as a valid URL.
             InvalidUrl,
@@ -857,9 +889,11 @@ fn expand_http_url(
         }
 
         impl #err_name {
-            fn from_core(err: ::verin::HttpUrlError) -> Self {
-                match err {
-                    ::verin::HttpUrlError::TooLong { actual } => Self::TooLong { actual },
+            fn from_core(#err_var: ::verin::HttpUrlError) -> Self {
+                match #err_var {
+                    ::verin::HttpUrlError::TooLong { actual: #actual_var } => {
+                        Self::TooLong { actual: #actual_var }
+                    }
                     ::verin::HttpUrlError::InvalidUrl => Self::InvalidUrl,
                     ::verin::HttpUrlError::UnsupportedScheme => Self::UnsupportedScheme,
                     ::verin::HttpUrlError::HasUserinfo => Self::HasUserinfo,
@@ -869,24 +903,24 @@ fn expand_http_url(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
-                    Self::TooLong { actual } => {
-                        ::core::write!(f, "URL byte length {actual} exceeds 2048-byte limit")
+                    Self::TooLong { actual: #actual_var } => {
+                        ::core::write!(#fmt_var, "URL byte length {} exceeds 2048-byte limit", #actual_var)
                     }
                     Self::InvalidUrl => {
-                        ::core::fmt::Formatter::write_str(f, "input is not a valid URL")
+                        ::core::fmt::Formatter::write_str(#fmt_var, "input is not a valid URL")
                     }
                     Self::UnsupportedScheme => ::core::fmt::Formatter::write_str(
-                        f,
+                        #fmt_var,
                         "URL scheme must be `http` or `https`",
                     ),
                     Self::HasUserinfo => ::core::fmt::Formatter::write_str(
-                        f,
+                        #fmt_var,
                         "URL must not contain embedded credentials",
                     ),
                     Self::HasFragment => ::core::fmt::Formatter::write_str(
-                        f,
+                        #fmt_var,
                         "URL must not contain a `#fragment`",
                     ),
                 }
@@ -904,10 +938,10 @@ fn expand_http_url(
             /// Returns an error variant when the URL exceeds 2,048 bytes or violates
             /// scheme, userinfo, or fragment restrictions.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 ::core::result::Result::map_err(
                     ::core::result::Result::map(
-                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw),
+                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var),
                         Self,
                     ),
                     #err_name::from_core,
@@ -917,7 +951,7 @@ fn expand_http_url(
             /// Return the verified host string of this HTTP/HTTPS URL.
             #[inline]
             #[must_use]
-            #vis fn host_str(&self) -> &str {
+            #vis fn host_str(&self) -> &::core::primitive::str {
                 ::core::option::Option::unwrap_or(
                     ::verin::__private::Url::host_str(::verin::Refined::as_inner(&self.0)),
                     "",
@@ -941,9 +975,9 @@ fn expand_http_url(
 
         #standard_impls
 
-        impl ::core::convert::AsRef<str> for #name {
+        impl ::core::convert::AsRef<::core::primitive::str> for #name {
             #[inline]
-            fn as_ref(&self) -> &str {
+            fn as_ref(&self) -> &::core::primitive::str {
                 ::verin::__private::Url::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
@@ -952,9 +986,9 @@ fn expand_http_url(
             type Err = #err_name;
 
             #[inline]
-            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                 ::core::result::Result::map_err(
-                    ::core::result::Result::map(::verin::parse_http_url(s), Self),
+                    ::core::result::Result::map(::verin::parse_http_url(#str_var), Self),
                     #err_name::from_core,
                 )
             }
@@ -974,6 +1008,12 @@ fn expand_uuid_version(
     err_name: &Ident,
     version: Rfc9562Version,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let expected_var = crate::hygienic_ident("__verin_expected");
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let str_var = crate::hygienic_ident("__verin_s");
     let version_u8 = version.as_u8();
     let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
@@ -998,37 +1038,43 @@ fn expand_uuid_version(
             /// UUID version nibble did not match the required RFC 9562 version.
             WrongVersion {
                 /// Required RFC 9562 version (`1`, `3`, `4`, `5`, `6`, `7`, or `8`).
-                expected: u8,
+                expected: ::core::primitive::u8,
                 /// Observed 4-bit version nibble (`0..=15`).
-                actual: u8,
+                actual: ::core::primitive::u8,
             },
         }
 
         impl #err_name {
-            fn from_core(err: ::verin::UuidVersionError) -> Self {
-                match err {
+            fn from_core(#err_var: ::verin::UuidVersionError) -> Self {
+                match #err_var {
                     ::verin::UuidVersionError::InvalidFormat => Self::InvalidFormat,
                     ::verin::UuidVersionError::InvalidVariant => Self::InvalidVariant,
-                    ::verin::UuidVersionError::WrongVersion { expected, actual } => {
-                        Self::WrongVersion { expected, actual }
-                    }
+                    ::verin::UuidVersionError::WrongVersion {
+                        expected: #expected_var,
+                        actual: #actual_var,
+                    } => Self::WrongVersion { expected: #expected_var, actual: #actual_var },
                 }
             }
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     Self::InvalidFormat => ::core::fmt::Formatter::write_str(
-                        f,
+                        #fmt_var,
                         "input is not a canonical 36-byte hyphenated UUID",
                     ),
                     Self::InvalidVariant => ::core::fmt::Formatter::write_str(
-                        f,
+                        #fmt_var,
                         "UUID variant must be RFC 4122 / RFC 9562",
                     ),
-                    Self::WrongVersion { expected, actual } => {
-                        ::core::write!(f, "expected UUID version {expected}, found version {actual}")
+                    Self::WrongVersion { expected: #expected_var, actual: #actual_var } => {
+                        ::core::write!(
+                            #fmt_var,
+                            "expected UUID version {}, found version {}",
+                            #expected_var,
+                            #actual_var,
+                        )
                     }
                 }
             }
@@ -1046,10 +1092,10 @@ fn expand_uuid_version(
             /// Returns an error variant when the UUID has a non-RFC-9562 variant
             /// (including nil/max) or a mismatched version nibble.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                 ::core::result::Result::map_err(
                     ::core::result::Result::map(
-                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw),
+                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var),
                         Self,
                     ),
                     #err_name::from_core,
@@ -1077,10 +1123,10 @@ fn expand_uuid_version(
             type Err = #err_name;
 
             #[inline]
-            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
+            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                 ::core::result::Result::map_err(
                     ::core::result::Result::map(
-                        ::verin::parse_uuid_version::<#version_u8>(s),
+                        ::verin::parse_uuid_version::<#version_u8>(#str_var),
                         Self,
                     ),
                     #err_name::from_core,
@@ -1585,6 +1631,22 @@ mod tests {
             let name = format_ident!("HugeDec");
             let dec_ty: syn::Type = syn::parse_quote!(Decimal);
             let over_96 = 1_i128 << 96;
+            let exact_96 = over_96 - 1;
+            assert!(
+                expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: dlit(-exact_96, 0),
+                        max: dlit(exact_96, 0),
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok()
+            );
             assert!(
                 expand_boundary_domain(
                     &vis,
@@ -2278,6 +2340,23 @@ mod proptests {
                 )
                 .is_err();
                 prop_assert!(err_float_inverted);
+
+                let dec_ty_exact: syn::Type = syn::parse_quote!(Decimal);
+                let exact_96 = (1_i128 << 96) - 1;
+                let ok_dec_max_mantissa = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty_exact,
+                    &BoundaryDomainArgs::DecimalRange {
+                        min: dlit(-exact_96, 0),
+                        max: dlit(exact_96, 0),
+                        max_scale: None,
+                    },
+                    false,
+                )
+                .is_ok();
+                prop_assert!(ok_dec_max_mantissa);
 
                 let uuid_ty: syn::Type = syn::parse_quote!(Uuid);
                 let uuid_out = expand_boundary_domain(

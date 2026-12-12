@@ -9,38 +9,45 @@ use syn::{Ident, Type};
 #[cfg(feature = "schemars")]
 fn emit_json_schema_impl(
     name: &Ident,
-    gen_param: &TokenStream,
+    gen_param: Option<&Ident>,
     body: &TokenStream,
     inline: bool,
 ) -> TokenStream {
     let schema_name = crate::unraw_ident(name);
     let inline_method = if inline {
         quote! {
-            fn inline_schema() -> bool {
+            fn inline_schema() -> ::core::primitive::bool {
                 true
             }
         }
     } else {
         TokenStream::new()
     };
+    let (shadow_fn, param_pat) = match gen_param {
+        Some(p) => (quote! { #[allow(dead_code)] fn #p() {} }, quote! { #p }),
+        None => (TokenStream::new(), quote! { _ }),
+    };
     quote! {
-        impl ::verin::__private::schemars::JsonSchema for #name {
-            fn schema_name() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::Cow::Borrowed(#schema_name)
-            }
+        const _: () = {
+            #shadow_fn
+            impl ::verin::__private::schemars::JsonSchema for #name {
+                fn schema_name() -> ::verin::__private::Cow<'static, ::core::primitive::str> {
+                    ::verin::__private::Cow::Borrowed(#schema_name)
+                }
 
-            fn schema_id() -> ::verin::__private::Cow<'static, str> {
-                ::verin::__private::type_schema_id::<Self>()
-            }
+                fn schema_id() -> ::verin::__private::Cow<'static, ::core::primitive::str> {
+                    ::verin::__private::type_schema_id::<Self>()
+                }
 
-            #inline_method
+                #inline_method
 
-            fn json_schema(
-                #gen_param: &mut ::verin::__private::SchemarsGenerator,
-            ) -> ::verin::__private::schemars::Schema {
-                #body
+                fn json_schema(
+                    #param_pat: &mut ::verin::__private::SchemarsGenerator,
+                ) -> ::verin::__private::schemars::Schema {
+                    #body
+                }
             }
-        }
+        };
     }
 }
 
@@ -50,7 +57,7 @@ fn emit_json_schema_impl(
 pub fn emit_domain_json_schema(name: &Ident) -> TokenStream {
     emit_json_schema_impl(
         name,
-        &quote!(_gen),
+        None,
         &quote!(::verin::__private::schema_to_schemars(&<Self as ::verin::DomainType>::schema())),
         true,
     )
@@ -68,7 +75,7 @@ pub fn emit_domain_json_schema(_name: &Ident) -> TokenStream {
 pub fn emit_float_json_schema(name: &Ident, inner_ty: &Type) -> TokenStream {
     emit_json_schema_impl(
         name,
-        &quote!(_gen),
+        None,
         &quote!(
             ::verin::__private::float_domain_schemars::<#inner_ty>(
                 &<Self as ::verin::DomainType>::schema()
@@ -87,12 +94,7 @@ pub fn emit_float_json_schema(_name: &Ident, _inner_ty: &Type) -> TokenStream {
 /// (`minLength: 1`, `maxLength: 2048`, `pattern: "^https?://"`).
 #[cfg(feature = "schemars")]
 pub fn emit_http_url_json_schema(name: &Ident) -> TokenStream {
-    emit_json_schema_impl(
-        name,
-        &quote!(_gen),
-        &quote!(::verin::__private::http_url_schemars()),
-        true,
-    )
+    emit_json_schema_impl(name, None, &quote!(::verin::__private::http_url_schemars()), true)
 }
 
 #[cfg(not(feature = "schemars"))]
@@ -110,7 +112,7 @@ pub fn emit_uuid_json_schema(
     let version = version.as_u8();
     emit_json_schema_impl(
         name,
-        &quote!(_gen),
+        None,
         &quote!(::verin::__private::uuid_version_schemars::<#version>()),
         true,
     )
@@ -134,6 +136,7 @@ pub fn emit_vec_json_schema(
     max_items: Option<usize>,
     unique_items: bool,
 ) -> TokenStream {
+    let gen_param = crate::hygienic_ident("__verin_generator");
     let max_expr = if let Some(m) = max_items {
         quote! { ::core::option::Option::Some(#m) }
     } else {
@@ -141,13 +144,13 @@ pub fn emit_vec_json_schema(
     };
     emit_json_schema_impl(
         name,
-        &quote!(generator),
+        Some(&gen_param),
         &quote! {
             ::verin::__private::domain_seq_schemars(
                 #min_items,
                 #max_expr,
                 #unique_items,
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(generator),
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#gen_param),
             )
         },
         false,
@@ -174,14 +177,15 @@ pub fn emit_map_json_schema(
     min_entries: usize,
     max_entries: usize,
 ) -> TokenStream {
+    let gen_param = crate::hygienic_ident("__verin_generator");
     emit_json_schema_impl(
         name,
-        &quote!(generator),
+        Some(&gen_param),
         &quote! {
             ::verin::__private::model_map_schemars(
                 #min_entries,
                 #max_entries,
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#map_ty>(generator),
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#map_ty>(#gen_param),
             )
         },
         false,
@@ -203,7 +207,7 @@ pub fn emit_map_json_schema(
 pub fn emit_closed_set_json_schema(name: &Ident) -> TokenStream {
     emit_json_schema_impl(
         name,
-        &quote!(_gen),
+        None,
         &quote!(::verin::__private::schema_to_schemars(&::verin::Schema::of_closed_set::<Self>())),
         true,
     )
@@ -225,9 +229,13 @@ pub struct ModelSchemaField {
 /// Emit `impl schemars::JsonSchema` for a `#[verin::model]` struct as a strict
 /// closed JSON object (`additionalProperties: false`, every field required).
 #[cfg(feature = "schemars")]
-pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> TokenStream {
+pub fn emit_model_json_schema(
+    name: &Ident,
+    gen_param: &Ident,
+    fields: &[ModelSchemaField],
+) -> TokenStream {
     let uses_generator = fields.iter().any(|f| f.uses_generator);
-    let gen_param = if uses_generator { quote!(generator) } else { quote!(_gen) };
+    let param = if uses_generator { Some(gen_param) } else { None };
     let entries: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -238,7 +246,7 @@ pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> Toke
         .collect();
     emit_json_schema_impl(
         name,
-        &gen_param,
+        param,
         &quote! {
             ::verin::__private::model_object_schemars(&[
                 #(#entries,)*
@@ -249,7 +257,11 @@ pub fn emit_model_json_schema(name: &Ident, fields: &[ModelSchemaField]) -> Toke
 }
 
 #[cfg(not(feature = "schemars"))]
-pub fn emit_model_json_schema(_name: &Ident, _fields: &[ModelSchemaField]) -> TokenStream {
+pub fn emit_model_json_schema(
+    _name: &Ident,
+    _gen_param: &Ident,
+    _fields: &[ModelSchemaField],
+) -> TokenStream {
     TokenStream::new()
 }
 
@@ -261,7 +273,7 @@ fn emit_arbitrary_impl(name: &Ident, body: &TokenStream) -> TokenStream {
             type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
 
             fn arbitrary_with(
-                _args: (),
+                _: (),
             ) -> ::verin::__private::proptest::strategy::BoxedStrategy<Self> {
                 #body
             }
@@ -498,8 +510,7 @@ pub fn emit_map_arbitrary(
 
 /// Field strategy descriptor for `#[verin::model]` `Arbitrary` generation.
 #[cfg_attr(not(feature = "proptest"), allow(dead_code))]
-pub struct ModelArbField<'a> {
-    pub ident: &'a Ident,
+pub struct ModelArbField {
     pub strat_expr: TokenStream,
 }
 
@@ -507,39 +518,45 @@ pub struct ModelArbField<'a> {
 #[cfg(feature = "proptest")]
 pub fn emit_model_arbitrary(
     name: &Ident,
-    first: &ModelArbField<'_>,
-    rest: &[ModelArbField<'_>],
+    first: &ModelArbField,
+    rest: &[ModelArbField],
 ) -> TokenStream {
     let mut combined_strat = first.strat_expr.clone();
-    let first_ident = first.ident;
-    let mut combined_pat = quote! { #first_ident };
-    for field in rest {
+    let first_arg = crate::hygienic_ident("__verin_arg_0");
+    let mut combined_pat = quote! { #first_arg };
+    let mut args = vec![first_arg];
+    for (idx, field) in rest.iter().enumerate() {
         let strat = &field.strat_expr;
-        let ident = field.ident;
+        let arg = crate::hygienic_ident(&format!("__verin_arg_{}", idx + 1));
         combined_strat = quote! { (#combined_strat, #strat) };
-        combined_pat = quote! { (#combined_pat, #ident) };
+        combined_pat = quote! { (#combined_pat, #arg) };
+        args.push(arg);
     }
-    let idents: Vec<&Ident> =
-        core::iter::once(first.ident).chain(rest.iter().map(|f| f.ident)).collect();
-    emit_arbitrary_impl(
+    let impl_tokens = emit_arbitrary_impl(
         name,
         &quote! {
             ::verin::__private::proptest::strategy::Strategy::boxed(
                 ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
                     #combined_strat,
                     "admissible model",
-                    |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#idents),*)),
+                    |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#args),*)),
                 ),
             )
         },
-    )
+    );
+    quote! {
+        const _: () = {
+            #(#[allow(dead_code)] fn #args() {})*
+            #impl_tokens
+        };
+    }
 }
 
 #[cfg(not(feature = "proptest"))]
 pub fn emit_model_arbitrary(
     _name: &Ident,
-    _first: &ModelArbField<'_>,
-    _rest: &[ModelArbField<'_>],
+    _first: &ModelArbField,
+    _rest: &[ModelArbField],
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -627,14 +644,19 @@ mod tests {
                 schema_expr: quote!(generator.subschema_for::<Tag>()),
                 uses_generator: true,
             }];
-            let static_rendered = emit_model_json_schema(&name, &static_fields).to_string();
-            let gen_rendered = emit_model_json_schema(&name, &gen_fields).to_string();
+            let gen_param = format_ident!("__verin_generator");
+            let static_rendered =
+                emit_model_json_schema(&name, &gen_param, &static_fields).to_string();
+            let gen_rendered = emit_model_json_schema(&name, &gen_param, &gen_fields).to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(static_rendered.contains("JsonSchema for Booking"));
-                assert!(static_rendered.contains("_gen :"));
+                assert!(
+                    static_rendered
+                        .contains("_ : & mut :: verin :: __private :: SchemarsGenerator")
+                );
                 assert!(static_rendered.contains("model_object_schemars"));
-                assert!(gen_rendered.contains("generator :"));
+                assert!(gen_rendered.contains("__verin_generator :"));
                 assert!(gen_rendered.contains("\"tag\""));
             }
             #[cfg(not(feature = "schemars"))]
@@ -974,10 +996,8 @@ mod tests {
         fn emits_model_arbitrary_for_single_and_multi_fields() {
             let name = format_ident!("Window");
 
-            let a = format_ident!("a");
-            let b = format_ident!("b");
-            let field_a = ModelArbField { ident: &a, strat_expr: quote!(strat_a()) };
-            let field_b = ModelArbField { ident: &b, strat_expr: quote!(strat_b()) };
+            let field_a = ModelArbField { strat_expr: quote!(strat_a()) };
+            let field_b = ModelArbField { strat_expr: quote!(strat_b()) };
             let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
             let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
             #[cfg(feature = "proptest")]
@@ -1559,10 +1579,8 @@ mod proptests {
             fn emits_model_strategy_for_single_and_multi_fields(suffix in 1u32..500u32) {
                 let name = format_ident!("Mod{suffix}");
 
-                let a = format_ident!("a");
-                let b = format_ident!("b");
-                let field_a = ModelArbField { ident: &a, strat_expr: quote!(strat_a()) };
-                let field_b = ModelArbField { ident: &b, strat_expr: quote!(strat_b()) };
+                let field_a = ModelArbField { strat_expr: quote!(strat_a()) };
+                let field_b = ModelArbField { strat_expr: quote!(strat_b()) };
                 let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
                 let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
                 #[cfg(feature = "proptest")]
@@ -1607,14 +1625,15 @@ mod proptests {
                     },
                     uses_generator: uses_gen,
                 };
-                let rendered = emit_model_json_schema(&name, &[field]).to_string();
+                let gen_param = format_ident!("__verin_generator");
+                let rendered = emit_model_json_schema(&name, &gen_param, &[field]).to_string();
                 #[cfg(feature = "schemars")]
                 {
                     prop_assert!(rendered.contains("model_object_schemars"));
                     if uses_gen {
-                        prop_assert!(rendered.contains("generator :"));
+                        prop_assert!(rendered.contains("__verin_generator :"));
                     } else {
-                        prop_assert!(rendered.contains("_gen :"));
+                        prop_assert!(rendered.contains("_ : & mut :: verin :: __private :: SchemarsGenerator"));
                     }
                 }
                 #[cfg(not(feature = "schemars"))]

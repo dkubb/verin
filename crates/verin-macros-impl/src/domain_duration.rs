@@ -124,6 +124,10 @@ pub fn expand_duration_domain(
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let val_var = crate::hygienic_ident("__verin_val");
+    let fmt_var = crate::hygienic_ident("__verin_f");
 
     // Auto-canonicalize ranges pinned to `Duration::ZERO` or `Duration::MAX`
     // into one-sided `AtMost` / `AtLeast` so no unreachable `BelowMin` or
@@ -169,13 +173,13 @@ pub fn expand_duration_domain(
                     }
 
                     impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                             match self {
-                                Self::BelowMin { value } => {
-                                    ::core::write!(f, "duration {value:?} is below the allowed minimum")
+                                Self::BelowMin { value: #val_var } => {
+                                    ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
                                 }
-                                Self::AboveMax { value } => {
-                                    ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
+                                Self::AboveMax { value: #val_var } => {
+                                    ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
                                 }
                             }
                         }
@@ -184,13 +188,13 @@ pub fn expand_duration_domain(
                     impl ::core::error::Error for #err_name {}
                 },
                 quote! {
-                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
-                            ::core::result::Result::Err(#err_name::BelowMin { value })
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
-                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
-                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }
                 },
@@ -214,10 +218,10 @@ pub fn expand_duration_domain(
                     }
 
                     impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                             match self {
-                                Self::BelowMin { value } => {
-                                    ::core::write!(f, "duration {value:?} is below the allowed minimum")
+                                Self::BelowMin { value: #val_var } => {
+                                    ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
                                 }
                             }
                         }
@@ -226,10 +230,10 @@ pub fn expand_duration_domain(
                     impl ::core::error::Error for #err_name {}
                 },
                 quote! {
-                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(::verin::BelowMin { value }) => {
-                            ::core::result::Result::Err(#err_name::BelowMin { value })
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
                     }
                 },
@@ -253,10 +257,10 @@ pub fn expand_duration_domain(
                     }
 
                     impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                             match self {
-                                Self::AboveMax { value } => {
-                                    ::core::write!(f, "duration {value:?} exceeds the allowed maximum")
+                                Self::AboveMax { value: #val_var } => {
+                                    ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
                                 }
                             }
                         }
@@ -265,10 +269,10 @@ pub fn expand_duration_domain(
                     impl ::core::error::Error for #err_name {}
                 },
                 quote! {
-                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(raw) {
-                        ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                        ::core::result::Result::Err(::verin::AboveMax { value }) => {
-                            ::core::result::Result::Err(#err_name::AboveMax { value })
+                    match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }
                 },
@@ -290,7 +294,7 @@ pub fn expand_duration_domain(
         emit_duration_arbitrary(name, arb_min, arb_max)
     };
 
-    let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |#val_var| #val_var };
     let carrier_check = quote! {
         #[allow(clippy::implicit_return)]
         const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
@@ -314,7 +318,9 @@ pub fn expand_duration_domain(
             ///
             /// Returns an error variant when `raw` violates the duration bounds.
             #[inline]
-            #vis const fn try_new(raw: ::core::time::Duration) -> ::core::result::Result<Self, #err_name> {
+            #vis const fn try_new(
+                #raw_var: ::core::time::Duration,
+            ) -> ::core::result::Result<Self, #err_name> {
                 #try_new_map
             }
 
@@ -323,11 +329,11 @@ pub fn expand_duration_domain(
             /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
-            #vis const fn const_from_secs<const SECS: u64>() -> Self {
+            #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
                 const {
                     #[allow(clippy::panic)]
                     match Self::try_new(::core::time::Duration::from_secs(SECS)) {
-                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
                 }
@@ -338,11 +344,11 @@ pub fn expand_duration_domain(
             /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
-            #vis const fn const_from_millis<const MS: u64>() -> Self {
+            #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
                 const {
                     #[allow(clippy::panic)]
                     match Self::try_new(::core::time::Duration::from_millis(MS)) {
-                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
                 }
@@ -353,11 +359,11 @@ pub fn expand_duration_domain(
             /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
-            #vis const fn const_from_nanos<const NANOS: u64>() -> Self {
+            #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
                 const {
                     #[allow(clippy::panic)]
                     match Self::try_new(::core::time::Duration::from_nanos(NANOS)) {
-                        ::core::result::Result::Ok(value) => value,
+                        ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
                 }
@@ -386,8 +392,8 @@ pub fn expand_duration_domain(
             type Error = #err_name;
 
             #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
 
             #[inline]
@@ -411,8 +417,10 @@ pub fn expand_duration_domain(
             }
 
             #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
+            fn from_refined(
+                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+            ) -> Self {
+                Self(#refined_var)
             }
 
             #[inline]
@@ -439,8 +447,10 @@ pub fn expand_duration_domain(
             type Error = #err_name;
 
             #[inline]
-            fn try_from(raw: ::core::time::Duration) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_from(
+                #raw_var: ::core::time::Duration,
+            ) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
         }
 
@@ -590,7 +600,7 @@ mod tests {
             )
             .to_string();
             assert!(in_range.contains(
-                "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | v | v ;"
+                "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | __verin_val | __verin_val ;"
             ));
             assert!(in_range.contains("DurationInRange"));
             assert!(in_range.contains("BelowMin"));
@@ -870,7 +880,7 @@ mod proptests {
                     expand_duration_domain(&vis, &name, &[], &dur_ty, &any_constraint, false)
                         .to_string();
                 prop_assert!(rendered_any.contains(
-                    "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | v | v ;"
+                    "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | __verin_val | __verin_val ;"
                 ));
                 prop_assert!(rendered_any.contains("DomainType"));
                 prop_assert!(rendered_any.contains("const_from_secs"));

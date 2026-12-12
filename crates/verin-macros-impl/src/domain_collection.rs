@@ -79,6 +79,10 @@ pub fn expand_collection_domain(
     args: &CollectionDomainArgs,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let fmt_var = crate::hygienic_ident("__verin_f");
 
     match &args.kind {
         CollectionKind::Map { len_entries } => {
@@ -109,11 +113,11 @@ pub fn expand_collection_domain(
                     ///
                     /// Returns an error variant when `raw` violates the entry count bound.
                     #[inline]
-                    #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                        match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
-                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(::verin::LenError { actual }) => {
-                                ::core::result::Result::Err(#err_name::Len { actual })
+                    #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                            ::core::result::Result::Err(::verin::LenError { actual: #actual_var }) => {
+                                ::core::result::Result::Err(#err_name::Len { actual: #actual_var })
                             }
                         }
                     }
@@ -121,14 +125,14 @@ pub fn expand_collection_domain(
                     /// Number of entries currently in the map.
                     #[inline]
                     #[must_use]
-                    #vis fn len(&self) -> usize {
+                    #vis fn len(&self) -> ::core::primitive::usize {
                         ::verin::__private::BTreeMap::len(::verin::Refined::as_inner(&self.0))
                     }
 
                     /// Returns `true` when the map contains no entries.
                     #[inline]
                     #[must_use]
-                    #vis fn is_empty(&self) -> bool {
+                    #vis fn is_empty(&self) -> ::core::primitive::bool {
                         ::verin::__private::BTreeMap::is_empty(::verin::Refined::as_inner(&self.0))
                     }
 
@@ -166,15 +170,15 @@ pub fn expand_collection_domain(
                     /// Map entry count fell outside the allowed range.
                     Len {
                         /// Observed entry count.
-                        actual: usize,
+                        actual: ::core::primitive::usize,
                     },
                 }
 
                 impl ::core::fmt::Display for #err_name {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                         match self {
-                            Self::Len { actual } => {
-                                ::core::write!(f, "collection length {actual} is out of allowed range")
+                            Self::Len { actual: #actual_var } => {
+                                ::core::write!(#fmt_var, "collection length {} is out of allowed range", #actual_var)
                             }
                         }
                     }
@@ -193,8 +197,8 @@ pub fn expand_collection_domain(
                     type Error = #err_name;
 
                     #[inline]
-                    fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(raw)
+                    fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#raw_var)
                     }
 
                     #[inline]
@@ -218,8 +222,10 @@ pub fn expand_collection_domain(
                     }
 
                     #[inline]
-                    fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                        Self(refined)
+                    fn from_refined(
+                        #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                    ) -> Self {
+                        Self(#refined_var)
                     }
 
                     #[inline]
@@ -246,8 +252,8 @@ pub fn expand_collection_domain(
                     type Error = #err_name;
 
                     #[inline]
-                    fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(raw)
+                    fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#raw_var)
                     }
                 }
 
@@ -283,25 +289,29 @@ enum VecSpec<'a> {
     DistinctOnly(&'a VecDistinct),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_distinct_tokens(
     vis: &Visibility,
     name: &Ident,
     elem_ty: &Type,
     distinct: &VecDistinct,
+    fmt_var: &Ident,
+    index_var: &Ident,
     helper_items: &mut Vec<TokenStream>,
     err_variants: &mut Vec<TokenStream>,
     display_arms: &mut Vec<TokenStream>,
 ) -> TokenStream {
+    let items_var = crate::hygienic_ident("__verin_items");
     err_variants.push(quote! {
         /// A duplicate entry was detected.
         Duplicate {
             /// Zero-based index of the duplicate item.
-            index: usize,
+            index: ::core::primitive::usize,
         },
     });
     display_arms.push(quote! {
-        Self::Duplicate { index } => {
-            ::core::write!(f, "duplicate entry at index {index}")
+        Self::Duplicate { index: #index_var } => {
+            ::core::write!(#fmt_var, "duplicate entry at index {}", #index_var)
         }
     });
     match distinct {
@@ -317,9 +327,9 @@ fn build_distinct_tokens(
                 impl ::verin::DistinctChecker<#elem_ty> for #checker_ident {
                     #[inline]
                     fn check_distinct(
-                        items: &[#elem_ty],
+                        #items_var: &[#elem_ty],
                     ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                        ::verin::check_distinct_by(items, #key_fn)
+                        ::verin::check_distinct_by(#items_var, #key_fn)
                     }
                 }
             });
@@ -338,6 +348,13 @@ fn expand_vec_domain(
     spec: VecSpec<'_>,
     no_proptest: bool,
 ) -> TokenStream {
+    let raw_var = crate::hygienic_ident("__verin_raw");
+    let refined_var = crate::hygienic_ident("__verin_refined");
+    let item_var = crate::hygienic_ident("__verin_item");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let actual_var = crate::hygienic_ident("__verin_actual");
+    let index_var = crate::hygienic_ident("__verin_index");
+    let fmt_var = crate::hygienic_ident("__verin_f");
     let resolved_elem_ty: Type =
         syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
     let elem_ty = &resolved_elem_ty;
@@ -356,12 +373,12 @@ fn expand_vec_domain(
                 /// Collection length fell outside the allowed range.
                 Len {
                     /// Observed item count.
-                    actual: usize,
+                    actual: ::core::primitive::usize,
                 },
             });
             display_arms.push(quote! {
-                Self::Len { actual } => {
-                    ::core::write!(f, "collection length {actual} is out of allowed range")
+                Self::Len { actual: #actual_var } => {
+                    ::core::write!(#fmt_var, "collection length {} is out of allowed range", #actual_var)
                 }
             });
             let lp = quote! { ::verin::LenItems<#min, #max> };
@@ -372,6 +389,8 @@ fn expand_vec_domain(
                         name,
                         elem_ty,
                         d,
+                        &fmt_var,
+                        &index_var,
                         &mut helper_items,
                         &mut err_variants,
                         &mut display_arms,
@@ -379,12 +398,12 @@ fn expand_vec_domain(
                     (
                         quote! { ::verin::And<#lp, #dp> },
                         quote! {
-                            match err {
-                                ::verin::Either::Left(::verin::LenError { actual }) => {
-                                    #err_name::Len { actual }
+                            match #err_var {
+                                ::verin::Either::Left(::verin::LenError { actual: #actual_var }) => {
+                                    #err_name::Len { actual: #actual_var }
                                 }
-                                ::verin::Either::Right(::verin::DuplicateError { index }) => {
-                                    #err_name::Duplicate { index }
+                                ::verin::Either::Right(::verin::DuplicateError { index: #index_var }) => {
+                                    #err_name::Duplicate { index: #index_var }
                                 }
                             }
                         },
@@ -394,8 +413,10 @@ fn expand_vec_domain(
                 None => (
                     lp,
                     quote! {
-                        match err {
-                            ::verin::LenError { actual } => #err_name::Len { actual },
+                        match #err_var {
+                            ::verin::LenError { actual: #actual_var } => {
+                                #err_name::Len { actual: #actual_var }
+                            }
                         }
                     },
                     min >= 1,
@@ -408,6 +429,8 @@ fn expand_vec_domain(
                 name,
                 elem_ty,
                 d,
+                &fmt_var,
+                &index_var,
                 &mut helper_items,
                 &mut err_variants,
                 &mut display_arms,
@@ -415,8 +438,10 @@ fn expand_vec_domain(
             (
                 dp,
                 quote! {
-                    match err {
-                        ::verin::DuplicateError { index } => #err_name::Duplicate { index },
+                    match #err_var {
+                        ::verin::DuplicateError { index: #index_var } => {
+                            #err_name::Duplicate { index: #index_var }
+                        }
                     }
                 },
                 false,
@@ -501,10 +526,10 @@ fn expand_vec_domain(
             ///
             /// Returns an error variant when `raw` violates any collection constraint.
             #[inline]
-            #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw) {
-                    ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                    ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                    ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
                 }
             }
 
@@ -515,10 +540,10 @@ fn expand_vec_domain(
             /// Returns an error variant and leaves `self` unchanged if pushing
             /// `item` would violate any collection constraint.
             #[inline]
-            #vis fn try_push(&mut self, item: #elem_ty) -> ::core::result::Result<(), #err_name> {
-                match ::verin::Refined::try_push(&mut self.0, item) {
+            #vis fn try_push(&mut self, #item_var: #elem_ty) -> ::core::result::Result<(), #err_name> {
+                match ::verin::Refined::try_push(&mut self.0, #item_var) {
                     ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
-                    ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
+                    ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
                 }
             }
 
@@ -541,6 +566,24 @@ fn expand_vec_domain(
     };
 
     let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
+        let verus_map_err = match spec {
+            VecSpec::Len(_, _, Some(_)) => quote! {
+                match err {
+                    ::verin::Either::Left(::verin::LenError { actual }) => #err_name::Len { actual },
+                    ::verin::Either::Right(::verin::DuplicateError { index }) => #err_name::Duplicate { index },
+                }
+            },
+            VecSpec::Len(_, _, None) => quote! {
+                match err {
+                    ::verin::LenError { actual } => #err_name::Len { actual },
+                }
+            },
+            VecSpec::DistinctOnly(_) => quote! {
+                match err {
+                    ::verin::DuplicateError { index } => #err_name::Duplicate { index },
+                }
+            },
+        };
         let verus_tokens = emit_vec_verus(
             vis,
             name,
@@ -550,7 +593,7 @@ fn expand_vec_domain(
             &pred_ty,
             err_name,
             vk,
-            &map_err_expr,
+            &verus_map_err,
         );
         (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
@@ -569,7 +612,7 @@ fn expand_vec_domain(
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     #(#display_arms)*
                 }
@@ -589,8 +632,8 @@ fn expand_vec_domain(
             type Error = #err_name;
 
             #[inline]
-            fn try_new(raw: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
 
             #[inline]
@@ -614,8 +657,10 @@ fn expand_vec_domain(
             }
 
             #[inline]
-            fn from_refined(refined: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(refined)
+            fn from_refined(
+                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+            ) -> Self {
+                Self(#refined_var)
             }
 
             #[inline]
@@ -649,8 +694,8 @@ fn expand_vec_domain(
             type Error = #err_name;
 
             #[inline]
-            fn try_from(raw: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(raw)
+            fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                Self::try_new(#raw_var)
             }
         }
 

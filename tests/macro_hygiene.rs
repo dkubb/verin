@@ -7,6 +7,7 @@
     clippy::missing_panics_doc,
     clippy::missing_errors_doc,
     clippy::wrong_self_convention,
+    clippy::used_underscore_items,
     dead_code,
     unused_imports
 )]
@@ -303,5 +304,326 @@ mod trait_import_hijacking {
             let json = serde_json::to_string(&ok).unwrap();
             assert_eq!(json, r#"{"lo":2,"hi":8}"#);
         }
+    }
+}
+
+/// Shadowed primitive aliases must not break macro-generated signatures or impls.
+#[allow(non_camel_case_types)]
+mod shadowed_primitives {
+    use std::collections::BTreeMap;
+
+    type bool = ();
+    type char = ();
+    type str = ();
+    type u8 = ();
+    type u32 = ();
+    type u64 = ();
+    type usize = ();
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SmallNum(::core::primitive::u8);
+
+    #[verin::domain(index_below(4))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Slot(::core::primitive::usize);
+
+    #[verin::domain(10ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Delay(::core::time::Duration);
+
+    #[verin::domain(normalize(trim), chars(1..=8), bytes(1..=16), each_char(ascii_alphanumeric), normal_relative_path, borrowed = PathSlugRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PathSlug(String);
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Items(Vec<::core::primitive::u8>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Table(BTreeMap<::core::primitive::u8, ::core::primitive::u8>);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Flag {
+        #[verin(wire = "on")]
+        On,
+        #[verin(wire = "off")]
+        Off,
+    }
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct UnitF64(::core::primitive::f64);
+
+    #[cfg(feature = "decimal")]
+    #[verin::domain(0.01..=10.00, max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Amount(rust_decimal::Decimal);
+
+    #[cfg(feature = "url")]
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Link(url::Url);
+
+    #[cfg(feature = "uuid")]
+    #[verin::domain(uuid_v4)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Id(uuid::Uuid);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Record {
+        #[verin(1..=10)]
+        count: ::core::primitive::u8,
+    }
+
+    #[test]
+    fn domains_and_models_compile_and_run_under_shadowed_primitives() {
+        assert_eq!(*SmallNum::try_new(5).unwrap().as_inner(), 5);
+        assert_eq!(*Slot::try_new(2).unwrap().as_inner(), 2);
+        assert_eq!(Delay::const_from_millis::<25>().as_inner().as_millis(), 25);
+        let slug = PathSlug::try_new("  abc ".to_owned()).unwrap();
+        assert_eq!(slug.as_str(), "abc");
+        assert_eq!(slug.as_domain_ref().as_str(), "abc");
+        assert_eq!(Items::try_new(vec![1, 2]).unwrap().as_inner().len(), 2);
+        assert_eq!(Table::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
+        assert_eq!(Flag::parse("on").unwrap(), Flag::On);
+        assert_eq!(*UnitF64::try_new(0.5).unwrap().as_inner(), 0.5);
+        assert_eq!(*Record::try_new(3).unwrap().count(), 3);
+        assert!(Record::try_new_all_capped(1, 0).is_err());
+    }
+}
+
+/// Caller types (`A`, `D`, `S`, `T`, `__VerinVisitor`, `__VerinKeySeed`) and
+/// caller constants (`raw`, `value`, `f`, `serializer`, `_gen`, `__verin_key`,
+/// `__verin_field_0`, `_verin_drop`, `v`) must not collide with macro output.
+#[allow(non_upper_case_globals, non_camel_case_types)]
+mod colliding_serde_and_consts {
+    struct A;
+    struct D;
+    struct S;
+    struct T;
+    type __VerinVisitor = u8;
+    type __VerinKeySeed = u8;
+
+    const raw: u8 = 0;
+    const value: u8 = 0;
+    const f: u8 = 0;
+    const serializer: u8 = 0;
+    const _gen: u8 = 0;
+    const __verin_key: u8 = 0;
+    const __verin_field_0: u8 = 0;
+    const _verin_drop: u8 = 0;
+    const v: u8 = 0;
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BoundInt(u8);
+
+    #[verin::domain(normalize(trim), chars(1..=8), borrowed = BoundStrRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BoundStr(String);
+
+    #[verin::domain(10ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BoundDur(core::time::Duration);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum BoundSet {
+        Alpha,
+        Beta,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BoundModel {
+        #[verin(1..=10)]
+        a: u8,
+        #[verin(1..=10)]
+        b: u8,
+    }
+
+    #[test]
+    fn macros_ignore_colliding_caller_types_and_consts() {
+        assert_eq!(*BoundInt::try_new(42).unwrap().as_inner(), 42);
+        assert_eq!(BoundStr::try_new(" ok ".to_owned()).unwrap().as_str(), "ok");
+        assert_eq!(BoundDur::const_from_millis::<20>().as_inner().as_millis(), 20);
+        assert_eq!(BoundSet::parse("Alpha").unwrap(), BoundSet::Alpha);
+        let m = BoundModel::try_new(2, 3).unwrap();
+        assert_eq!((*m.a(), *m.b()), (2, 3));
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&m).unwrap();
+            let round: BoundModel = serde_json::from_str(&json).unwrap();
+            assert_eq!(round, m);
+        }
+    }
+}
+
+/// Unqualified callbacks must not be shadowed by model field names or generated
+/// locals, and a field named `__verin_model_seal` must get a fresh seal field.
+mod callback_and_seal_hygiene {
+    fn check(m: &CallbackModel) -> bool {
+        *m.check() <= *m.__verin_model_seal()
+    }
+
+    fn __verin_candidate(m: &CallbackModel) -> bool {
+        *m.check() >= 1
+    }
+
+    fn __verin_collector(m: &CallbackModel) -> bool {
+        *m.__verin_model_seal() <= 10
+    }
+
+    fn __verin_max_errors(m: &CallbackModel) -> bool {
+        *m.check() + *m.__verin_model_seal() <= 20
+    }
+
+    #[verin::model]
+    #[verin::check(BadOrder, "check must be <= seal", check)]
+    #[verin::check(BadCand, "check must be >= 1", __verin_candidate)]
+    #[verin::check(BadColl, "seal must be <= 10", __verin_collector)]
+    #[verin::check(BadCap, "sum must be <= 20", __verin_max_errors)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CallbackModel {
+        #[verin(1..=10)]
+        check: u8,
+        #[verin(1..=10)]
+        __verin_model_seal: u8,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Row {
+        #[verin(1..=100)]
+        id: u8,
+    }
+
+    fn items(r: &Row) -> &u8 {
+        r.id()
+    }
+
+    fn _args(r: &Row) -> &u8 {
+        r.id()
+    }
+
+    #[verin::domain(len(1..=4), distinct_by(items), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UniqueRows(Vec<Row>);
+
+    #[verin::domain(len(1..=4), distinct_by(_args), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UniqueRows2(Vec<Row>);
+
+    #[test]
+    fn callbacks_and_seal_field_are_hygienic() {
+        let m = CallbackModel::try_new(2, 5).unwrap();
+        assert_eq!((*m.check(), *m.__verin_model_seal()), (2, 5));
+        assert!(CallbackModel::try_new(8, 2).is_err());
+        assert!(CallbackModel::try_new_all(8, 2).is_err());
+
+        let r1 = Row::try_new(1).unwrap();
+        let r2 = Row::try_new(2).unwrap();
+        assert!(UniqueRows::try_new(vec![r1, r2]).is_ok());
+        assert!(UniqueRows::try_new(vec![r1, r1]).is_err());
+        assert!(UniqueRows2::try_new(vec![r1, r2]).is_ok());
+    }
+}
+
+/// Models with `Self`-referencing field types must rewrite `Self` outside
+/// `impl Self` blocks (such as `const _: () = { assert_value::<...>() }`).
+mod recursive_self_model {
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Node {
+        #[verin(1..=100)]
+        val: u8,
+        next: Option<Box<Self>>,
+        tag: [u8; Self::SIZE],
+    }
+
+    impl Node {
+        pub const SIZE: usize = 2;
+    }
+
+    #[test]
+    fn recursive_self_model_constructs_and_roundtrips() {
+        let tail = Node::try_new(1, None, [0, 1]).unwrap();
+        let head = Node::try_new(2, Some(Box::new(tail)), [2, 3]).unwrap();
+        assert_eq!(*head.val(), 2);
+        assert_eq!(*head.next().as_ref().unwrap().val(), 1);
+        assert_eq!(*head.tag(), [2, 3]);
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&head).unwrap();
+            let decoded: Node = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, head);
+        }
+    }
+}
+
+/// Custom string predicates whose `Error = core::convert::Infallible` must
+/// compile cleanly even under `#[forbid(unreachable_code)]`.
+#[forbid(unreachable_code)]
+mod infallible_custom_predicate {
+    pub struct AlwaysOk;
+    impl verin::Predicate<str> for AlwaysOk {
+        type Error = core::convert::Infallible;
+        fn check(_value: &str) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    pub struct AlsoOk;
+    impl verin::Predicate<str> for AlsoOk {
+        type Error = core::convert::Infallible;
+        fn check(_value: &str) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[verin::domain(predicate(AlwaysOk))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StandaloneOk(String);
+
+    #[verin::domain(predicate(AlwaysOk), predicate(AlsoOk))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DoubleOk(String);
+
+    #[verin::domain(predicate(AlwaysOk), bytes(1..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LeftCombinedOk(String);
+
+    #[verin::domain(bytes(1..=8), predicate(AlwaysOk))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RightCombinedOk(String);
+
+    #[verin::domain(normalize(trim), predicate(AlwaysOk), borrowed = NormOkRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct NormOk(String);
+
+    #[verin::domain(normalize(trim), bytes(1..=8), predicate(AlwaysOk), borrowed = NormCombinedRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct NormCombinedOk(String);
+
+    #[test]
+    fn infallible_custom_predicates_compile_under_forbid_unreachable_code() {
+        assert_eq!(StandaloneOk::try_new("hi".to_owned()).unwrap().as_str(), "hi");
+        assert_eq!(DoubleOk::try_new("hi".to_owned()).unwrap().as_str(), "hi");
+        assert_eq!(LeftCombinedOk::try_new("hi".to_owned()).unwrap().as_str(), "hi");
+        assert!(LeftCombinedOk::try_new(String::new()).is_err());
+        assert_eq!(RightCombinedOk::try_new("hi".to_owned()).unwrap().as_str(), "hi");
+        assert!(RightCombinedOk::try_new(String::new()).is_err());
+        let n = NormOk::try_new("  hi ".to_owned()).unwrap();
+        assert_eq!(n.as_str(), "hi");
+        assert!(NormOkRef::try_new(" hi ").is_err());
+        assert_eq!(NormOkRef::try_new("hi").unwrap().as_str(), "hi");
+        let nc = NormCombinedOk::try_new("  ok ".to_owned()).unwrap();
+        assert_eq!(nc.as_str(), "ok");
+        assert!(NormCombinedRef::try_new(" ok ").is_err());
+        assert!(NormCombinedRef::try_new("").is_err());
     }
 }

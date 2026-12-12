@@ -2,7 +2,7 @@
 //! `#[verin::check(Variant, "message", Self::method)]` cross-field invariants.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
@@ -332,7 +332,7 @@ fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<String>) -> Ide
 
 fn constraint_tokens(
     constraint: &FieldConstraint,
-    field_ty: &Type,
+    field_ty: &TokenStream,
 ) -> (TokenStream, TokenStream, TokenStream) {
     match constraint {
         FieldConstraint::DateRange(range) => {
@@ -418,13 +418,8 @@ fn constraint_tokens(
     }
 }
 
-fn field_arb_spec<'a>(
-    ident: &'a Ident,
-    field_ty: &Type,
-    constraint: Option<&FieldConstraint>,
-) -> ModelArbField<'a> {
+fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) -> ModelArbField {
     let fallback_any = || ModelArbField {
-        ident,
         strat_expr: quote! { ::verin::__private::proptest::arbitrary::any::<#field_ty>() },
     };
     let Some(c) = constraint else {
@@ -510,19 +505,20 @@ fn field_arb_spec<'a>(
             )
         },
     };
-    ModelArbField { ident, strat_expr }
+    ModelArbField { strat_expr }
 }
 
 fn field_schema_spec(
     ident: Ident,
-    field_ty: &Type,
+    field_ty: &TokenStream,
+    gen_param: &Ident,
     constrained: Option<(&FieldConstraint, &TokenStream)>,
 ) -> ModelSchemaField {
     let Some((constraint, pred)) = constrained else {
         return ModelSchemaField {
             ident,
             schema_expr: quote! {
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(generator)
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(#gen_param)
             },
             uses_generator: true,
         };
@@ -552,7 +548,7 @@ fn field_schema_spec(
                         #max,
                         ::verin::__private::schemars::SchemaGenerator::subschema_for::<
                             <#field_ty as ::verin::__private::SeqCarrier>::Elem,
-                        >(generator),
+                        >(#gen_param),
                     )
                 },
                 uses_generator: true,
@@ -567,7 +563,7 @@ fn field_schema_spec(
                         #min,
                         #max,
                         ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(
-                            generator,
+                            #gen_param,
                         ),
                     )
                 },
@@ -747,7 +743,9 @@ fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
 struct ModelField {
     clean: TokenStream,
     ident: Ident,
+    arg_ident: Ident,
     ty: Type,
+    resolved_ty: TokenStream,
     pred_ty: Option<TokenStream>,
     constraint: Option<FieldConstraint>,
 }
@@ -809,21 +807,40 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let field_names_set: std::collections::BTreeSet<String> =
         named.named.iter().filter_map(|f| f.ident.as_ref().map(crate::unraw_ident)).collect();
-    let collector_ident = fresh_local("__verin_collector", &field_names_set);
-    let candidate_ident = fresh_local("__verin_candidate", &field_names_set);
-    let max_errors_ident = fresh_local("__verin_max_errors", &field_names_set);
-    let err_local = fresh_local("__verin_err", &field_names_set);
-    let report_local = fresh_local("__verin_report", &field_names_set);
+    let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
+    let collector_ident = crate::hygienic_ident("__verin_collector");
+    let candidate_ident = crate::hygienic_ident("__verin_candidate");
+    let max_errors_ident = crate::hygienic_ident("__verin_max_errors");
+    let err_local = crate::hygienic_ident("__verin_err");
+    let report_local = crate::hygienic_ident("__verin_report");
+    let gen_param = crate::hygienic_ident("__verin_generator");
+    let f_var = crate::hygienic_ident("__verin_fmt");
+    let inner_var = crate::hygienic_ident("__verin_inner");
 
-    for (ident, field) in named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))) {
+    for (idx, (ident, field)) in
+        named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))).enumerate()
+    {
         if !matches!(field.vis, Visibility::Inherited) {
             return Err(syn::Error::new(
                 field.vis.span(),
                 "fields of `#[verin::model]` must be private to protect the construction boundary",
             ));
         }
+        if matches!(
+            crate::unraw_ident(ident).as_str(),
+            "try_new" | "try_new_all" | "try_new_all_capped" | "into_parts"
+        ) {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!(
+                    "field `{ident}` collides with generated method `{ident}` on `#[verin::model]`"
+                ),
+            ));
+        }
 
         let ty = &field.ty;
+        let resolved_ty = crate::replace_self_tokens(ty.to_token_stream(), name);
+        let arg_ident = crate::hygienic_ident(&format!("__verin_arg_{idx}"));
         let mut kept_attrs = Vec::new();
         let mut field_constraint: Option<FieldConstraint> = None;
 
@@ -843,7 +860,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 let expected_min = range.min();
                                 gates.push(quote! {
                                     const _: () = assert!(
-                                        <#ty as ::verin::Numeric>::MIN_I128 == #expected_min,
+                                        <#resolved_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
                                         "carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed"
                                     );
                                 });
@@ -853,7 +870,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 let expected_max = range.max();
                                 gates.push(quote! {
                                     const _: () = assert!(
-                                        <#ty as ::verin::Numeric>::MAX_I128 == #expected_max,
+                                        <#resolved_ty as ::verin::Numeric>::MAX_I128 == #expected_max,
                                         "carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed"
                                     );
                                 });
@@ -872,7 +889,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         let clean = quote! {
             #(#kept_attrs)*
-            #ident: #ty
+            #ident: #resolved_ty
         };
 
         let getter_doc = format!("Borrow the validated `{ident}` field.");
@@ -880,7 +897,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #[doc = #getter_doc]
             #[inline]
             #[must_use]
-            #vis const fn #ident(&self) -> &#ty {
+            #vis const fn #ident(&self) -> &#resolved_ty {
                 &self.#ident
             }
         });
@@ -894,8 +911,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ) {
                 has_date_fields = true;
             }
-            let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, ty);
-            schema_fields.push(field_schema_spec(ident.clone(), ty, Some((constraint, &pred_ty))));
+            let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, &resolved_ty);
+            schema_fields.push(field_schema_spec(
+                ident.clone(),
+                &resolved_ty,
+                &gen_param,
+                Some((constraint, &pred_ty)),
+            ));
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
             }
@@ -918,15 +940,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #variant(#field_err_ty),
             });
             display_arms.push(quote! {
-                Self::#variant(inner) => ::core::write!(f, "field `{}`: {inner}", #field_label),
+                Self::#variant(#inner_var) => ::core::write!(#f_var, "field `{}`: {}", #field_label, #inner_var),
             });
             fast_checks.push(quote! {
-                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#resolved_ty>>::check(&#arg_ident) {
                     return ::core::result::Result::Err(#err_name::#variant(#err_local));
                 }
             });
             all_checks.push(quote! {
-                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#resolved_ty>>::check(&#arg_ident) {
                     ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant(#err_local));
                 }
             });
@@ -935,13 +957,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             if !is_verus_builtin_type(ty) {
                 all_unconstrained_builtin = false;
             }
-            schema_fields.push(field_schema_spec(ident.clone(), ty, None));
+            schema_fields.push(field_schema_spec(ident.clone(), &resolved_ty, &gen_param, None));
             None
         };
         fields.push(ModelField {
             clean,
             ident: ident.clone(),
+            arg_ident,
             ty: ty.clone(),
+            resolved_ty,
             pred_ty,
             constraint: field_constraint,
         });
@@ -952,7 +976,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     };
 
     let field_idents: Vec<Ident> = fields.iter().map(|f| f.ident.clone()).collect();
-    let field_tys: Vec<Type> = fields.iter().map(|f| f.ty.clone()).collect();
+    let arg_idents: Vec<Ident> = fields.iter().map(|f| f.arg_ident.clone()).collect();
+    let raw_field_tys: Vec<Type> = fields.iter().map(|f| f.ty.clone()).collect();
+    let field_tys: Vec<TokenStream> = fields.iter().map(|f| f.resolved_ty.clone()).collect();
     let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
 
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
@@ -987,7 +1013,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #variant,
         });
         display_arms.push(quote! {
-            Self::#variant => ::core::fmt::Formatter::write_str(f, #msg),
+            Self::#variant => ::core::fmt::Formatter::write_str(#f_var, #msg),
         });
         match &check.mode {
             CheckMode::SelfRef(expr) => {
@@ -1004,12 +1030,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
                 inv_fast_checks.push(quote! {
-                    if !(#exec_expr)(#(&#field_idents),*) {
+                    if !(#exec_expr)(#(&#arg_idents),*) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !(#exec_expr)(#(&#field_idents),*) {
+                    if !(#exec_expr)(#(&#arg_idents),*) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
@@ -1030,7 +1056,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     }
 
     let into_parts_ret = if let [single] = fields.as_slice() {
-        let ty = &single.ty;
+        let ty = &single.resolved_ty;
         quote! { #ty }
     } else {
         quote! { (#(#field_tys),*) }
@@ -1044,18 +1070,21 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let serde_fields: Vec<ModelSerdeField<'_>> = fields
         .iter()
-        .map(|f| ModelSerdeField { ident: &f.ident, ty: &f.ty, pred_ty: f.pred_ty.clone() })
+        .map(|f| ModelSerdeField {
+            ident: &f.ident,
+            ty: f.resolved_ty.clone(),
+            pred_ty: f.pred_ty.clone(),
+        })
         .collect();
     let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
-    let schema_impls = emit_model_json_schema(name, &schema_fields);
+    let schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
     let arb_impls = if no_proptest {
         TokenStream::new()
     } else {
-        let first_arb =
-            field_arb_spec(&first_field.ident, &first_field.ty, first_field.constraint.as_ref());
-        let rest_arb: Vec<ModelArbField<'_>> = rest_fields
+        let first_arb = field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
+        let rest_arb: Vec<ModelArbField> = rest_fields
             .iter()
-            .map(|f| field_arb_spec(&f.ident, &f.ty, f.constraint.as_ref()))
+            .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
             .collect();
         emit_model_arbitrary(name, &first_arb, &rest_arb)
     };
@@ -1079,7 +1108,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             &struct_attrs,
             &clean_fields,
             &field_idents,
-            &field_tys,
+            &raw_field_tys,
+            &seal_ident,
             &err_name,
             &verus_field_checks,
             &verus_checks,
@@ -1093,7 +1123,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #(#clean_fields,)*
                     /// Private construction seal preventing derive bypasses.
                     #[doc(hidden)]
-                    __verin_model_seal: ::verin::__private::ModelSeal,
+                    #seal_ident: ::verin::__private::ModelSeal,
                 }
 
                 impl #name {
@@ -1105,12 +1135,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     /// Returns the first field or invariant error encountered.
                     #[inline]
                     #[allow(clippy::too_many_arguments)]
-                    #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                    #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                         #(#fast_checks)*
                         #(#inv_fast_checks)*
                         ::core::result::Result::Ok(Self {
-                            #(#field_idents,)*
-                            __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                            #(#field_idents: #arg_idents,)*
+                            #seal_ident: ::verin::__private::ModelSeal::new(),
                         })
                     }
 
@@ -1134,8 +1164,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                 ::core::option::Option::None => {
                     ::core::result::Result::Ok(Self {
-                        #(#field_idents,)*
-                        __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                        #(#field_idents: #arg_idents,)*
+                        #seal_ident: ::verin::__private::ModelSeal::new(),
                     })
                 }
             }
@@ -1157,8 +1187,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             quote! {
                 #(#fast_checks)*
                 ::core::result::Result::Ok(Self {
-                    #(#field_idents,)*
-                    __verin_model_seal: #seal_init,
+                    #(#field_idents: #arg_idents,)*
+                    #seal_ident: #seal_init,
                 })
             }
         } else {
@@ -1166,8 +1196,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#fast_checks)*
                 ::verin::__private::validate_candidate(
                     Self {
-                        #(#field_idents,)*
-                        __verin_model_seal: #seal_init,
+                        #(#field_idents: #arg_idents,)*
+                        #seal_ident: #seal_init,
                     },
                     #needs_drop_expr,
                     |#candidate_ident| {
@@ -1183,7 +1213,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#clean_fields,)*
                 /// Private construction seal preventing derive bypasses.
                 #[doc(hidden)]
-                __verin_model_seal: #seal_ty,
+                #seal_ident: #seal_ty,
             }
 
             impl #name {
@@ -1195,7 +1225,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 /// Returns the first field or invariant error encountered.
                 #[inline]
                 #[allow(clippy::too_many_arguments)]
-                #vis fn try_new(#(#field_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
                     #try_new_body
                 }
 
@@ -1216,8 +1246,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                     ::core::option::Option::None => {
                         ::core::result::Result::Ok(Self {
-                            #(#field_idents,)*
-                            __verin_model_seal: #seal_init,
+                            #(#field_idents: #arg_idents,)*
+                            #seal_ident: #seal_init,
                         })
                     }
                 }
@@ -1226,8 +1256,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             quote! {
                 ::verin::__private::validate_candidate(
                     Self {
-                        #(#field_idents,)*
-                        __verin_model_seal: #seal_init,
+                        #(#field_idents: #arg_idents,)*
+                        #seal_ident: #seal_init,
                     },
                     #needs_drop_expr,
                     |#candidate_ident| {
@@ -1250,8 +1280,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
                 ::verin::__private::validate_candidate(
                     Self {
-                        #(#field_idents,)*
-                        __verin_model_seal: #seal_init,
+                        #(#field_idents: #arg_idents,)*
+                        #seal_ident: #seal_init,
                     },
                     #needs_drop_expr,
                     |#candidate_ident| {
@@ -1280,9 +1310,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #[inline]
             #[allow(clippy::too_many_arguments)]
             #vis fn try_new_all(
-                #(#field_idents: #field_tys),*
+                #(#arg_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#field_idents),*)
+                Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#arg_idents),*)
             }
 
             /// Bounded multi-error constructor with an explicit error cap.
@@ -1293,8 +1323,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #[inline]
             #[allow(clippy::too_many_arguments)]
             #vis fn try_new_all_capped(
-                #max_errors_ident: usize,
-                #(#field_idents: #field_tys),*
+                #max_errors_ident: ::core::primitive::usize,
+                #(#arg_idents: #field_tys),*
             ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
                 let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
                 #try_new_all_body
@@ -1307,15 +1337,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         try_new_all_block
     };
 
+    let assert_val_fn = crate::hygienic_ident("__verin_assert_value");
+    let assert_fields_fn = crate::hygienic_ident("__verin_assert_model_fields");
+    let assert_t_param = crate::hygienic_ident("__VerinValueT");
+
     Ok(quote! {
         #(#gates)*
 
         const _: () = {
-            fn assert_value<T: ::verin::Value>() {}
-            fn assert_model_fields() {
-                #( assert_value::<#field_tys>(); )*
+            fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
+            fn #assert_fields_fn() {
+                #( #assert_val_fn::<#field_tys>(); )*
             }
-            let _ = assert_model_fields;
+            let _ = #assert_fields_fn;
         };
 
         /// Domain validation error returned when constructing this model.
@@ -1326,7 +1360,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
                     #(#display_arms)*
                 }
@@ -1655,7 +1689,7 @@ mod tests {
                 "MIN_I128 == 0i128",
                 "MAX_I128 == 255i128",
                 "BadOrder ,",
-                "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (f , \"end before start\")",
+                "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (__verin_fmt , \"end before start\")",
                 ":: verin :: DateInRange < 738945i32 , 743023i32 >",
                 ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
                 ":: verin :: DateAtLeast < 739252i32 >",
@@ -1896,15 +1930,32 @@ mod tests {
                 quote!(
                     pub struct HygieneModel {
                         #[verin(1..=10)]
-                        __verin_collector: u8,
+                        __verin_model_seal: u8,
                         #[verin(1..=10)]
                         __map: u8,
+                        next: Option<Box<Self>>,
                     }
                 ),
             )
             .unwrap()
             .to_string();
-            assert!(hygiene_model.contains("__verin_collector_"));
+            assert!(hygiene_model.contains("__verin_model_seal_ :"));
+            assert!(hygiene_model.contains("Option < Box < HygieneModel > >"));
+            for colliding in ["try_new", "try_new_all", "try_new_all_capped", "into_parts"] {
+                let fld = quote::format_ident!("{colliding}");
+                assert!(
+                    expand(
+                        &quote!(),
+                        quote!(
+                            pub struct BadMethodCollision {
+                                #[verin(1..=10)]
+                                #fld: u8,
+                            }
+                        ),
+                    )
+                    .is_err()
+                );
+            }
 
             for bad in [
                 quote!(
@@ -2688,7 +2739,7 @@ mod proptests {
                     "MIN_I128 == 0i128",
                     "MAX_I128 == 255i128",
                     "BadOrder ,",
-                    "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (f , \"end before start\")",
+                    "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (__verin_fmt , \"end before start\")",
                     ":: verin :: DateInRange < 738945i32 , 743023i32 >",
                     ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
                     ":: verin :: DateAtLeast < 739252i32 >",
@@ -2914,15 +2965,31 @@ mod proptests {
                     quote!(
                         pub struct #name {
                             #[verin(1..=10)]
-                            __verin_collector: u8,
+                            __verin_model_seal: u8,
                             #[verin(1..=10)]
                             __map: u8,
+                            next: Option<Box<Self>>,
                         }
                     ),
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(ok_hygiene.contains("__verin_collector_"));
+                let expected_self_rewritten = format!("Option < Box < {name} > >");
+                prop_assert!(ok_hygiene.contains("__verin_model_seal_ :"));
+                prop_assert!(ok_hygiene.contains(&expected_self_rewritten));
+                for colliding in ["try_new", "try_new_all", "try_new_all_capped", "into_parts"] {
+                    let fld = format_ident!("{colliding}");
+                    let res = expand(
+                        &quote!(),
+                        quote!(
+                            pub struct #name {
+                                #[verin(1..=10)]
+                                #fld: u8,
+                            }
+                        ),
+                    );
+                    prop_assert!(res.is_err());
+                }
 
                 let full_u8_model = expand(
                     &quote!(),

@@ -10,30 +10,41 @@ use syn::{Ident, Type};
 /// (`Refined<Inner, Pred>`) when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
 pub fn emit_refined_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
+    let ser_ty = crate::hygienic_ident("__VerinSer");
+    let de_ty = crate::hygienic_ident("__VerinDe");
+    let serializer = crate::hygienic_ident("__verin_serializer");
+    let deserializer = crate::hygienic_ident("__verin_deserializer");
     quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            #[inline]
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                ::verin::__private::serde::Serialize::serialize(&self.0, serializer)
-            }
-        }
+        const _: () = {
+            #[allow(dead_code)]
+            fn #serializer() {}
+            #[allow(dead_code)]
+            fn #deserializer() {}
 
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            #[inline]
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                ::core::result::Result::map(
-                    <::verin::Refined<#inner_ty, #pred_ty> as ::verin::__private::serde::Deserialize<'de>>::deserialize(
-                        deserializer,
-                    ),
-                    Self,
-                )
+            impl ::verin::__private::serde::Serialize for #name {
+                #[inline]
+                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                    &self,
+                    #serializer: #ser_ty,
+                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                    ::verin::__private::serde::Serialize::serialize(&self.0, #serializer)
+                }
             }
-        }
+
+            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                #[inline]
+                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    ::core::result::Result::map(
+                        <::verin::Refined<#inner_ty, #pred_ty> as ::verin::__private::serde::Deserialize<'de>>::deserialize(
+                            #deserializer,
+                        ),
+                        Self,
+                    )
+                }
+            }
+        };
     }
 }
 
@@ -49,40 +60,54 @@ pub fn emit_string_serde(
     cap_expr: &TokenStream,
     has_normalizers: bool,
 ) -> TokenStream {
+    let ser_ty = crate::hygienic_ident("__VerinSer");
+    let de_ty = crate::hygienic_ident("__VerinDe");
+    let serializer = crate::hygienic_ident("__verin_serializer");
+    let deserializer = crate::hygienic_ident("__verin_deserializer");
+    let raw = crate::hygienic_ident("__verin_raw");
     let effective_cap = if has_normalizers {
         quote! { ::verin::__private::StrCap::with_normalization_slack(#cap_expr) }
     } else {
         cap_expr.clone()
     };
     quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            #[inline]
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                ::verin::__private::serde::Serializer::serialize_str(
-                    serializer,
-                    ::verin::__private::String::as_str(Self::as_inner(self)),
-                )
-            }
-        }
+        const _: () = {
+            #[allow(dead_code)]
+            fn #serializer() {}
+            #[allow(dead_code)]
+            fn #deserializer() {}
+            #[allow(dead_code)]
+            fn #raw() {}
 
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            #[inline]
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                let raw = ::verin::__private::deserialize_capped_string(
-                    deserializer,
-                    #effective_cap,
-                )?;
-                ::core::result::Result::map_err(
-                    Self::try_new(raw),
-                    ::verin::__private::serde::de::Error::custom,
-                )
+            impl ::verin::__private::serde::Serialize for #name {
+                #[inline]
+                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                    &self,
+                    #serializer: #ser_ty,
+                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                    ::verin::__private::serde::Serializer::serialize_str(
+                        #serializer,
+                        ::verin::__private::String::as_str(Self::as_inner(self)),
+                    )
+                }
             }
-        }
+
+            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                #[inline]
+                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    let #raw = ::verin::__private::deserialize_capped_string(
+                        #deserializer,
+                        #effective_cap,
+                    )?;
+                    ::core::result::Result::map_err(
+                        Self::try_new(#raw),
+                        ::verin::__private::serde::de::Error::custom,
+                    )
+                }
+            }
+        };
     }
 }
 
@@ -111,35 +136,49 @@ pub fn emit_decimal_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStrea
 /// when `url-serde` is enabled.
 #[cfg(feature = "url-serde")]
 pub fn emit_url_serde(name: &Ident) -> TokenStream {
+    let ser_ty = crate::hygienic_ident("__VerinSer");
+    let de_ty = crate::hygienic_ident("__VerinDe");
+    let serializer = crate::hygienic_ident("__verin_serializer");
+    let deserializer = crate::hygienic_ident("__verin_deserializer");
+    let raw = crate::hygienic_ident("__verin_raw");
     quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            #[inline]
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                ::verin::__private::serde::Serializer::serialize_str(
-                    serializer,
-                    ::verin::__private::Url::as_str(Self::as_inner(self)),
-                )
-            }
-        }
+        const _: () = {
+            #[allow(dead_code)]
+            fn #serializer() {}
+            #[allow(dead_code)]
+            fn #deserializer() {}
+            #[allow(dead_code)]
+            fn #raw() {}
 
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            #[inline]
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                let raw = ::verin::__private::deserialize_capped_string(
-                    deserializer,
-                    ::verin::__private::StrCap::Bytes(::verin::HTTP_URL_MAX_LEN),
-                )?;
-                ::core::result::Result::map_err(
-                    <Self as ::core::str::FromStr>::from_str(&raw),
-                    ::verin::__private::serde::de::Error::custom,
-                )
+            impl ::verin::__private::serde::Serialize for #name {
+                #[inline]
+                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                    &self,
+                    #serializer: #ser_ty,
+                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                    ::verin::__private::serde::Serializer::serialize_str(
+                        #serializer,
+                        ::verin::__private::Url::as_str(Self::as_inner(self)),
+                    )
+                }
             }
-        }
+
+            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                #[inline]
+                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    let #raw = ::verin::__private::deserialize_capped_string(
+                        #deserializer,
+                        ::verin::__private::StrCap::Bytes(::verin::HTTP_URL_MAX_LEN),
+                    )?;
+                    ::core::result::Result::map_err(
+                        <Self as ::core::str::FromStr>::from_str(&#raw),
+                        ::verin::__private::serde::de::Error::custom,
+                    )
+                }
+            }
+        };
     }
 }
 
@@ -165,35 +204,49 @@ pub fn emit_uuid_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) 
 /// Emit `Serialize` + wire-length-capped `Deserialize` for `#[verin::closed_set]`.
 #[cfg(feature = "serde")]
 pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream {
+    let ser_ty = crate::hygienic_ident("__VerinSer");
+    let de_ty = crate::hygienic_ident("__VerinDe");
+    let serializer = crate::hygienic_ident("__verin_serializer");
+    let deserializer = crate::hygienic_ident("__verin_deserializer");
+    let raw = crate::hygienic_ident("__verin_raw");
     quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            #[inline]
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                ::verin::__private::serde::Serializer::serialize_str(
-                    serializer,
-                    <Self as ::verin::ClosedSet>::as_str(*self),
-                )
-            }
-        }
+        const _: () = {
+            #[allow(dead_code)]
+            fn #serializer() {}
+            #[allow(dead_code)]
+            fn #deserializer() {}
+            #[allow(dead_code)]
+            fn #raw() {}
 
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            #[inline]
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                let raw = ::verin::__private::deserialize_capped_string(
-                    deserializer,
-                    ::verin::__private::StrCap::Bytes(#max_wire_bytes),
-                )?;
-                ::core::result::Result::map_err(
-                    <Self as ::verin::ClosedSet>::parse(&raw),
-                    ::verin::__private::serde::de::Error::custom,
-                )
+            impl ::verin::__private::serde::Serialize for #name {
+                #[inline]
+                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                    &self,
+                    #serializer: #ser_ty,
+                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                    ::verin::__private::serde::Serializer::serialize_str(
+                        #serializer,
+                        <Self as ::verin::ClosedSet>::as_str(*self),
+                    )
+                }
             }
-        }
+
+            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                #[inline]
+                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    let #raw = ::verin::__private::deserialize_capped_string(
+                        #deserializer,
+                        ::verin::__private::StrCap::Bytes(#max_wire_bytes),
+                    )?;
+                    ::core::result::Result::map_err(
+                        <Self as ::verin::ClosedSet>::parse(&#raw),
+                        ::verin::__private::serde::de::Error::custom,
+                    )
+                }
+            }
+        };
     }
 }
 
@@ -206,7 +259,7 @@ pub fn emit_closed_set_serde(_name: &Ident, _max_wire_bytes: usize) -> TokenStre
 #[cfg_attr(not(feature = "serde"), allow(dead_code))]
 pub struct ModelSerdeField<'a> {
     pub ident: &'a Ident,
-    pub ty: &'a Type,
+    pub ty: TokenStream,
     pub pred_ty: Option<TokenStream>,
 }
 
@@ -226,11 +279,30 @@ pub fn emit_model_serde(
     #[cfg(feature = "chrono-serde")]
     let _ = has_date_fields;
 
+    let ser_ty = crate::hygienic_ident("__VerinSer");
+    let de_ty = crate::hygienic_ident("__VerinDe");
+    let key_de_ty = crate::hygienic_ident("__VerinKeyDe");
+    let acc_ty = crate::hygienic_ident("__VerinAccess");
+    let key_seed = crate::hygienic_ident("__VerinKeySeed");
+    let visitor = crate::hygienic_ident("__VerinVisitor");
+    let fields_const = crate::hygienic_ident("__VERIN_FIELDS");
+    let serializer = crate::hygienic_ident("__verin_serializer");
+    let deserializer = crate::hygienic_ident("__verin_deserializer");
+    let state = crate::hygienic_ident("__verin_state");
+    let map = crate::hygienic_ident("__verin_map");
+    let seq = crate::hygienic_ident("__verin_seq");
+    let key_var = crate::hygienic_ident("__verin_key");
+    let val_var = crate::hygienic_ident("__verin_val");
+    let other_var = crate::hygienic_ident("__verin_other");
+    let fmt_var = crate::hygienic_ident("__verin_f");
+    let hr_var = crate::hygienic_ident("__verin_human_readable");
+
     let struct_name_str = crate::unraw_ident(name);
     let field_count = fields.len();
     let field_names: Vec<String> = fields.iter().map(|f| crate::unraw_ident(f.ident)).collect();
-    let local_idents: Vec<Ident> =
-        (0..fields.len()).map(|idx| quote::format_ident!("__verin_field_{idx}")).collect();
+    let local_idents: Vec<Ident> = (0..fields.len())
+        .map(|idx| crate::hygienic_ident(&format!("__verin_field_{idx}")))
+        .collect();
     let ser_map_fields: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -238,7 +310,7 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(ident);
             quote! {
                 ::verin::__private::serde::ser::SerializeMap::serialize_entry(
-                    &mut __verin_state,
+                    &mut #state,
                     #key,
                     &self.#ident,
                 )?;
@@ -252,7 +324,7 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(ident);
             quote! {
                 ::verin::__private::serde::ser::SerializeStruct::serialize_field(
-                    &mut __verin_state,
+                    &mut #state,
                     #key,
                     &self.#ident,
                 )?;
@@ -264,7 +336,7 @@ pub fn emit_model_serde(
         .iter()
         .zip(&local_idents)
         .map(|(f, local)| {
-            let ty = f.ty;
+            let ty = &f.ty;
             quote! { let mut #local: ::core::option::Option<#ty> = ::core::option::Option::None; }
         })
         .collect();
@@ -273,18 +345,18 @@ pub fn emit_model_serde(
         .iter()
         .zip(&local_idents)
         .map(|(f, local)| {
-            let ty = f.ty;
+            let ty = &f.ty;
             let key = crate::unraw_ident(f.ident);
             let next_val = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
                     ::verin::__private::serde::de::MapAccess::next_value_seed(
-                        &mut __verin_map,
+                        &mut #map,
                         <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
                     )?
                 }
             } else {
                 quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut __verin_map)?
+                    ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map)?
                 }
             };
             quote! {
@@ -318,22 +390,22 @@ pub fn emit_model_serde(
         .zip(&local_idents)
         .enumerate()
         .map(|(idx, (f, local))| {
-            let ty = f.ty;
+            let ty = &f.ty;
             let next_elem = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
                     ::verin::__private::serde::de::SeqAccess::next_element_seed(
-                        &mut __verin_seq,
+                        &mut #seq,
                         <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
                     )?
                 }
             } else {
                 quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut __verin_seq)?
+                    ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq)?
                 }
             };
             quote! {
                 let #local = match #next_elem {
-                    ::core::option::Option::Some(__verin_val) => __verin_val,
+                    ::core::option::Option::Some(#val_var) => #val_var,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
                             ::verin::__private::serde::de::Error::invalid_length(#idx, &self),
@@ -348,136 +420,160 @@ pub fn emit_model_serde(
     let expecting_msg = format!("struct `{struct_name_str}`");
 
     quote! {
-        impl ::verin::__private::serde::Serialize for #name {
-            fn serialize<S: ::verin::__private::serde::Serializer>(
-                &self,
-                serializer: S,
-            ) -> ::core::result::Result<S::Ok, S::Error> {
-                if ::verin::__private::serde::Serializer::is_human_readable(&serializer) {
-                    let mut __verin_state = ::verin::__private::serde::Serializer::serialize_map(
-                        serializer,
-                        ::core::option::Option::Some(#field_count),
-                    )?;
-                    #(#ser_map_fields)*
-                    ::verin::__private::serde::ser::SerializeMap::end(__verin_state)
-                } else {
-                    let mut __verin_state = ::verin::__private::serde::Serializer::serialize_struct(
-                        serializer,
-                        #struct_name_str,
-                        #field_count,
-                    )?;
-                    #(#ser_fields)*
-                    ::verin::__private::serde::ser::SerializeStruct::end(__verin_state)
+        const _: () = {
+            #[allow(dead_code)]
+            fn #serializer() {}
+            #[allow(dead_code)]
+            fn #deserializer() {}
+            #[allow(dead_code)]
+            fn #state() {}
+            #[allow(dead_code)]
+            fn #map() {}
+            #[allow(dead_code)]
+            fn #seq() {}
+            #[allow(dead_code)]
+            fn #key_var() {}
+            #[allow(dead_code)]
+            fn #val_var() {}
+            #[allow(dead_code)]
+            fn #other_var() {}
+            #[allow(dead_code)]
+            fn #fmt_var() {}
+            #[allow(dead_code)]
+            fn #hr_var() {}
+            #(#[allow(dead_code)] fn #local_idents() {})*
+
+            impl ::verin::__private::serde::Serialize for #name {
+                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                    &self,
+                    #serializer: #ser_ty,
+                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                    if ::verin::__private::serde::Serializer::is_human_readable(&#serializer) {
+                        let mut #state = ::verin::__private::serde::Serializer::serialize_map(
+                            #serializer,
+                            ::core::option::Option::Some(#field_count),
+                        )?;
+                        #(#ser_map_fields)*
+                        ::verin::__private::serde::ser::SerializeMap::end(#state)
+                    } else {
+                        let mut #state = ::verin::__private::serde::Serializer::serialize_struct(
+                            #serializer,
+                            #struct_name_str,
+                            #field_count,
+                        )?;
+                        #(#ser_fields)*
+                        ::verin::__private::serde::ser::SerializeStruct::end(#state)
+                    }
                 }
             }
-        }
 
-        impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-            fn deserialize<D: ::verin::__private::serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> ::core::result::Result<Self, D::Error> {
-                const __VERIN_FIELDS: &[&str] = &[#(#field_names),*];
+            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    const #fields_const: &[&::core::primitive::str] = &[#(#field_names),*];
 
-                struct __VerinKeySeed;
-                impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for __VerinKeySeed {
-                    type Value = ::verin::__private::String;
+                    struct #key_seed;
+                    impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #key_seed {
+                        type Value = ::verin::__private::String;
 
-                    fn deserialize<D2: ::verin::__private::serde::Deserializer<'de>>(
-                        self,
-                        deserializer: D2,
-                    ) -> ::core::result::Result<Self::Value, D2::Error> {
-                        ::verin::__private::deserialize_capped_string(
-                            deserializer,
-                            ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
-                        )
-                    }
-                }
-
-                struct __VerinVisitor {
-                    human_readable: bool,
-                }
-                impl<'de> ::verin::__private::serde::de::Visitor<'de> for __VerinVisitor {
-                    type Value = #name;
-
-                    fn expecting(
-                        &self,
-                        f: &mut ::core::fmt::Formatter<'_>,
-                    ) -> ::core::fmt::Result {
-                        ::core::fmt::Formatter::write_str(f, #expecting_msg)
-                    }
-
-                    fn visit_seq<A: ::verin::__private::serde::de::SeqAccess<'de>>(
-                        self,
-                        mut __verin_seq: A,
-                    ) -> ::core::result::Result<Self::Value, A::Error> {
-                        if self.human_readable {
-                            return ::core::result::Result::Err(
-                                ::verin::__private::serde::de::Error::invalid_type(
-                                    ::verin::__private::serde::de::Unexpected::Seq,
-                                    &self,
-                                ),
-                            );
+                        fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                            self,
+                            #deserializer: #key_de_ty,
+                        ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
+                            ::verin::__private::deserialize_capped_string(
+                                #deserializer,
+                                ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
+                            )
                         }
-                        #(#seq_reads)*
-                        if ::core::option::Option::is_some(
-                            &::verin::__private::serde::de::SeqAccess::next_element::<
-                                ::verin::__private::serde::de::IgnoredAny,
-                            >(&mut __verin_seq)?,
-                        ) {
-                            return ::core::result::Result::Err(
-                                ::verin::__private::serde::de::Error::invalid_length(
-                                    #field_count + 1,
-                                    &self,
-                                ),
-                            );
-                        }
-                        ::core::result::Result::map_err(
-                            #name::try_new(#(#local_idents),*),
-                            ::verin::__private::serde::de::Error::custom,
-                        )
                     }
 
-                    fn visit_map<A: ::verin::__private::serde::de::MapAccess<'de>>(
-                        self,
-                        mut __verin_map: A,
-                    ) -> ::core::result::Result<Self::Value, A::Error> {
-                        #(#opt_decls)*
-                        while let ::core::option::Option::Some(__verin_key) =
-                            ::verin::__private::serde::de::MapAccess::next_key_seed(
-                                &mut __verin_map,
-                                __VerinKeySeed,
-                            )?
-                        {
-                            match ::verin::__private::String::as_str(&__verin_key) {
-                                #(#match_arms)*
-                                __verin_other => {
-                                    return ::core::result::Result::Err(
-                                        ::verin::__private::serde::de::Error::unknown_field(
-                                            __verin_other,
-                                            __VERIN_FIELDS,
-                                        ),
-                                    );
+                    struct #visitor {
+                        human_readable: ::core::primitive::bool,
+                    }
+                    impl<'de> ::verin::__private::serde::de::Visitor<'de> for #visitor {
+                        type Value = #name;
+
+                        fn expecting(
+                            &self,
+                            #fmt_var: &mut ::core::fmt::Formatter<'_>,
+                        ) -> ::core::fmt::Result {
+                            ::core::fmt::Formatter::write_str(#fmt_var, #expecting_msg)
+                        }
+
+                        fn visit_seq<#acc_ty: ::verin::__private::serde::de::SeqAccess<'de>>(
+                            self,
+                            mut #seq: #acc_ty,
+                        ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
+                            if self.human_readable {
+                                return ::core::result::Result::Err(
+                                    ::verin::__private::serde::de::Error::invalid_type(
+                                        ::verin::__private::serde::de::Unexpected::Seq,
+                                        &self,
+                                    ),
+                                );
+                            }
+                            #(#seq_reads)*
+                            if ::core::option::Option::is_some(
+                                &::verin::__private::serde::de::SeqAccess::next_element::<
+                                    ::verin::__private::serde::de::IgnoredAny,
+                                >(&mut #seq)?,
+                            ) {
+                                return ::core::result::Result::Err(
+                                    ::verin::__private::serde::de::Error::invalid_length(
+                                        #field_count + 1,
+                                        &self,
+                                    ),
+                                );
+                            }
+                            ::core::result::Result::map_err(
+                                #name::try_new(#(#local_idents),*),
+                                ::verin::__private::serde::de::Error::custom,
+                            )
+                        }
+
+                        fn visit_map<#acc_ty: ::verin::__private::serde::de::MapAccess<'de>>(
+                            self,
+                            mut #map: #acc_ty,
+                        ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
+                            #(#opt_decls)*
+                            while let ::core::option::Option::Some(#key_var) =
+                                ::verin::__private::serde::de::MapAccess::next_key_seed(
+                                    &mut #map,
+                                    #key_seed,
+                                )?
+                            {
+                                match ::verin::__private::String::as_str(&#key_var) {
+                                    #(#match_arms)*
+                                    #other_var => {
+                                        return ::core::result::Result::Err(
+                                            ::verin::__private::serde::de::Error::unknown_field(
+                                                #other_var,
+                                                #fields_const,
+                                            ),
+                                        );
+                                    }
                                 }
                             }
+                            #(#unwrap_fields)*
+                            ::core::result::Result::map_err(
+                                #name::try_new(#(#local_idents),*),
+                                ::verin::__private::serde::de::Error::custom,
+                            )
                         }
-                        #(#unwrap_fields)*
-                        ::core::result::Result::map_err(
-                            #name::try_new(#(#local_idents),*),
-                            ::verin::__private::serde::de::Error::custom,
-                        )
                     }
-                }
 
-                let __verin_human_readable =
-                    ::verin::__private::serde::Deserializer::is_human_readable(&deserializer);
-                ::verin::__private::serde::Deserializer::deserialize_struct(
-                    deserializer,
-                    #struct_name_str,
-                    __VERIN_FIELDS,
-                    __VerinVisitor { human_readable: __verin_human_readable },
-                )
+                    let #hr_var =
+                        ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
+                    ::verin::__private::serde::Deserializer::deserialize_struct(
+                        #deserializer,
+                        #struct_name_str,
+                        #fields_const,
+                        #visitor { human_readable: #hr_var },
+                    )
+                }
             }
-        }
+        };
     }
 }
 
@@ -631,10 +727,14 @@ mod tests {
             let name = format_ident!("Booking");
             let f1 = format_ident!("start");
             let f2 = format_ident!("end");
-            let ty: syn::Type = syn::parse_quote!(u8);
+            let ty = quote!(u8);
             let fields = [
-                ModelSerdeField { ident: &f1, ty: &ty, pred_ty: Some(quote!(::verin::AtMost<10>)) },
-                ModelSerdeField { ident: &f2, ty: &ty, pred_ty: None },
+                ModelSerdeField {
+                    ident: &f1,
+                    ty: ty.clone(),
+                    pred_ty: Some(quote!(::verin::AtMost<10>)),
+                },
+                ModelSerdeField { ident: &f2, ty, pred_ty: None },
             ];
             let plain_out = emit_model_serde(&name, &fields, false).to_string();
             let date_out = emit_model_serde(&name, &fields, true).to_string();
@@ -870,14 +970,14 @@ mod proptests {
                 let name = format_ident!("Model{suffix}");
                 let f_pred = format_ident!("pred_{suffix}");
                 let f_plain = format_ident!("plain_{suffix}");
-                let ty: syn::Type = syn::parse_quote!(u8);
+                let ty = quote!(u8);
                 let fields = [
                     ModelSerdeField {
                         ident: &f_pred,
-                        ty: &ty,
+                        ty: ty.clone(),
                         pred_ty: Some(quote!(::verin::AtMost<10>)),
                     },
-                    ModelSerdeField { ident: &f_plain, ty: &ty, pred_ty: None },
+                    ModelSerdeField { ident: &f_plain, ty, pred_ty: None },
                 ];
                 let rendered = emit_model_serde(&name, &fields, has_dates).to_string();
                 let empty_rendered = emit_model_serde(&name, &[], has_dates).to_string();
