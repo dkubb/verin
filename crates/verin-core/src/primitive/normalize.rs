@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use vstd::prelude::*;
 
 use crate::composition::{And, Chain};
-use crate::kernel::sealed::Sealed;
+use crate::kernel::sealed::SealedNormalizedPostcondition;
 use crate::kernel::{Normalize, Predicate};
 use crate::primitive::string::{IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed};
 
@@ -67,16 +67,63 @@ impl Normalize<String> for ToAsciiLowercase {
 
 /// Sealed marker certifying that pure string predicate `Self` is guaranteed to
 /// hold on the output of ingress normalizer `N`.
-pub trait NormalizedPostcondition<N: Normalize<String>>: Sealed + Predicate<str> {}
+///
+/// Downstream crates cannot certify foreign normalizers against built-in
+/// postconditions:
+///
+/// ```compile_fail
+/// use verin_core::kernel::Normalize;
+/// use verin_core::primitive::{IsTrimmed, NormalizedPostcondition};
+///
+/// struct ForeignAsciiTrim;
+/// impl Normalize<String> for ForeignAsciiTrim {
+///     fn normalize(raw: String) -> String {
+///         raw.trim_ascii().to_owned()
+///     }
+/// }
+///
+/// impl NormalizedPostcondition<ForeignAsciiTrim> for IsTrimmed {}
+/// ```
+pub trait NormalizedPostcondition<N: Normalize<String>>:
+    SealedNormalizedPostcondition<N> + Predicate<str>
+{
+}
 
+impl SealedNormalizedPostcondition<Trim> for IsTrimmed {}
 impl NormalizedPostcondition<Trim> for IsTrimmed {}
+
+impl SealedNormalizedPostcondition<TrimAscii> for IsAsciiTrimmed {}
 impl NormalizedPostcondition<TrimAscii> for IsAsciiTrimmed {}
+
+impl SealedNormalizedPostcondition<ToAsciiUppercase> for IsAsciiUppercase {}
 impl NormalizedPostcondition<ToAsciiUppercase> for IsAsciiUppercase {}
+
+impl SealedNormalizedPostcondition<ToAsciiLowercase> for IsAsciiLowercase {}
 impl NormalizedPostcondition<ToAsciiLowercase> for IsAsciiLowercase {}
+
+impl SealedNormalizedPostcondition<Chain<Trim, ToAsciiUppercase>>
+    for And<IsTrimmed, IsAsciiUppercase>
+{
+}
 impl NormalizedPostcondition<Chain<Trim, ToAsciiUppercase>> for And<IsTrimmed, IsAsciiUppercase> {}
+
+impl SealedNormalizedPostcondition<Chain<Trim, ToAsciiLowercase>>
+    for And<IsTrimmed, IsAsciiLowercase>
+{
+}
 impl NormalizedPostcondition<Chain<Trim, ToAsciiLowercase>> for And<IsTrimmed, IsAsciiLowercase> {}
+
+impl SealedNormalizedPostcondition<Chain<TrimAscii, ToAsciiUppercase>>
+    for And<IsAsciiTrimmed, IsAsciiUppercase>
+{
+}
 impl NormalizedPostcondition<Chain<TrimAscii, ToAsciiUppercase>>
     for And<IsAsciiTrimmed, IsAsciiUppercase>
+{
+}
+
+impl SealedNormalizedPostcondition<Chain<TrimAscii, ToAsciiLowercase>>
+    for And<IsAsciiTrimmed, IsAsciiLowercase>
 {
 }
 impl NormalizedPostcondition<Chain<TrimAscii, ToAsciiLowercase>>

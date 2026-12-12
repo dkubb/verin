@@ -11,7 +11,7 @@ use core::fmt::{self, Display, Formatter};
 use core::marker::PhantomData;
 
 use crate::composition::And;
-use crate::kernel::sealed::Sealed;
+use crate::kernel::sealed::{Sealed, SealedMapCarrier, SealedNonEmptyVec, SealedSeqCarrier};
 use crate::kernel::{Gate, Predicate, force_gate};
 use crate::primitive::string::LenGate;
 
@@ -60,12 +60,12 @@ impl<const MIN: usize> Gate for NonEmptyGate<MIN> {
 /// Sealed carrier trait exposing the resolved element type of `Vec<T>` so
 /// macro-generated schemas, samplers, and element methods work identically
 /// across explicit, qualified, and type-aliased `Vec` spellings.
-pub trait SeqCarrier: Sealed {
+pub trait SeqCarrier: SealedSeqCarrier {
     /// Resolved sequence element type.
     type Elem;
 }
 
-impl<T> Sealed for Vec<T> {}
+impl<T> SealedSeqCarrier for Vec<T> {}
 impl<T> SeqCarrier for Vec<T> {
     type Elem = T;
 }
@@ -73,14 +73,14 @@ impl<T> SeqCarrier for Vec<T> {
 /// Sealed carrier trait exposing the resolved key and value types of
 /// `BTreeMap<K, V>` so macro-generated schemas and samplers work identically
 /// across explicit, qualified, and type-aliased `BTreeMap` spellings.
-pub trait MapCarrier: Sealed {
+pub trait MapCarrier: SealedMapCarrier {
     /// Resolved map key type.
     type Key;
     /// Resolved map value type.
     type Value;
 }
 
-impl<K, V> Sealed for BTreeMap<K, V> {}
+impl<K, V> SealedMapCarrier for BTreeMap<K, V> {}
 impl<K, V> MapCarrier for BTreeMap<K, V> {
     type Key = K;
     type Value = V;
@@ -88,7 +88,27 @@ impl<K, V> MapCarrier for BTreeMap<K, V> {
 
 /// Sealed marker for `Vec<T>` predicates that statically guarantee at least
 /// one element (`len >= 1`).
-pub trait NonEmptyVec: Sealed {
+///
+/// Downstream crates cannot forge non-emptiness proofs on `And<Local, Local>`:
+///
+/// ```compile_fail
+/// use verin_core::composition::And;
+/// use verin_core::kernel::{AlwaysValidGate, Predicate};
+/// use verin_core::primitive::NonEmptyVec;
+///
+/// struct EmptyOk;
+/// impl Predicate<Vec<u8>> for EmptyOk {
+///     type Error = ();
+///     fn check(_: &Vec<u8>) -> Result<(), ()> {
+///         Ok(())
+///     }
+/// }
+///
+/// impl NonEmptyVec for And<EmptyOk, EmptyOk> {
+///     type NonEmptyGate = AlwaysValidGate;
+/// }
+/// ```
+pub trait NonEmptyVec: SealedNonEmptyVec {
     /// Compile-time gate certifying non-emptiness.
     type NonEmptyGate: Gate;
 }
@@ -96,11 +116,13 @@ pub trait NonEmptyVec: Sealed {
 /// Predicate requiring `MIN <= vec.len() <= MAX`.
 pub struct LenItems<const MIN: usize, const MAX: usize>;
 
-impl<const MIN: usize, const MAX: usize> Sealed for LenItems<MIN, MAX> {}
+impl<const MIN: usize, const MAX: usize> SealedNonEmptyVec for LenItems<MIN, MAX> {}
 
 impl<const MIN: usize, const MAX: usize> NonEmptyVec for LenItems<MIN, MAX> {
     type NonEmptyGate = NonEmptyGate<MIN>;
 }
+
+impl<L: NonEmptyVec, R> SealedNonEmptyVec for And<L, R> {}
 
 impl<L: NonEmptyVec, R> NonEmptyVec for And<L, R> {
     type NonEmptyGate = L::NonEmptyGate;
