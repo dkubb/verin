@@ -778,3 +778,37 @@ fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
         .is_err()
     );
 }
+
+#[test]
+fn capped_map_rejects_duplicate_keys_before_decoding_second_value() {
+    static VALUE_DECODES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct CountingVal(u8);
+    impl verin::Value for CountingVal {}
+    impl<'de> Deserialize<'de> for CountingVal {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            VALUE_DECODES.fetch_add(1, Ordering::SeqCst);
+            u8::deserialize(deserializer).map(Self)
+        }
+    }
+
+    #[verin::domain(normalize(trim, ascii_uppercase), chars(1..=8), each_char(ascii_uppercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct NormKey(String);
+
+    VALUE_DECODES.store(0, Ordering::SeqCst);
+    let err = serde_json::from_str::<Refined<BTreeMap<NormKey, CountingVal>, LenEntries<0, 4>>>(
+        r#"{"ab":1," AB ":"bad"}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("duplicate map key"), "unexpected error: {err}");
+    assert_eq!(VALUE_DECODES.load(Ordering::SeqCst), 1, "second value must never be decoded");
+    assert!(
+        serde_json::from_str::<Refined<BTreeMap<NormKey, CountingVal>, LenEntries<0, 4>>>(
+            r#"{"ab":"bad"}"#,
+        )
+        .is_err()
+    );
+}

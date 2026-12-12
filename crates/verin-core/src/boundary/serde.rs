@@ -512,17 +512,19 @@ where
             let mut out = BTreeMap::new();
             let mut seen = 0usize;
             while seen < self.max {
-                match map.next_entry::<K, V>()? {
-                    Some((k, v)) => {
-                        if out.insert(k, v).is_some() {
+                match map.next_key::<K>()? {
+                    Some(k) => {
+                        if out.contains_key(&k) {
                             return Err(de::Error::custom("duplicate map key"));
                         }
+                        let v = map.next_value::<V>()?;
+                        drop(out.insert(k, v));
                         seen += 1;
                     }
                     None => return Ok(out),
                 }
             }
-            if map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+            if map.next_key::<IgnoredAny>()?.is_some() {
                 return Err(de::Error::custom("map entry count exceeds ingress cap"));
             }
             Ok(out)
@@ -1146,17 +1148,24 @@ mod test_support {
         }
     }
 
+    #[derive(Clone, Copy)]
+    pub enum MapFailAt {
+        Key(usize),
+        Value(usize),
+    }
+
     pub struct CountingMapDe<'a> {
         pub total: usize,
         pub duplicate_key: bool,
-        pub fail_at: Option<usize>,
+        pub fail_at: Option<MapFailAt>,
         pub pulled: &'a AtomicUsize,
     }
 
     struct CountingMapAccess<'a> {
         remaining: usize,
         duplicate_key: bool,
-        fail_at: Option<usize>,
+        fail_at: Option<MapFailAt>,
+        last_idx: usize,
         pulled: &'a AtomicUsize,
     }
 
@@ -1172,7 +1181,8 @@ mod test_support {
             }
             self.remaining -= 1;
             let idx = self.pulled.fetch_add(1, Ordering::SeqCst);
-            if self.fail_at == Some(idx) {
+            self.last_idx = idx;
+            if matches!(self.fail_at, Some(MapFailAt::Key(i)) if i == idx) {
                 return Err(de::Error::custom("injected map entry error"));
             }
             let key = idx * usize::from(!self.duplicate_key);
@@ -1183,6 +1193,9 @@ mod test_support {
             &mut self,
             seed: V,
         ) -> Result<V::Value, Self::Error> {
+            if matches!(self.fail_at, Some(MapFailAt::Value(i)) if i == self.last_idx) {
+                return Err(de::Error::custom("injected map value error"));
+            }
             seed.deserialize(1_u8.into_deserializer())
         }
     }
@@ -1195,6 +1208,7 @@ mod test_support {
                 remaining: self.total,
                 duplicate_key: self.duplicate_key,
                 fail_at: self.fail_at,
+                last_idx: 0,
                 pulled: self.pulled,
             })
         }
@@ -1667,7 +1681,7 @@ mod tests {
         use serde::de::IntoDeserializer;
 
         use super::super::deserialize_capped_map;
-        use super::super::test_support::{CountingMapDe, TestErr};
+        use super::super::test_support::{CountingMapDe, MapFailAt, TestErr};
 
         #[test]
         fn enforces_streaming_cap_duplicate_rejection_and_error_paths() {
@@ -1705,36 +1719,49 @@ mod tests {
             );
             assert_eq!(p_over.load(Ordering::SeqCst), 4);
 
-            // Duplicate key rejected immediately on 2nd entry:
+            // Duplicate key rejected immediately on 2nd entry before decoding 2nd value:
             let p_dup = AtomicUsize::new(0);
-            assert!(
-                deserialize_capped_map::<usize, u8, _>(
-                    CountingMapDe {
-                        total: 100,
-                        duplicate_key: true,
-                        fail_at: None,
-                        pulled: &p_dup,
-                    },
-                    3
-                )
-                .is_err()
-            );
+            let dup_err = deserialize_capped_map::<usize, u8, _>(
+                CountingMapDe {
+                    total: 100,
+                    duplicate_key: true,
+                    fail_at: Some(MapFailAt::Value(1)),
+                    pulled: &p_dup,
+                },
+                3,
+            )
+            .unwrap_err();
+            assert!(alloc::format!("{dup_err}").contains("duplicate map key"));
             assert_eq!(p_dup.load(Ordering::SeqCst), 2);
 
-            // Entry decode error inside loop:
+            // Key decode error inside loop:
             let p_entry_err = AtomicUsize::new(0);
             assert!(
                 deserialize_capped_map::<usize, u8, _>(
                     CountingMapDe {
                         total: 3,
                         duplicate_key: false,
-                        fail_at: Some(0),
+                        fail_at: Some(MapFailAt::Key(0)),
                         pulled: &p_entry_err,
                     },
                     3
                 )
                 .is_err()
             );
+
+            // Value decode error inside loop:
+            let p_val_err = AtomicUsize::new(0);
+            let val_err = deserialize_capped_map::<usize, u8, _>(
+                CountingMapDe {
+                    total: 3,
+                    duplicate_key: false,
+                    fail_at: Some(MapFailAt::Value(0)),
+                    pulled: &p_val_err,
+                },
+                3,
+            )
+            .unwrap_err();
+            assert!(alloc::format!("{val_err}").contains("injected map value error"));
 
             // Post-cap error on MAX + 1 probe:
             let p_tail_err = AtomicUsize::new(0);
@@ -1743,7 +1770,7 @@ mod tests {
                     CountingMapDe {
                         total: 4,
                         duplicate_key: false,
-                        fail_at: Some(3),
+                        fail_at: Some(MapFailAt::Key(3)),
                         pulled: &p_tail_err,
                     },
                     3
@@ -3058,7 +3085,7 @@ mod proptests {
         use serde::de::IntoDeserializer;
 
         use super::super::deserialize_capped_map;
-        use super::super::test_support::{CountingMapDe, TestErr};
+        use super::super::test_support::{CountingMapDe, MapFailAt, TestErr};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -3092,23 +3119,52 @@ mod proptests {
                 prop_assert_eq!(p_over.load(Ordering::SeqCst), max + 1);
 
                 let p_dup = AtomicUsize::new(0);
-                let res_dup = deserialize_capped_map::<usize, u8, _>(
-                    CountingMapDe { total: max + 5, duplicate_key: true, fail_at: None, pulled: &p_dup },
+                let err_dup = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: max + 5,
+                        duplicate_key: true,
+                        fail_at: Some(MapFailAt::Value(1)),
+                        pulled: &p_dup,
+                    },
                     max,
-                );
-                prop_assert!(res_dup.is_err());
+                ).unwrap_err();
+                let dup_msg = alloc::format!("{err_dup}");
+                prop_assert!(dup_msg.contains("duplicate map key"));
                 prop_assert_eq!(p_dup.load(Ordering::SeqCst), 2);
 
                 let p_err = AtomicUsize::new(0);
                 let res_err = deserialize_capped_map::<usize, u8, _>(
-                    CountingMapDe { total: max, duplicate_key: false, fail_at: Some(0), pulled: &p_err },
+                    CountingMapDe {
+                        total: max,
+                        duplicate_key: false,
+                        fail_at: Some(MapFailAt::Key(0)),
+                        pulled: &p_err,
+                    },
                     max,
                 );
                 prop_assert!(res_err.is_err());
 
+                let p_val_err = AtomicUsize::new(0);
+                let err_val = deserialize_capped_map::<usize, u8, _>(
+                    CountingMapDe {
+                        total: max,
+                        duplicate_key: false,
+                        fail_at: Some(MapFailAt::Value(0)),
+                        pulled: &p_val_err,
+                    },
+                    max,
+                ).unwrap_err();
+                let val_msg = alloc::format!("{err_val}");
+                prop_assert!(val_msg.contains("injected map value error"));
+
                 let p_tail = AtomicUsize::new(0);
                 let res_tail = deserialize_capped_map::<usize, u8, _>(
-                    CountingMapDe { total: max + 1, duplicate_key: false, fail_at: Some(max), pulled: &p_tail },
+                    CountingMapDe {
+                        total: max + 1,
+                        duplicate_key: false,
+                        fail_at: Some(MapFailAt::Key(max)),
+                        pulled: &p_tail,
+                    },
                     max,
                 );
                 prop_assert!(res_tail.is_err());
