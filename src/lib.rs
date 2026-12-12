@@ -60,8 +60,19 @@ pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
 pub use verin_core::{
     DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireInjective,
-    WireKeyPreserving, deserialize_normalized_str,
+    WireKeyPreserving, deserialize_capped_map, deserialize_capped_string, deserialize_capped_vec,
+    deserialize_normalized_str,
 };
+
+/// DoS-capped streaming `serde` deserialization helpers and wire-injectivity traits.
+#[cfg(feature = "serde")]
+pub mod serde {
+    pub use verin_core::{
+        CapPolicy, DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap,
+        WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_string,
+        deserialize_capped_vec, deserialize_normalized_str,
+    };
+}
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 #[cfg(feature = "unicode")]
@@ -121,6 +132,7 @@ pub mod __private {
     extern crate alloc;
     pub use alloc::borrow::Cow;
     pub use alloc::collections::BTreeMap;
+    pub use alloc::format;
     pub use alloc::string::String;
     pub use alloc::vec::Vec;
     #[cfg(feature = "verus")]

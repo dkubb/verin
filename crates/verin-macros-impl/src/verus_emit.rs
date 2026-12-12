@@ -1765,6 +1765,7 @@ pub fn emit_str_verus(
 pub fn emit_vec_verus(
     vis: &Visibility,
     name: &Ident,
+    generics: &syn::Generics,
     attrs: &[Attribute],
     inner_ty: &Type,
     elem_ty: &Type,
@@ -1780,6 +1781,47 @@ pub fn emit_vec_verus(
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let mod_elem_ty = crate::lift_relative_paths_for_child_mod(quote!(#elem_ty));
+    let is_generic = !generics.params.is_empty();
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+    let struct_where = if is_generic {
+        crate::extend_where_clause(
+            base_where,
+            &[quote!(#elem_ty: ::verin::Value), quote!(#inner_ty: ::verin::Value)],
+        )
+    } else {
+        TokenStream::new()
+    };
+    let mod_struct_where = if is_generic {
+        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+            base_where,
+            &[quote!(#elem_ty: ::verin::Value), quote!(#inner_ty: ::verin::Value)],
+        ))
+    } else {
+        TokenStream::new()
+    };
+    let mod_clone_where = if is_generic {
+        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+            base_where,
+            &[
+                quote!(#elem_ty: ::verin::Value + ::core::clone::Clone),
+                quote!(#inner_ty: ::verin::Value),
+            ],
+        ))
+    } else {
+        TokenStream::new()
+    };
+    let push_where = if is_generic {
+        quote! { where #mod_elem_ty: ::core::clone::Clone }
+    } else {
+        TokenStream::new()
+    };
+    let reject_recursive_attrs: Vec<TokenStream> = generics
+        .type_params()
+        .map(|tp| {
+            let ident = &tp.ident;
+            quote! { #[verifier::reject_recursive_types(#ident)] }
+        })
+        .collect();
 
     let (inv_on_seq, needs_eq, is_non_empty, try_new_err_ensures, try_push_err_ensures) = match kind
     {
@@ -1880,7 +1922,7 @@ pub fn emit_vec_verus(
     let verified_clone_impl = if emit_verified_clone {
         if needs_eq {
             quote! {
-                impl ::core::clone::Clone for #name {
+                impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
                     #[inline]
                     fn clone(&self) -> (out: Self)
                         ensures
@@ -1895,7 +1937,7 @@ pub fn emit_vec_verus(
             }
         } else {
             quote! {
-                impl ::core::clone::Clone for #name {
+                impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
                     #[inline]
                     fn clone(&self) -> (out: Self)
                         ensures
@@ -1982,6 +2024,7 @@ pub fn emit_vec_verus(
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
             #mvis fn try_push(&mut self, item: #mod_elem_ty) -> (out: ::core::result::Result<(), #err_name>)
+                #push_where
                 ensures
                     Self::spec_invariant(final(self)@),
                     out matches ::core::result::Result::Ok(()) #imp (
@@ -2019,8 +2062,9 @@ pub fn emit_vec_verus(
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
                 #(#verus_attrs)*
+                #(#reject_recursive_attrs)*
                 #[repr(transparent)]
-                #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
             }
 
             #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
@@ -2041,7 +2085,7 @@ pub fn emit_vec_verus(
 
                     #verified_clone_impl
 
-                    impl View for #name {
+                    impl #impl_generics View for #name #ty_generics #mod_struct_where {
                         type V = Seq<#mod_elem_ty>;
 
                         closed spec fn view(&self) -> Seq<#mod_elem_ty> {
@@ -2050,7 +2094,7 @@ pub fn emit_vec_verus(
                     }
 
                     #[allow(clippy::same_name_method)]
-                    impl #name {
+                    impl #impl_generics #name #ty_generics #mod_struct_where {
                         /// Specification predicate defining the collection domain invariant.
                         #mvis open spec fn spec_invariant(seq: Seq<#mod_elem_ty>) -> bool {
                             #inv_on_seq
@@ -2124,6 +2168,7 @@ pub fn emit_vec_verus(
 pub fn emit_map_verus(
     vis: &Visibility,
     name: &Ident,
+    generics: &syn::Generics,
     attrs: &[Attribute],
     inner_ty: &Type,
     key_ty: &Type,
@@ -2139,10 +2184,56 @@ pub fn emit_map_verus(
     let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let mod_key_ty = crate::lift_relative_paths_for_child_mod(quote!(#key_ty));
     let mod_val_ty = crate::lift_relative_paths_for_child_mod(quote!(#val_ty));
+    let is_generic = !generics.params.is_empty();
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+    let struct_where = if is_generic {
+        crate::extend_where_clause(
+            base_where,
+            &[
+                quote!(#key_ty: ::verin::Value),
+                quote!(#val_ty: ::verin::Value),
+                quote!(#inner_ty: ::verin::Value),
+            ],
+        )
+    } else {
+        TokenStream::new()
+    };
+    let mod_struct_where = if is_generic {
+        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+            base_where,
+            &[
+                quote!(#key_ty: ::verin::Value),
+                quote!(#val_ty: ::verin::Value),
+                quote!(#inner_ty: ::verin::Value),
+            ],
+        ))
+    } else {
+        TokenStream::new()
+    };
+    let mod_clone_where = if is_generic {
+        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+            base_where,
+            &[
+                quote!(#key_ty: ::verin::Value + ::core::clone::Clone),
+                quote!(#val_ty: ::verin::Value + ::core::clone::Clone),
+                quote!(#inner_ty: ::verin::Value),
+            ],
+        ))
+    } else {
+        TokenStream::new()
+    };
+
+    let reject_recursive_attrs: Vec<TokenStream> = generics
+        .type_params()
+        .map(|tp| {
+            let ident = &tp.ident;
+            quote! { #[verifier::reject_recursive_types(#ident)] }
+        })
+        .collect();
 
     let verified_clone_impl = if emit_verified_clone {
         quote! {
-            impl ::core::clone::Clone for #name {
+            impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
                 #[inline]
                 fn clone(&self) -> (out: Self)
                     ensures
@@ -2164,8 +2255,9 @@ pub fn emit_map_verus(
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
                 #(#verus_attrs)*
+                #(#reject_recursive_attrs)*
                 #[repr(transparent)]
-                #vis struct #name(::verin::Refined<#inner_ty, ::verin::LenEntries<#min, #max>>);
+                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, ::verin::LenEntries<#min, #max>>) #struct_where;
             }
 
             #[allow(non_snake_case, unused_imports, unreachable_pub)]
@@ -2181,7 +2273,7 @@ pub fn emit_map_verus(
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExMapDomainErr(#err_name);
 
-                    impl View for #name {
+                    impl #impl_generics View for #name #ty_generics #mod_struct_where {
                         type V = Map<#mod_key_ty, #mod_val_ty>;
 
                         closed spec fn view(&self) -> Map<#mod_key_ty, #mod_val_ty> {
@@ -2192,7 +2284,7 @@ pub fn emit_map_verus(
                     #verified_clone_impl
 
                     #[allow(clippy::same_name_method)]
-                    impl #name {
+                    impl #impl_generics #name #ty_generics #mod_struct_where {
                         /// Mathematical invariant carried by this map domain type.
                         #mvis open spec fn spec_invariant(m: Map<#mod_key_ty, #mod_val_ty>) -> bool {
                             (#min as nat) <= m.len() && m.len() <= (#max as nat)
@@ -3326,14 +3418,19 @@ mod tests {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("SmallMap");
             let err_name = format_ident!("SmallMapError");
+            let no_gen = syn::Generics::default();
+            let gen_v: syn::Generics = syn::parse_quote!(<V>);
             let inner_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
+            let gen_inner: syn::Type = syn::parse_quote!(BTreeMap<u32, V>);
             let key_ty: syn::Type = syn::parse_quote!(u32);
             let val_ty: syn::Type = syn::parse_quote!(u64);
+            let gen_val: syn::Type = syn::parse_quote!(V);
             let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
 
-            let out =
-                emit_map_verus(&vis, &name, &attrs, &inner_ty, &key_ty, &val_ty, 1, 4, &err_name)
-                    .to_string();
+            let out = emit_map_verus(
+                &vis, &name, &no_gen, &attrs, &inner_ty, &key_ty, &val_ty, 1, 4, &err_name,
+            )
+            .to_string();
             assert!(out.contains("verin_type_invariant"));
             assert!(out.contains("type V = Map < u32 , u64 >"));
             assert!(out.contains("pub fn try_new"));
@@ -3342,10 +3439,18 @@ mod tests {
             assert!(out.contains("verus_try_new"));
             assert!(out.contains("verus_clone_map"));
 
+            let gen_out = emit_map_verus(
+                &vis, &name, &gen_v, &attrs, &gen_inner, &key_ty, &gen_val, 0, 8, &err_name,
+            )
+            .to_string();
+            assert!(gen_out.contains("reject_recursive_types (V)"));
+            assert!(gen_out.contains("verus_clone_map"));
+
             let attrs_no_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
             let no_clone = emit_map_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_no_clone,
                 &inner_ty,
                 &key_ty,
@@ -3365,12 +3470,17 @@ mod tests {
         use super::super::{VecVerusKind, emit_vec_verus};
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn emits_vec_verus_for_len_distinct_and_non_empty_variants() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Ids");
             let err_name = format_ident!("IdsError");
+            let no_gen = syn::Generics::default();
+            let gen_t: syn::Generics = syn::parse_quote!(<Item>);
             let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
             let elem_ty: syn::Type = syn::parse_quote!(u16);
+            let gen_vec_ty: syn::Type = syn::parse_quote!(Vec<Item>);
+            let gen_elem_ty: syn::Type = syn::parse_quote!(Item);
             let pred_ty = quote!(::verin::LenItems<1, 4>);
             let map_err = quote!(IdsError::Len { actual: err.actual });
             let err_variants =
@@ -3381,6 +3491,7 @@ mod tests {
             let len_non_empty = emit_vec_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_clone,
                 &vec_ty,
                 &elem_ty,
@@ -3398,9 +3509,27 @@ mod tests {
             assert!(len_non_empty.contains("IdsError :: Len { actual }"));
             assert!(!len_non_empty.contains("broadcast use group_laws_eq"));
 
+            let gen_vec = emit_vec_verus(
+                &vis,
+                &name,
+                &gen_t,
+                &attrs_clone,
+                &gen_vec_ty,
+                &gen_elem_ty,
+                &pred_ty,
+                &err_name,
+                &err_variants,
+                VecVerusKind::Len(0, 16),
+                &map_err,
+            )
+            .to_string();
+            assert!(gen_vec.contains("reject_recursive_types (Item)"));
+            assert!(gen_vec.contains("where Item : :: core :: clone :: Clone"));
+
             let len_empty_ok = emit_vec_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_plain,
                 &vec_ty,
                 &elem_ty,
@@ -3417,6 +3546,7 @@ mod tests {
             let distinct_only = emit_vec_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_clone,
                 &vec_ty,
                 &elem_ty,
@@ -3436,6 +3566,7 @@ mod tests {
             let len_distinct_empty = emit_vec_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_plain,
                 &vec_ty,
                 &elem_ty,
@@ -3454,6 +3585,7 @@ mod tests {
             let len_distinct_non_empty = emit_vec_verus(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs_clone,
                 &vec_ty,
                 &elem_ty,
@@ -3474,6 +3606,7 @@ mod tests {
         fn preserves_private_visibility_on_spec_invariant() {
             let name = format_ident!("Ids");
             let err_name = format_ident!("IdsError");
+            let no_gen = syn::Generics::default();
             let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
             let elem_ty: syn::Type = syn::parse_quote!(u16);
             let pred_ty = quote!(::verin::LenItems<1, 4>);
@@ -3485,6 +3618,7 @@ mod tests {
             let priv_vec = emit_vec_verus(
                 &priv_vis,
                 &name,
+                &no_gen,
                 &attrs_plain,
                 &vec_ty,
                 &elem_ty,
@@ -4524,15 +4658,20 @@ mod proptests {
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("MapDom{suffix}");
                 let err_name = format_ident!("MapDom{suffix}Error");
+                let no_gen = syn::Generics::default();
+                let gen_v: syn::Generics = syn::parse_quote!(<V>);
                 let inner_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, u64>);
+                let gen_inner: syn::Type = syn::parse_quote!(BTreeMap<u32, V>);
                 let key_ty: syn::Type = syn::parse_quote!(u32);
                 let val_ty: syn::Type = syn::parse_quote!(u64);
+                let gen_val: syn::Type = syn::parse_quote!(V);
                 let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
                 let attrs_clone: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Debug, Clone)])];
 
                 let out = emit_map_verus(
-                    &vis, &name, &attrs_plain, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                    &vis, &name, &no_gen, &attrs_plain, &inner_ty, &key_ty, &val_ty, min, max,
+                    &err_name,
                 )
                 .to_string();
                 prop_assert!(out.contains("verin_type_invariant"));
@@ -4543,10 +4682,19 @@ mod proptests {
                 prop_assert!(!out.contains("verus_clone_map"));
 
                 let out_clone = emit_map_verus(
-                    &vis, &name, &attrs_clone, &inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                    &vis, &name, &no_gen, &attrs_clone, &inner_ty, &key_ty, &val_ty, min, max,
+                    &err_name,
                 )
                 .to_string();
                 prop_assert!(out_clone.contains("verus_clone_map"));
+
+                let out_gen = emit_map_verus(
+                    &vis, &name, &gen_v, &attrs_clone, &gen_inner, &key_ty, &gen_val, min, max,
+                    &err_name,
+                )
+                .to_string();
+                prop_assert!(out_gen.contains("reject_recursive_types (V)"));
+                prop_assert!(out_gen.contains("verus_clone_map"));
             }
         }
     }
@@ -4572,8 +4720,12 @@ mod proptests {
                 let vis: syn::Visibility = syn::parse_quote!(pub);
                 let name = format_ident!("Vec{suffix}");
                 let err_name = format_ident!("Vec{suffix}Error");
+                let no_gen = syn::Generics::default();
+                let gen_t: syn::Generics = syn::parse_quote!(<Item>);
                 let vec_ty: syn::Type = syn::parse_quote!(Vec<u16>);
                 let elem_ty: syn::Type = syn::parse_quote!(u16);
+                let gen_vec_ty: syn::Type = syn::parse_quote!(Vec<Item>);
+                let gen_elem_ty: syn::Type = syn::parse_quote!(Item);
                 let pred_ty = quote!(::verin::LenItems<1, #hi>);
                 let map_err = quote!(#err_name::Len { actual: err.actual });
                 let err_variants = [
@@ -4591,6 +4743,7 @@ mod proptests {
                 let l1 = emit_vec_verus(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs_clone,
                     &vec_ty,
                     &elem_ty,
@@ -4608,9 +4761,27 @@ mod proptests {
                 prop_assert!(l1.contains(&expected_len_err));
                 prop_assert!(!l1.contains("broadcast use group_laws_eq"));
 
+                let gen_v = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &gen_t,
+                    &attrs_clone,
+                    &gen_vec_ty,
+                    &gen_elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    &err_variants,
+                    VecVerusKind::Len(0, hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(gen_v.contains("reject_recursive_types (Item)"));
+                prop_assert!(gen_v.contains("where Item : :: core :: clone :: Clone"));
+
                 let l0 = emit_vec_verus(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs_plain,
                     &vec_ty,
                     &elem_ty,
@@ -4627,6 +4798,7 @@ mod proptests {
                 let d = emit_vec_verus(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs_clone,
                     &vec_ty,
                     &elem_ty,
@@ -4646,6 +4818,7 @@ mod proptests {
                 let ld0 = emit_vec_verus(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs_plain,
                     &vec_ty,
                     &elem_ty,
@@ -4664,6 +4837,7 @@ mod proptests {
                 let ld1 = emit_vec_verus(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs_clone,
                     &vec_ty,
                     &elem_ty,
@@ -4682,6 +4856,7 @@ mod proptests {
                 let priv_v = emit_vec_verus(
                     &priv_vis,
                     &name,
+                    &no_gen,
                     &attrs_plain,
                     &vec_ty,
                     &elem_ty,

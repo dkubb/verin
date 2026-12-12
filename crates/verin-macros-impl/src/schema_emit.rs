@@ -13,6 +13,25 @@ fn emit_json_schema_impl(
     body: &TokenStream,
     inline: bool,
 ) -> TokenStream {
+    emit_json_schema_impl_with_generics(
+        name,
+        &syn::Generics::default(),
+        &[],
+        gen_param,
+        body,
+        inline,
+    )
+}
+
+#[cfg(feature = "schemars")]
+fn emit_json_schema_impl_with_generics(
+    name: &Ident,
+    generics: &syn::Generics,
+    extra_where: &[TokenStream],
+    gen_param: Option<&Ident>,
+    body: &TokenStream,
+    inline: bool,
+) -> TokenStream {
     let schema_name = crate::unraw_ident(name);
     let inline_method = if inline {
         quote! {
@@ -27,12 +46,33 @@ fn emit_json_schema_impl(
         Some(p) => (quote! { #[allow(dead_code)] fn #p() {} }, quote! { #p }),
         None => (TokenStream::new(), quote! { _ }),
     };
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+    let type_params: Vec<&Ident> = generics.type_params().map(|tp| &tp.ident).collect();
+    let mut all_extra = extra_where.to_vec();
+    for tp in &type_params {
+        all_extra.push(quote! { #tp: ::verin::__private::schemars::JsonSchema + 'static });
+    }
+    let where_clause = crate::extend_where_clause(base_where, &all_extra);
+    let schema_name_body = if type_params.is_empty() {
+        quote! { ::verin::__private::Cow::Borrowed(#schema_name) }
+    } else {
+        let fmt_placeholders = vec!["{}"; type_params.len()].join("_and_");
+        let fmt_str = format!("{schema_name}_for_{fmt_placeholders}");
+        quote! {
+            ::verin::__private::Cow::Owned(::verin::__private::format!(
+                #fmt_str,
+                #(<#type_params as ::verin::__private::schemars::JsonSchema>::schema_name()),*
+            ))
+        }
+    };
     quote! {
         const _: () = {
             #shadow_fn
-            impl ::verin::__private::schemars::JsonSchema for #name {
+            impl #impl_generics ::verin::__private::schemars::JsonSchema for #name #ty_generics
+            #where_clause
+            {
                 fn schema_name() -> ::verin::__private::Cow<'static, ::core::primitive::str> {
-                    ::verin::__private::Cow::Borrowed(#schema_name)
+                    #schema_name_body
                 }
 
                 fn schema_id() -> ::verin::__private::Cow<'static, ::core::primitive::str> {
@@ -176,6 +216,8 @@ pub fn emit_uuid_json_schema(
 #[cfg(feature = "schemars")]
 pub fn emit_vec_json_schema(
     name: &Ident,
+    generics: &syn::Generics,
+    struct_extra_where: &[TokenStream],
     elem_ty: &Type,
     min_items: usize,
     max_items: Option<usize>,
@@ -187,8 +229,14 @@ pub fn emit_vec_json_schema(
     } else {
         quote! { ::core::option::Option::None }
     };
-    emit_json_schema_impl(
+    let mut extra_where = struct_extra_where.to_vec();
+    if !generics.params.is_empty() {
+        extra_where.push(quote! { #elem_ty: ::verin::__private::schemars::JsonSchema + 'static });
+    }
+    emit_json_schema_impl_with_generics(
         name,
+        generics,
+        &extra_where,
         Some(&gen_param),
         &quote! {
             ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
@@ -207,6 +255,8 @@ pub fn emit_vec_json_schema(
 #[cfg(not(feature = "schemars"))]
 pub fn emit_vec_json_schema(
     _name: &Ident,
+    _generics: &syn::Generics,
+    _struct_extra_where: &[TokenStream],
     _elem_ty: &Type,
     _min_items: usize,
     _max_items: Option<usize>,
@@ -220,13 +270,26 @@ pub fn emit_vec_json_schema(
 #[cfg(feature = "schemars")]
 pub fn emit_map_json_schema(
     name: &Ident,
+    generics: &syn::Generics,
+    struct_extra_where: &[TokenStream],
     map_ty: &Type,
     min_entries: usize,
     max_entries: usize,
 ) -> TokenStream {
     let gen_param = crate::hygienic_ident("__verin_generator");
-    emit_json_schema_impl(
+    let mut extra_where = struct_extra_where.to_vec();
+    if !generics.params.is_empty() {
+        extra_where.push(quote! {
+            <#map_ty as ::verin::__private::MapCarrier>::Key: ::verin::__private::schemars::JsonSchema + 'static
+        });
+        extra_where.push(quote! {
+            <#map_ty as ::verin::__private::MapCarrier>::Value: ::verin::__private::schemars::JsonSchema + 'static
+        });
+    }
+    emit_json_schema_impl_with_generics(
         name,
+        generics,
+        &extra_where,
         Some(&gen_param),
         &quote! {
             ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
@@ -243,6 +306,8 @@ pub fn emit_map_json_schema(
 #[cfg(not(feature = "schemars"))]
 pub fn emit_map_json_schema(
     _name: &Ident,
+    _generics: &syn::Generics,
+    _struct_extra_where: &[TokenStream],
     _map_ty: &Type,
     _min_entries: usize,
     _max_entries: usize,
@@ -321,8 +386,22 @@ pub fn emit_model_json_schema(
 
 #[cfg(feature = "proptest")]
 fn emit_arbitrary_impl(name: &Ident, body: &TokenStream) -> TokenStream {
+    emit_arbitrary_impl_with_generics(name, &syn::Generics::default(), &[], body)
+}
+
+#[cfg(feature = "proptest")]
+fn emit_arbitrary_impl_with_generics(
+    name: &Ident,
+    generics: &syn::Generics,
+    extra_where: &[TokenStream],
+    body: &TokenStream,
+) -> TokenStream {
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+    let where_clause = crate::extend_where_clause(base_where, extra_where);
     quote! {
-        impl ::verin::__private::proptest::arbitrary::Arbitrary for #name {
+        impl #impl_generics ::verin::__private::proptest::arbitrary::Arbitrary for #name #ty_generics
+        #where_clause
+        {
             type Parameters = ();
             type Strategy = ::verin::__private::proptest::strategy::BoxedStrategy<Self>;
 
@@ -506,28 +585,57 @@ pub enum VecDistinctMode<'a> {
 #[cfg(feature = "proptest")]
 pub fn emit_vec_arbitrary(
     name: &Ident,
+    generics: &syn::Generics,
+    struct_extra_where: &[TokenStream],
     elem_ty: &Type,
     min_len: usize,
     max_len: usize,
     distinct: VecDistinctMode<'_>,
 ) -> TokenStream {
+    let mut extra_where = struct_extra_where.to_vec();
     let strat_call = match distinct {
         VecDistinctMode::DistinctOrd => {
+            if !generics.params.is_empty() {
+                extra_where.push(quote! {
+                    Self: ::verin::DomainType<Raw = ::verin::__private::Vec<#elem_ty>> + ::core::fmt::Debug + 'static
+                });
+                extra_where.push(quote! {
+                    #elem_ty: ::verin::__private::proptest::arbitrary::Arbitrary + ::core::cmp::Ord + ::core::fmt::Debug + 'static
+                });
+            }
             quote! { ::verin::__private::vec_distinct_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
         }
         VecDistinctMode::DistinctBy(key_fn) => {
+            if !generics.params.is_empty() {
+                extra_where.push(quote! {
+                    Self: ::verin::DomainType<Raw = ::verin::__private::Vec<#elem_ty>> + ::core::fmt::Debug + 'static
+                });
+                extra_where.push(quote! {
+                    #elem_ty: ::verin::__private::proptest::arbitrary::Arbitrary + ::core::fmt::Debug + 'static
+                });
+            }
             quote! { ::verin::__private::vec_distinct_by_domain_strategy::<Self, #elem_ty, _, _>(#min_len, #max_len, #key_fn) }
         }
         VecDistinctMode::Unrestricted => {
+            if !generics.params.is_empty() {
+                extra_where.push(quote! {
+                    Self: ::verin::DomainType<Raw = ::verin::__private::Vec<#elem_ty>> + ::core::fmt::Debug + 'static
+                });
+                extra_where.push(quote! {
+                    #elem_ty: ::verin::__private::proptest::arbitrary::Arbitrary + ::core::fmt::Debug + 'static
+                });
+            }
             quote! { ::verin::__private::vec_domain_strategy::<Self, #elem_ty>(#min_len, #max_len) }
         }
     };
-    emit_arbitrary_impl(name, &strat_call)
+    emit_arbitrary_impl_with_generics(name, generics, &extra_where, &strat_call)
 }
 
 #[cfg(not(feature = "proptest"))]
 pub fn emit_vec_arbitrary(
     _name: &Ident,
+    _generics: &syn::Generics,
+    _struct_extra_where: &[TokenStream],
     _elem_ty: &Type,
     _min_len: usize,
     _max_len: usize,
@@ -540,13 +648,29 @@ pub fn emit_vec_arbitrary(
 #[cfg(feature = "proptest")]
 pub fn emit_map_arbitrary(
     name: &Ident,
+    generics: &syn::Generics,
+    struct_extra_where: &[TokenStream],
     key_ty: &Type,
     val_ty: &Type,
     min_len: usize,
     max_len: usize,
 ) -> TokenStream {
-    emit_arbitrary_impl(
+    let mut extra_where = struct_extra_where.to_vec();
+    if !generics.params.is_empty() {
+        extra_where.push(quote! {
+            Self: ::verin::DomainType<Raw = ::verin::__private::BTreeMap<#key_ty, #val_ty>> + ::core::fmt::Debug + 'static
+        });
+        extra_where.push(quote! {
+            #key_ty: ::verin::__private::proptest::arbitrary::Arbitrary + ::core::cmp::Ord + ::core::fmt::Debug + 'static
+        });
+        extra_where.push(quote! {
+            #val_ty: ::verin::__private::proptest::arbitrary::Arbitrary + ::core::fmt::Debug + 'static
+        });
+    }
+    emit_arbitrary_impl_with_generics(
         name,
+        generics,
+        &extra_where,
         &quote!(::verin::__private::map_domain_strategy::<Self, #key_ty, #val_ty>(#min_len, #max_len)),
     )
 }
@@ -554,6 +678,8 @@ pub fn emit_map_arbitrary(
 #[cfg(not(feature = "proptest"))]
 pub fn emit_map_arbitrary(
     _name: &Ident,
+    _generics: &syn::Generics,
+    _struct_extra_where: &[TokenStream],
     _key_ty: &Type,
     _val_ty: &Type,
     _min_len: usize,
@@ -941,9 +1067,16 @@ mod tests {
         #[test]
         fn emits_vec_json_schema_with_optional_max_and_elem_subschema() {
             let name = format_ident!("Ids");
+            let no_gen = syn::Generics::default();
+            let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let elem_ty: syn::Type = syn::parse_quote!(u16);
-            let bounded = emit_vec_json_schema(&name, &elem_ty, 1, Some(5), true).to_string();
-            let unbounded = emit_vec_json_schema(&name, &elem_ty, 0, None, false).to_string();
+            let gen_elem: syn::Type = syn::parse_quote!(T);
+            let bounded =
+                emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, 1, Some(5), true).to_string();
+            let unbounded =
+                emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, 0, None, false).to_string();
+            let generic =
+                emit_vec_json_schema(&name, &gen_t, &[], &gen_elem, 0, Some(8), false).to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(bounded.contains("model_schema_guarded"));
@@ -951,11 +1084,14 @@ mod tests {
                 assert!(bounded.contains("Some (5usize)"));
                 assert!(bounded.contains("subschema_for :: < u16 >"));
                 assert!(unbounded.contains("Option :: None"));
+                assert!(generic.contains("Ids_for_{}"));
+                assert!(generic.contains("T : :: verin :: __private :: schemars :: JsonSchema"));
             }
             #[cfg(not(feature = "schemars"))]
             {
                 assert_eq!(bounded, "");
                 assert_eq!(unbounded, "");
+                assert_eq!(generic, "");
             }
         }
     }
@@ -968,8 +1104,12 @@ mod tests {
         #[test]
         fn emits_map_json_schema_with_key_and_value_subschemas() {
             let name = format_ident!("Headers");
+            let no_gen = syn::Generics::default();
+            let gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
             let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
-            let rendered = emit_map_json_schema(&name, &map_ty, 1, 8).to_string();
+            let gen_map: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
+            let rendered = emit_map_json_schema(&name, &no_gen, &[], &map_ty, 1, 8).to_string();
+            let generic = emit_map_json_schema(&name, &gen_kv, &[], &gen_map, 0, 4).to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(rendered.contains("model_schema_guarded"));
@@ -977,9 +1117,13 @@ mod tests {
                 assert!(rendered.contains("1usize , 8usize"));
                 assert!(rendered.contains("MapCarrier > :: Key"));
                 assert!(rendered.contains("MapCarrier > :: Value"));
+                assert!(generic.contains("Headers_for_{}_and_{}"));
             }
             #[cfg(not(feature = "schemars"))]
-            assert_eq!(rendered, "");
+            {
+                assert_eq!(rendered, "");
+                assert_eq!(generic, "");
+            }
         }
     }
 
@@ -1069,27 +1213,89 @@ mod tests {
         #[test]
         fn emits_plain_and_distinct_vec_arbitrary_according_to_feature() {
             let name = format_ident!("Items");
+            let no_gen = syn::Generics::default();
+            let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let elem: syn::Type = syn::parse_quote!(u16);
+            let gen_elem: syn::Type = syn::parse_quote!(T);
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
-            let plain =
-                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::Unrestricted).to_string();
-            let distinct =
-                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::DistinctOrd).to_string();
-            let distinct_by =
-                emit_vec_arbitrary(&name, &elem, 1, 4, VecDistinctMode::DistinctBy(&key_fn))
-                    .to_string();
+            let plain = emit_vec_arbitrary(
+                &name,
+                &no_gen,
+                &[],
+                &elem,
+                1,
+                4,
+                VecDistinctMode::Unrestricted,
+            )
+            .to_string();
+            let distinct = emit_vec_arbitrary(
+                &name,
+                &no_gen,
+                &[],
+                &elem,
+                1,
+                4,
+                VecDistinctMode::DistinctOrd,
+            )
+            .to_string();
+            let distinct_by = emit_vec_arbitrary(
+                &name,
+                &no_gen,
+                &[],
+                &elem,
+                1,
+                4,
+                VecDistinctMode::DistinctBy(&key_fn),
+            )
+            .to_string();
+            let gen_plain = emit_vec_arbitrary(
+                &name,
+                &gen_t,
+                &[],
+                &gen_elem,
+                0,
+                4,
+                VecDistinctMode::Unrestricted,
+            )
+            .to_string();
+            let gen_ord = emit_vec_arbitrary(
+                &name,
+                &gen_t,
+                &[],
+                &gen_elem,
+                0,
+                4,
+                VecDistinctMode::DistinctOrd,
+            )
+            .to_string();
+            let gen_by = emit_vec_arbitrary(
+                &name,
+                &gen_t,
+                &[],
+                &gen_elem,
+                0,
+                4,
+                VecDistinctMode::DistinctBy(&key_fn),
+            )
+            .to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(plain.contains("vec_domain_strategy"));
                 assert!(distinct.contains("vec_distinct_domain_strategy"));
                 assert!(distinct_by.contains("vec_distinct_by_domain_strategy"));
                 assert!(distinct_by.contains("Item :: id"));
+                assert!(gen_plain.contains("Arbitrary for Items < T >"));
+                assert!(gen_ord.contains("Ord"));
+                assert!(gen_by.contains("vec_distinct_by_domain_strategy"));
             }
             #[cfg(not(feature = "proptest"))]
             {
                 assert_eq!(plain, "");
                 assert_eq!(distinct, "");
                 assert_eq!(distinct_by, "");
+                assert_eq!(gen_plain, "");
+                assert_eq!(gen_ord, "");
+                assert_eq!(gen_by, "");
             }
         }
     }
@@ -1102,16 +1308,25 @@ mod tests {
         #[test]
         fn emits_map_arbitrary_according_to_feature() {
             let name = format_ident!("Headers");
+            let no_gen = syn::Generics::default();
+            let gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
             let k: syn::Type = syn::parse_quote!(String);
             let v: syn::Type = syn::parse_quote!(u8);
-            let rendered = emit_map_arbitrary(&name, &k, &v, 0, 8).to_string();
+            let gk: syn::Type = syn::parse_quote!(K);
+            let gv: syn::Type = syn::parse_quote!(V);
+            let rendered = emit_map_arbitrary(&name, &no_gen, &[], &k, &v, 0, 8).to_string();
+            let generic = emit_map_arbitrary(&name, &gen_kv, &[], &gk, &gv, 0, 8).to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(rendered.contains("Arbitrary for Headers"));
                 assert!(rendered.contains("map_domain_strategy"));
+                assert!(generic.contains("Arbitrary for Headers < K , V >"));
             }
             #[cfg(not(feature = "proptest"))]
-            assert_eq!(rendered, "");
+            {
+                assert_eq!(rendered, "");
+                assert_eq!(generic, "");
+            }
         }
     }
 
@@ -1545,17 +1760,30 @@ mod proptests {
                 unique in any::<bool>(),
             ) {
                 let name = format_ident!("Vec{suffix}");
+                let no_gen = syn::Generics::default();
+                let gen_t: syn::Generics = syn::parse_quote!(<T>);
                 let elem_ty: syn::Type = syn::parse_quote!(u16);
+                let gen_elem: syn::Type = syn::parse_quote!(T);
                 let max = max_opt.map(|span| min + span);
-                let rendered = emit_vec_json_schema(&name, &elem_ty, min, max, unique).to_string();
+                let rendered =
+                    emit_vec_json_schema(&name, &no_gen, &[], &elem_ty, min, max, unique)
+                        .to_string();
+                let generic =
+                    emit_vec_json_schema(&name, &gen_t, &[], &gen_elem, min, max, unique)
+                        .to_string();
                 #[cfg(feature = "schemars")]
                 {
+                    let needle = "_for_{}";
                     prop_assert!(rendered.contains("model_schema_guarded"));
                     prop_assert!(rendered.contains("domain_seq_schemars"));
                     prop_assert!(rendered.contains("subschema_for :: < u16 >"));
+                    prop_assert!(generic.contains(needle));
                 }
                 #[cfg(not(feature = "schemars"))]
-                prop_assert!(rendered.is_empty());
+                {
+                    prop_assert!(rendered.is_empty());
+                    prop_assert!(generic.is_empty());
+                }
             }
         }
     }
@@ -1580,20 +1808,31 @@ mod proptests {
                 span in 0usize..=10,
             ) {
                 let name = format_ident!("Map{suffix}");
+                let no_gen = syn::Generics::default();
+                let gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
                 let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u16>);
+                let gen_map: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
                 let max = min + span;
-                let rendered = emit_map_json_schema(&name, &map_ty, min, max).to_string();
+                let rendered =
+                    emit_map_json_schema(&name, &no_gen, &[], &map_ty, min, max).to_string();
+                let generic =
+                    emit_map_json_schema(&name, &gen_kv, &[], &gen_map, min, max).to_string();
                 #[cfg(feature = "schemars")]
                 {
                     let bounds_frag = format!("{min}usize , {max}usize");
+                    let needle = "_for_{}_and_{}";
                     prop_assert!(rendered.contains("model_schema_guarded"));
                     prop_assert!(rendered.contains("model_map_schemars_for"));
                     prop_assert!(rendered.contains(&bounds_frag));
                     prop_assert!(rendered.contains("MapCarrier > :: Key"));
                     prop_assert!(rendered.contains("MapCarrier > :: Value"));
+                    prop_assert!(generic.contains(needle));
                 }
                 #[cfg(not(feature = "schemars"))]
-                prop_assert!(rendered.is_empty());
+                {
+                    prop_assert!(rendered.is_empty());
+                    prop_assert!(generic.is_empty());
+                }
             }
         }
     }
@@ -1737,17 +1976,66 @@ mod proptests {
             #[test]
             fn emits_plain_and_distinct_vec_strategies(suffix in 1u32..500u32, min in 0usize..4usize) {
                 let name = format_ident!("VecDom{suffix}");
+                let no_gen = syn::Generics::default();
+                let gen_t: syn::Generics = syn::parse_quote!(<T>);
                 let elem: syn::Type = syn::parse_quote!(u8);
+                let gen_elem: syn::Type = syn::parse_quote!(T);
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
-                let plain =
-                    emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::Unrestricted)
-                        .to_string();
-                let distinct =
-                    emit_vec_arbitrary(&name, &elem, min, min + 4, VecDistinctMode::DistinctOrd)
-                        .to_string();
+                let plain = emit_vec_arbitrary(
+                    &name,
+                    &no_gen,
+                    &[],
+                    &elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::Unrestricted,
+                )
+                .to_string();
+                let distinct = emit_vec_arbitrary(
+                    &name,
+                    &no_gen,
+                    &[],
+                    &elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::DistinctOrd,
+                )
+                .to_string();
                 let distinct_by = emit_vec_arbitrary(
                     &name,
+                    &no_gen,
+                    &[],
                     &elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::DistinctBy(&key_fn),
+                )
+                .to_string();
+                let gen_plain = emit_vec_arbitrary(
+                    &name,
+                    &gen_t,
+                    &[],
+                    &gen_elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::Unrestricted,
+                )
+                .to_string();
+                let gen_ord = emit_vec_arbitrary(
+                    &name,
+                    &gen_t,
+                    &[],
+                    &gen_elem,
+                    min,
+                    min + 4,
+                    VecDistinctMode::DistinctOrd,
+                )
+                .to_string();
+                let gen_by = emit_vec_arbitrary(
+                    &name,
+                    &gen_t,
+                    &[],
+                    &gen_elem,
                     min,
                     min + 4,
                     VecDistinctMode::DistinctBy(&key_fn),
@@ -1758,12 +2046,18 @@ mod proptests {
                     prop_assert!(plain.contains("vec_domain_strategy"));
                     prop_assert!(distinct.contains("vec_distinct_domain_strategy"));
                     prop_assert!(distinct_by.contains("vec_distinct_by_domain_strategy"));
+                    prop_assert!(gen_plain.contains("vec_domain_strategy"));
+                    prop_assert!(gen_ord.contains("Ord"));
+                    prop_assert!(gen_by.contains("vec_distinct_by_domain_strategy"));
                 }
                 #[cfg(not(feature = "proptest"))]
                 {
                     prop_assert!(plain.is_empty());
                     prop_assert!(distinct.is_empty());
                     prop_assert!(distinct_by.is_empty());
+                    prop_assert!(gen_plain.is_empty());
+                    prop_assert!(gen_ord.is_empty());
+                    prop_assert!(gen_by.is_empty());
                 }
             }
         }
@@ -1785,13 +2079,26 @@ mod proptests {
             #[test]
             fn emits_map_strategy_for_any_bounds(suffix in 1u32..500u32, min in 0usize..4usize) {
                 let name = format_ident!("MapDom{suffix}");
+                let no_gen = syn::Generics::default();
+                let gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
                 let k: syn::Type = syn::parse_quote!(u8);
                 let v: syn::Type = syn::parse_quote!(u16);
-                let rendered = emit_map_arbitrary(&name, &k, &v, min, min + 4).to_string();
+                let gk: syn::Type = syn::parse_quote!(K);
+                let gv: syn::Type = syn::parse_quote!(V);
+                let rendered =
+                    emit_map_arbitrary(&name, &no_gen, &[], &k, &v, min, min + 4).to_string();
+                let generic =
+                    emit_map_arbitrary(&name, &gen_kv, &[], &gk, &gv, min, min + 4).to_string();
                 #[cfg(feature = "proptest")]
-                prop_assert!(rendered.contains("map_domain_strategy"));
+                {
+                    prop_assert!(rendered.contains("map_domain_strategy"));
+                    prop_assert!(generic.contains("map_domain_strategy"));
+                }
                 #[cfg(not(feature = "proptest"))]
-                prop_assert!(rendered.is_empty());
+                {
+                    prop_assert!(rendered.is_empty());
+                    prop_assert!(generic.is_empty());
+                }
             }
         }
     }

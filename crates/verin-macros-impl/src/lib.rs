@@ -42,6 +42,23 @@ pub(crate) fn unraw_ident(ident: &syn::Ident) -> String {
     raw.strip_prefix("r#").unwrap_or(&raw).to_owned()
 }
 
+/// Build a `where ...` clause combining optional existing predicates in `base`
+/// with `extra` predicates. Returns an empty `TokenStream` when both are empty.
+pub(crate) fn extend_where_clause(
+    base: Option<&syn::WhereClause>,
+    extra: &[proc_macro2::TokenStream],
+) -> proc_macro2::TokenStream {
+    let mut preds: Vec<proc_macro2::TokenStream> = base
+        .map(|wc| wc.predicates.iter().map(|p| quote::quote!(#p)).collect())
+        .unwrap_or_default();
+    preds.extend(extra.iter().cloned());
+    if preds.is_empty() {
+        proc_macro2::TokenStream::new()
+    } else {
+        quote::quote! { where #(#preds),* }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

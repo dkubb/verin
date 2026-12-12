@@ -520,13 +520,24 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let args: DomainArgs = syn::parse2(attr)?;
     let item_struct: ItemStruct = syn::parse2(item)?;
 
-    if !item_struct.generics.params.is_empty() {
-        return Err(syn::Error::new(
-            item_struct.generics.span(),
-            "`#[verin::domain]` does not support generic type parameters yet",
-        ));
+    if matches!(args.kind, DomainKind::Collection(_)) {
+        for param in &item_struct.generics.params {
+            if !matches!(param, syn::GenericParam::Type(_)) {
+                return Err(syn::Error::new(
+                    param.span(),
+                    "generic collection domains only support type parameters",
+                ));
+            }
+        }
+    } else {
+        if !item_struct.generics.params.is_empty() {
+            return Err(syn::Error::new(
+                item_struct.generics.span(),
+                "`#[verin::domain]` only supports generic type parameters on collection domains",
+            ));
+        }
+        crate::reject_where_clause(&item_struct.generics, "#[verin::domain]")?;
     }
-    crate::reject_where_clause(&item_struct.generics, "#[verin::domain]")?;
     for attr in &item_struct.attrs {
         crate::model::reject_forbidden_derive(
             attr,
@@ -576,7 +587,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             return Ok(expand_duration_domain(vis, name, attrs, inner_ty, &dur, no_proptest));
         }
         DomainKind::Collection(coll) => {
-            return Ok(expand_collection_domain(vis, name, attrs, inner_ty, &coll));
+            return Ok(expand_collection_domain(
+                vis,
+                name,
+                &item_struct.generics,
+                attrs,
+                inner_ty,
+                &coll,
+            ));
         }
         DomainKind::Boundary { args: boundary, no_proptest } => {
             return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary, no_proptest);
@@ -1762,6 +1780,16 @@ mod tests {
             .to_string();
             assert!(vec_dom.contains("struct VecDom"));
 
+            let gen_vec_dom = expand(
+                quote!(len(0..=8)),
+                quote!(
+                    pub struct GenVecDom<Item>(Vec<Item>);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(gen_vec_dom.contains("struct GenVecDom < Item >"));
+
             let map_dom = expand(
                 quote!(len_entries(0..=8)),
                 quote!(
@@ -1822,6 +1850,18 @@ mod tests {
                     quote!(..=10),
                     quote!(
                         pub struct Generic<T>(T);
+                    ),
+                ),
+                (
+                    quote!(len(0..=8)),
+                    quote!(
+                        pub struct GenericLifetime<'a>(Vec<&'a str>);
+                    ),
+                ),
+                (
+                    quote!(len(0..=8)),
+                    quote!(
+                        pub struct GenericConst<const N: usize>(Vec<[u8; N]>);
                     ),
                 ),
                 (
@@ -2314,6 +2354,12 @@ mod proptests {
                     .to_string();
                 prop_assert!(vec_dom.contains(&struct_sig));
 
+                let gen_vec_dom =
+                    expand(quote!(len(0..=16)), quote!(pub struct #name<Item>(Vec<Item>);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(gen_vec_dom.contains(&struct_sig));
+
                 let map_dom = expand(
                     quote!(len_entries(0..=8)),
                     quote!(pub struct #name(BTreeMap<u8, u8>);),
@@ -2321,6 +2367,14 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 prop_assert!(map_dom.contains(&struct_sig));
+
+                let gen_map_dom = expand(
+                    quote!(len_entries(0..=8)),
+                    quote!(pub struct #name<K, V>(BTreeMap<K, V>) where K: Ord;),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(gen_map_dom.contains(&struct_sig));
 
                 let float_dom =
                     expand(quote!(0.0..=1.0), quote!(pub struct #name(f64);)).unwrap().to_string();
@@ -2338,6 +2392,8 @@ mod proptests {
                     (quote!(), quote!(pub struct #name(u8);)),
                     (quote!(..=10), quote!(fn #name() {})),
                     (quote!(..=10), quote!(pub struct #name<T>(T);)),
+                    (quote!(len(0..=8)), quote!(pub struct #name<'a>(Vec<&'a str>);)),
+                    (quote!(len(0..=8)), quote!(pub struct #name<const N: usize>(Vec<[u8; N]>);)),
                     (quote!(..=10), quote!(pub struct #name { x: u8 })),
                     (quote!(..=10), quote!(pub struct #name;)),
                     (quote!(..=10), quote!(pub struct #name();)),

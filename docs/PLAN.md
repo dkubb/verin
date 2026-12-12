@@ -31,7 +31,7 @@ All open work is externalized here and worked strictly in order.
 - [x] **S12-1:** `verin::verus!` `struct`/`enum`/`const`/`ghost struct` +
   loop clause stripping (`b59d161`).
 - [x] **S12-2:** Composite `#[verin::model]` without inline checks (`f49ba0e`).
-- [ ] **S12-3:** Generic bounded collection domains (`Vec<T>`,
+- [x] **S12-3:** Generic bounded collection domains (`Vec<T>`,
   `BTreeMap<K, V>`) and public capped serde re-exports.
 - [ ] **S12-4:** Workspace feature-unification controls (`no_serde`,
   `no_schemars`, `serde_cfg(...)`, `schemars_cfg(...)`) across `domain`,

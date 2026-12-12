@@ -1531,3 +1531,49 @@ verin::verus! {
         cab
     }
 }
+
+/// Generic bounded `Vec<Item>` domain carrying `self@.len() <= 256` into Verus.
+#[verin::domain(len(0..=256))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericContext<Item>(Vec<Item>);
+
+/// Generic bounded `BTreeMap<u32, V>` domain carrying `self@.len() <= 16` into Verus.
+#[verin::domain(len_entries(0..=16))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericIntTable<V>(BTreeMap<u32, V>);
+
+/// Generic bounded `BTreeMap<K, V>` domain (plain-Rust fallback for arbitrary `K`).
+#[verin::domain(len_entries(0..=8))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericAnyMap<K, V>(BTreeMap<K, V>);
+
+verin::verus! {
+    /// Proves that a generic bounded `Vec<Item>` domain carries `self@.len() <= 256` into Z3.
+    pub fn generic_context_len_bounded<Item: verin::Value>(ctx: &GenericContext<Item>) -> (out: usize)
+        ensures
+            out == ctx@.len(),
+            out <= 256,
+    {
+        ctx.as_inner().len()
+    }
+
+    /// Proves that generic `try_push` preserves `0..=256` when `Item: Clone`.
+    pub fn generic_context_push<Item: verin::Value + Clone>(
+        ctx: &mut GenericContext<Item>,
+        item: Item,
+    ) -> (out: Result<(), GenericContextError>)
+        ensures
+            final(ctx)@.len() <= 256,
+            out is Ok ==> final(ctx)@.len() == old(ctx)@.len() + 1,
+    {
+        ctx.try_push(item)
+    }
+
+    /// Proves that a generic `BTreeMap<u32, V>` domain carries `self@.len() <= 16` into Z3.
+    pub fn generic_int_table_len<V: verin::Value>(table: &GenericIntTable<V>) -> (out: usize)
+        ensures
+            out <= 16,
+    {
+        table.len()
+    }
+}

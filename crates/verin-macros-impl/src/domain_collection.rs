@@ -10,7 +10,7 @@ use crate::schema_emit::{
     emit_vec_json_schema,
 };
 use crate::serde_emit::{
-    emit_delegated_wire_injective, emit_refined_serde, emit_wire_key_preserving,
+    emit_delegated_wire_injective, emit_refined_serde_with_generics, emit_wire_key_preserving,
 };
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
@@ -78,6 +78,7 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
 pub fn expand_collection_domain(
     vis: &Visibility,
     name: &Ident,
+    generics: &syn::Generics,
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &CollectionDomainArgs,
@@ -85,41 +86,67 @@ pub fn expand_collection_domain(
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
-    crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
+    crate::verus_emit::collect_token_idents(quote!(#generics #inner_ty), &mut reserved);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let map_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &actual_var, &fmt_var]);
+    let is_generic = !generics.params.is_empty();
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
     match &args.kind {
         CollectionKind::Map { len_entries } => {
             let (min, max) = (len_entries.min(), len_entries.max());
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
-            let wire_impls = emit_delegated_wire_injective(name);
-            let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
-            let serde_impls = quote! { #wire_impls #refined_serde };
             let kv = extract_map_kv_types_opt(inner_ty);
-            let key_ty: Type =
-                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
-            let val_ty: Type =
-                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
-            let schema_impls = emit_map_json_schema(name, inner_ty, min, max);
+            let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
+            let (key_ty, val_ty): (Type, Type) = if let Some((k, v)) = kv.filter(|_| is_generic) {
+                let rk = crate::replace_self_tokens(quote!(#k), name);
+                let rv = crate::replace_self_tokens(quote!(#v), name);
+                (syn::parse_quote!(#rk), syn::parse_quote!(#rv))
+            } else {
+                (
+                    syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::MapCarrier>::Key),
+                    syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::MapCarrier>::Value),
+                )
+            };
+            let struct_extra = if is_generic {
+                vec![
+                    quote! { #key_ty: ::verin::Value },
+                    quote! { #val_ty: ::verin::Value },
+                    quote! { #inner_ty: ::verin::Value },
+                ]
+            } else {
+                Vec::new()
+            };
+            let struct_where = crate::extend_where_clause(base_where, &struct_extra);
+            let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
+            let refined_serde = emit_refined_serde_with_generics(
+                name,
+                generics,
+                inner_ty,
+                &pred_ty,
+                &struct_extra,
+            );
+            let serde_impls = quote! { #wire_impls #refined_serde };
+            let schema_impls =
+                emit_map_json_schema(name, generics, &struct_extra, inner_ty, min, max);
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
             } else {
-                emit_map_arbitrary(name, &key_ty, &val_ty, min, max)
+                emit_map_arbitrary(name, generics, &struct_extra, &key_ty, &val_ty, min, max)
             };
             let plain_struct_and_impl = quote! {
                 #(#attrs)*
                 #[repr(transparent)]
-                #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
                 const _: () = {
                     #map_masks
 
                     #[allow(clippy::same_name_method)]
-                    impl #name {
+                    impl #impl_generics #name #ty_generics #struct_where {
                         /// Validate `raw` against the map invariant and construct `Self`.
                         ///
                         /// # Errors
@@ -165,11 +192,12 @@ pub fn expand_collection_domain(
                     }
                 };
             };
-            let (struct_and_impl, verus_block) = if let Some((k, v)) =
-                kv.filter(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v))
+            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv
+                .filter(|(k, v)| is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v)))
             {
-                let verus_tokens =
-                    emit_map_verus(vis, name, attrs, inner_ty, k, v, min, max, &err_name);
+                let verus_tokens = emit_map_verus(
+                    vis, name, generics, attrs, inner_ty, k, v, min, max, &err_name,
+                );
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
                 (plain_struct_and_impl, TokenStream::new())
@@ -206,9 +234,9 @@ pub fn expand_collection_domain(
 
                     impl ::core::error::Error for #err_name {}
 
-                    impl ::verin::Value for #name {}
+                    impl #impl_generics ::verin::Value for #name #ty_generics #struct_where {}
 
-                    impl ::verin::DomainType for #name {
+                    impl #impl_generics ::verin::DomainType for #name #ty_generics #struct_where {
                         type Raw = #inner_ty;
                         type Predicate = #pred_ty;
                         type Error = #err_name;
@@ -251,21 +279,21 @@ pub fn expand_collection_domain(
                         }
                     }
 
-                    impl ::core::convert::AsRef<#inner_ty> for #name {
+                    impl #impl_generics ::core::convert::AsRef<#inner_ty> for #name #ty_generics #struct_where {
                         #[inline]
                         fn as_ref(&self) -> &#inner_ty {
                             ::verin::Refined::as_inner(&self.0)
                         }
                     }
 
-                    impl ::core::borrow::Borrow<#inner_ty> for #name {
+                    impl #impl_generics ::core::borrow::Borrow<#inner_ty> for #name #ty_generics #struct_where {
                         #[inline]
                         fn borrow(&self) -> &#inner_ty {
                             ::verin::Refined::as_inner(&self.0)
                         }
                     }
 
-                    impl ::core::convert::TryFrom<#inner_ty> for #name {
+                    impl #impl_generics ::core::convert::TryFrom<#inner_ty> for #name #ty_generics #struct_where {
                         type Error = #err_name;
 
                         #[inline]
@@ -283,6 +311,7 @@ pub fn expand_collection_domain(
         CollectionKind::VecLen { len, distinct } => expand_vec_domain(
             vis,
             name,
+            generics,
             attrs,
             inner_ty,
             &err_name,
@@ -292,6 +321,7 @@ pub fn expand_collection_domain(
         CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
             vis,
             name,
+            generics,
             attrs,
             inner_ty,
             &err_name,
@@ -311,6 +341,7 @@ enum VecSpec<'a> {
 fn build_distinct_tokens(
     vis: &Visibility,
     name: &Ident,
+    generics: &syn::Generics,
     elem_ty: &Type,
     distinct: &VecDistinct,
     fmt_var: &Ident,
@@ -338,12 +369,13 @@ fn build_distinct_tokens(
             let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
             let mut key_reserved = std::collections::BTreeSet::new();
             key_reserved.insert(crate::unraw_ident(name));
-            crate::verus_emit::collect_token_idents(quote!(#elem_ty), &mut key_reserved);
+            crate::verus_emit::collect_token_idents(quote!(#generics #elem_ty), &mut key_reserved);
             crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
             let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
             let items_mask = crate::emit_local_masks(&[&items_var]);
+            let (impl_generics, _, where_clause) = generics.split_for_impl();
             let wire_key_impl = if *wire_key_preserving {
-                emit_wire_key_preserving(&checker_ident, elem_ty)
+                emit_wire_key_preserving(&checker_ident, generics, elem_ty)
             } else {
                 TokenStream::new()
             };
@@ -356,7 +388,7 @@ fn build_distinct_tokens(
                 const _: () = {
                     #items_mask
 
-                    impl ::verin::DistinctChecker<#elem_ty> for #checker_ident {
+                    impl #impl_generics ::verin::DistinctChecker<#elem_ty> for #checker_ident #where_clause {
                         #[inline]
                         fn check_distinct(
                             #items_var: &[#elem_ty],
@@ -380,10 +412,11 @@ fn build_distinct_tokens(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn expand_vec_domain(
     vis: &Visibility,
     name: &Ident,
+    generics: &syn::Generics,
     attrs: &[Attribute],
     inner_ty: &Type,
     err_name: &Ident,
@@ -392,7 +425,7 @@ fn expand_vec_domain(
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
-    crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
+    crate::verus_emit::collect_token_idents(quote!(#generics #inner_ty), &mut reserved);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let item_var = crate::fresh_hygienic_ident("__verin_item", &reserved);
@@ -410,14 +443,16 @@ fn expand_vec_domain(
         &fmt_var,
     ]);
     let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
-    let resolved_elem_ty: Type =
-        syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::SeqCarrier>::Elem);
-    let elem_ty = &resolved_elem_ty;
     let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
-    let mut gates = Vec::new();
-    let mut helper_items = Vec::new();
-    let mut err_variants = Vec::new();
-    let mut display_arms = Vec::new();
+    let is_generic = !generics.params.is_empty();
+    let resolved_elem_ty: Type = if let Some(elem) = verus_elem_ty.filter(|_| is_generic) {
+        let re = crate::replace_self_tokens(quote!(#elem), name);
+        syn::parse_quote!(#re)
+    } else {
+        syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::SeqCarrier>::Elem)
+    };
+    let elem_ty = &resolved_elem_ty;
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
     // A vector of length at most 1 can never contain duplicate elements, so
     // `distinct` / `distinct_by` is vacuously satisfied and omitting the
@@ -426,6 +461,24 @@ fn expand_vec_domain(
         VecSpec::Len(min, max, Some(_)) if max <= 1 => VecSpec::Len(min, max, None),
         other => other,
     };
+
+    let needs_ord = matches!(
+        spec,
+        VecSpec::Len(_, _, Some(VecDistinct::Ord)) | VecSpec::DistinctOnly(VecDistinct::Ord)
+    );
+    let mut struct_extra = if is_generic {
+        vec![quote! { #elem_ty: ::verin::Value }, quote! { #inner_ty: ::verin::Value }]
+    } else {
+        Vec::new()
+    };
+    if is_generic && needs_ord {
+        struct_extra.push(quote! { #elem_ty: ::core::cmp::Ord });
+    }
+    let struct_where = crate::extend_where_clause(base_where, &struct_extra);
+    let mut gates = Vec::new();
+    let mut helper_items = Vec::new();
+    let mut err_variants = Vec::new();
+    let mut display_arms = Vec::new();
 
     let (pred_ty, map_err_expr, is_non_empty) = match spec {
         VecSpec::Len(min, max, distinct) => {
@@ -450,6 +503,7 @@ fn expand_vec_domain(
                     let dp = build_distinct_tokens(
                         vis,
                         name,
+                        generics,
                         elem_ty,
                         d,
                         &fmt_var,
@@ -490,6 +544,7 @@ fn expand_vec_domain(
             let dp = build_distinct_tokens(
                 vis,
                 name,
+                generics,
                 elem_ty,
                 d,
                 &fmt_var,
@@ -538,8 +593,14 @@ fn expand_vec_domain(
             | VecSpec::DistinctOnly(VecDistinct::By { wire_key_preserving: false, .. })
     );
     let serde_impls = if emit_serde {
-        let wire_impls = emit_delegated_wire_injective(name);
-        let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
+        let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
+        let refined_serde = emit_refined_serde_with_generics(
+            name,
+            generics,
+            inner_ty,
+            &pred_ty,
+            &struct_extra,
+        );
         quote! { #wire_impls #refined_serde }
     } else {
         TokenStream::new()
@@ -550,7 +611,15 @@ fn expand_vec_domain(
         }
         VecSpec::DistinctOnly(distinct) => (0, None, matches!(distinct, VecDistinct::Ord)),
     };
-    let schema_impls = emit_vec_json_schema(name, elem_ty, schema_min, schema_max, schema_unique);
+    let schema_impls = emit_vec_json_schema(
+        name,
+        generics,
+        &struct_extra,
+        elem_ty,
+        schema_min,
+        schema_max,
+        schema_unique,
+    );
     let arb_impl = if no_proptest {
         TokenStream::new()
     } else {
@@ -573,17 +642,27 @@ fn expand_vec_domain(
                 },
             ),
         };
-        emit_vec_arbitrary(name, elem_ty, arb_min, arb_max, distinct_mode)
+        emit_vec_arbitrary(
+            name,
+            generics,
+            &struct_extra,
+            elem_ty,
+            arb_min,
+            arb_max,
+            distinct_mode,
+        )
     };
 
     let verus_kind = verus_elem_ty.and_then(|v_elem| match spec {
-        VecSpec::Len(min, max, None) if is_verus_builtin_type(v_elem) => {
+        VecSpec::Len(min, max, None) if is_generic || is_verus_builtin_type(v_elem) => {
             Some((v_elem, VecVerusKind::Len(min, max)))
         }
-        VecSpec::Len(min, max, Some(VecDistinct::Ord)) if is_verus_scalar_type(v_elem) => {
+        VecSpec::Len(min, max, Some(VecDistinct::Ord))
+            if !is_generic && is_verus_scalar_type(v_elem) =>
+        {
             Some((v_elem, VecVerusKind::LenDistinct(min, max)))
         }
-        VecSpec::DistinctOnly(VecDistinct::Ord) if is_verus_scalar_type(v_elem) => {
+        VecSpec::DistinctOnly(VecDistinct::Ord) if !is_generic && is_verus_scalar_type(v_elem) => {
             Some((v_elem, VecVerusKind::Distinct))
         }
         VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
@@ -592,13 +671,13 @@ fn expand_vec_domain(
     let plain_struct_and_impl = quote! {
         #(#attrs)*
         #[repr(transparent)]
-        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
         const _: () = {
             #vec_masks
 
             #[allow(clippy::same_name_method)]
-            impl #name {
+            impl #impl_generics #name #ty_generics #struct_where {
                 /// Validate `raw` against the collection invariant and construct `Self`.
                 ///
                 /// # Errors
@@ -625,7 +704,10 @@ fn expand_vec_domain(
                         ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
                     }
                 }
+            }
 
+            #[allow(clippy::same_name_method)]
+            impl #impl_generics #name #ty_generics #struct_where {
                 /// Zero-cost shared borrow of the underlying vector.
                 #[inline]
                 #[must_use]
@@ -676,6 +758,7 @@ fn expand_vec_domain(
         let verus_tokens = emit_vec_verus(
             vis,
             name,
+            generics,
             attrs,
             inner_ty,
             v_elem,
@@ -715,9 +798,9 @@ fn expand_vec_domain(
 
             impl ::core::error::Error for #err_name {}
 
-            impl ::verin::Value for #name {}
+            impl #impl_generics ::verin::Value for #name #ty_generics #struct_where {}
 
-            impl ::verin::DomainType for #name {
+            impl #impl_generics ::verin::DomainType for #name #ty_generics #struct_where {
                 type Raw = #inner_ty;
                 type Predicate = #pred_ty;
                 type Error = #err_name;
@@ -760,28 +843,28 @@ fn expand_vec_domain(
                 }
             }
 
-            impl ::core::convert::AsRef<[#elem_ty]> for #name {
+            impl #impl_generics ::core::convert::AsRef<[#elem_ty]> for #name #ty_generics #struct_where {
                 #[inline]
                 fn as_ref(&self) -> &[#elem_ty] {
                     ::verin::__private::Vec::as_slice(::verin::Refined::as_inner(&self.0))
                 }
             }
 
-            impl ::core::convert::AsRef<#inner_ty> for #name {
+            impl #impl_generics ::core::convert::AsRef<#inner_ty> for #name #ty_generics #struct_where {
                 #[inline]
                 fn as_ref(&self) -> &#inner_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
 
-            impl ::core::borrow::Borrow<#inner_ty> for #name {
+            impl #impl_generics ::core::borrow::Borrow<#inner_ty> for #name #ty_generics #struct_where {
                 #[inline]
                 fn borrow(&self) -> &#inner_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
 
-            impl ::core::convert::TryFrom<#inner_ty> for #name {
+            impl #impl_generics ::core::convert::TryFrom<#inner_ty> for #name #ty_generics #struct_where {
                 type Error = #err_name;
 
                 #[inline]
@@ -893,10 +976,12 @@ mod tests {
             let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
             let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+            let no_gen = syn::Generics::default();
 
             let scalar_map_out = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &scalar_map_ty,
                 &CollectionDomainArgs {
@@ -910,6 +995,7 @@ mod tests {
             let map_bad_val_out = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &map_bad_val_ty,
                 &CollectionDomainArgs {
@@ -923,6 +1009,7 @@ mod tests {
             let map_out = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &map_ty,
                 &CollectionDomainArgs {
@@ -937,6 +1024,7 @@ mod tests {
             let map_no_prop = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &map_ty,
                 &CollectionDomainArgs {
@@ -950,6 +1038,7 @@ mod tests {
             let map_alias = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &alias_map_ty,
                 &CollectionDomainArgs {
@@ -970,6 +1059,7 @@ mod tests {
             let len_empty_ok = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &vec_ty,
                 &CollectionDomainArgs {
@@ -985,6 +1075,7 @@ mod tests {
             let len_distinct_ord = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &vec_ty,
                 &CollectionDomainArgs {
@@ -1001,6 +1092,7 @@ mod tests {
                 let trivial_distinct = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &attrs,
                     &vec_ty,
                     &CollectionDomainArgs {
@@ -1019,6 +1111,7 @@ mod tests {
             let len_distinct_by = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
@@ -1041,6 +1134,7 @@ mod tests {
             let len_distinct_by_wire = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
@@ -1065,6 +1159,7 @@ mod tests {
             let distinct_only_ord = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &vec_ty,
                 &CollectionDomainArgs {
@@ -1079,11 +1174,12 @@ mod tests {
             let distinct_only_by = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
-                        key_fn,
+                        key_fn: key_fn.clone(),
                         wire_key_preserving: false,
                     }),
                     no_proptest: false,
@@ -1096,6 +1192,7 @@ mod tests {
             let vec_non_builtin = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
@@ -1109,6 +1206,7 @@ mod tests {
             let str_vec_len_distinct = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &str_vec_ty,
                 &CollectionDomainArgs {
@@ -1122,6 +1220,7 @@ mod tests {
             let str_vec_distinct_only = expand_collection_domain(
                 &vis,
                 &name,
+                &no_gen,
                 &attrs,
                 &str_vec_ty,
                 &CollectionDomainArgs {
@@ -1131,12 +1230,117 @@ mod tests {
             )
             .to_string();
             assert!(!str_vec_distinct_only.contains("__verin_verus_vec_Items"));
+
+            // Generic Vec<Item>, Vec<T> + distinct/distinct_by, and BTreeMap<K, V> / BTreeMap<u32, V>.
+            let gen_item: syn::Generics = syn::parse_quote!(<Item>);
+            let mut gen_item_where: syn::Generics = syn::parse_quote!(<Item>);
+            gen_item_where.where_clause = Some(syn::parse_quote!(where Item: Copy));
+            let mut gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
+            gen_kv.where_clause = Some(syn::parse_quote!(where K: Ord));
+            let gen_vec_ty: syn::Type = syn::parse_quote!(Vec<Item>);
+            let gen_int_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, Item>);
+            let gen_kv_map_ty: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
+
+            let gen_vec_out = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(0, 256), distinct: None },
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_vec_out.contains("struct Items < Item >"));
+            assert!(gen_vec_out.contains("__verin_verus_vec_Items"));
+            assert!(gen_vec_out.contains("reject_recursive_types (Item)"));
+
+            let gen_vec_ord = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item_where,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_vec_ord.contains("Item : Copy"));
+            assert!(gen_vec_ord.contains("Item : :: core :: cmp :: Ord"));
+            assert!(!gen_vec_ord.contains("__verin_verus_vec_Items"));
+
+            let gen_vec_distinct_only_ord = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_vec_distinct_only_ord.contains("Item : :: core :: cmp :: Ord"));
+            assert!(!gen_vec_distinct_only_ord.contains("__verin_verus_vec_Items"));
+
+            let gen_vec_distinct_by = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
+                        key_fn,
+                        wire_key_preserving: true,
+                    }),
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_vec_distinct_by.contains("DistinctBy"));
+
+            let gen_int_map_out = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_int_map_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: r(0, 16) },
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_int_map_out.contains("__verin_verus_map_Items"));
+            assert!(gen_int_map_out.contains("reject_recursive_types (Item)"));
+
+            let gen_kv_map_out = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_kv,
+                &attrs,
+                &gen_kv_map_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::Map { len_entries: r(0, 8) },
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(gen_kv_map_out.contains("struct Items < K , V >"));
+            assert!(!gen_kv_map_out.contains("__verin_verus_map_Items"));
         }
 
         #[test]
         fn routes_aliased_vec_domains_through_seq_carrier_associated_type() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("AliasedVec");
+            let no_gen = syn::Generics::default();
             let args = CollectionDomainArgs {
                 kind: CollectionKind::VecLen {
                     len: crate::bounds::OrderedRange::try_new(1, 4).unwrap(),
@@ -1145,7 +1349,8 @@ mod tests {
                 no_proptest: false,
             };
             let alias_ty: syn::Type = syn::parse_quote!(Octets);
-            let rendered = expand_collection_domain(&vis, &name, &[], &alias_ty, &args).to_string();
+            let rendered =
+                expand_collection_domain(&vis, &name, &no_gen, &[], &alias_ty, &args).to_string();
             assert!(rendered.contains("SeqCarrier > :: Elem"));
             assert!(!rendered.contains("__verin_if_not_verus"));
         }
@@ -1280,10 +1485,12 @@ mod proptests {
                 let key_fn: syn::ExprPath = syn::parse_quote!(Item::id);
 
                 let r = |lo: usize, hi: usize| crate::bounds::OrderedRange::try_new(lo, hi).unwrap();
+                let no_gen = syn::Generics::default();
                 let range = r(min, max);
                 let m = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
@@ -1297,6 +1504,7 @@ mod proptests {
                 let m_no_prop = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &map_ty,
                     &CollectionDomainArgs {
@@ -1310,6 +1518,7 @@ mod proptests {
                 let m_alias = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &alias_ty,
                     &CollectionDomainArgs {
@@ -1330,6 +1539,7 @@ mod proptests {
                 let v_plain = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &vec_ty,
                     &CollectionDomainArgs {
@@ -1344,6 +1554,7 @@ mod proptests {
                 let v_ord = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &vec_ty,
                     &CollectionDomainArgs {
@@ -1360,6 +1571,7 @@ mod proptests {
                 let v_by = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &qual_ty,
                     &CollectionDomainArgs {
@@ -1386,6 +1598,7 @@ mod proptests {
                 let v_by_wire = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &qual_ty,
                     &CollectionDomainArgs {
@@ -1415,6 +1628,7 @@ mod proptests {
                 let d_ord = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &vec_ty,
                     &CollectionDomainArgs {
@@ -1428,11 +1642,12 @@ mod proptests {
                 let d_by = expand_collection_domain(
                     &vis,
                     &name,
+                    &no_gen,
                     &[],
                     &qual_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
-                            key_fn,
+                            key_fn: key_fn.clone(),
                             wire_key_preserving: false,
                         }),
                         no_proptest: false,
@@ -1460,6 +1675,7 @@ mod proptests {
                     let out = expand_collection_domain(
                         &vis,
                         &name,
+                        &no_gen,
                         &[],
                         &ty,
                         &CollectionDomainArgs { kind, no_proptest: true },
@@ -1473,10 +1689,95 @@ mod proptests {
                     no_proptest: false,
                 };
                 let alias_ty: syn::Type = syn::parse_quote!(Octets);
-                let alias_out = expand_collection_domain(&vis, &name, &[], &alias_ty, &alias_args)
-                    .to_string();
+                let alias_out =
+                    expand_collection_domain(&vis, &name, &no_gen, &[], &alias_ty, &alias_args)
+                        .to_string();
                 prop_assert!(alias_out.contains("SeqCarrier > :: Elem"));
                 prop_assert!(!alias_out.contains("__verin_if_not_verus"));
+
+                let mut gen_item: syn::Generics = syn::parse_quote!(<Item>);
+                gen_item.where_clause = Some(syn::parse_quote!(where Item: Copy));
+                let gen_vec_ty: syn::Type = syn::parse_quote!(Vec<Item>);
+                let gen_vec = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &gen_item,
+                    &[],
+                    &gen_vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen { len: range, distinct: None },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(gen_vec.contains("reject_recursive_types (Item)"));
+
+                let gen_vec_ord = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &gen_item,
+                    &[],
+                    &gen_vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen {
+                            len: r(min, max.max(2)),
+                            distinct: Some(VecDistinct::Ord),
+                        },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(gen_vec_ord.contains("Item : :: core :: cmp :: Ord"));
+
+                let gen_vec_by = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &gen_item,
+                    &[],
+                    &gen_vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
+                            key_fn,
+                            wire_key_preserving: true,
+                        }),
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(gen_vec_by.contains("DistinctBy"));
+
+                let gen_int_map_ty: syn::Type = syn::parse_quote!(BTreeMap<u32, Item>);
+                let gen_int_map = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &gen_item,
+                    &[],
+                    &gen_int_map_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::Map { len_entries: range },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(gen_int_map.contains("reject_recursive_types (Item)"));
+
+                let mut gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
+                gen_kv.where_clause = Some(syn::parse_quote!(where K: Ord));
+                let gen_kv_map_ty: syn::Type = syn::parse_quote!(BTreeMap<K, V>);
+                let gen_kv_map = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &gen_kv,
+                    &[],
+                    &gen_kv_map_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::Map { len_entries: range },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(gen_kv_map.contains("LenEntries"));
+                prop_assert!(!gen_kv_map.contains("__verin_if_not_verus"));
             }
         }
     }

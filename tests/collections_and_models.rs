@@ -1486,3 +1486,146 @@ fn composite_model_composes_existing_verin_types() {
             .unwrap();
     }
 }
+
+#[test]
+fn generic_bounded_collections_work_end_to_end() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(len(0..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Context<Item>(Vec<Item>);
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueItems<Item>(Vec<Item>);
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedTable<K, V>(BTreeMap<K, V>);
+
+    let mut ctx = Context::<u16>::try_new(vec![10, 20]).unwrap();
+    assert_eq!(ctx.as_inner(), &[10, 20]);
+    ctx.try_push(30).unwrap();
+    ctx.try_push(40).unwrap();
+    assert!(ctx.try_push(50).is_err());
+    assert_eq!(ctx.into_inner(), vec![10, 20, 30, 40]);
+
+    let uniq = UniqueItems::<u8>::try_new(vec![1, 2]).unwrap();
+    assert_eq!(*uniq.first(), 1);
+    assert_eq!(*uniq.last(), 2);
+    assert!(UniqueItems::<u8>::try_new(vec![1, 1]).is_err());
+
+    let mut raw_map = BTreeMap::new();
+    raw_map.insert("a".to_owned(), 1_u32);
+    raw_map.insert("b".to_owned(), 2_u32);
+    let table = BoundedTable::try_new(raw_map).unwrap();
+    assert_eq!(table.len(), 2);
+    assert!(!table.is_empty());
+
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&uniq).unwrap();
+        assert_eq!(json, "[1,2]");
+        let round: UniqueItems<u8> = serde_json::from_str(&json).unwrap();
+        assert_eq!(round, uniq);
+        assert!(serde_json::from_str::<UniqueItems<u8>>("[1,1]").is_err());
+        assert!(serde_json::from_str::<Context<u8>>("[1,2,3,4,5]").is_err());
+
+        let tjson = serde_json::to_string(&table).unwrap();
+        let tround: BoundedTable<String, u32> = serde_json::from_str(&tjson).unwrap();
+        assert_eq!(tround, table);
+        assert!(
+            serde_json::from_str::<BoundedTable<String, u32>>(r#"{"a":1,"b":2,"c":3,"d":4}"#)
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        use schemars::JsonSchema;
+
+        // Distinct generic instantiations produce distinct schema names.
+        assert_ne!(Context::<u8>::schema_name(), Context::<String>::schema_name());
+        let ctx_u8 = serde_json::to_value(schemars::schema_for!(Context<u8>)).unwrap();
+        assert_eq!(ctx_u8["type"], "array");
+        assert_eq!(ctx_u8["maxItems"], 4);
+        let ctx_str = serde_json::to_value(schemars::schema_for!(Context<String>)).unwrap();
+        assert_eq!(ctx_str["type"], "array");
+        assert_eq!(ctx_str["maxItems"], 4);
+
+        let tbl_schema =
+            serde_json::to_value(schemars::schema_for!(BoundedTable<String, u32>)).unwrap();
+        assert_eq!(tbl_schema["type"], "object");
+        assert_eq!(tbl_schema["maxProperties"], 3);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 32,
+                max_local_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[9; 32]),
+        );
+        runner
+            .run(&any::<Context<u8>>(), |c| {
+                prop_assert!(c.as_inner().len() <= 4);
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<UniqueItems<u8>>(), |u| {
+                prop_assert!(!u.as_inner().is_empty() && u.as_inner().len() <= 4);
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<BoundedTable<u8, u16>>(), |t| {
+                prop_assert!(t.len() <= 3);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn public_capped_serde_helpers_enforce_bounds() {
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    struct CustomCappedVec(Vec<u8>);
+    impl<'de> Deserialize<'de> for CustomCappedVec {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            verin::serde::deserialize_capped_vec(d, 2).map(Self)
+        }
+    }
+
+    struct CustomCappedStr(String);
+    impl<'de> Deserialize<'de> for CustomCappedStr {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            verin::deserialize_capped_string(d, verin::StrCap::Bytes(3)).map(Self)
+        }
+    }
+
+    struct CustomCappedMap(BTreeMap<String, u8>);
+    impl<'de> Deserialize<'de> for CustomCappedMap {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            verin::deserialize_capped_map(d, 1).map(Self)
+        }
+    }
+
+    assert_eq!(serde_json::from_str::<CustomCappedVec>("[1,2]").unwrap().0, vec![1, 2]);
+    assert!(serde_json::from_str::<CustomCappedVec>("[1,2,3]").is_err());
+    assert_eq!(serde_json::from_str::<CustomCappedStr>("\"abc\"").unwrap().0, "abc");
+    assert!(serde_json::from_str::<CustomCappedStr>("\"abcd\"").is_err());
+    assert_eq!(serde_json::from_str::<CustomCappedMap>(r#"{"a":1}"#).unwrap().0.len(), 1);
+    assert!(serde_json::from_str::<CustomCappedMap>(r#"{"a":1,"b":2}"#).is_err());
+}
