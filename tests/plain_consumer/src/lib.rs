@@ -134,7 +134,7 @@ pub(crate) enum InternalState {
 /// Strict multi-field API payload with cross-field invariant.
 #[verin::model]
 #[verin::check(MaxBelowMin, "max_port must be >= min_port", Self::ports_ordered)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PortRangeRequest {
     /// Carrier identifier.
     carrier: CarrierCode,

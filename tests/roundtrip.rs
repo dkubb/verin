@@ -870,7 +870,7 @@ fn model_named_json_and_compact_sequence_bidirectional_round_trips() {
 
     #[verin::model]
     #[verin::check(Ordered, "max must be >= min", |m: &Self| *m.max() >= *m.min())]
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     struct Window {
         #[verin(1..=100)]
         min: u8,

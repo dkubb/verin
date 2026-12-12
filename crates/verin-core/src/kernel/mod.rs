@@ -17,6 +17,6 @@ pub use traits::{
     AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate,
     force_gate,
 };
-#[doc(hidden)]
-pub use value::ModelSeal;
 pub use value::Value;
+#[doc(hidden)]
+pub use value::{CheckedModelSeal, ModelSeal};

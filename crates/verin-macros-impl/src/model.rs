@@ -1137,12 +1137,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         };
         (core, all_body)
     } else {
+        let (seal_ty, seal_init) = if any_plain_check {
+            (
+                quote! { ::verin::__private::CheckedModelSeal<(#(#field_tys,)*)> },
+                quote! { ::verin::__private::CheckedModelSeal::new() },
+            )
+        } else {
+            (
+                quote! { ::verin::__private::ModelSeal },
+                quote! { ::verin::__private::ModelSeal::new() },
+            )
+        };
         let try_new_body = if inv_fast_checks.is_empty() {
             quote! {
                 #(#fast_checks)*
                 ::core::result::Result::Ok(Self {
                     #(#field_idents,)*
-                    __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    __verin_model_seal: #seal_init,
                 })
             }
         } else {
@@ -1150,7 +1161,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#fast_checks)*
                 let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
                     #(#field_idents,)*
-                    __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    __verin_model_seal: #seal_init,
                 });
                 #(#inv_fast_checks)*
                 ::core::result::Result::Ok(::core::mem::ManuallyDrop::into_inner(#candidate_ident))
@@ -1162,7 +1173,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#clean_fields,)*
                 /// Private construction seal preventing derive bypasses.
                 #[doc(hidden)]
-                __verin_model_seal: ::verin::__private::ModelSeal,
+                __verin_model_seal: #seal_ty,
             }
 
             impl #name {
@@ -1196,7 +1207,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     ::core::option::Option::None => {
                         ::core::result::Result::Ok(Self {
                             #(#field_idents,)*
-                            __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                            __verin_model_seal: #seal_init,
                         })
                     }
                 }
@@ -1205,7 +1216,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             quote! {
                 let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
                     #(#field_idents,)*
-                    __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    __verin_model_seal: #seal_init,
                 });
                 #(#inv_all_checks)*
                 match #collector_ident.into_report() {
@@ -1227,7 +1238,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
                 let #candidate_ident = ::core::mem::ManuallyDrop::new(Self {
                     #(#field_idents,)*
-                    __verin_model_seal: ::verin::__private::ModelSeal::new(),
+                    __verin_model_seal: #seal_init,
                 });
                 #(#inv_all_checks)*
                 match #collector_ident.into_report() {

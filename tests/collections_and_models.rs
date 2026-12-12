@@ -15,7 +15,7 @@ pub struct SmallMap(BTreeMap<u8, String>);
 /// Product model exercising multi-field validation and capped reports.
 #[verin::model]
 #[verin::check(EndBeforeStart, "end must be >= start", Self::ordered)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BoundedWindow {
     #[verin(1..=100)]
     start: u16,
@@ -829,4 +829,35 @@ fn rejected_field_only_and_owned_models_drop_safely() {
     assert!(OwnedFieldModel::try_new_all(DropCounter(0)).is_err());
     drop(OwnedFieldModel::try_new(DropCounter(1)).unwrap());
     assert_eq!(OWNED_FIELD_DROPS.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn checked_model_copy_and_non_copy_clone_contracts() {
+    // Ledger #27: checked models with non-Copy fields re-validate via try_new
+    // when cloned, while Copy checked models still derive Clone + Copy cleanly.
+    #[verin::model(no_proptest)]
+    #[verin::check(NoRoom, "vec must have spare capacity", |b: &Self| b.items().len() < b.items().capacity())]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Batch {
+        #[verin(len(1..=4))]
+        items: Vec<u8>,
+    }
+
+    #[verin::model]
+    #[verin::check(Ordered, "hi >= lo", |p: &Self| p.hi() >= p.lo())]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CopySpan {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    let mut raw = Vec::with_capacity(2);
+    raw.push(7);
+    let batch = Batch::try_new(raw).unwrap();
+    assert_eq!(Batch::try_new(batch.items().clone()), Err(BatchError::NoRoom));
+
+    let span = CopySpan::try_new(2, 8).unwrap();
+    assert_eq!(span, span);
 }

@@ -10,7 +10,10 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
+use core::hash::{Hash, Hasher};
+use core::marker::PhantomData;
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -132,6 +135,92 @@ impl Debug for ModelSeal {
     }
 }
 
+/// Marker certifying that a checked `#[verin::model]`'s field tuple is `Copy`,
+/// so bitwise `Clone` cannot drop representation properties (such as `Vec`
+/// spare capacity) observed by opaque `#[verin::check]` predicates.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "infallible `Clone` on a `#[verin::model]` with `#[verin::check]` requires every field to be `Copy`",
+    label = "non-`Copy` field types can change capacity or representation during `Clone`",
+    note = "remove `#[derive(Clone)]` and re-validate via `Self::try_new(...)`"
+)]
+pub trait CopyFields {}
+
+impl<F: Copy> CopyFields for F {}
+
+/// Zero-sized un-derivable seal for `#[verin::model]` structs carrying plain
+/// `#[verin::check]` predicates.
+///
+/// Implements `Clone` and `Copy` **only** when every field in `F` is `Copy`,
+/// blocking `#[derive(Clone)]` on non-`Copy` checked models regardless of
+/// attribute order or `cfg_attr` nesting:
+///
+/// ```compile_fail
+/// use verin_core::kernel::CheckedModelSeal;
+///
+/// #[derive(Clone)]
+/// struct BadBatch {
+///     items: Vec<u8>,
+///     seal: CheckedModelSeal<(Vec<u8>,)>,
+/// }
+/// ```
+#[doc(hidden)]
+pub struct CheckedModelSeal<F>(PhantomData<fn() -> F>);
+
+impl<F> CheckedModelSeal<F> {
+    /// Construct a checked-model seal inside macro-generated constructors.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<F: CopyFields> Copy for CheckedModelSeal<F> {}
+
+impl<F: CopyFields> Clone for CheckedModelSeal<F> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> PartialEq for CheckedModelSeal<F> {
+    #[inline]
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl<F> Eq for CheckedModelSeal<F> {}
+
+impl<F> PartialOrd for CheckedModelSeal<F> {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<F> Ord for CheckedModelSeal<F> {
+    #[inline]
+    fn cmp(&self, _other: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl<F> Hash for CheckedModelSeal<F> {
+    #[inline]
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
+
+impl<F> Debug for CheckedModelSeal<F> {
+    #[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("CheckedModelSeal")
+    }
+}
+
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Zero-sized un-derivable seal embedded in `#[verin::model]` structs.
@@ -180,6 +269,138 @@ mod tests {
                 #[test]
                 fn debug_formats_as_model_seal() {
                     assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                }
+            }
+        }
+    }
+
+    mod checked_model_seal {
+        use alloc::format;
+        use alloc::vec::Vec;
+        use core::cmp::Ordering;
+        use core::hash::{Hash, Hasher};
+
+        use super::super::CheckedModelSeal;
+
+        #[derive(Default)]
+        struct CountHasher(usize);
+        impl Hasher for CountHasher {
+            fn finish(&self) -> u64 {
+                self.0 as u64
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 += bytes.len();
+            }
+        }
+
+        mod new {
+            use super::*;
+
+            #[test]
+            fn constructs_zero_sized_seal_for_copy_and_non_copy_fields() {
+                let a = CheckedModelSeal::<(u8, u16)>::new();
+                let b = CheckedModelSeal::<(Vec<u8>,)>::new();
+                assert_eq!(core::mem::size_of_val(&a), 0);
+                assert_eq!(core::mem::size_of_val(&b), 0);
+            }
+        }
+
+        mod clone {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod clone {
+                use super::*;
+
+                #[test]
+                #[allow(clippy::clone_on_copy)]
+                fn clones_copy_field_seal() {
+                    let a = CheckedModelSeal::<(u8,)>::new();
+                    let b = a.clone();
+                    assert_eq!(a, b);
+                }
+            }
+        }
+
+        mod partial_eq {
+            use super::*;
+
+            mod eq {
+                use super::*;
+
+                #[test]
+                fn seals_always_compare_equal() {
+                    assert_eq!(
+                        CheckedModelSeal::<(Vec<u8>,)>::new(),
+                        CheckedModelSeal::<(Vec<u8>,)>::new()
+                    );
+                }
+            }
+        }
+
+        mod partial_ord {
+            use super::*;
+
+            mod partial_cmp {
+                use super::*;
+
+                #[test]
+                fn partial_cmp_returns_equal() {
+                    assert_eq!(
+                        CheckedModelSeal::<(Vec<u8>,)>::new()
+                            .partial_cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
+                        Some(Ordering::Equal)
+                    );
+                }
+            }
+        }
+
+        mod ord {
+            use super::*;
+
+            mod cmp {
+                use super::*;
+
+                #[test]
+                fn cmp_returns_equal() {
+                    assert_eq!(
+                        CheckedModelSeal::<(Vec<u8>,)>::new()
+                            .cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
+                        Ordering::Equal
+                    );
+                }
+            }
+        }
+
+        mod hash {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod hash {
+                use super::*;
+
+                #[test]
+                fn hashes_zero_bytes() {
+                    let mut h = CountHasher::default();
+                    h.write(&[1]);
+                    CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
+                    assert_eq!(h.finish(), 1);
+                }
+            }
+        }
+
+        mod debug {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                #[test]
+                fn debug_formats_as_checked_model_seal() {
+                    assert_eq!(
+                        format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
+                        "CheckedModelSeal"
+                    );
                 }
             }
         }
@@ -233,6 +454,195 @@ mod proptests {
                     #[test]
                     fn always_formats_consistently(_n in 0u8..8u8) {
                         prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    }
+                }
+            }
+        }
+    }
+
+    mod checked_model_seal {
+        use alloc::format;
+        use alloc::vec::Vec;
+        use core::cmp::Ordering;
+        use core::hash::{Hash, Hasher};
+
+        use proptest::prelude::*;
+
+        use super::super::CheckedModelSeal;
+
+        #[derive(Default)]
+        struct CountHasher(usize);
+        impl Hasher for CountHasher {
+            fn finish(&self) -> u64 {
+                self.0 as u64
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 += bytes.len();
+            }
+        }
+
+        mod new {
+            use super::*;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn always_zero_sized(_n in 0u8..8u8) {
+                    let a = CheckedModelSeal::<(u8, u16)>::new();
+                    let b = CheckedModelSeal::<(Vec<u8>,)>::new();
+                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
+                    prop_assert_eq!(core::mem::size_of_val(&b), 0);
+                }
+            }
+        }
+
+        mod clone {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod clone {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    #[allow(clippy::clone_on_copy)]
+                    fn always_clones_copy_seal(_n in 0u8..8u8) {
+                        let a = CheckedModelSeal::<(u8,)>::new();
+                        prop_assert_eq!(a.clone(), a);
+                    }
+                }
+            }
+        }
+
+        mod partial_eq {
+            use super::*;
+
+            mod eq {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_equal(_n in 0u8..8u8) {
+                        prop_assert_eq!(
+                            CheckedModelSeal::<(Vec<u8>,)>::new(),
+                            CheckedModelSeal::<(Vec<u8>,)>::new()
+                        );
+                    }
+                }
+            }
+        }
+
+        mod partial_ord {
+            use super::*;
+
+            mod partial_cmp {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_partial_equal(_n in 0u8..8u8) {
+                        prop_assert_eq!(
+                            CheckedModelSeal::<(Vec<u8>,)>::new()
+                                .partial_cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
+                            Some(Ordering::Equal)
+                        );
+                    }
+                }
+            }
+        }
+
+        mod ord {
+            use super::*;
+
+            mod cmp {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_cmp_equal(_n in 0u8..8u8) {
+                        prop_assert_eq!(
+                            CheckedModelSeal::<(Vec<u8>,)>::new()
+                                .cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
+                            Ordering::Equal
+                        );
+                    }
+                }
+            }
+        }
+
+        mod hash {
+            use super::*;
+
+            #[allow(clippy::module_inception)]
+            mod hash {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_hashes_zero_bytes(b in any::<u8>()) {
+                        let mut h = CountHasher::default();
+                        h.write(&[b]);
+                        CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
+                        prop_assert_eq!(h.finish(), 1);
+                    }
+                }
+            }
+        }
+
+        mod debug {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_formats_consistently(_n in 0u8..8u8) {
+                        prop_assert_eq!(
+                            format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
+                            "CheckedModelSeal"
+                        );
                     }
                 }
             }

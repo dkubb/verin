@@ -863,7 +863,7 @@ fn all_domain_kinds_and_models_generate_arbitrary_values() {
 
     #[verin::model]
     #[verin::check(EndBeforeStart, "end >= start", Self::ordered)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     struct SpanModel {
         #[verin(1..=100)]
         start: u16,
