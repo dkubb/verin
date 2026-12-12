@@ -83,7 +83,7 @@ All open work is externalized here and worked strictly in order.
 
 ### S15 — Urgent Consumer Blocker & ab849fe Regressions
 
-- [ ] **S15-1 (L32):** Three ordinary impl forms advertised under the broad impl
+- [x] **S15-1 (L32):** Three ordinary impl forms advertised under the broad impl
   heading fail plain expansion. (blocks symbiote-context impl View associated
   type)
 - [ ] **S15-2 (L209):** String validation and rendering repeat work. (includes

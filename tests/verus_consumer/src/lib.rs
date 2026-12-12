@@ -1896,4 +1896,46 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// Regression coverage for S15-1 (`verin::verus!` `impl` associated types,
+    /// inner attributes, and `impl`-body macros matching `symbiote-context`).
+    pub mod s15_1_impl_items {
+        use alloc::vec::Vec;
+        #[cfg(verus_keep_ghost)]
+        use vstd::prelude::{Seq, View};
+
+        verin::verus! {
+            /// Generic container whose `View` impl lives inside `verin::verus!`.
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ContextBox<Item> {
+                items: Vec<Item>,
+            }
+        }
+
+        #[cfg(verus_keep_ghost)]
+        verin::verus! {
+            impl<Item> View for ContextBox<Item> {
+                #![allow(dead_code)]
+                type V = Seq<Item>;
+
+                closed spec fn view(&self) -> Seq<Item> {
+                    self.items@
+                }
+            }
+        }
+
+        verin::verus! {
+            impl<Item> ContextBox<Item> {
+                #![allow(dead_code)]
+
+                /// Constructs an empty [`ContextBox`] with proven zero length.
+                pub fn empty() -> (out: Self)
+                    ensures
+                        out@.len() == 0,
+                {
+                    Self { items: Vec::new() }
+                }
+            }
+        }
+    }
 }

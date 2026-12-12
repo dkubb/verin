@@ -1081,6 +1081,29 @@ fn parse_plain_const(
     })
 }
 
+fn try_parse_plain_impl_only_item(
+    attrs: &[syn::Attribute],
+    input: ParseStream<'_>,
+) -> syn::Result<Option<TokenStream>> {
+    let type_fork = input.fork();
+    drop(type_fork.parse::<syn::Visibility>());
+    drop(type_fork.parse::<Token![default]>());
+    if type_fork.peek(Token![type]) {
+        let mut ty_item: syn::ImplItemType = input.parse()?;
+        ty_item.attrs = attrs.to_vec();
+        return Ok(Some(quote!(#ty_item)));
+    }
+
+    let mac_fork = input.fork();
+    if mac_fork.parse::<syn::Path>().is_ok() && mac_fork.peek(Token![!]) {
+        let mut mac_item: syn::ImplItemMacro = input.parse()?;
+        mac_item.attrs = attrs.to_vec();
+        return Ok(Some(quote!(#mac_item)));
+    }
+
+    Ok(None)
+}
+
 fn parse_impl_item(
     attrs: &[syn::Attribute],
     impl_tok: Token![impl],
@@ -1107,6 +1130,7 @@ fn parse_impl_item(
     generics.where_clause = input.parse()?;
     let content;
     let _brace = syn::braced!(content in input);
+    let inner_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_inner)?);
     let inner = parse_items_in_ctx(&content, ItemContext::ImplBlock)?;
     let inner_items = inner.plain;
     let lt = &generics.lt_token;
@@ -1116,6 +1140,7 @@ fn parse_impl_item(
     Ok(quote! {
         #(#attrs)*
         #impl_tok #lt #params #gt #trait_part #self_ty #where_clause {
+            #(#inner_attrs)*
             #(#inner_items)*
         }
     })
@@ -1291,6 +1316,12 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
             plain.push(parse_impl_item(&attrs, impl_tok, input)?);
             None
         } else {
+            if ctx == ItemContext::ImplBlock {
+                if let Some(impl_only) = try_parse_plain_impl_only_item(&attrs, input)? {
+                    plain.push(impl_only);
+                    continue;
+                }
+            }
             let (plain_item, enum_ident) = parse_verus_vis_item(&attrs, input, ctx)?;
             plain.push(plain_item);
             enum_ident
@@ -2478,6 +2509,45 @@ mod tests {
                 fn tail_loop(mut n: usize) { while n < 1 invariant true { n += 1; } }
             };
             assert!(expand(&bad_loops).is_ok());
+
+            // S15-1: `impl` inner attributes, associated `type` items, and item macros.
+            let impl_forms = quote! {
+                impl<Item> View for Context<Item> {
+                    #![allow(dead_code)]
+                    #![verifier::inline]
+                    #[cfg(all())]
+                    #[verifier::opaque]
+                    type V = Seq<Item>;
+                    default type Assoc<T> = Vec<T> where T: Copy;
+                    #[allow(dead_code)]
+                    get!();
+                    my_mod::emit_braced! { a }
+                    closed spec fn view(&self) -> Seq<Item> { self.items@ }
+                    fn len(&self) -> usize { self.items.len() }
+                }
+            };
+            let impl_out = expand(&impl_forms).unwrap().to_string();
+            let (impl_plain, impl_verus) =
+                impl_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(impl_plain.contains("# ! [allow (dead_code)]"));
+            assert!(!impl_plain.contains("verifier"));
+            assert!(impl_plain.contains("# [cfg (all ())] type V = Seq < Item > ;"));
+            assert!(impl_plain.contains("default type Assoc < T > = Vec < T > where T : Copy ;"));
+            assert!(impl_plain.contains("# [allow (dead_code)] get ! () ;"));
+            assert!(impl_plain.contains("my_mod :: emit_braced ! { a }"));
+            assert!(!impl_plain.contains("closed spec fn view"));
+            assert!(impl_verus.contains("type V = Seq < Item > ;"));
+            assert!(impl_verus.contains("closed spec fn view"));
+
+            // Malformed `impl` inner attributes, visibility, associated types, and macros error.
+            for bad_impl in [
+                quote! { impl S { #![] } },
+                quote! { impl S { pub(123) fn f() {} } },
+                quote! { impl S { type Bad = ; } },
+                quote! { impl S { bad_mac!() } },
+            ] {
+                assert!(expand(&bad_impl).is_err());
+            }
         }
     }
 }
@@ -3131,6 +3201,35 @@ mod proptests {
                 let (_, only_enum_verus) =
                     only_enum_out.split_once(":: verin :: __verin_if_verus !").unwrap();
                 prop_assert_eq!(only_enum_verus.matches("__private :: verus !").count(), 1);
+
+                // S15-1: `impl` inner attrs, associated types, and impl-body macros.
+                let impl_forms = quote! {
+                    impl View for #ty_name {
+                        #![allow(dead_code)]
+                        #![verifier::inline]
+                        type V = Seq<u8>;
+                        default type Out<T> = Vec<T> where T: Copy;
+                        get!();
+                        closed spec fn view(&self) -> Seq<u8> { self.0@ }
+                        fn #fn_name(&self) -> usize { 0 }
+                    }
+                };
+                let impl_out = expand(&impl_forms).unwrap().to_string();
+                let (impl_plain, impl_verus) =
+                    impl_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                prop_assert!(impl_plain.contains("# ! [allow (dead_code)]"));
+                prop_assert!(!impl_plain.contains("verifier"));
+                prop_assert!(impl_plain.contains("type V = Seq < u8 > ;"));
+                prop_assert!(impl_plain.contains("get ! () ;"));
+                prop_assert!(impl_verus.contains("type V = Seq < u8 > ;"));
+                for bad_impl in [
+                    quote! { impl #ty_name { #![] } },
+                    quote! { impl #ty_name { pub(123) fn f() {} } },
+                    quote! { impl #ty_name { type Bad = ; } },
+                    quote! { impl #ty_name { bad_mac!() } },
+                ] {
+                    prop_assert!(expand(&bad_impl).is_err());
+                }
             }
         }
     }

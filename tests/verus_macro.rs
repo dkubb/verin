@@ -996,3 +996,73 @@ fn verus_s14_1_regressions_execute_identically_to_plain_rust() {
     assert_eq!(m::loop_for_bounded_by_invariant_with_clause(4), 4);
     assert_eq!(m::loop_open_range_with_clause(), 3);
 }
+
+mod verus_s15_1_impl_items {
+    macro_rules! emit_getter {
+        () => {
+            pub fn macro_value(&self) -> u8 {
+                self.0
+            }
+        };
+    }
+
+    macro_rules! emit_braced_getter {
+        ($name:ident) => {
+            pub fn $name(&self) -> u8 {
+                self.0 + 1
+            }
+        };
+    }
+
+    pub trait Get {
+        type Value;
+        fn value(&self) -> Self::Value;
+    }
+
+    pub trait GenericAssoc {
+        type Out<T>
+        where
+            T: Copy;
+        fn wrap<T: Copy>(&self, x: T) -> Self::Out<T>;
+    }
+
+    verin::verus! {
+        pub struct Boxed(pub u8);
+
+        impl Boxed {
+            #![allow(dead_code)]
+            #![verifier::inline]
+
+            emit_getter!();
+            emit_braced_getter! { braced_value }
+        }
+
+        impl Get for Boxed {
+            #[cfg(all())]
+            type Value = u8;
+
+            fn value(&self) -> u8 {
+                self.0
+            }
+        }
+
+        impl GenericAssoc for Boxed {
+            type Out<T> = (u8, T) where T: Copy;
+
+            fn wrap<T: Copy>(&self, x: T) -> (u8, T) {
+                (self.0, x)
+            }
+        }
+    }
+}
+
+#[test]
+fn verus_s15_1_impl_inner_attrs_assoc_types_and_macros() {
+    use verus_s15_1_impl_items::{Boxed, GenericAssoc, Get};
+
+    let b = Boxed(7);
+    assert_eq!(b.value(), 7);
+    assert_eq!(b.macro_value(), 7);
+    assert_eq!(b.braced_value(), 8);
+    assert_eq!(b.wrap(true), (7, true));
+}
