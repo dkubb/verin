@@ -599,6 +599,24 @@ mod tests {
             .to_string();
             assert!(priv_out.contains("impl :: verin :: ClosedSet for PrivSet"));
             assert!(priv_out.contains("closed spec fn view"));
+
+            // Multibyte UTF-8 labels must use UTF-8 byte length (4 for "🦀", 2 for "é"), not char count (1).
+            let utf8_out = expand(
+                &quote!(),
+                quote!(
+                    pub enum EmojiSet {
+                        #[verin(wire = "é")]
+                        EAcute,
+                        #[verin(wire = "🦀")]
+                        Crab,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(utf8_out.contains("\"🦀\""));
+            #[cfg(feature = "serde")]
+            assert!(utf8_out.contains("4usize"));
         }
 
         #[test]
@@ -690,6 +708,38 @@ mod tests {
                         A,
                         #[verin(wire = "x")]
                         B,
+                    }
+                ),
+                // Nonadjacent duplicate wire label.
+                quote!(
+                    pub enum DupNonAdjacent {
+                        #[verin(wire = "x")]
+                        A,
+                        Middle,
+                        #[verin(wire = "x")]
+                        B,
+                    }
+                ),
+                // Explicit vs implicit collision in both orders, plus raw identifier `r#type`.
+                quote!(
+                    pub enum DupExplicitThenImplicit {
+                        #[verin(wire = "Second")]
+                        First,
+                        Second,
+                    }
+                ),
+                quote!(
+                    pub enum DupImplicitThenExplicit {
+                        First,
+                        #[verin(wire = "First")]
+                        Second,
+                    }
+                ),
+                quote!(
+                    pub enum DupRawIdent {
+                        #[verin(wire = "type")]
+                        A,
+                        r#type,
                     }
                 ),
                 quote!(
@@ -874,6 +924,10 @@ mod proptests {
                     (quote!(), quote!(pub enum #name {})),
                     (quote!(), quote!(pub enum #name { A(u8) })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "x")] A, #[verin(wire = "x")] B })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "x")] A, Mid, #[verin(wire = "x")] B })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "Second")] First, Second })),
+                    (quote!(), quote!(pub enum #name { First, #[verin(wire = "First")] Second })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "type")] A, r#type })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "x")] #[verin(wire = "y")] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "first", wire = "economy")] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "economy", wire = "first")] A })),

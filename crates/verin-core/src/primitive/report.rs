@@ -380,15 +380,23 @@ mod tests {
         }
     }
 
-    struct FailAt(usize);
+    #[derive(Debug, PartialEq, Eq)]
+    struct NonCloneErr(u8);
+
+    struct FailAt {
+        fail_on: usize,
+        calls: usize,
+    }
+    impl FailAt {
+        fn new(fail_on: usize) -> Self {
+            Self { fail_on, calls: 0 }
+        }
+    }
     impl Write for FailAt {
         fn write_str(&mut self, _s: &str) -> fmt::Result {
-            if self.0 == 0 {
-                Err(fmt::Error)
-            } else {
-                self.0 -= 1;
-                Ok(())
-            }
+            let idx = self.calls;
+            self.calls += 1;
+            if idx < self.fail_on { Ok(()) } else { Err(fmt::Error) }
         }
     }
 
@@ -425,13 +433,13 @@ mod tests {
             use super::super::{ItemErr, ValidationCollector};
 
             #[test]
-            fn stores_up_to_limit_and_marks_truncated_past_limit() {
-                let mut collector = ValidationCollector::<ItemErr>::with_limit(2);
-                collector.push(ItemErr(1));
-                collector.push(ItemErr(2));
-                collector.push(ItemErr(3));
+            fn stores_up_to_limit_and_preserves_interior_order_on_overflow() {
+                let mut collector = ValidationCollector::<ItemErr>::with_limit(4);
+                for i in 1..=7 {
+                    collector.push(ItemErr(i));
+                }
                 let report = collector.into_report().unwrap();
-                assert_eq!(report.errors(), &[ItemErr(1), ItemErr(2)]);
+                assert_eq!(report.errors(), &[ItemErr(1), ItemErr(2), ItemErr(3), ItemErr(4)]);
                 assert!(report.is_truncated());
             }
         }
@@ -440,7 +448,7 @@ mod tests {
             use super::super::{ItemErr, ValidationCollector};
 
             #[test]
-            fn clamps_zero_to_one_and_preserves_positive_limit() {
+            fn clamps_zero_to_one_and_preserves_positive_limits_above_eight_and_sixty_four() {
                 let mut zero = ValidationCollector::<ItemErr>::with_limit(0);
                 zero.push(ItemErr(1));
                 zero.push(ItemErr(2));
@@ -448,12 +456,23 @@ mod tests {
                 assert_eq!(report.errors(), &[ItemErr(1)]);
                 assert!(report.is_truncated());
 
-                let mut positive = ValidationCollector::<ItemErr>::with_limit(3);
-                positive.push(ItemErr(1));
-                positive.push(ItemErr(2));
-                let report2 = positive.into_report().unwrap();
-                assert_eq!(report2.errors(), &[ItemErr(1), ItemErr(2)]);
-                assert!(!report2.is_truncated());
+                for cap in [1_usize, 8, 9, 64, 65] {
+                    let mut exact = ValidationCollector::<ItemErr>::with_limit(cap);
+                    for i in 0..cap {
+                        exact.push(ItemErr(u8::try_from(i).unwrap()));
+                    }
+                    let rep_exact = exact.into_report().unwrap();
+                    assert_eq!(rep_exact.errors().len(), cap);
+                    assert!(!rep_exact.is_truncated());
+
+                    let mut over = ValidationCollector::<ItemErr>::with_limit(cap);
+                    for i in 0..=cap {
+                        over.push(ItemErr(u8::try_from(i).unwrap()));
+                    }
+                    let rep_over = over.into_report().unwrap();
+                    assert_eq!(rep_over.errors().len(), cap);
+                    assert!(rep_over.is_truncated());
+                }
             }
         }
 
@@ -486,29 +505,50 @@ mod tests {
                     let rep_single = single.into_report().unwrap();
                     assert_eq!(format!("{rep_single}"), "validation failed with 1 error(s): err#1");
 
-                    let mut multi = ValidationCollector::<ItemErr>::with_limit(2);
+                    let mut trunc_single = ValidationCollector::<ItemErr>::with_limit(1);
+                    trunc_single.push(ItemErr(1));
+                    trunc_single.push(ItemErr(2));
+                    let rep_trunc_single = trunc_single.into_report().unwrap();
+                    assert_eq!(
+                        format!("{rep_trunc_single}"),
+                        "validation failed with 1 error(s): err#1 (truncated)"
+                    );
+
+                    let mut multi = ValidationCollector::<ItemErr>::with_limit(3);
                     multi.push(ItemErr(1));
                     multi.push(ItemErr(2));
+                    multi.push(ItemErr(3));
                     let rep_multi = multi.into_report().unwrap();
                     assert_eq!(
                         format!("{rep_multi}"),
-                        "validation failed with 2 error(s): err#1; err#2"
+                        "validation failed with 3 error(s): err#1; err#2; err#3"
                     );
 
-                    let mut trunc = ValidationCollector::<ItemErr>::with_limit(2);
+                    let mut trunc = ValidationCollector::<ItemErr>::with_limit(3);
                     trunc.push(ItemErr(1));
                     trunc.push(ItemErr(2));
                     trunc.push(ItemErr(3));
+                    trunc.push(ItemErr(4));
                     let rep_trunc = trunc.into_report().unwrap();
                     assert_eq!(
                         format!("{rep_trunc}"),
-                        "validation failed with 2 error(s): err#1; err#2 (truncated)"
+                        "validation failed with 3 error(s): err#1; err#2; err#3 (truncated)"
                     );
 
-                    for step in 0..16 {
-                        let mut writer = FailAt(step);
-                        let _ = Write::write_fmt(&mut writer, format_args!("{rep_trunc}"));
+                    // Count total write calls, then fail each step in turn and verify immediate Err + no subsequent writes.
+                    let mut probe = FailAt::new(usize::MAX);
+                    assert!(Write::write_fmt(&mut probe, format_args!("{rep_trunc}")).is_ok());
+                    let total_writes = probe.calls;
+                    assert!(total_writes >= 4);
+                    for step in 0..total_writes {
+                        let mut writer = FailAt::new(step);
+                        assert!(
+                            Write::write_fmt(&mut writer, format_args!("{rep_trunc}")).is_err()
+                        );
+                        assert_eq!(writer.calls, step + 1);
                     }
+                    let mut ok_writer = FailAt::new(total_writes);
+                    assert!(Write::write_fmt(&mut ok_writer, format_args!("{rep_trunc}")).is_ok());
                 }
             }
         }
@@ -527,15 +567,40 @@ mod tests {
         }
 
         mod into_errors {
-            use super::super::{ItemErr, ValidationCollector, vec};
+            use super::super::{NonCloneErr, ValidationCollector, vec};
 
             #[test]
-            fn returns_owned_error_vector() {
-                let mut collector = ValidationCollector::<ItemErr>::with_limit(4);
-                collector.push(ItemErr(5));
-                collector.push(ItemErr(6));
-                let report = collector.into_report().unwrap();
-                assert_eq!(report.into_errors(), vec![ItemErr(5), ItemErr(6)]);
+            fn returns_owned_error_vector_preserving_exact_and_truncated_sequences() {
+                // Exact cap > 5 with non-Clone errors.
+                let mut exact = ValidationCollector::<NonCloneErr>::with_limit(6);
+                for i in 1..=6 {
+                    exact.push(NonCloneErr(i));
+                }
+                let rep_exact = exact.into_report().unwrap();
+                assert!(!rep_exact.is_truncated());
+                assert_eq!(
+                    rep_exact.into_errors(),
+                    vec![
+                        NonCloneErr(1),
+                        NonCloneErr(2),
+                        NonCloneErr(3),
+                        NonCloneErr(4),
+                        NonCloneErr(5),
+                        NonCloneErr(6),
+                    ]
+                );
+
+                // Truncated report retains exact full prefix including final retained element.
+                let mut trunc = ValidationCollector::<NonCloneErr>::with_limit(4);
+                for i in 10..=16 {
+                    trunc.push(NonCloneErr(i));
+                }
+                let rep_trunc = trunc.into_report().unwrap();
+                assert!(rep_trunc.is_truncated());
+                assert_eq!(
+                    rep_trunc.into_errors(),
+                    vec![NonCloneErr(10), NonCloneErr(11), NonCloneErr(12), NonCloneErr(13)]
+                );
             }
         }
 
@@ -575,15 +640,23 @@ mod proptests {
         }
     }
 
-    struct FailAt(usize);
+    #[derive(Debug, PartialEq, Eq)]
+    struct NonCloneErr(u8);
+
+    struct FailAt {
+        fail_on: usize,
+        calls: usize,
+    }
+    impl FailAt {
+        fn new(fail_on: usize) -> Self {
+            Self { fail_on, calls: 0 }
+        }
+    }
     impl Write for FailAt {
         fn write_str(&mut self, _s: &str) -> fmt::Result {
-            if self.0 == 0 {
-                Err(fmt::Error)
-            } else {
-                self.0 -= 1;
-                Ok(())
-            }
+            let idx = self.calls;
+            self.calls += 1;
+            if idx < self.fail_on { Ok(()) } else { Err(fmt::Error) }
         }
     }
 
@@ -774,21 +847,37 @@ mod proptests {
                             format!("validation failed with 2 error(s): err#{a}; err#{b}")
                         );
 
-                        let mut trunc = ValidationCollector::<ItemErr>::with_limit(2);
+                        let mut trunc = ValidationCollector::<ItemErr>::with_limit(3);
                         trunc.push(ItemErr(a));
                         trunc.push(ItemErr(b));
                         trunc.push(ItemErr(c));
+                        trunc.push(ItemErr(a.wrapping_add(1)));
                         let rep_trunc = trunc.into_report().unwrap();
                         prop_assert_eq!(
                             format!("{rep_trunc}"),
                             format!(
-                                "validation failed with 2 error(s): err#{a}; err#{b} (truncated)"
+                                "validation failed with 3 error(s): err#{a}; err#{b}; err#{c} (truncated)"
                             )
                         );
 
-                        for step in 0..16 {
-                            let mut writer = FailAt(step);
-                            let _ = Write::write_fmt(&mut writer, format_args!("{rep_trunc}"));
+                        let mut trunc_single = ValidationCollector::<ItemErr>::with_limit(1);
+                        trunc_single.push(ItemErr(a));
+                        trunc_single.push(ItemErr(b));
+                        let rep_trunc_single = trunc_single.into_report().unwrap();
+                        prop_assert_eq!(
+                            format!("{rep_trunc_single}"),
+                            format!("validation failed with 1 error(s): err#{a} (truncated)")
+                        );
+
+                        let mut probe = FailAt::new(usize::MAX);
+                        let probe_res = Write::write_fmt(&mut probe, format_args!("{rep_trunc}"));
+                        prop_assert!(probe_res.is_ok());
+                        for step in 0..probe.calls {
+                            let mut writer = FailAt::new(step);
+                            let step_res =
+                                Write::write_fmt(&mut writer, format_args!("{rep_trunc}"));
+                            prop_assert!(step_res.is_err());
+                            prop_assert_eq!(writer.calls, step + 1);
                         }
                     }
                 }
@@ -825,7 +914,7 @@ mod proptests {
         mod into_errors {
             use proptest::prelude::*;
 
-            use super::super::{ItemErr, ValidationCollector, Vec};
+            use super::super::{NonCloneErr, ValidationCollector, Vec};
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -836,14 +925,17 @@ mod proptests {
 
                 #[test]
                 fn consumes_into_identical_error_vector(
-                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 5),
+                    values in crate::boundary::testing::bounded_vec_strategy::<u8>(1, 10),
+                    limit in 1_usize..=8,
                 ) {
-                    let mut collector = ValidationCollector::<ItemErr>::with_limit(8);
+                    let mut collector = ValidationCollector::<NonCloneErr>::with_limit(limit);
                     for &v in &values {
-                        collector.push(ItemErr(v));
+                        collector.push(NonCloneErr(v));
                     }
                     let report = collector.into_report().unwrap();
-                    let expected: Vec<ItemErr> = values.into_iter().map(ItemErr).collect();
+                    let expected: Vec<NonCloneErr> =
+                        values.iter().take(limit).copied().map(NonCloneErr).collect();
+                    prop_assert_eq!(report.is_truncated(), values.len() > limit);
                     prop_assert_eq!(report.into_errors(), expected);
                 }
             }

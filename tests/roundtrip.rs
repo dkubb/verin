@@ -249,6 +249,98 @@ fn numeric_float_index_and_decimal_text_round_trips() {
     }
 }
 
+#[test]
+fn all_integer_widths_index_and_float_json_and_display_round_trips() {
+    macro_rules! check_int_width {
+        ($name:ident, $ty:ty, $lo:literal, $hi:literal, $samples:expr) => {{
+            #[verin::domain($lo..=$hi)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct $name($ty);
+
+            for raw in $samples {
+                let val = $name::try_new(raw).unwrap();
+                let rendered = val.to_string();
+                assert_eq!(rendered, raw.to_string());
+                assert_eq!(rendered.parse::<$name>().unwrap(), val);
+                #[cfg(feature = "serde")]
+                {
+                    let wire = serde_json::to_string(&val).unwrap();
+                    assert_eq!(wire, raw.to_string());
+                    assert_eq!(serde_json::from_str::<$name>(&wire).unwrap(), val);
+                }
+            }
+        }};
+    }
+
+    check_int_width!(W8, u8, 1, 200, [1_u8, 42, 200]);
+    check_int_width!(W16, u16, 1, 50000, [1_u16, 1024, 50_000]);
+    check_int_width!(W32, u32, 1, 3000000000, [1_u32, 70_000, 3_000_000_000]);
+    check_int_width!(W64, u64, 1, 9007199254740993, [1_u64, 42, 9_007_199_254_740_993]);
+    check_int_width!(WSize, usize, 1, 10000, [1_usize, 512, 10_000]);
+    check_int_width!(SI8, i8, -100, 100, [-100_i8, 0, 100]);
+    check_int_width!(SI16, i16, -20000, 20000, [-20_000_i16, 0, 20_000]);
+    check_int_width!(SI32, i32, -2000000000, 2000000000, [-2_000_000_000_i32, 0, 2_000_000_000]);
+    check_int_width!(
+        SI64,
+        i64,
+        -9007199254740993,
+        9007199254740993,
+        [-9_007_199_254_740_993_i64, 0, 9_007_199_254_740_993]
+    );
+    check_int_width!(
+        SI128,
+        i128,
+        -100000000000000000000,
+        100000000000000000000,
+        [-100_000_000_000_000_000_000_i128, 0, 100_000_000_000_000_000_000]
+    );
+    check_int_width!(SISize, isize, -10000, 10000, [-10_000_isize, 0, 10_000]);
+
+    #[verin::domain(index_below(16))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Slot(usize);
+    for raw in [0_usize, 7, 15] {
+        let slot = Slot::try_new(raw).unwrap();
+        assert_eq!(slot.to_string(), raw.to_string());
+        assert_eq!(slot.to_string().parse::<Slot>().unwrap(), slot);
+        #[cfg(feature = "serde")]
+        {
+            let wire = serde_json::to_string(&slot).unwrap();
+            assert_eq!(wire, raw.to_string());
+            assert_eq!(serde_json::from_str::<Slot>(&wire).unwrap(), slot);
+        }
+    }
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F32Dom(f32);
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct F64Dom(f64);
+    for raw in [-0.0_f32, 0.0_f32, -12.5_f32, 12.5_f32] {
+        let val = F32Dom::try_new(raw).unwrap();
+        let parsed: F32Dom = val.to_string().parse().unwrap();
+        assert_eq!(parsed.as_inner().to_bits(), raw.to_bits());
+        #[cfg(feature = "serde")]
+        {
+            let wire = serde_json::to_string(&val).unwrap();
+            let decoded: F32Dom = serde_json::from_str(&wire).unwrap();
+            assert_eq!(decoded.as_inner().to_bits(), raw.to_bits());
+        }
+    }
+    for raw in [-0.0_f64, 0.0_f64, -12.5_f64, 12.5_f64] {
+        let val = F64Dom::try_new(raw).unwrap();
+        let parsed: F64Dom = val.to_string().parse().unwrap();
+        assert_eq!(parsed.as_inner().to_bits(), raw.to_bits());
+        #[cfg(feature = "serde")]
+        {
+            let wire = serde_json::to_string(&val).unwrap();
+            let decoded: F64Dom = serde_json::from_str(&wire).unwrap();
+            assert_eq!(decoded.as_inner().to_bits(), raw.to_bits());
+        }
+    }
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn numeric_float_and_duration_json_round_trips() {
@@ -376,10 +468,36 @@ fn string_collection_and_closed_set_json_round_trips() {
     }
     assert_json_wire_bidirectional::<RelPath>(r#""dir/file.txt""#);
 
-    // ClosedSet JSON & TotalMap entries bidirectional round-trip.
+    // ClosedSet JSON & TotalMap entries bidirectional round-trip (independent JSON quoting).
     for &tier in Tier::members() {
         assert_json_bidirectional(&tier);
-        assert_json_wire_bidirectional::<Tier>(&format!(r#""{}""#, tier.as_str()));
+        let wire = serde_json::to_string(tier.as_str()).unwrap();
+        assert_eq!(serde_json::from_str::<Tier>(&wire).unwrap(), tier);
+        assert_json_wire_bidirectional::<Tier>(&wire);
+    }
+
+    // Escaped closed-set labels: independent JSON quoting distinguishes `\n` from `\\n` and `\` from `\\`.
+    #[allow(clippy::items_after_statements)]
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EscapedLabel {
+        #[verin(wire = "\n")]
+        Newline,
+        #[verin(wire = "\\n")]
+        BackslashN,
+        #[verin(wire = "\\")]
+        Backslash,
+        #[verin(wire = "\\\\")]
+        DoubleBackslash,
+        #[verin(wire = "\"")]
+        Quote,
+    }
+    for &member in EscapedLabel::members() {
+        assert_json_bidirectional(&member);
+        let wire = serde_json::to_string(member.as_str()).unwrap();
+        let decoded: EscapedLabel = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded, member);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
     }
     let total = TotalMap::<Tier, u16>::from_fn(|t| match t {
         Tier::Gold => 100,
@@ -420,7 +538,9 @@ fn refined_normalized_string_predicates_round_trip_and_enforce_caps() {
             type Inner = Refined<String, <$name as DomainType>::Predicate>;
             let val: Inner = $name::try_from($value).unwrap().into_refined();
             assert_json_bidirectional(&val);
-            assert_json_wire_bidirectional::<Inner>(&format!(r#""{}""#, $value));
+            let wire = serde_json::to_string($value).unwrap();
+            assert_eq!(serde_json::from_str::<Inner>(&wire).unwrap(), val);
+            assert_json_wire_bidirectional::<Inner>(&wire);
             assert!(serde_json::from_str::<Inner>(r#""123456789""#).is_err());
         }};
     }
@@ -517,7 +637,9 @@ fn http_url_text_and_json_round_trips() {
         let hook = Webhook::from_str(canonical).unwrap();
         assert_display_from_str_bidirectional(&hook);
         assert_json_bidirectional(&hook);
-        assert_json_wire_bidirectional::<Webhook>(&format!(r#""{canonical}""#));
+        let wire = serde_json::to_string(canonical).unwrap();
+        assert_eq!(serde_json::from_str::<Webhook>(&wire).unwrap(), hook);
+        assert_json_wire_bidirectional::<Webhook>(&wire);
     }
 
     // Semantically equivalent non-canonical URL wire normalizes via `url::Url` once.
@@ -568,7 +690,9 @@ fn all_seven_rfc9562_uuid_versions_text_and_json_round_trips() {
             assert_display_from_str_bidirectional(&val);
             assert_display_from_str_wire_bidirectional::<$ty>(&raw.to_string());
             assert_json_bidirectional(&val);
-            assert_json_wire_bidirectional::<$ty>(&format!(r#""{raw}""#));
+            let wire = serde_json::to_string(&raw.to_string()).unwrap();
+            assert_eq!(serde_json::from_str::<$ty>(&wire).unwrap(), val);
+            assert_json_wire_bidirectional::<$ty>(&wire);
         }};
     }
 

@@ -1409,7 +1409,7 @@ mod proptests {
 
                 // Non-ASCII-only charset (min_bpc = 2) halves max_bytes and emits negated ASCII pattern.
                 let non_ascii = CharSet { ascii_mask: 0, allow_non_ascii: true };
-                let max_b_na = a + b;
+                let max_b_na = 2 * a + b + 2;
                 let na_val = Value::from(schema_to_schemars(&Schema::Str {
                     min_chars: a,
                     max_chars: None,

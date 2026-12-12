@@ -1084,3 +1084,307 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     assert_eq!(shrunk_map.as_inner().len(), 1);
     assert_eq!(shrunk_map.as_inner().values().copied().next(), Some(0));
 }
+
+#[test]
+#[allow(clippy::too_many_lines, clippy::items_after_statements)]
+fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
+    use std::collections::BTreeMap;
+    use std::error::Error as _;
+
+    // 1. Collection ownership preserves 4+ distinct interior elements & multi-entry map pairs.
+    #[verin::domain(len(1..=6), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FourIds(Vec<u16>);
+    let raw_vec = vec![10_u16, 20, 30, 40];
+    let four = FourIds::try_new(raw_vec.clone()).unwrap();
+    assert_eq!(four.as_inner(), raw_vec.as_slice());
+    assert_eq!(four.into_inner(), raw_vec);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThreeMap(BTreeMap<u8, u16>);
+    let raw_map = BTreeMap::from([(1_u8, 100_u16), (2, 200), (3, 300)]);
+    let three = ThreeMap::try_new(raw_map.clone()).unwrap();
+    assert_eq!(three.as_inner(), &raw_map);
+    assert_eq!(three.into_inner(), raw_map);
+
+    // 2. Multi-field + multi-check model: distinct field labels, distinct second check message,
+    //    and fail-fast order matching report head for both fields and cross-field checks.
+    #[verin::model]
+    #[verin::check(OrderBad, "start must be <= mid", Self::start_le_mid)]
+    #[verin::check(CapBad, "mid + end must be <= 15", Self::sum_within_cap)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThreeStage {
+        #[verin(1..=10)]
+        start: u8,
+        #[verin(1..=10)]
+        mid: u8,
+        #[verin(1..=10)]
+        end: u8,
+    }
+    impl ThreeStage {
+        fn start_le_mid(&self) -> bool {
+            self.start <= self.mid
+        }
+        fn sum_within_cap(&self) -> bool {
+            u16::from(self.mid) + u16::from(self.end) <= 15
+        }
+    }
+
+    // Isolated field errors carry their own field labels.
+    let e_start = ThreeStage::try_new(0, 5, 5).unwrap_err();
+    let e_mid = ThreeStage::try_new(5, 0, 5).unwrap_err();
+    let e_end = ThreeStage::try_new(5, 5, 99).unwrap_err();
+    assert!(e_start.to_string().contains("start") && e_start.to_string().contains('0'));
+    assert!(e_mid.to_string().contains("mid") && !e_mid.to_string().contains("start"));
+    assert!(e_end.to_string().contains("end") && e_end.to_string().contains("99"));
+
+    // Nested `Either` and `ParseError` `Error::source()` chain checks: immediate downcast type,
+    // pointer identity (non-cyclic, no skipped layer), payload, and bounded termination.
+    let inner_parse: verin::ParseError<core::num::ParseIntError, verin::RangeError<u8>> =
+        verin::ParseError::Parse("abc".parse::<u8>().unwrap_err());
+    let wrapped_left: verin::Either<_, verin::BelowMin<u8>> = verin::Either::Left(inner_parse);
+    let src_l = wrapped_left.source().unwrap();
+    let downed_parse = src_l
+        .downcast_ref::<verin::ParseError<core::num::ParseIntError, verin::RangeError<u8>>>()
+        .expect("Either::Left::source must borrow immediate ParseError");
+    let leaf_parse = downed_parse.source().unwrap();
+    assert!(leaf_parse.downcast_ref::<core::num::ParseIntError>().is_some());
+    assert!(leaf_parse.source().is_none(), "error chain must terminate");
+
+    let inner_dom: verin::ParseError<core::num::ParseIntError, verin::BelowMin<u8>> =
+        verin::ParseError::Domain(verin::BelowMin { value: 0 });
+    let wrapped_right: verin::Either<verin::AboveMax<u8>, _> = verin::Either::Right(inner_dom);
+    let src_r = wrapped_right.source().unwrap();
+    let downed_dom = src_r
+        .downcast_ref::<verin::ParseError<core::num::ParseIntError, verin::BelowMin<u8>>>()
+        .expect("Either::Right::source must borrow immediate ParseError");
+    let leaf_dom = downed_dom.source().unwrap();
+    assert_eq!(leaf_dom.downcast_ref::<verin::BelowMin<u8>>(), Some(&verin::BelowMin { value: 0 }));
+    assert!(leaf_dom.source().is_none(), "error chain must terminate");
+
+    // Simultaneous field failures: fail-fast matches report head in declaration order.
+    let ff_fields = ThreeStage::try_new(0, 0, 99).unwrap_err();
+    let rep_fields = ThreeStage::try_new_all(0, 0, 99).unwrap_err();
+    assert_eq!(ff_fields, rep_fields.errors()[0]);
+    assert_eq!(rep_fields.errors().len(), 3);
+    assert!(rep_fields.errors()[1].to_string().contains("mid"));
+    assert!(rep_fields.errors()[2].to_string().contains("end"));
+
+    // Second cross-field check alone prints its own distinct message; both together keep order & messages.
+    let only_second = ThreeStage::try_new(2, 8, 9).unwrap_err();
+    assert_eq!(only_second.to_string(), "mid + end must be <= 15");
+    assert!(only_second.source().is_none());
+    let ff_checks = ThreeStage::try_new(9, 8, 9).unwrap_err();
+    let rep_checks = ThreeStage::try_new_all(9, 8, 9).unwrap_err();
+    assert_eq!(ff_checks, rep_checks.errors()[0]);
+    assert_eq!(rep_checks.errors().len(), 2);
+    assert_eq!(rep_checks.errors()[0].to_string(), "start must be <= mid");
+    assert_eq!(rep_checks.errors()[1].to_string(), "mid + end must be <= 15");
+
+    // 3. Generated scalar, text, and collection formatters report exact values/indices/offsets.
+    #[verin::domain(chars(2..=4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Code(String);
+    let len_err = Code::try_new("a".to_owned()).unwrap_err();
+    assert!(len_err.to_string().contains('1'));
+    let ch_err = Code::try_new("abZ".to_owned()).unwrap_err();
+    assert!(ch_err.to_string().contains('Z') && ch_err.to_string().contains('2'));
+    let dup_err = FourIds::try_new(vec![10, 20, 10]).unwrap_err();
+    assert!(dup_err.to_string().contains('2'));
+    let vec_len_err = FourIds::try_new(vec![]).unwrap_err();
+    assert!(vec_len_err.to_string().contains('0'));
+
+    // 4. Compact sequence short/overlong length, model name, and stop-at-cap reader invariants.
+    #[cfg(feature = "serde")]
+    {
+        use serde::de::{self, Deserialize as _, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+        // Human-readable JSON rejects array shape naming the exact model.
+        let json_arr_err = serde_json::from_str::<ThreeStage>("[1, 2, 3]").unwrap_err().to_string();
+        assert!(json_arr_err.contains("ThreeStage"));
+        let dup_field_err =
+            serde_json::from_str::<ThreeStage>(r#"{"start":1,"mid":2,"mid":3,"end":4}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(dup_field_err.contains("mid"));
+
+        // Non-human-readable compact sequence reports exact short/overlong length and model name.
+        struct CompactSeq<'a>(&'a [u8]);
+        impl<'de> de::Deserializer<'de> for CompactSeq<'_> {
+            type Error = de::value::Error;
+            fn is_human_readable(&self) -> bool {
+                false
+            }
+            fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+                v.visit_seq(de::value::SeqDeserializer::new(self.0.iter().copied()))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        let short_err = ThreeStage::deserialize(CompactSeq(&[1, 2])).unwrap_err().to_string();
+        assert!(short_err.contains("ThreeStage") && short_err.contains("invalid length 2"));
+        let long_err = ThreeStage::deserialize(CompactSeq(&[1, 2, 3, 4])).unwrap_err().to_string();
+        assert!(long_err.contains("ThreeStage") && long_err.contains("invalid length 4"));
+
+        // Counting SeqAccess verifies bounded Vec reader stops immediately at cap without decoding item N+1 as T.
+        struct CountingSeq {
+            len: usize,
+            index: usize,
+            typed_decodes: usize,
+            raw_polls: usize,
+        }
+        impl<'de> SeqAccess<'de> for &mut CountingSeq {
+            type Error = de::value::Error;
+            fn next_element_seed<T: DeserializeSeed<'de>>(
+                &mut self,
+                seed: T,
+            ) -> Result<Option<T::Value>, Self::Error> {
+                self.raw_polls += 1;
+                if self.index >= self.len {
+                    return Ok(None);
+                }
+                let val = u16::try_from(self.index + 1).unwrap();
+                self.index += 1;
+                // Only count non-IgnoredAny decodes: use a probe deserializer that tracks value visits.
+                struct ProbeU16<'a>(u16, &'a mut usize);
+                impl<'de> de::Deserializer<'de> for ProbeU16<'_> {
+                    type Error = de::value::Error;
+                    fn deserialize_any<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        v.visit_u16(self.0)
+                    }
+                    fn deserialize_u16<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        *self.1 += 1;
+                        v.visit_u16(self.0)
+                    }
+                    fn deserialize_ignored_any<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        v.visit_unit()
+                    }
+                    serde::forward_to_deserialize_any! {
+                        bool i8 i16 i32 i64 i128 u8 u32 u64 u128 f32 f64 char str string
+                        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                        tuple_struct map struct enum identifier
+                    }
+                }
+                seed.deserialize(ProbeU16(val, &mut self.typed_decodes)).map(Some)
+            }
+        }
+        struct SeqDeser<'a>(&'a mut CountingSeq);
+        impl<'de> de::Deserializer<'de> for SeqDeser<'_> {
+            type Error = de::value::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+                v.visit_seq(self.0)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        #[verin::domain(len(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Max2Vec(Vec<u16>);
+        let mut seq_over = CountingSeq { len: 5, index: 0, typed_decodes: 0, raw_polls: 0 };
+        assert!(Max2Vec::deserialize(SeqDeser(&mut seq_over)).is_err());
+        assert_eq!(seq_over.typed_decodes, 2, "must not decode item 3 as u16 past cap");
+        assert_eq!(seq_over.raw_polls, 3, "must stop immediately on the 3rd probe");
+
+        // Counting MapAccess verifies bounded BTreeMap reader stops at cap without reading value N+1 or advancing past duplicate keys.
+        struct CountingMap<'a> {
+            entries: &'a [(u8, u16)],
+            index: usize,
+            key_typed: usize,
+            val_polls: usize,
+        }
+        impl<'de> MapAccess<'de> for &mut CountingMap<'_> {
+            type Error = de::value::Error;
+            fn next_key_seed<K: DeserializeSeed<'de>>(
+                &mut self,
+                seed: K,
+            ) -> Result<Option<K::Value>, Self::Error> {
+                if self.index >= self.entries.len() {
+                    return Ok(None);
+                }
+                let k = self.entries[self.index].0;
+                struct ProbeU8<'a>(u8, &'a mut usize);
+                impl<'de> de::Deserializer<'de> for ProbeU8<'_> {
+                    type Error = de::value::Error;
+                    fn deserialize_any<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        v.visit_u8(self.0)
+                    }
+                    fn deserialize_u8<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        *self.1 += 1;
+                        v.visit_u8(self.0)
+                    }
+                    fn deserialize_ignored_any<V: Visitor<'de>>(
+                        self,
+                        v: V,
+                    ) -> Result<V::Value, Self::Error> {
+                        v.visit_unit()
+                    }
+                    serde::forward_to_deserialize_any! {
+                        bool i8 i16 i32 i64 i128 u16 u32 u64 u128 f32 f64 char str string
+                        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                        tuple_struct map struct enum identifier
+                    }
+                }
+                seed.deserialize(ProbeU8(k, &mut self.key_typed)).map(Some)
+            }
+            fn next_value_seed<V: DeserializeSeed<'de>>(
+                &mut self,
+                seed: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.val_polls += 1;
+                let v = self.entries[self.index].1;
+                self.index += 1;
+                seed.deserialize(de::value::U16Deserializer::<de::value::Error>::new(v))
+            }
+        }
+        struct MapDeser<'a, 'b>(&'a mut CountingMap<'b>);
+        impl<'de> de::Deserializer<'de> for MapDeser<'_, '_> {
+            type Error = de::value::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+                v.visit_map(self.0)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Max2Map(BTreeMap<u8, u16>);
+
+        let over_entries = [(1, 10), (2, 20), (3, 30), (4, 40)];
+        let mut map_over =
+            CountingMap { entries: &over_entries, index: 0, key_typed: 0, val_polls: 0 };
+        assert!(Max2Map::deserialize(MapDeser(&mut map_over)).is_err());
+        assert_eq!(map_over.key_typed, 2, "must not decode key 3 as u8 past cap");
+        assert_eq!(map_over.val_polls, 2, "must not read value 3 past cap");
+
+        let dup_entries = [(1, 10), (1, 99), (2, 20)];
+        let mut map_dup =
+            CountingMap { entries: &dup_entries, index: 0, key_typed: 0, val_polls: 0 };
+        assert!(Max2Map::deserialize(MapDeser(&mut map_dup)).is_err());
+        assert_eq!(map_dup.val_polls, 1, "must not consume duplicate key's value");
+    }
+}

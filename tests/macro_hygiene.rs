@@ -43,13 +43,13 @@ mod trait_import_hijacking {
             fn into_inner(self) -> u8 {
                 1
             }
-            fn set_in<T>(&self, array: &mut [T; 4], value: T) {
+            fn set_in<T>(self, array: &mut [T; 4], value: T) {
                 array[3] = value;
             }
-            fn get_from<'a, T>(&self, array: &'a [T; 4]) -> &'a T {
+            fn get_from<T>(self, array: &[T; 4]) -> &T {
                 &array[3]
             }
-            fn get_mut_from<'a, T>(&self, array: &'a mut [T; 4]) -> &'a mut T {
+            fn get_mut_from<T>(self, array: &mut [T; 4]) -> &mut T {
                 &mut array[3]
             }
             fn checked_add(self, _rhs: usize) -> Option<Self> {
@@ -61,11 +61,14 @@ mod trait_import_hijacking {
             fn try_push<T>(&self, _item: T) -> Result<(), verin::LenError> {
                 Ok(())
             }
-            fn first(&self) -> &'static u8 {
-                &99
+            fn first(self) -> Option<u8> {
+                Some(99)
             }
-            fn last(&self) -> &'static u8 {
-                &99
+            fn last(self) -> Option<u8> {
+                Some(99)
+            }
+            fn as_str_refined(self) -> &'static str {
+                "hijacked"
             }
             fn len(&self) -> usize {
                 999
@@ -110,12 +113,20 @@ mod trait_import_hijacking {
         }
 
         impl<T> HijackExt for T {}
+
+        /// Competing trait supplying `String::from(&str)` to catch unqualified `String::from`.
+        pub trait StringFromHijack {
+            fn from(_s: &str) -> String {
+                "HIJACKED".to_owned()
+            }
+        }
+        impl StringFromHijack for String {}
     }
 
     mod decls {
         use std::collections::BTreeMap;
 
-        use super::hijack::HijackExt as _;
+        use super::hijack::{HijackExt as _, StringFromHijack as _};
 
         #[verin::domain(1..=100, widens_to(WideScore))]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -201,9 +212,33 @@ mod trait_import_hijacking {
                 self.lo <= self.hi
             }
         }
+
+        /// Model with `exec`/`spec` borrowed-field check under hijacked `push`.
+        #[verin::model]
+        #[verin::check(
+            Inverted,
+            "lo must be <= hi",
+            exec = Self::ordered_fields,
+            spec = Self::spec_ordered_fields
+        )]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ExecWindow {
+            #[verin(1..=10)]
+            lo: u8,
+            #[verin(1..=10)]
+            hi: u8,
+        }
+
+        impl ExecWindow {
+            #[allow(clippy::trivially_copy_pass_by_ref)]
+            fn ordered_fields(lo: &u8, hi: &u8) -> bool {
+                *lo <= *hi
+            }
+        }
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn generated_methods_and_readers_ignore_competing_trait_imports() {
         #[cfg(feature = "url")]
         use decls::Endpoint;
@@ -212,7 +247,8 @@ mod trait_import_hijacking {
         #[cfg(feature = "uuid")]
         use decls::RequestId;
         use decls::{
-            Backoff, FiniteF64, Label, Mode, Ratio, Score, Slot, SmallMap, UniqueIds, Window,
+            Backoff, ExecWindow, FiniteF64, Label, Mode, Ratio, Score, Slot, SmallMap, UniqueIds,
+            Window,
         };
         // Borrow / AsRef / widen on numeric domains.
         let s = Score::try_new(7).unwrap();
@@ -226,14 +262,14 @@ mod trait_import_hijacking {
         assert_eq!(*Score::from_str("42").unwrap().as_inner(), 42);
 
         // IndexBelow get_from / get_mut_from / set_in / checked_add / checked_sub.
-        let idx = Slot::try_new(0).unwrap();
+        let idx = Slot::try_new(1).unwrap();
         let mut arr = [10, 20, 30, 40];
-        assert_eq!(*idx.get_from(&arr), 10);
-        *idx.get_mut_from(&mut arr) = 11;
-        assert_eq!(arr[0], 11);
-        idx.set_in(&mut arr, 12);
-        assert_eq!(arr, [12, 20, 30, 40]);
-        assert_eq!(*idx.checked_add(2).unwrap().as_inner(), 2);
+        assert_eq!(*idx.get_from(&arr), 20);
+        *idx.get_mut_from(&mut arr) = 21;
+        assert_eq!(arr, [10, 21, 30, 40]);
+        idx.set_in(&mut arr, 22);
+        assert_eq!(arr, [10, 22, 30, 40]);
+        assert_eq!(*Slot::try_new(0).unwrap().checked_add(2).unwrap().as_inner(), 2);
         assert_eq!(*Slot::try_new(2).unwrap().checked_sub(1).unwrap().as_inner(), 1);
 
         // Duration Borrow / AsRef.
@@ -247,25 +283,37 @@ mod trait_import_hijacking {
             core::time::Duration::from_millis(50)
         );
 
-        // Vec try_push / first / last / AsRef.
-        let mut ids = UniqueIds::try_new(vec![1]).unwrap();
-        ids.try_push(2).unwrap();
-        assert_eq!(ids.as_inner(), &[1, 2]);
-        assert_eq!(*ids.first(), 1);
-        assert_eq!(*ids.last(), 2);
-        assert_eq!(<UniqueIds as AsRef<[u8]>>::as_ref(&ids), &[1, 2]);
-        assert!(ids.try_push(2).is_err());
+        // Vec try_push / first / last / AsRef / full owned into_inner.
+        let mut ids = UniqueIds::try_new(vec![10]).unwrap();
+        ids.try_push(20).unwrap();
+        ids.try_push(30).unwrap();
+        assert_eq!(ids.as_inner(), &[10, 20, 30]);
+        assert_eq!(*ids.first(), 10);
+        assert_eq!(*ids.last(), 30);
+        assert_eq!(<UniqueIds as AsRef<[u8]>>::as_ref(&ids), &[10, 20, 30]);
+        assert!(ids.try_push(20).is_err());
+        assert_eq!(ids.into_inner(), vec![10, 20, 30]);
 
-        // Map len / is_empty.
-        let sm = SmallMap::try_new(BTreeMap::from([(1, 10)])).unwrap();
-        assert_eq!(sm.len(), 1);
+        // Map len / is_empty / full owned into_inner preserving all entries.
+        let raw_map = BTreeMap::from([(1, 10), (2, 20)]);
+        let sm = SmallMap::try_new(raw_map.clone()).unwrap();
+        assert_eq!(sm.len(), 2);
         assert!(!sm.is_empty());
+        assert_eq!(sm.as_inner(), &raw_map);
+        assert_eq!(sm.into_inner(), raw_map);
 
-        // String domain + borrowed view.
+        // String domain: TryFrom<&str>, FromStr, invalid inputs, and borrowed view.
         let lbl = Label::try_new("  abc ".to_owned()).unwrap();
         assert_eq!(lbl.as_str(), "ABC");
         assert_eq!(lbl.as_domain_ref().as_str(), "ABC");
         assert_eq!(format!("{lbl}"), "ABC");
+        let lbl_try = Label::try_from("  def ").unwrap();
+        assert_eq!(lbl_try.as_str(), "DEF");
+        assert_eq!(lbl_try.as_domain_ref().as_str(), "DEF");
+        let lbl_parsed = Label::from_str("  ghi ").unwrap();
+        assert_eq!(lbl_parsed.as_str(), "GHI");
+        assert!(Label::try_from("   ").is_err());
+        assert!(Label::from_str("   ").is_err());
 
         // ClosedSet Display / AsRef / verus_as_bytes.
         assert_eq!(format!("{}", Mode::Fast), "fast");
@@ -292,6 +340,19 @@ mod trait_import_hijacking {
         assert!(Window::try_new_all(0, 99).is_err());
         assert!(Window::try_new_all(8, 2).is_err());
         assert!(Window::try_new_all_capped(1, 0, 99).is_err());
+        // Same for `exec`/`spec` borrowed-field check across fail-fast, caps, and wire input!
+        for (lo, hi) in [(2, 1), (3, 1), (3, 2)] {
+            assert!(ExecWindow::try_new(lo, hi).is_err());
+            assert!(ExecWindow::try_new_all(lo, hi).is_err());
+            for cap in [0, 1, 2, 4] {
+                assert!(ExecWindow::try_new_all_capped(cap, lo, hi).is_err());
+            }
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<ExecWindow>(&format!(r#"{{"lo":{lo},"hi":{hi}}}"#)).is_err()
+            );
+        }
+        assert!(ExecWindow::try_new(2, 5).is_ok());
 
         // Serde model deserialization MUST reject duplicates, preserve field names,
         // and reject trailing compact elements even with `is_some` / `as_str` hijacked.

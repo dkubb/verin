@@ -367,6 +367,7 @@ mod tests {
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn rejects_every_axis_failure_inconsistency_and_offending_file_combination() {
             // Missed region, function, line, branch individually to cover all offending-file OR arms.
             let missed_r = PASSING_JSON
@@ -457,6 +458,32 @@ mod tests {
             );
             let err_sub = run_with_json(&sub_pct_tracked).unwrap_err();
             assert!(err_sub.contains("percent=99.50%") && !err_sub.contains("offending files:"));
+
+            // Immediate IEEE-754 f64 neighbors of 100.0 must be rejected on every axis (`float_roundtrip`).
+            for neighbor in ["99.99999999999999", "100.00000000000001"] {
+                for (needle, axis_label) in [
+                    (
+                        r#""regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100 }"#,
+                        "regions",
+                    ),
+                    (
+                        r#""functions": { "count": 20,  "covered": 20,  "percent": 100 }"#,
+                        "functions",
+                    ),
+                    (r#""lines":     { "count": 80,  "covered": 80,  "percent": 100 }"#, "lines"),
+                    (
+                        r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100 }"#,
+                        "branches",
+                    ),
+                ] {
+                    let mutated = PASSING_JSON
+                        .replace(needle, &needle.replace("100 }", &format!("{neighbor} }}")));
+                    assert!(
+                        run_with_json(&mutated).is_err(),
+                        "neighbor {neighbor} on axis {axis_label} must fail"
+                    );
+                }
+            }
         }
 
         #[test]
@@ -593,6 +620,17 @@ mod proptests {
                 // Default toolchain & custom override pass.
                 let ok_json = make_json(ok_sum, ok_sum);
                 prop_assert!(run_json(ok_json.clone()).is_ok());
+
+                // Immediate f64 neighbors of 100.0 must be rejected (`serde_json/float_roundtrip`).
+                for neighbor in [99.999_999_999_999_99_f64, 100.000_000_000_000_01_f64] {
+                    let bad_r = ((regions, regions, 0, neighbor), f_ok, l_ok, b_ok);
+                    let bad_f = (r_ok, (functions, functions, neighbor), l_ok, b_ok);
+                    let bad_l = (r_ok, f_ok, (lines, lines, neighbor), b_ok);
+                    let bad_b = (r_ok, f_ok, l_ok, (branches, branches, 0, neighbor));
+                    for sum in [bad_r, bad_f, bad_l, bad_b] {
+                        prop_assert!(run_json(make_json(ok_sum, sum)).is_err());
+                    }
+                }
 
                 let mut custom = FakeRunner {
                     write_output_path: Some(ok_json),
