@@ -19,8 +19,8 @@ pub use collection::{
     MapCarrier, NonEmptyGate, NonEmptyVec, SeqCarrier, check_distinct_by,
 };
 pub use duration::{
-    DURATION_MAX_NANOS, DurationAtLeast, DurationAtMost, DurationBoundGate, DurationInRange,
-    DurationRangeGate,
+    DURATION_MAX_NANOS, DurationAboveMax, DurationAtLeast, DurationAtMost, DurationBelowMin,
+    DurationBoundGate, DurationInRange, DurationRangeError, DurationRangeGate,
 };
 pub use index::{IndexBelow, IndexGate, IndexOutOfRange};
 pub use normalize::{NormalizedPostcondition, ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};

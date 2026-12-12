@@ -58,14 +58,30 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
     }
 }
 
+/// Conjunctive error pair returned when both branches of [`Or<A, B>`] fail.
+///
+/// Preserves both branch errors as public fields `.0` and `.1` while
+/// implementing [`Display`] and [`Error`] so disjunction predicates compose
+/// with `?`, normalized string deserializers, and `#[verin::domain(predicate(...))]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OrError<L, R>(pub L, pub R);
+
+impl<L: Display, R: Display> Display for OrError<L, R> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "neither alternative matched: {}; and {}", self.0, self.1)
+    }
+}
+
+impl<L: Error + 'static, R: Error + 'static> Error for OrError<L, R> {}
+
 /// Disjunction of two pure [`Predicate`]s.
 ///
 /// Succeeds if either `A` or `B` admits `value`; otherwise returns both
-/// structured errors `(A::Error, B::Error)`.
+/// structured errors wrapped in [`OrError`].
 pub struct Or<A, B>(PhantomData<fn() -> (A, B)>);
 
 impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
-    type Error = (A::Error, B::Error);
+    type Error = OrError<A::Error, B::Error>;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {
@@ -73,7 +89,7 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
             Ok(()) => Ok(()),
             Err(err_a) => match B::check(value) {
                 Ok(()) => Ok(()),
-                Err(err_b) => Err((err_a, err_b)),
+                Err(err_b) => Err(OrError(err_a, err_b)),
             },
         }
     }
@@ -234,12 +250,34 @@ mod tests {
         }
     }
 
+    mod or_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{Error, LeftErr, OrError, RightErr, format};
+
+                #[test]
+                fn formats_both_branch_errors_and_implements_error() {
+                    let err = OrError(LeftErr(3), RightErr(-5));
+                    assert_eq!(
+                        format!("{err}"),
+                        "neither alternative matched: left:3; and right:-5"
+                    );
+                    let boxed: alloc::boxed::Box<dyn Error> = alloc::boxed::Box::new(err);
+                    assert_eq!(
+                        format!("{boxed}"),
+                        "neither alternative matched: left:3; and right:-5"
+                    );
+                }
+            }
+        }
+    }
+
     mod or {
         mod predicate {
             mod check {
                 mod t {
                     use super::super::super::super::{
-                        IsEven, LeftErr, NonNegative, Or, Predicate, RightErr,
+                        IsEven, LeftErr, NonNegative, Or, OrError, Predicate, RightErr,
                     };
 
                     #[test]
@@ -257,7 +295,7 @@ mod tests {
                     fn returns_both_errors_when_both_fail() {
                         assert_eq!(
                             Or::<IsEven, NonNegative>::check(&-5),
-                            Err((LeftErr(-5), RightErr(-5)))
+                            Err(OrError(LeftErr(-5), RightErr(-5)))
                         );
                     }
                 }
@@ -456,6 +494,33 @@ mod proptests {
         }
     }
 
+    mod or_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{LeftErr, OrError, RightErr, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_both_branch_errors(l in any::<i32>(), r in any::<i32>()) {
+                        let err = OrError(LeftErr(l), RightErr(r));
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("neither alternative matched: {}; and {}", LeftErr(l), RightErr(r))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     mod or {
         mod predicate {
             mod check {
@@ -463,7 +528,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use super::super::super::super::{
-                        IsEven, LeftErr, NonNegative, Or, Predicate, RightErr,
+                        IsEven, LeftErr, NonNegative, Or, OrError, Predicate, RightErr,
                     };
 
                     proptest! {
@@ -482,7 +547,7 @@ mod proptests {
                             prop_assert_eq!(Or::<IsEven, NonNegative>::check(&second_ok), Ok(()));
                             prop_assert_eq!(
                                 Or::<IsEven, NonNegative>::check(&both_fail),
-                                Err((LeftErr(both_fail), RightErr(both_fail)))
+                                Err(OrError(LeftErr(both_fail), RightErr(both_fail)))
                             );
                         }
                     }

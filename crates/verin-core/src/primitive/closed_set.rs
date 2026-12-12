@@ -19,6 +19,7 @@ pub const CLOSED_SET_ERROR_MAX_CHARS: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClosedSetError<K> {
     received: Refined<String, StrRule<LenChars<0, CLOSED_SET_ERROR_MAX_CHARS>>>,
+    truncated: bool,
     _key: PhantomData<fn() -> K>,
 }
 
@@ -26,7 +27,8 @@ impl<K> ClosedSetError<K> {
     /// Create a bounded error retaining at most 64 chars of `raw`.
     #[must_use]
     pub fn new(raw: &str) -> Self {
-        Self { received: crate::kernel::refined_truncated_chars(raw), _key: PhantomData }
+        let truncated = raw.chars().nth(CLOSED_SET_ERROR_MAX_CHARS).is_some();
+        Self { received: crate::kernel::refined_truncated_chars(raw), truncated, _key: PhantomData }
     }
 
     /// Borrow the bounded snippet of the rejected wire string.
@@ -35,11 +37,28 @@ impl<K> ClosedSetError<K> {
     pub fn received(&self) -> &str {
         self.received.as_inner().as_str()
     }
+
+    /// Returns `true` when the rejected input exceeded
+    /// [`CLOSED_SET_ERROR_MAX_CHARS`] characters and [`Self::received`] holds
+    /// only a prefix.
+    #[inline]
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        self.truncated
+    }
 }
 
 impl<K> Display for ClosedSetError<K> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "unrecognized closed-set wire value {:?}", self.received.as_inner())
+        if self.truncated {
+            write!(
+                f,
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                self.received.as_inner()
+            )
+        } else {
+            write!(f, "unrecognized closed-set wire value {:?}", self.received.as_inner())
+        }
     }
 }
 
@@ -134,16 +153,48 @@ mod tests {
     mod closed_set_error {
         mod display {
             mod fmt {
-                use super::super::super::{ClosedSetError, DummyKey, format};
+                use super::super::super::{
+                    CLOSED_SET_ERROR_MAX_CHARS, ClosedSetError, DummyKey, String, format,
+                };
 
                 #[test]
-                fn formats_received_wire_value_with_debug_quotes() {
+                fn formats_received_wire_value_and_marks_truncation() {
                     let empty = ClosedSetError::<DummyKey>::new("");
                     assert_eq!(format!("{empty}"), "unrecognized closed-set wire value \"\"");
 
                     let err = ClosedSetError::<DummyKey>::new("bad_wire");
                     assert_eq!(format!("{err}"), "unrecognized closed-set wire value \"bad_wire\"");
+
+                    let exact: String = "a".repeat(CLOSED_SET_ERROR_MAX_CHARS);
+                    let exact_err = ClosedSetError::<DummyKey>::new(&exact);
+                    assert_eq!(
+                        format!("{exact_err}"),
+                        format!("unrecognized closed-set wire value {exact:?}")
+                    );
+
+                    let overlong: String = format!("{exact}x");
+                    let overlong_err = ClosedSetError::<DummyKey>::new(&overlong);
+                    assert_eq!(
+                        format!("{overlong_err}"),
+                        format!("unrecognized closed-set wire value {exact:?}... (truncated)")
+                    );
                 }
+            }
+        }
+
+        mod is_truncated {
+            use super::super::{
+                CLOSED_SET_ERROR_MAX_CHARS, ClosedSetError, DummyKey, String, format,
+            };
+
+            #[test]
+            fn distinguishes_exact_limit_from_overlong_inputs() {
+                let exact: String = "a".repeat(CLOSED_SET_ERROR_MAX_CHARS);
+                assert!(!ClosedSetError::<DummyKey>::new("").is_truncated());
+                assert!(!ClosedSetError::<DummyKey>::new(&exact).is_truncated());
+
+                let overlong: String = format!("{exact}x");
+                assert!(ClosedSetError::<DummyKey>::new(&overlong).is_truncated());
             }
         }
 
@@ -154,14 +205,17 @@ mod tests {
             fn retains_short_and_truncates_overlong_inputs() {
                 let empty = ClosedSetError::<DummyKey>::new("");
                 assert_eq!(empty.received(), "");
+                assert!(!empty.is_truncated());
 
                 let exact: String = "a".repeat(CLOSED_SET_ERROR_MAX_CHARS);
                 let exact_err = ClosedSetError::<DummyKey>::new(&exact);
                 assert_eq!(exact_err.received(), exact.as_str());
+                assert!(!exact_err.is_truncated());
 
                 let long: String = "é".repeat(CLOSED_SET_ERROR_MAX_CHARS + 10);
                 let long_err = ClosedSetError::<DummyKey>::new(&long);
                 assert_eq!(long_err.received().chars().count(), CLOSED_SET_ERROR_MAX_CHARS);
+                assert!(long_err.is_truncated());
             }
         }
 
@@ -258,7 +312,9 @@ mod proptests {
             mod fmt {
                 use proptest::prelude::*;
 
-                use super::super::super::{ClosedSetError, DummyKey, format};
+                use super::super::super::{
+                    CLOSED_SET_ERROR_MAX_CHARS, ClosedSetError, DummyKey, format,
+                };
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -268,12 +324,41 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_expected_format_template(raw in ".*") {
+                    fn matches_expected_format_template(raw in ".{0,90}") {
                         let err = ClosedSetError::<DummyKey>::new(&raw);
-                        let expected =
-                            format!("unrecognized closed-set wire value {:?}", err.received());
+                        let expected = if raw.chars().count() > CLOSED_SET_ERROR_MAX_CHARS {
+                            format!(
+                                "unrecognized closed-set wire value {:?}... (truncated)",
+                                err.received()
+                            )
+                        } else {
+                            format!("unrecognized closed-set wire value {:?}", err.received())
+                        };
                         prop_assert_eq!(format!("{err}"), expected);
                     }
+                }
+            }
+        }
+
+        mod is_truncated {
+            use proptest::prelude::*;
+
+            use super::super::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSetError, DummyKey};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn matches_char_count_exceeding_max(raw in ".{0,90}") {
+                    let err = ClosedSetError::<DummyKey>::new(&raw);
+                    prop_assert_eq!(
+                        err.is_truncated(),
+                        raw.chars().count() > CLOSED_SET_ERROR_MAX_CHARS
+                    );
                 }
             }
         }
@@ -296,9 +381,14 @@ mod proptests {
                     let expected: String = raw.chars().take(CLOSED_SET_ERROR_MAX_CHARS).collect();
                     prop_assert_eq!(err.received(), expected.as_str());
                     prop_assert!(err.received().chars().count() <= CLOSED_SET_ERROR_MAX_CHARS);
+                    prop_assert_eq!(
+                        err.is_truncated(),
+                        raw.chars().count() > CLOSED_SET_ERROR_MAX_CHARS
+                    );
 
                     let empty = ClosedSetError::<DummyKey>::new("");
                     prop_assert_eq!(empty.received(), "");
+                    prop_assert!(!empty.is_truncated());
                 }
             }
         }

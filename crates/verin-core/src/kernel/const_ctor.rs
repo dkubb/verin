@@ -27,9 +27,10 @@ use super::value::Value;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::composition::{And, Either};
 use crate::primitive::{
-    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, DurationAtLeast, DurationAtMost,
-    DurationBoundGate, DurationInRange, DurationRangeGate, IndexBelow, IndexGate, IndexOutOfRange,
-    LenChars, RangeError, StrRule, Within, WithinGate,
+    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, DurationAboveMax,
+    DurationAtLeast, DurationAtMost, DurationBelowMin, DurationBoundGate, DurationInRange,
+    DurationRangeError, DurationRangeGate, IndexBelow, IndexGate, IndexOutOfRange, LenChars,
+    RangeError, StrRule, Within, WithinGate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::primitive::{
@@ -120,15 +121,15 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128>
     ///
     /// # Errors
     ///
-    /// Returns [`RangeError::BelowMin`] or [`RangeError::AboveMax`] when out of range.
+    /// Returns [`DurationRangeError::BelowMin`] or [`DurationRangeError::AboveMax`] when out of range.
     #[inline]
-    pub const fn const_try_new(raw: Duration) -> Result<Self, RangeError<Duration>> {
+    pub const fn const_try_new(raw: Duration) -> Result<Self, DurationRangeError> {
         force_gate::<DurationRangeGate<MIN_NANOS, MAX_NANOS>>();
         let nanos = raw.as_nanos();
         if nanos < MIN_NANOS {
-            Err(RangeError::BelowMin { value: raw })
+            Err(DurationRangeError::BelowMin { value: raw })
         } else if nanos > MAX_NANOS {
-            Err(RangeError::AboveMax { value: raw })
+            Err(DurationRangeError::AboveMax { value: raw })
         } else {
             Ok(Self::from_proven(raw))
         }
@@ -140,12 +141,12 @@ impl<const MIN_NANOS: u128> Refined<Duration, DurationAtLeast<MIN_NANOS>> {
     ///
     /// # Errors
     ///
-    /// Returns [`BelowMin`] when `raw < MIN_NANOS`.
+    /// Returns [`DurationBelowMin`] when `raw < MIN_NANOS`.
     #[inline]
-    pub const fn const_try_new(raw: Duration) -> Result<Self, BelowMin<Duration>> {
+    pub const fn const_try_new(raw: Duration) -> Result<Self, DurationBelowMin> {
         force_gate::<DurationBoundGate<MIN_NANOS>>();
         if raw.as_nanos() < MIN_NANOS {
-            Err(BelowMin { value: raw })
+            Err(DurationBelowMin { value: raw })
         } else {
             Ok(Self::from_proven(raw))
         }
@@ -157,12 +158,12 @@ impl<const MAX_NANOS: u128> Refined<Duration, DurationAtMost<MAX_NANOS>> {
     ///
     /// # Errors
     ///
-    /// Returns [`AboveMax`] when `raw > MAX_NANOS`.
+    /// Returns [`DurationAboveMax`] when `raw > MAX_NANOS`.
     #[inline]
-    pub const fn const_try_new(raw: Duration) -> Result<Self, AboveMax<Duration>> {
+    pub const fn const_try_new(raw: Duration) -> Result<Self, DurationAboveMax> {
         force_gate::<DurationBoundGate<MAX_NANOS>>();
         if raw.as_nanos() > MAX_NANOS {
-            Err(AboveMax { value: raw })
+            Err(DurationAboveMax { value: raw })
         } else {
             Ok(Self::from_proven(raw))
         }
@@ -1036,13 +1037,13 @@ mod tests {
                     use core::time::Duration;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{DurationInRange, RangeError};
+                    use crate::primitive::{DurationInRange, DurationRangeError};
 
                     type Window = Refined<Duration, DurationInRange<250_000_000, 30_000_000_000>>;
 
                     #[test]
                     fn accepts_bounds_and_interior_and_rejects_outside() {
-                        const CONST_OK: Result<Window, RangeError<Duration>> =
+                        const CONST_OK: Result<Window, DurationRangeError> =
                             Window::const_try_new(Duration::from_secs(1));
                         assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(1));
 
@@ -1055,11 +1056,11 @@ mod tests {
                         assert_eq!(*Window::const_try_new(d_max).unwrap().as_inner(), d_max);
                         assert_eq!(
                             Window::const_try_new(d_low),
-                            Err(RangeError::BelowMin { value: d_low })
+                            Err(DurationRangeError::BelowMin { value: d_low })
                         );
                         assert_eq!(
                             Window::const_try_new(d_high),
-                            Err(RangeError::AboveMax { value: d_high })
+                            Err(DurationRangeError::AboveMax { value: d_high })
                         );
                     }
                 }
@@ -1070,19 +1071,22 @@ mod tests {
                     use core::time::Duration;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{BelowMin, DurationAtLeast};
+                    use crate::primitive::{DurationAtLeast, DurationBelowMin};
 
                     type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
 
                     #[test]
                     fn accepts_at_or_above_min_and_rejects_below() {
-                        const CONST_OK: Result<MinDelay, BelowMin<Duration>> =
+                        const CONST_OK: Result<MinDelay, DurationBelowMin> =
                             MinDelay::const_try_new(Duration::from_secs(1));
                         assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(1));
 
                         let low = Duration::from_millis(999);
                         let above = Duration::from_secs(5);
-                        assert_eq!(MinDelay::const_try_new(low), Err(BelowMin { value: low }));
+                        assert_eq!(
+                            MinDelay::const_try_new(low),
+                            Err(DurationBelowMin { value: low })
+                        );
                         assert_eq!(*MinDelay::const_try_new(above).unwrap().as_inner(), above);
                     }
                 }
@@ -1093,20 +1097,23 @@ mod tests {
                     use core::time::Duration;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{AboveMax, DurationAtMost};
+                    use crate::primitive::{DurationAboveMax, DurationAtMost};
 
                     type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
 
                     #[test]
                     fn accepts_at_or_below_max_and_rejects_above() {
-                        const CONST_OK: Result<MaxDelay, AboveMax<Duration>> =
+                        const CONST_OK: Result<MaxDelay, DurationAboveMax> =
                             MaxDelay::const_try_new(Duration::from_secs(5));
                         assert_eq!(*CONST_OK.unwrap().as_inner(), Duration::from_secs(5));
 
                         let below = Duration::from_secs(1);
                         let high = Duration::new(5, 1);
                         assert_eq!(*MaxDelay::const_try_new(below).unwrap().as_inner(), below);
-                        assert_eq!(MaxDelay::const_try_new(high), Err(AboveMax { value: high }));
+                        assert_eq!(
+                            MaxDelay::const_try_new(high),
+                            Err(DurationAboveMax { value: high })
+                        );
                     }
                 }
             }
@@ -1212,7 +1219,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{DurationInRange, RangeError};
+                    use crate::primitive::{DurationInRange, DurationRangeError};
 
                     const MIN: u128 = 1_000_000_000;
                     const MAX: u128 = 10_000_000_000;
@@ -1249,12 +1256,12 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 Window::const_try_new(low),
-                                Err(RangeError::BelowMin { value: low })
+                                Err(DurationRangeError::BelowMin { value: low })
                             );
                             prop_assert_eq!(*Window::const_try_new(mid).unwrap().as_inner(), mid);
                             prop_assert_eq!(
                                 Window::const_try_new(high),
-                                Err(RangeError::AboveMax { value: high })
+                                Err(DurationRangeError::AboveMax { value: high })
                             );
                         }
                     }
@@ -1268,7 +1275,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{BelowMin, DurationAtLeast};
+                    use crate::primitive::{DurationAtLeast, DurationBelowMin};
 
                     type MinDelay = Refined<Duration, DurationAtLeast<1_000_000_000>>;
 
@@ -1295,7 +1302,7 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 MinDelay::const_try_new(low),
-                                Err(BelowMin { value: low })
+                                Err(DurationBelowMin { value: low })
                             );
                             prop_assert_eq!(*MinDelay::const_try_new(ok).unwrap().as_inner(), ok);
                         }
@@ -1310,7 +1317,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use crate::kernel::Refined;
-                    use crate::primitive::{AboveMax, DurationAtMost};
+                    use crate::primitive::{DurationAboveMax, DurationAtMost};
 
                     type MaxDelay = Refined<Duration, DurationAtMost<5_000_000_000>>;
 
@@ -1338,7 +1345,7 @@ mod proptests {
                             prop_assert_eq!(*MaxDelay::const_try_new(ok).unwrap().as_inner(), ok);
                             prop_assert_eq!(
                                 MaxDelay::const_try_new(high),
-                                Err(AboveMax { value: high })
+                                Err(DurationAboveMax { value: high })
                             );
                         }
                     }

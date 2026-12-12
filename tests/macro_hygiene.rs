@@ -1014,3 +1014,179 @@ mod macro_edge_cases {
         }
     }
 }
+
+/// Regression coverage for serialization error diagnostics, `Or` predicate
+/// composition, eliminated byte alternatives under normalization, raw
+/// `Duration` error propagation, and dyadic float bounds.
+mod error_and_codec_regressions {
+    use core::error::Error;
+    use core::time::Duration;
+
+    type TwoLen = verin::Or<verin::LenBytes<1, 1>, verin::LenBytes<3, 3>>;
+
+    #[verin::domain(predicate(TwoLen), borrowed = TwoLenCodeRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TwoLenCode(String);
+
+    #[verin::domain(normalize(trim), predicate(TwoLen), borrowed = TrimmedTwoLenRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TrimmedTwoLen(String);
+
+    #[verin::domain(bytes(1 | 128), bytes(130 | 1), normalize(trim))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct EliminatedAltTrim(String);
+
+    #[verin::domain(0.00000095367431640625..=1.00000095367431640625)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct DyadicF64(f64);
+
+    #[verin::domain(0.00000095367431640625..=1.00000095367431640625)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct DyadicF32(f32);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum LongWireSet {
+        #[verin(wire = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+        Exact64,
+        #[verin(wire = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")]
+        Exact65,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BoundsPair {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    #[cfg(feature = "serde")]
+    struct CompactSeqDe {
+        elems: [u8; 2],
+        pos: usize,
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::de::SeqAccess<'de> for CompactSeqDe {
+        type Error = serde::de::value::Error;
+        fn next_element_seed<T: serde::de::DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+            if self.pos >= self.elems.len() {
+                return Ok(None);
+            }
+            let v = self.elems[self.pos];
+            self.pos += 1;
+            seed.deserialize(serde::de::IntoDeserializer::<Self::Error>::into_deserializer(v))
+                .map(Some)
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserializer<'de> for CompactSeqDe {
+        type Error = serde::de::value::Error;
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(self)
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    fn propagate_duration_errors(d: Duration) -> Result<(), Box<dyn Error>> {
+        verin::Refined::<Duration, verin::DurationInRange<10, 20>>::try_new(d)?;
+        verin::Refined::<Duration, verin::DurationAtLeast<10>>::try_new(d)?;
+        verin::Refined::<Duration, verin::DurationAtMost<20>>::try_new(d)?;
+        Ok(())
+    }
+
+    #[test]
+    fn or_predicate_duration_errors_dyadic_bounds_and_wire_diagnostics_work() {
+        // Disjunction `Or` as a named predicate (plain, normalized, borrowed):
+        assert_eq!(TwoLenCode::try_new("a".to_owned()).unwrap().as_str(), "a");
+        assert_eq!(TwoLenCodeRef::try_new("abc").unwrap().as_str(), "abc");
+        let or_err = TwoLenCode::try_new("ab".to_owned()).unwrap_err();
+        assert!(or_err.to_string().contains("neither alternative matched"));
+        let boxed_or: Box<dyn Error> = Box::new(or_err);
+        assert!(boxed_or.to_string().contains("neither alternative matched"));
+        assert_eq!(TrimmedTwoLen::try_new("  a  ".to_owned()).unwrap().as_str(), "a");
+        assert!(TrimmedTwoLenRef::try_new(" a ").is_err());
+
+        // Raw Duration error propagation via `?`:
+        assert!(propagate_duration_errors(Duration::from_nanos(15)).is_ok());
+        let lo_err = propagate_duration_errors(Duration::from_nanos(5)).unwrap_err();
+        assert!(lo_err.to_string().contains("5ns"));
+        let hi_err = propagate_duration_errors(Duration::from_nanos(25)).unwrap_err();
+        assert!(hi_err.to_string().contains("25ns"));
+
+        // Dyadic 2^-20 and 1 + 2^-20 bounds compile and validate on both f32 and f64:
+        let eps64 = 2.0_f64.powi(-20);
+        assert!(DyadicF64::try_new(eps64).is_ok());
+        assert!(DyadicF64::try_new(1.0 + eps64).is_ok());
+        assert!(DyadicF64::try_new(0.0).is_err());
+        let eps32 = 2.0_f32.powi(-20);
+        assert!(DyadicF32::try_new(eps32).is_ok());
+        assert!(DyadicF32::try_new(1.0 + eps32).is_ok());
+        assert!(DyadicF32::try_new(0.0).is_err());
+
+        // Closed-set 65-char rejected input does not masquerade as valid 64-char member:
+        let valid_64 = "a".repeat(64);
+        assert_eq!(LongWireSet::parse(&valid_64), Ok(LongWireSet::Exact64));
+        let bad_65 = format!("{valid_64}z");
+        let cs_err = LongWireSet::parse(&bad_65).unwrap_err();
+        assert!(cs_err.is_truncated());
+        assert!(cs_err.to_string().contains("... (truncated)"));
+
+        #[cfg(feature = "serde")]
+        {
+            // Eliminated byte alternatives `{1, 128} ∩ {130, 1} = {1}` cap at 1 + 64 = 65 bytes:
+            let ok_65 = serde_json::to_string(&format!("{}q", " ".repeat(64))).unwrap();
+            let decoded: EliminatedAltTrim = serde_json::from_str(&ok_65).unwrap();
+            assert_eq!(decoded.as_str(), "q");
+            let bad_66 = serde_json::to_string(&format!("{}q", " ".repeat(65))).unwrap();
+            assert!(serde_json::from_str::<EliminatedAltTrim>(&bad_66).is_err());
+
+            // Model serde errors identify the exact failing field on map, Value, and compact layouts:
+            let err_lo = serde_json::from_str::<BoundsPair>(r#"{"lo":0,"hi":5}"#).unwrap_err();
+            let err_hi = serde_json::from_str::<BoundsPair>(r#"{"lo":5,"hi":0}"#).unwrap_err();
+            assert!(err_lo.to_string().contains("field `lo`"), "got: {err_lo}");
+            assert!(err_hi.to_string().contains("field `hi`"), "got: {err_hi}");
+            assert_ne!(err_lo.to_string(), err_hi.to_string());
+
+            let val_lo =
+                serde_json::from_value::<BoundsPair>(serde_json::json!({"lo": 0, "hi": 5}))
+                    .unwrap_err();
+            let val_hi =
+                serde_json::from_value::<BoundsPair>(serde_json::json!({"lo": 5, "hi": 0}))
+                    .unwrap_err();
+            assert!(val_lo.to_string().contains("field `lo`"));
+            assert!(val_hi.to_string().contains("field `hi`"));
+
+            // Compact non-human-readable sequence layout:
+            let seq_lo = <BoundsPair as serde::Deserialize>::deserialize(CompactSeqDe {
+                elems: [0, 5],
+                pos: 0,
+            })
+            .unwrap_err();
+            let seq_hi = <BoundsPair as serde::Deserialize>::deserialize(CompactSeqDe {
+                elems: [5, 0],
+                pos: 0,
+            })
+            .unwrap_err();
+            assert!(seq_lo.to_string().contains("field `lo`"), "got: {seq_lo}");
+            assert!(seq_hi.to_string().contains("field `hi`"), "got: {seq_hi}");
+            assert_ne!(seq_lo.to_string(), seq_hi.to_string());
+        }
+    }
+}

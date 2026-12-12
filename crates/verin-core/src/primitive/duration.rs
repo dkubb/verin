@@ -1,11 +1,72 @@
 //! Verified `core::time::Duration` range predicates (`DurationInRange`,
 //! `DurationAtLeast`, `DurationAtMost`) with compile-time nanosecond gates.
 
+use core::error::Error;
+use core::fmt::{self, Display, Formatter};
 use core::time::Duration;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, force_gate};
-use crate::primitive::{AboveMax, BelowMin, RangeError};
+
+/// Atomic error returned when a [`Duration`] falls strictly below an inclusive minimum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DurationBelowMin {
+    /// Rejected duration.
+    pub value: Duration,
+}
+
+impl Display for DurationBelowMin {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "duration {:?} is below the allowed minimum", self.value)
+    }
+}
+
+impl Error for DurationBelowMin {}
+
+/// Atomic error returned when a [`Duration`] exceeds an inclusive maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DurationAboveMax {
+    /// Rejected duration.
+    pub value: Duration,
+}
+
+impl Display for DurationAboveMax {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "duration {:?} exceeds the allowed maximum", self.value)
+    }
+}
+
+impl Error for DurationAboveMax {}
+
+/// Exact two-sided range error returned by [`DurationInRange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DurationRangeError {
+    /// Duration was strictly less than `MIN_NANOS`.
+    BelowMin {
+        /// Rejected duration.
+        value: Duration,
+    },
+    /// Duration was strictly greater than `MAX_NANOS`.
+    AboveMax {
+        /// Rejected duration.
+        value: Duration,
+    },
+}
+
+impl Display for DurationRangeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BelowMin { value } => {
+                write!(f, "duration {value:?} is below the allowed minimum")
+            }
+            Self::AboveMax { value } => {
+                write!(f, "duration {value:?} exceeds the allowed maximum")
+            }
+        }
+    }
+}
+
+impl Error for DurationRangeError {}
 
 /// Maximum representable `Duration` expressed in nanoseconds (`u64::MAX * 1e9 + 999_999_999`).
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -191,14 +252,14 @@ pub struct DurationInRange<const MIN_NANOS: u128, const MAX_NANOS: u128>;
 impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Predicate<Duration>
     for DurationInRange<MIN_NANOS, MAX_NANOS>
 {
-    type Error = RangeError<Duration>;
+    type Error = DurationRangeError;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
         match check_duration_in_range_nanos::<MIN_NANOS, MAX_NANOS>(value.as_nanos()) {
             DurationRangeCheck::Ok => Ok(()),
-            DurationRangeCheck::BelowMin => Err(RangeError::BelowMin { value: *value }),
-            DurationRangeCheck::AboveMax => Err(RangeError::AboveMax { value: *value }),
+            DurationRangeCheck::BelowMin => Err(DurationRangeError::BelowMin { value: *value }),
+            DurationRangeCheck::AboveMax => Err(DurationRangeError::AboveMax { value: *value }),
         }
     }
 }
@@ -207,14 +268,14 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Predicate<Duration>
 pub struct DurationAtLeast<const MIN_NANOS: u128>;
 
 impl<const MIN_NANOS: u128> Predicate<Duration> for DurationAtLeast<MIN_NANOS> {
-    type Error = BelowMin<Duration>;
+    type Error = DurationBelowMin;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
         if check_duration_at_least_nanos::<MIN_NANOS>(value.as_nanos()) {
             Ok(())
         } else {
-            Err(BelowMin { value: *value })
+            Err(DurationBelowMin { value: *value })
         }
     }
 }
@@ -223,14 +284,14 @@ impl<const MIN_NANOS: u128> Predicate<Duration> for DurationAtLeast<MIN_NANOS> {
 pub struct DurationAtMost<const MAX_NANOS: u128>;
 
 impl<const MAX_NANOS: u128> Predicate<Duration> for DurationAtMost<MAX_NANOS> {
-    type Error = AboveMax<Duration>;
+    type Error = DurationAboveMax;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
         if check_duration_at_most_nanos::<MAX_NANOS>(value.as_nanos()) {
             Ok(())
         } else {
-            Err(AboveMax { value: *value })
+            Err(DurationAboveMax { value: *value })
         }
     }
 }
@@ -238,16 +299,70 @@ impl<const MAX_NANOS: u128> Predicate<Duration> for DurationAtMost<MAX_NANOS> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use alloc::format;
+    use core::error::Error;
     use core::time::Duration;
 
     use super::*;
+
+    mod duration_above_max {
+        mod display {
+            mod fmt {
+                use super::super::super::{Duration, DurationAboveMax, Error, format};
+
+                #[test]
+                fn formats_rejected_duration_and_implements_error() {
+                    let err = DurationAboveMax { value: Duration::from_secs(6) };
+                    assert_eq!(format!("{err}"), "duration 6s exceeds the allowed maximum");
+                    let boxed: alloc::boxed::Box<dyn Error> = alloc::boxed::Box::new(err);
+                    assert_eq!(format!("{boxed}"), "duration 6s exceeds the allowed maximum");
+                }
+            }
+        }
+    }
+
+    mod duration_below_min {
+        mod display {
+            mod fmt {
+                use super::super::super::{Duration, DurationBelowMin, Error, format};
+
+                #[test]
+                fn formats_rejected_duration_and_implements_error() {
+                    let err = DurationBelowMin { value: Duration::from_millis(250) };
+                    assert_eq!(format!("{err}"), "duration 250ms is below the allowed minimum");
+                    let boxed: alloc::boxed::Box<dyn Error> = alloc::boxed::Box::new(err);
+                    assert_eq!(format!("{boxed}"), "duration 250ms is below the allowed minimum");
+                }
+            }
+        }
+    }
+
+    mod duration_range_error {
+        mod display {
+            mod fmt {
+                use super::super::super::{Duration, DurationRangeError, Error, format};
+
+                #[test]
+                fn formats_both_variants_and_implements_error() {
+                    let low = DurationRangeError::BelowMin { value: Duration::from_nanos(5) };
+                    let high = DurationRangeError::AboveMax { value: Duration::from_secs(9) };
+                    assert_eq!(format!("{low}"), "duration 5ns is below the allowed minimum");
+                    assert_eq!(format!("{high}"), "duration 9s exceeds the allowed maximum");
+                    let low_box: alloc::boxed::Box<dyn Error> = alloc::boxed::Box::new(low);
+                    let high_box: alloc::boxed::Box<dyn Error> = alloc::boxed::Box::new(high);
+                    assert_eq!(format!("{low_box}"), "duration 5ns is below the allowed minimum");
+                    assert_eq!(format!("{high_box}"), "duration 9s exceeds the allowed maximum");
+                }
+            }
+        }
+    }
 
     mod duration_at_least {
         mod predicate {
             mod check {
                 mod duration {
                     use super::super::super::super::{
-                        BelowMin, Duration, DurationAtLeast, Predicate,
+                        Duration, DurationAtLeast, DurationBelowMin, Predicate,
                     };
 
                     #[test]
@@ -259,7 +374,7 @@ mod tests {
 
                         assert_eq!(
                             DurationAtLeast::<MIN>::check(&below),
-                            Err(BelowMin { value: below })
+                            Err(DurationBelowMin { value: below })
                         );
                         assert_eq!(DurationAtLeast::<MIN>::check(&exact), Ok(()));
                         assert_eq!(DurationAtLeast::<MIN>::check(&above), Ok(()));
@@ -274,7 +389,7 @@ mod tests {
             mod check {
                 mod duration {
                     use super::super::super::super::{
-                        AboveMax, Duration, DurationAtMost, Predicate,
+                        Duration, DurationAboveMax, DurationAtMost, Predicate,
                     };
 
                     #[test]
@@ -288,7 +403,7 @@ mod tests {
                         assert_eq!(DurationAtMost::<MAX>::check(&exact), Ok(()));
                         assert_eq!(
                             DurationAtMost::<MAX>::check(&above),
-                            Err(AboveMax { value: above })
+                            Err(DurationAboveMax { value: above })
                         );
                     }
                 }
@@ -301,7 +416,7 @@ mod tests {
             mod check {
                 mod duration {
                     use super::super::super::super::{
-                        Duration, DurationInRange, Predicate, RangeError,
+                        Duration, DurationInRange, DurationRangeError, Predicate,
                     };
 
                     #[test]
@@ -316,14 +431,14 @@ mod tests {
 
                         assert_eq!(
                             DurationInRange::<MIN, MAX>::check(&below),
-                            Err(RangeError::BelowMin { value: below })
+                            Err(DurationRangeError::BelowMin { value: below })
                         );
                         assert_eq!(DurationInRange::<MIN, MAX>::check(&min), Ok(()));
                         assert_eq!(DurationInRange::<MIN, MAX>::check(&mid), Ok(()));
                         assert_eq!(DurationInRange::<MIN, MAX>::check(&max), Ok(()));
                         assert_eq!(
                             DurationInRange::<MIN, MAX>::check(&above),
-                            Err(RangeError::AboveMax { value: above })
+                            Err(DurationRangeError::AboveMax { value: above })
                         );
                     }
                 }
@@ -335,9 +450,99 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    use alloc::format;
     use core::time::Duration;
 
     use super::*;
+
+    mod duration_above_max {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{Duration, DurationAboveMax, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_debug_duration_for_any_value(secs in any::<u64>(), nanos in 0_u32..1_000_000_000) {
+                        let d = Duration::new(secs, nanos);
+                        let err = DurationAboveMax { value: d };
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("duration {d:?} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_below_min {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{Duration, DurationBelowMin, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_debug_duration_for_any_value(secs in any::<u64>(), nanos in 0_u32..1_000_000_000) {
+                        let d = Duration::new(secs, nanos);
+                        let err = DurationBelowMin { value: d };
+                        prop_assert_eq!(
+                            format!("{err}"),
+                            format!("duration {d:?} is below the allowed minimum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    mod duration_range_error {
+        mod display {
+            mod fmt {
+                use proptest::prelude::*;
+
+                use super::super::super::{Duration, DurationRangeError, format};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn formats_both_variants_for_any_duration(secs in any::<u64>(), nanos in 0_u32..1_000_000_000) {
+                        let d = Duration::new(secs, nanos);
+                        let low = DurationRangeError::BelowMin { value: d };
+                        let high = DurationRangeError::AboveMax { value: d };
+                        prop_assert_eq!(
+                            format!("{low}"),
+                            format!("duration {d:?} is below the allowed minimum")
+                        );
+                        prop_assert_eq!(
+                            format!("{high}"),
+                            format!("duration {d:?} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     mod duration_at_least {
         mod predicate {
@@ -346,7 +551,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use super::super::super::super::{
-                        BelowMin, Duration, DurationAtLeast, Predicate,
+                        Duration, DurationAtLeast, DurationBelowMin, Predicate,
                     };
 
                     proptest! {
@@ -370,7 +575,7 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 DurationAtLeast::<MIN>::check(&below),
-                                Err(BelowMin { value: below })
+                                Err(DurationBelowMin { value: below })
                             );
                             prop_assert_eq!(DurationAtLeast::<MIN>::check(&above), Ok(()));
                         }
@@ -387,7 +592,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use super::super::super::super::{
-                        AboveMax, Duration, DurationAtMost, Predicate,
+                        Duration, DurationAboveMax, DurationAtMost, Predicate,
                     };
 
                     proptest! {
@@ -412,7 +617,7 @@ mod proptests {
                             prop_assert_eq!(DurationAtMost::<MAX>::check(&within), Ok(()));
                             prop_assert_eq!(
                                 DurationAtMost::<MAX>::check(&above),
-                                Err(AboveMax { value: above })
+                                Err(DurationAboveMax { value: above })
                             );
                         }
                     }
@@ -428,7 +633,7 @@ mod proptests {
                     use proptest::prelude::*;
 
                     use super::super::super::super::{
-                        Duration, DurationInRange, Predicate, RangeError,
+                        Duration, DurationInRange, DurationRangeError, Predicate,
                     };
 
                     proptest! {
@@ -459,12 +664,12 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 DurationInRange::<MIN, MAX>::check(&below),
-                                Err(RangeError::BelowMin { value: below })
+                                Err(DurationRangeError::BelowMin { value: below })
                             );
                             prop_assert_eq!(DurationInRange::<MIN, MAX>::check(&within), Ok(()));
                             prop_assert_eq!(
                                 DurationInRange::<MIN, MAX>::check(&above),
-                                Err(RangeError::AboveMax { value: above })
+                                Err(DurationRangeError::AboveMax { value: above })
                             );
                         }
                     }

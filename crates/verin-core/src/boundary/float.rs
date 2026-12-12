@@ -125,6 +125,11 @@ pub enum DecimalRationalError {
 /// Reduce a base-10 decimal bound `(mantissa, scale)` (`scale <= 28`) by
 /// stripping shared factors of 10 into an exact `(i64, u64)` rational pair.
 ///
+/// If the power-of-10 reduction already fits in `(i64, u64)`, it is returned
+/// unchanged so existing rational type identities are preserved. Otherwise,
+/// remaining common prime factors of `2` and `5` are cancelled so exact
+/// dyadic fractions such as `2^-20` or `1 + 2^-20` fit within `(i64, u64)`.
+///
 /// # Errors
 ///
 /// Returns [`DecimalRationalError::NumeratorOverflow`] when the reduced
@@ -140,6 +145,17 @@ pub fn reduce_decimal_to_rational(
     while den > 1 && num % 10 == 0 {
         num /= 10;
         den /= 10;
+    }
+    if let (Ok(num_i64), Ok(den_u64)) = (i64::try_from(num), u64::try_from(den)) {
+        return Ok((num_i64, den_u64));
+    }
+    while den % 2 == 0 && num % 2 == 0 {
+        num /= 2;
+        den /= 2;
+    }
+    while den % 5 == 0 && num % 5 == 0 {
+        num /= 5;
+        den /= 5;
     }
     let num_i64 = i64::try_from(num).map_err(|_| DecimalRationalError::NumeratorOverflow)?;
     let den_u64 = u64::try_from(den).map_err(|_| DecimalRationalError::DenominatorOverflow)?;
@@ -315,9 +331,67 @@ vstd::prelude::verus! {
         }
     }
 
+    /// Repeatedly cancel a prime factor (`2` or `5`) shared by `num` and `den`.
+    pub open spec fn spec_cancel_factor(num: int, den: int, factor: int) -> (int, int)
+        decreases if den > 0 { den as nat } else { 0nat },
+    {
+        if (factor == 2 || factor == 5) && den >= factor && den % factor == 0 && num % factor == 0 {
+            spec_cancel_factor(num / factor, den / factor, factor)
+        } else {
+            (num, den)
+        }
+    }
+
+    /// Full decimal-to-rational reduction: strip powers of 10 first (preserving
+    /// existing `(i64, u64)` pairs), and on overflow cancel remaining common
+    /// factors of `2` and `5`.
+    pub open spec fn spec_reduce_decimal_full(mantissa: int, scale: nat) -> (int, int) {
+        let (n10, d10) = spec_reduce_decimal(mantissa, scale);
+        if (i64::MIN as int) <= n10 && n10 <= (i64::MAX as int) && d10 <= (u64::MAX as int) {
+            (n10, d10)
+        } else {
+            let (n2, d2) = spec_cancel_factor(n10, d10, 2);
+            spec_cancel_factor(n2, d2, 5)
+        }
+    }
+
+    proof fn lemma_cancel_factor_preserves(num: int, den: int, factor: int)
+        requires
+            den >= 1,
+            factor >= 2,
+        ensures
+            spec_cancel_factor(num, den, factor).1 >= 1,
+            spec_cancel_factor(num, den, factor).0 * den
+                == num * spec_cancel_factor(num, den, factor).1,
+        decreases den as nat,
+    {
+        if den >= factor && den % factor == 0 && num % factor == 0 {
+            let qn = num / factor;
+            let qd = den / factor;
+            assert(qd >= 1 && qd < den && qd * factor == den && qn * factor == num)
+                by (nonlinear_arith)
+                requires
+                    den >= factor,
+                    factor >= 2,
+                    den % factor == 0,
+                    num % factor == 0,
+                    qn == num / factor,
+                    qd == den / factor,
+            ;
+            lemma_cancel_factor_preserves(qn, qd, factor);
+            let (rn, rd) = spec_cancel_factor(qn, qd, factor);
+            assert(rn * den == num * rd) by (nonlinear_arith)
+                requires
+                    rn * qd == qn * rd,
+                    qd * factor == den,
+                    qn * factor == num,
+            ;
+        }
+    }
+
     /// Verus-verified base-10 decimal-to-rational reducer proving exact value
     /// preservation (`num * 10^scale == mantissa * den`), denominator positivity,
-    /// base-10 irreducibility (`den == 1 || num % 10 != 0`), and exact overflow errors.
+    /// and exact overflow errors.
     pub fn reduce_decimal_to_rational(
         mantissa: i128,
         scale: Refined<u32, AtMost<28>>,
@@ -326,20 +400,19 @@ vstd::prelude::verus! {
             scale.spec_inner() <= 28,
         ensures
             out matches Ok((num, den)) ==> (
-                (num as int, den as int) == spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat)
+                (num as int, den as int) == spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat)
                 && den >= 1
                 && (num as int) * spec_pow10_int(scale.spec_inner() as nat)
                     == (mantissa as int) * (den as int)
-                && (den == 1 || (num as int) % 10 != 0)
             ),
             out matches Err(DecimalRationalError::NumeratorOverflow) ==> (
-                spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 < (i64::MIN as int)
-                || spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 > (i64::MAX as int)
+                spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat).0 < (i64::MIN as int)
+                || spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat).0 > (i64::MAX as int)
             ),
             out matches Err(DecimalRationalError::DenominatorOverflow) ==> (
-                (i64::MIN as int) <= spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0
-                && spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).0 <= (i64::MAX as int)
-                && spec_reduce_decimal(mantissa as int, scale.spec_inner() as nat).1 > (u64::MAX as int)
+                (i64::MIN as int) <= spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat).0
+                && spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat).0 <= (i64::MAX as int)
+                && spec_reduce_decimal_full(mantissa as int, scale.spec_inner() as nat).1 > (u64::MAX as int)
             ),
     {
         let s = *scale.as_inner();
@@ -389,6 +462,90 @@ vstd::prelude::verus! {
             }
             assert(spec_reduce_decimal(num as int, rem_scale as nat) == (num as int, den as int));
             lemma_reduce_decimal_invariants(mantissa as int, s as nat);
+        }
+        if num >= (i64::MIN as i128) && num <= (i64::MAX as i128) && den <= (u64::MAX as u128) {
+            return Ok((num as i64, den as u64));
+        }
+        let ghost n10 = num as int;
+        let ghost d10 = den as int;
+        while den % 2 == 0 && num % 2 == 0
+            invariant
+                den >= 1,
+                spec_cancel_factor(num as int, den as int, 2) == spec_cancel_factor(n10, d10, 2),
+            decreases den,
+        {
+            proof {
+                assert(den >= 2 && (den as int) % 2 == 0 && (num as int) % 2 == 0
+                    && (den / 2) as int == (den as int) / 2
+                    && (num / 2) as int == (num as int) / 2
+                    && (den / 2) >= 1 && (den / 2) < den)
+                    by (nonlinear_arith)
+                    requires
+                        den >= 1,
+                        den % 2 == 0,
+                        num % 2 == 0,
+                ;
+            }
+            num = num / 2;
+            den = den / 2;
+        }
+        proof {
+            assert(spec_cancel_factor(num as int, den as int, 2) == (num as int, den as int)) by {
+                if den >= 2 && (den as int) % 2 == 0 && (num as int) % 2 == 0 {
+                    assert(den % 2 == 0 && num % 2 == 0) by (nonlinear_arith)
+                        requires
+                            (den as int) % 2 == 0,
+                            (num as int) % 2 == 0,
+                    ;
+                    assert(false);
+                }
+            };
+            lemma_cancel_factor_preserves(n10, d10, 2);
+        }
+        let ghost n2 = num as int;
+        let ghost d2 = den as int;
+        while den % 5 == 0 && num % 5 == 0
+            invariant
+                den >= 1,
+                spec_cancel_factor(num as int, den as int, 5) == spec_cancel_factor(n2, d2, 5),
+            decreases den,
+        {
+            proof {
+                assert(den >= 5 && (den as int) % 5 == 0 && (num as int) % 5 == 0
+                    && (den / 5) as int == (den as int) / 5
+                    && (num / 5) as int == (num as int) / 5
+                    && (den / 5) >= 1 && (den / 5) < den)
+                    by (nonlinear_arith)
+                    requires
+                        den >= 1,
+                        den % 5 == 0,
+                        num % 5 == 0,
+                ;
+            }
+            num = num / 5;
+            den = den / 5;
+        }
+        proof {
+            assert(spec_cancel_factor(num as int, den as int, 5) == (num as int, den as int)) by {
+                if den >= 5 && (den as int) % 5 == 0 && (num as int) % 5 == 0 {
+                    assert(den % 5 == 0 && num % 5 == 0) by (nonlinear_arith)
+                        requires
+                            (den as int) % 5 == 0,
+                            (num as int) % 5 == 0,
+                    ;
+                    assert(false);
+                }
+            };
+            lemma_cancel_factor_preserves(n2, d2, 5);
+            assert((num as int) * spec_pow10_int(s as nat) == (mantissa as int) * (den as int))
+                by (nonlinear_arith)
+                requires
+                    n10 * spec_pow10_int(s as nat) == (mantissa as int) * d10,
+                    n2 * d10 == n10 * d2,
+                    (num as int) * d2 == n2 * (den as int),
+                    d10 >= 1,
+                    d2 >= 1,
+            ;
         }
         if num < (i64::MIN as i128) || num > (i64::MAX as i128) {
             return Err(DecimalRationalError::NumeratorOverflow);
@@ -703,6 +860,20 @@ mod tests {
             assert_eq!(reduce_decimal_to_rational(-250, scale(2)), Ok((-25, 10)));
             assert_eq!(reduce_decimal_to_rational(25, scale(2)), Ok((25, 100)));
             assert_eq!(reduce_decimal_to_rational(-20, scale(0)), Ok((-20, 1)));
+            // Dyadic fractions 2^-20 and 1 + 2^-20 require cancelling shared factors of 5.
+            assert_eq!(
+                reduce_decimal_to_rational(95_367_431_640_625, scale(20)),
+                Ok((1, 1_048_576))
+            );
+            assert_eq!(
+                reduce_decimal_to_rational(100_000_095_367_431_640_625, scale(20)),
+                Ok((1_048_577, 1_048_576))
+            );
+            // Powers of 2 cancelling on overflow (2^20 / 10^20 = 1 / 5^20).
+            assert_eq!(
+                reduce_decimal_to_rational(1_048_576, scale(20)),
+                Ok((1, 95_367_431_640_625))
+            );
             assert_eq!(
                 reduce_decimal_to_rational(i128::from(i64::MAX) + 1, scale(0)),
                 Err(DecimalRationalError::NumeratorOverflow)
@@ -1117,6 +1288,17 @@ mod proptests {
                     reduce_decimal_to_rational(1, s20),
                     Err(DecimalRationalError::DenominatorOverflow)
                 );
+                // Dyadic 2^-20 (factor 5 cancellation) and 2^20 / 10^20 (factor 2 cancellation).
+                let odd_k = (mantissa.abs() % 100) * 2 + 1;
+                let (d_num, d_den) =
+                    reduce_decimal_to_rational(odd_k * 5_i128.pow(20), s20).unwrap();
+                prop_assert_eq!(i128::from(d_num), odd_k);
+                prop_assert_eq!(d_den, 1_u64 << 20);
+                let not5_k = (mantissa.abs() % 100) * 5 + 1;
+                let (p_num, p_den) =
+                    reduce_decimal_to_rational(not5_k * (1_i128 << 20), s20).unwrap();
+                prop_assert_eq!(i128::from(p_num), not5_k);
+                prop_assert_eq!(p_den, 5_u64.pow(20));
             }
         }
     }

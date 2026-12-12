@@ -15,7 +15,8 @@ use crate::boundary::float::{
 };
 use crate::kernel::{Predicate, Refined};
 use crate::primitive::{
-    AboveMax, BelowMin, DurationAtLeast, DurationAtMost, DurationInRange, RangeError,
+    DurationAboveMax, DurationAtLeast, DurationAtMost, DurationBelowMin, DurationInRange,
+    DurationRangeError,
 };
 
 #[kani::proof]
@@ -142,16 +143,18 @@ fn kani_duration_in_range_all_secs_and_nanos() {
             assert!(nanos >= MIN && nanos <= MAX);
             assert!(DurationInRange::<MIN, MAX>::check(&d).is_ok());
         }
-        Err(RangeError::BelowMin { value }) => {
+        Err(DurationRangeError::BelowMin { value }) => {
             assert!(value == d && nanos < MIN);
             assert!(
-                DurationInRange::<MIN, MAX>::check(&d) == Err(RangeError::BelowMin { value: d })
+                DurationInRange::<MIN, MAX>::check(&d)
+                    == Err(DurationRangeError::BelowMin { value: d })
             );
         }
-        Err(RangeError::AboveMax { value }) => {
+        Err(DurationRangeError::AboveMax { value }) => {
             assert!(value == d && nanos > MAX);
             assert!(
-                DurationInRange::<MIN, MAX>::check(&d) == Err(RangeError::AboveMax { value: d })
+                DurationInRange::<MIN, MAX>::check(&d)
+                    == Err(DurationRangeError::AboveMax { value: d })
             );
         }
     }
@@ -170,9 +173,9 @@ fn kani_duration_one_sided_bounds_all_secs_and_nanos() {
             assert!(*r.as_inner() == d && nanos >= BOUND);
             assert!(DurationAtLeast::<BOUND>::check(&d).is_ok());
         }
-        Err(BelowMin { value }) => {
+        Err(DurationBelowMin { value }) => {
             assert!(value == d && nanos < BOUND);
-            assert!(DurationAtLeast::<BOUND>::check(&d) == Err(BelowMin { value: d }));
+            assert!(DurationAtLeast::<BOUND>::check(&d) == Err(DurationBelowMin { value: d }));
         }
     }
 
@@ -181,9 +184,9 @@ fn kani_duration_one_sided_bounds_all_secs_and_nanos() {
             assert!(*r.as_inner() == d && nanos <= BOUND);
             assert!(DurationAtMost::<BOUND>::check(&d).is_ok());
         }
-        Err(AboveMax { value }) => {
+        Err(DurationAboveMax { value }) => {
             assert!(value == d && nanos > BOUND);
-            assert!(DurationAtMost::<BOUND>::check(&d) == Err(AboveMax { value: d }));
+            assert!(DurationAtMost::<BOUND>::check(&d) == Err(DurationAboveMax { value: d }));
         }
     }
 }

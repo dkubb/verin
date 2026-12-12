@@ -190,10 +190,10 @@ pub fn expand_duration_domain(
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::DurationRangeError::BelowMin { value: #val_var }) => {
                             ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
-                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::DurationRangeError::AboveMax { value: #val_var }) => {
                             ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }
@@ -232,7 +232,7 @@ pub fn expand_duration_domain(
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::DurationBelowMin { value: #val_var }) => {
                             ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
                     }
@@ -271,7 +271,7 @@ pub fn expand_duration_domain(
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::DurationAboveMax { value: #val_var }) => {
                             ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }

@@ -550,23 +550,254 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error>;
 }
 
+/// Exact compile-time length-set summary carried by [`StrCapPolicy`] so
+/// conjunctions (`And`) eliminate infeasible byte-length alternatives (such as
+/// `{1, 128} ∩ {130, 1} = {1}`) before projecting to [`StrCap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrLenCap {
+    /// Explicitly unbounded string predicate.
+    Uncapped,
+    /// Contiguous UTF-8 byte interval `min..=max` (empty when `min > max`).
+    BytesRange {
+        /// Minimum admitted UTF-8 byte length.
+        min: usize,
+        /// Maximum admitted UTF-8 byte length.
+        max: usize,
+    },
+    /// Exact two-element UTF-8 byte length set `{a, b}` (`a < b`).
+    BytesPair(usize, usize),
+    /// Contiguous Unicode scalar count interval `min..=max` (empty when `min > max`).
+    CharsRange {
+        /// Minimum admitted Unicode scalar count.
+        min: usize,
+        /// Maximum admitted Unicode scalar count.
+        max: usize,
+    },
+}
+
+const EMPTY_STR_LEN_CAP: StrLenCap = StrLenCap::BytesRange { min: 1, max: 0 };
+
+const fn filter_byte_pair(a: usize, b: usize, min: usize, max: usize) -> StrLenCap {
+    let keep_a = a >= min && a <= max;
+    let keep_b = b >= min && b <= max;
+    match (keep_a, keep_b) {
+        (true, true) => StrLenCap::bytes_pair(a, b),
+        (true, false) => StrLenCap::BytesRange { min: a, max: a },
+        (false, true) => StrLenCap::BytesRange { min: b, max: b },
+        (false, false) => EMPTY_STR_LEN_CAP,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BoundedLenCap {
+    BytesRange { min: usize, max: usize },
+    BytesPair(usize, usize),
+    CharsRange { min: usize, max: usize },
+}
+
+const fn byte_envelope(cap: BoundedLenCap) -> (usize, usize) {
+    match cap {
+        BoundedLenCap::BytesRange { min, max } => (min, max),
+        BoundedLenCap::BytesPair(a, b) => {
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
+        }
+        BoundedLenCap::CharsRange { min, max } => (min, max.saturating_mul(4)),
+    }
+}
+
+impl StrLenCap {
+    const fn into_bounded(self) -> Option<BoundedLenCap> {
+        match self {
+            Self::Uncapped => None,
+            Self::BytesRange { min, max } => Some(BoundedLenCap::BytesRange { min, max }),
+            Self::BytesPair(a, b) => Some(BoundedLenCap::BytesPair(a, b)),
+            Self::CharsRange { min, max } => Some(BoundedLenCap::CharsRange { min, max }),
+        }
+    }
+    /// Construct a normalized two-element byte-length set `{a, b}`.
+    #[must_use]
+    pub const fn bytes_pair(a: usize, b: usize) -> Self {
+        if a < b {
+            Self::BytesPair(a, b)
+        } else if b < a {
+            Self::BytesPair(b, a)
+        } else {
+            Self::BytesRange { min: a, max: a }
+        }
+    }
+
+    /// Lift a coarse [`StrCap`] upper bound into a [`StrLenCap`].
+    #[must_use]
+    pub const fn from_str_cap(cap: StrCap) -> Self {
+        match cap {
+            StrCap::Uncapped => Self::Uncapped,
+            StrCap::Bytes(max) => Self::BytesRange { min: 0, max },
+            StrCap::Chars(max) => Self::CharsRange { min: 0, max },
+        }
+    }
+
+    /// Project this length-set summary into a wire-ingress [`StrCap`].
+    #[must_use]
+    pub const fn into_str_cap(self) -> StrCap {
+        match self {
+            Self::Uncapped => StrCap::Uncapped,
+            Self::BytesRange { min, max } => {
+                if min > max {
+                    StrCap::Bytes(0)
+                } else {
+                    StrCap::Bytes(max)
+                }
+            }
+            Self::BytesPair(a, b) => StrCap::Bytes(if a >= b { a } else { b }),
+            Self::CharsRange { min, max } => {
+                if min > max {
+                    StrCap::Bytes(0)
+                } else {
+                    StrCap::Chars(max)
+                }
+            }
+        }
+    }
+
+    /// Intersect two length-set summaries under logical conjunction (`And`).
+    #[must_use]
+    pub const fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Uncapped, x) | (x, Self::Uncapped) => x,
+            (Self::BytesRange { min: a1, max: b1 }, Self::BytesRange { min: a2, max: b2 }) => {
+                Self::BytesRange {
+                    min: if a1 >= a2 { a1 } else { a2 },
+                    max: if b1 <= b2 { b1 } else { b2 },
+                }
+            }
+            (Self::CharsRange { min: a1, max: b1 }, Self::CharsRange { min: a2, max: b2 }) => {
+                Self::CharsRange {
+                    min: if a1 >= a2 { a1 } else { a2 },
+                    max: if b1 <= b2 { b1 } else { b2 },
+                }
+            }
+            (Self::BytesPair(a1, b1), Self::BytesPair(a2, b2)) => {
+                let keep_a = a1 == a2 || a1 == b2;
+                let keep_b = b1 == a2 || b1 == b2;
+                match (keep_a, keep_b) {
+                    (true, true) => Self::bytes_pair(a1, b1),
+                    (true, false) => Self::BytesRange { min: a1, max: a1 },
+                    (false, true) => Self::BytesRange { min: b1, max: b1 },
+                    (false, false) => EMPTY_STR_LEN_CAP,
+                }
+            }
+            (Self::BytesPair(a, b), Self::BytesRange { min, max })
+            | (Self::BytesRange { min, max }, Self::BytesPair(a, b)) => {
+                filter_byte_pair(a, b, min, max)
+            }
+            (Self::BytesPair(a, b), Self::CharsRange { min, max })
+            | (Self::CharsRange { min, max }, Self::BytesPair(a, b)) => {
+                if min > max {
+                    EMPTY_STR_LEN_CAP
+                } else {
+                    filter_byte_pair(a, b, min, max.saturating_mul(4))
+                }
+            }
+            (
+                Self::BytesRange { min: bmin, max: bmax },
+                Self::CharsRange { min: cmin, max: cmax },
+            )
+            | (
+                Self::CharsRange { min: cmin, max: cmax },
+                Self::BytesRange { min: bmin, max: bmax },
+            ) => {
+                if bmin > bmax || cmin > cmax {
+                    return EMPTY_STR_LEN_CAP;
+                }
+                let c_bmax = cmax.saturating_mul(4);
+                let eff_min = if bmin >= cmin { bmin } else { cmin };
+                let eff_max = if bmax <= c_bmax { bmax } else { c_bmax };
+                if eff_min > eff_max {
+                    EMPTY_STR_LEN_CAP
+                } else if bmax <= c_bmax {
+                    Self::BytesRange { min: eff_min, max: bmax }
+                } else {
+                    let min_chars_from_bytes = eff_min.div_ceil(4);
+                    Self::CharsRange {
+                        min: if cmin >= min_chars_from_bytes { cmin } else { min_chars_from_bytes },
+                        max: cmax,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Combine two length-set summaries under logical disjunction (`Or`).
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        let (Some(left), Some(right)) = (self.into_bounded(), other.into_bounded()) else {
+            return Self::Uncapped;
+        };
+        match (left, right) {
+            (BoundedLenCap::BytesRange { min, max }, _) if min > max => other,
+            (_, BoundedLenCap::BytesRange { min, max }) if min > max => self,
+            (BoundedLenCap::CharsRange { min, max }, _) if min > max => other,
+            (_, BoundedLenCap::CharsRange { min, max }) if min > max => self,
+            (
+                BoundedLenCap::BytesRange { min: a1, max: b1 },
+                BoundedLenCap::BytesRange { min: a2, max: b2 },
+            ) => {
+                if a1 == b1 && a2 == b2 {
+                    Self::bytes_pair(a1, a2)
+                } else {
+                    Self::BytesRange {
+                        min: if a1 <= a2 { a1 } else { a2 },
+                        max: if b1 >= b2 { b1 } else { b2 },
+                    }
+                }
+            }
+            (
+                BoundedLenCap::CharsRange { min: a1, max: b1 },
+                BoundedLenCap::CharsRange { min: a2, max: b2 },
+            ) => Self::CharsRange {
+                min: if a1 <= a2 { a1 } else { a2 },
+                max: if b1 >= b2 { b1 } else { b2 },
+            },
+            (l, r) => {
+                let (lmin, lmax) = byte_envelope(l);
+                let (rmin, rmax) = byte_envelope(r);
+                Self::BytesRange {
+                    min: if lmin <= rmin { lmin } else { rmin },
+                    max: if lmax >= rmax { lmax } else { rmax },
+                }
+            }
+        }
+    }
+}
+
 /// Explicit `DoS`-capped policy declaration for borrowed string predicates
 /// (`Predicate<str>`).
 pub trait StrCapPolicy: Predicate<str> {
     /// Wire-ingress cap enforced when deserializing owned `String` values.
     const CAP_POLICY: StrCap;
+
+    /// Exact compile-time length-set summary used to intersect conjunctions
+    /// without retaining eliminated byte-length alternatives.
+    const LEN_CAP: StrLenCap = StrLenCap::from_str_cap(Self::CAP_POLICY);
 }
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenBytes<MIN, MAX> {
     const CAP_POLICY: StrCap = StrCap::Bytes(MAX);
+    const LEN_CAP: StrLenCap = StrLenCap::BytesRange { min: MIN, max: MAX };
 }
 
 impl<const A: usize, const B: usize> StrCapPolicy for LenBytesEither<A, B> {
     const CAP_POLICY: StrCap = StrCap::Bytes(if A >= B { A } else { B });
+    const LEN_CAP: StrLenCap = StrLenCap::bytes_pair(A, B);
 }
 
 impl<const MIN: usize, const MAX: usize> StrCapPolicy for LenChars<MIN, MAX> {
     const CAP_POLICY: StrCap = StrCap::Chars(MAX);
+    const LEN_CAP: StrLenCap = StrLenCap::CharsRange { min: MIN, max: MAX };
 }
 
 impl StrCapPolicy for NonEmpty {
@@ -608,11 +839,13 @@ impl StrCapPolicy for IsNfc {
 }
 
 impl<L: StrCapPolicy, R: StrCapPolicy> StrCapPolicy for And<L, R> {
-    const CAP_POLICY: StrCap = L::CAP_POLICY.tightest(R::CAP_POLICY);
+    const LEN_CAP: StrLenCap = L::LEN_CAP.intersect(R::LEN_CAP);
+    const CAP_POLICY: StrCap = Self::LEN_CAP.into_str_cap();
 }
 
 impl<L: StrCapPolicy, R: StrCapPolicy> StrCapPolicy for Or<L, R> {
-    const CAP_POLICY: StrCap = L::CAP_POLICY.widest(R::CAP_POLICY);
+    const LEN_CAP: StrLenCap = L::LEN_CAP.union(R::LEN_CAP);
+    const CAP_POLICY: StrCap = Self::LEN_CAP.into_str_cap();
 }
 
 impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
@@ -1785,15 +2018,253 @@ mod tests {
         }
     }
 
+    mod str_len_cap {
+        mod bytes_pair {
+            use super::super::super::StrLenCap;
+
+            #[test]
+            fn normalizes_equal_and_ordered_byte_pairs() {
+                assert_eq!(StrLenCap::bytes_pair(4, 4), StrLenCap::BytesRange { min: 4, max: 4 });
+                assert_eq!(StrLenCap::bytes_pair(1, 128), StrLenCap::BytesPair(1, 128));
+                assert_eq!(StrLenCap::bytes_pair(130, 1), StrLenCap::BytesPair(1, 130));
+            }
+        }
+
+        mod from_str_cap {
+            use super::super::super::{StrCap, StrLenCap};
+
+            #[test]
+            fn lifts_every_str_cap_variant() {
+                assert_eq!(StrLenCap::from_str_cap(StrCap::Uncapped), StrLenCap::Uncapped);
+                assert_eq!(
+                    StrLenCap::from_str_cap(StrCap::Bytes(16)),
+                    StrLenCap::BytesRange { min: 0, max: 16 }
+                );
+                assert_eq!(
+                    StrLenCap::from_str_cap(StrCap::Chars(8)),
+                    StrLenCap::CharsRange { min: 0, max: 8 }
+                );
+            }
+        }
+
+        mod into_str_cap {
+            use super::super::super::{StrCap, StrLenCap};
+
+            #[test]
+            fn projects_nonempty_empty_and_pair_summaries() {
+                assert_eq!(StrLenCap::Uncapped.into_str_cap(), StrCap::Uncapped);
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 2, max: 10 }.into_str_cap(),
+                    StrCap::Bytes(10)
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 5, max: 5 }.into_str_cap(),
+                    StrCap::Bytes(5)
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 5, max: 2 }.into_str_cap(),
+                    StrCap::Bytes(0)
+                );
+                assert_eq!(StrLenCap::BytesPair(1, 128).into_str_cap(), StrCap::Bytes(128));
+                assert_eq!(StrLenCap::BytesPair(128, 1).into_str_cap(), StrCap::Bytes(128));
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 1, max: 6 }.into_str_cap(),
+                    StrCap::Chars(6)
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 5, max: 5 }.into_str_cap(),
+                    StrCap::Chars(5)
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 6, max: 1 }.into_str_cap(),
+                    StrCap::Bytes(0)
+                );
+            }
+        }
+
+        mod intersect {
+            use super::super::super::{StrCap, StrLenCap};
+
+            #[test]
+            fn eliminates_infeasible_byte_alternatives_and_intersects_ranges() {
+                let empty = StrLenCap::BytesRange { min: 1, max: 0 };
+                let br = StrLenCap::BytesRange { min: 2, max: 10 };
+                let cr = StrLenCap::CharsRange { min: 1, max: 4 };
+                assert_eq!(StrLenCap::Uncapped.intersect(br), br);
+                assert_eq!(br.intersect(StrLenCap::Uncapped), br);
+                assert_eq!(
+                    br.intersect(StrLenCap::BytesRange { min: 5, max: 8 }),
+                    StrLenCap::BytesRange { min: 5, max: 8 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 5, max: 8 }.intersect(br),
+                    StrLenCap::BytesRange { min: 5, max: 8 }
+                );
+                assert_eq!(
+                    cr.intersect(StrLenCap::CharsRange { min: 2, max: 3 }),
+                    StrLenCap::CharsRange { min: 2, max: 3 }
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 2, max: 3 }.intersect(cr),
+                    StrLenCap::CharsRange { min: 2, max: 3 }
+                );
+                // {1, 128} ∩ {130, 1} = {1}
+                let p1 = StrLenCap::bytes_pair(1, 128);
+                let p2 = StrLenCap::bytes_pair(130, 1);
+                assert_eq!(p1.intersect(p2), StrLenCap::BytesRange { min: 1, max: 1 });
+                assert_eq!(p1.intersect(p2).into_str_cap(), StrCap::Bytes(1));
+                assert_eq!(p1.intersect(p1), StrLenCap::BytesPair(1, 128));
+                assert_eq!(
+                    StrLenCap::bytes_pair(5, 9).intersect(StrLenCap::bytes_pair(1, 5)),
+                    StrLenCap::BytesRange { min: 5, max: 5 }
+                );
+                assert_eq!(
+                    StrLenCap::bytes_pair(1, 5).intersect(StrLenCap::bytes_pair(5, 9)),
+                    StrLenCap::BytesRange { min: 5, max: 5 }
+                );
+                assert_eq!(
+                    StrLenCap::bytes_pair(1, 5).intersect(StrLenCap::bytes_pair(2, 5)),
+                    StrLenCap::BytesRange { min: 5, max: 5 }
+                );
+                assert_eq!(
+                    StrLenCap::bytes_pair(1, 2).intersect(StrLenCap::bytes_pair(3, 4)),
+                    empty
+                );
+                // Pair vs BytesRange
+                assert_eq!(StrLenCap::bytes_pair(2, 8).intersect(br), StrLenCap::BytesPair(2, 8));
+                assert_eq!(
+                    StrLenCap::bytes_pair(2, 20).intersect(br),
+                    StrLenCap::BytesRange { min: 2, max: 2 }
+                );
+                assert_eq!(
+                    br.intersect(StrLenCap::bytes_pair(0, 8)),
+                    StrLenCap::BytesRange { min: 8, max: 8 }
+                );
+                assert_eq!(StrLenCap::bytes_pair(11, 20).intersect(br), empty);
+                // Pair vs CharsRange (including singleton and empty CharsRange)
+                assert_eq!(StrLenCap::bytes_pair(2, 16).intersect(cr), StrLenCap::BytesPair(2, 16));
+                assert_eq!(
+                    StrLenCap::bytes_pair(2, 6).intersect(StrLenCap::CharsRange { min: 2, max: 2 }),
+                    StrLenCap::BytesPair(2, 6)
+                );
+                assert_eq!(
+                    cr.intersect(StrLenCap::bytes_pair(1, 128)),
+                    StrLenCap::BytesRange { min: 1, max: 1 }
+                );
+                assert_eq!(
+                    StrLenCap::bytes_pair(1, 128)
+                        .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                    empty
+                );
+                // BytesRange vs CharsRange (including singletons, exact boundary eff_min==eff_max, and empty inputs)
+                assert_eq!(br.intersect(cr), StrLenCap::BytesRange { min: 2, max: 10 });
+                assert_eq!(cr.intersect(br), StrLenCap::BytesRange { min: 2, max: 10 });
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 4, max: 4 }.intersect(cr),
+                    StrLenCap::BytesRange { min: 4, max: 4 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 2, max: 10 }
+                        .intersect(StrLenCap::CharsRange { min: 2, max: 2 }),
+                    StrLenCap::CharsRange { min: 2, max: 2 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 4, max: 8 }
+                        .intersect(StrLenCap::CharsRange { min: 1, max: 1 }),
+                    StrLenCap::CharsRange { min: 1, max: 1 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 9, max: 20 }.intersect(cr),
+                    StrLenCap::CharsRange { min: 3, max: 4 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 1, max: 20 }
+                        .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
+                    StrLenCap::CharsRange { min: 3, max: 4 }
+                );
+                assert_eq!(StrLenCap::BytesRange { min: 17, max: 20 }.intersect(cr), empty);
+                assert_eq!(empty.intersect(cr), empty);
+                assert_eq!(br.intersect(StrLenCap::CharsRange { min: 5, max: 2 }), empty);
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 5, max: 2 }
+                        .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                    empty
+                );
+            }
+        }
+
+        mod union {
+            use super::super::super::StrLenCap;
+
+            #[test]
+            fn preserves_pairs_and_envelopes_disjunctions() {
+                let empty_b = StrLenCap::BytesRange { min: 10, max: 5 };
+                let empty_c = StrLenCap::CharsRange { min: 10, max: 5 };
+                let b1 = StrLenCap::BytesRange { min: 1, max: 1 };
+                let b128 = StrLenCap::BytesRange { min: 128, max: 128 };
+                let c3 = StrLenCap::CharsRange { min: 3, max: 3 };
+                let c6 = StrLenCap::CharsRange { min: 6, max: 6 };
+                assert_eq!(StrLenCap::Uncapped.union(b1), StrLenCap::Uncapped);
+                assert_eq!(b1.union(StrLenCap::Uncapped), StrLenCap::Uncapped);
+                assert_eq!(empty_b.union(b1), b1);
+                assert_eq!(b1.union(empty_b), b1);
+                assert_eq!(empty_c.union(b1), b1);
+                assert_eq!(b1.union(empty_c), b1);
+                assert_eq!(c3.union(c6), StrLenCap::CharsRange { min: 3, max: 6 });
+                assert_eq!(c6.union(c3), StrLenCap::CharsRange { min: 3, max: 6 });
+                assert_eq!(b1.union(b128), StrLenCap::BytesPair(1, 128));
+                assert_eq!(
+                    b1.union(StrLenCap::BytesRange { min: 2, max: 5 }),
+                    StrLenCap::BytesRange { min: 1, max: 5 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 1, max: 3 }
+                        .union(StrLenCap::BytesRange { min: 5, max: 8 }),
+                    StrLenCap::BytesRange { min: 1, max: 8 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 5, max: 8 }
+                        .union(StrLenCap::BytesRange { min: 1, max: 3 }),
+                    StrLenCap::BytesRange { min: 1, max: 8 }
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 2, max: 4 }
+                        .union(StrLenCap::CharsRange { min: 1, max: 6 }),
+                    StrLenCap::CharsRange { min: 1, max: 6 }
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 1, max: 6 }
+                        .union(StrLenCap::CharsRange { min: 2, max: 4 }),
+                    StrLenCap::CharsRange { min: 1, max: 6 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesPair(2, 10).union(StrLenCap::CharsRange { min: 1, max: 4 }),
+                    StrLenCap::BytesRange { min: 1, max: 16 }
+                );
+                assert_eq!(
+                    StrLenCap::CharsRange { min: 1, max: 4 }.union(StrLenCap::BytesPair(2, 10)),
+                    StrLenCap::BytesRange { min: 1, max: 16 }
+                );
+                assert_eq!(
+                    StrLenCap::BytesPair(10, 2).union(StrLenCap::BytesRange { min: 3, max: 5 }),
+                    StrLenCap::BytesRange { min: 2, max: 10 }
+                );
+            }
+        }
+    }
+
     mod deserialize_normalized_str {
         use serde::de::IntoDeserializer;
 
         use super::super::deserialize_normalized_str;
         use super::super::test_support::TestErr;
-        use crate::primitive::{LenChars, Trim};
+        use crate::composition::{And, Or};
+        use crate::primitive::{LenBytes, LenBytesEither, LenChars, Trim};
 
         #[test]
         fn applies_normalization_slack_then_normalizes_and_validates() {
+            type Tight = And<LenBytesEither<1, 128>, LenBytesEither<130, 1>>;
+
             let ok =
                 deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
                     IntoDeserializer::<TestErr>::into_deserializer("  ab  "),
@@ -1814,6 +2285,37 @@ mod tests {
             assert!(
                 deserialize_normalized_str::<Trim, LenChars<1, 4>, _>(
                     IntoDeserializer::<TestErr>::into_deserializer(huge.as_str())
+                )
+                .is_err()
+            );
+
+            // Disjunction `Or` compiles and formats errors via `OrError`:
+            let or_ok = deserialize_normalized_str::<Trim, Or<LenBytes<1, 1>, LenBytes<3, 3>>, _>(
+                IntoDeserializer::<TestErr>::into_deserializer("  abc  "),
+            )
+            .unwrap();
+            assert_eq!(or_ok.as_inner(), "abc");
+            assert!(
+                deserialize_normalized_str::<Trim, Or<LenBytes<1, 1>, LenBytes<3, 3>>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(" ab ")
+                )
+                .is_err()
+            );
+
+            // Eliminated byte alternatives `{1, 128} ∩ {130, 1} = {1}` cap at 1 + 64 = 65 bytes:
+            let pad_65 = alloc::format!("{}q", " ".repeat(64));
+            assert_eq!(
+                deserialize_normalized_str::<Trim, Tight, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(pad_65.as_str())
+                )
+                .unwrap()
+                .as_inner(),
+                "q"
+            );
+            let pad_66 = alloc::format!("{}q", " ".repeat(65));
+            assert!(
+                deserialize_normalized_str::<Trim, Tight, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(pad_66.as_str())
                 )
                 .is_err()
             );
@@ -3175,6 +3677,324 @@ mod proptests {
                 );
                 let msg = alloc::format!("{}", res_type.unwrap_err());
                 prop_assert!(msg.contains("a bounded map with unique keys"));
+            }
+        }
+    }
+
+    mod str_len_cap {
+        mod bytes_pair {
+            use proptest::prelude::*;
+
+            use super::super::super::StrLenCap;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn orders_distinct_pairs_and_collapses_equal_values(a in 0_usize..=200, b in 0_usize..=200) {
+                    let pair = StrLenCap::bytes_pair(a, b);
+                    if a == b {
+                        prop_assert_eq!(pair, StrLenCap::BytesRange { min: a, max: a });
+                    } else {
+                        prop_assert_eq!(pair, StrLenCap::BytesPair(a.min(b), a.max(b)));
+                    }
+                    prop_assert_eq!(StrLenCap::bytes_pair(a, a), StrLenCap::BytesRange { min: a, max: a });
+                }
+            }
+        }
+
+        mod from_str_cap {
+            use proptest::prelude::*;
+
+            use super::super::super::{StrCap, StrLenCap};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn round_trips_through_into_str_cap(n in 0_usize..=500) {
+                    prop_assert_eq!(
+                        StrLenCap::from_str_cap(StrCap::Uncapped).into_str_cap(),
+                        StrCap::Uncapped
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::from_str_cap(StrCap::Bytes(n)),
+                        StrLenCap::BytesRange { min: 0, max: n }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::from_str_cap(StrCap::Chars(n)),
+                        StrLenCap::CharsRange { min: 0, max: n }
+                    );
+                }
+            }
+        }
+
+        mod into_str_cap {
+            use proptest::prelude::*;
+
+            use super::super::super::{StrCap, StrLenCap};
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn projects_every_variant_soundly(a in 1_usize..=100, b in 0_usize..=100) {
+                    prop_assert_eq!(StrLenCap::Uncapped.into_str_cap(), StrCap::Uncapped);
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: a, max: a }.into_str_cap(),
+                        StrCap::Bytes(a)
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: a, max: b }.into_str_cap(),
+                        if a > b { StrCap::Bytes(0) } else { StrCap::Bytes(b) }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::CharsRange { min: a, max: a }.into_str_cap(),
+                        StrCap::Chars(a)
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::CharsRange { min: a, max: b }.into_str_cap(),
+                        if a > b { StrCap::Bytes(0) } else { StrCap::Chars(b) }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesPair(a, b).into_str_cap(),
+                        StrCap::Bytes(a.max(b))
+                    );
+                }
+            }
+        }
+
+        mod intersect {
+            use proptest::prelude::*;
+
+            use super::super::super::{StrCap, StrLenCap};
+
+            fn admits(cap: StrLenCap, nc: usize, nb: usize) -> bool {
+                match cap {
+                    StrLenCap::Uncapped => true,
+                    StrLenCap::BytesRange { min, max } => nb >= min && nb <= max,
+                    StrLenCap::BytesPair(a, b) => nb == a || nb == b,
+                    StrLenCap::CharsRange { min, max } => nc >= min && nc <= max,
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn sound_over_all_valid_utf8_lengths_and_eliminates_dead_pairs(
+                    a1 in 0_usize..=20,
+                    b1 in 0_usize..=20,
+                    a2 in 0_usize..=20,
+                    b2 in 0_usize..=20,
+                ) {
+                    let shapes = [
+                        StrLenCap::Uncapped,
+                        StrLenCap::BytesRange { min: a1, max: b1 },
+                        StrLenCap::BytesRange { min: 9, max: 20 },
+                        StrLenCap::bytes_pair(a1, b1),
+                        StrLenCap::CharsRange { min: a1, max: b1 },
+                        StrLenCap::CharsRange { min: 1, max: 4 },
+                    ];
+                    let rhs_shapes = [
+                        StrLenCap::Uncapped,
+                        StrLenCap::BytesRange { min: a2, max: b2 },
+                        StrLenCap::BytesRange { min: 17, max: 20 },
+                        StrLenCap::bytes_pair(a2, b2),
+                        StrLenCap::CharsRange { min: a2, max: b2 },
+                        StrLenCap::CharsRange { min: 1, max: 4 },
+                    ];
+                    for &l in &shapes {
+                        for &r in &rhs_shapes {
+                            let inter = l.intersect(r);
+                            let cap = inter.into_str_cap();
+                            for nc in 0_usize..=6 {
+                                for nb in nc..=(nc * 4).min(20) {
+                                    if admits(l, nc, nb) && admits(r, nc, nb) {
+                                        prop_assert!(admits(inter, nc, nb));
+                                        match cap {
+                                            StrCap::Uncapped => {}
+                                            StrCap::Bytes(m) => prop_assert!(nb <= m),
+                                            StrCap::Chars(m) => prop_assert!(nc <= m),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Exact range and cross-unit intersection tightness assertions:
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: a1, max: b1 }
+                            .intersect(StrLenCap::BytesRange { min: a2, max: b2 }),
+                        StrLenCap::BytesRange { min: a1.max(a2), max: b1.min(b2) }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::CharsRange { min: a1, max: b1 }
+                            .intersect(StrLenCap::CharsRange { min: a2, max: b2 }),
+                        StrLenCap::CharsRange { min: a1.max(a2), max: b1.min(b2) }
+                    );
+                    // Singleton & empty BytesRange / CharsRange interactions:
+                    let single_c = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
+                    let single_b = StrLenCap::BytesRange { min: a1 + 1, max: a1 + 1 };
+                    prop_assert_eq!(single_b.intersect(single_c), single_b);
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: (a1 + 1) * 4, max: (a1 + 1) * 4 + 4 }
+                            .intersect(single_c),
+                        single_c
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: 1, max: 2 }
+                            .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
+                        StrLenCap::BytesRange { min: 1, max: 0 }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: 9, max: 20 }
+                            .intersect(StrLenCap::CharsRange { min: 1, max: 4 }),
+                        StrLenCap::CharsRange { min: 3, max: 4 }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: 1, max: 20 }
+                            .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
+                        StrLenCap::CharsRange { min: 3, max: 4 }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::BytesRange { min: 5, max: 2 }.intersect(single_c),
+                        StrLenCap::BytesRange { min: 1, max: 0 }
+                    );
+                    prop_assert_eq!(
+                        single_b.intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                        StrLenCap::BytesRange { min: 1, max: 0 }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::bytes_pair(a1 + 1, a1 + 2).intersect(single_c),
+                        StrLenCap::bytes_pair(a1 + 1, a1 + 2)
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::bytes_pair(a1 + 1, a1 + 2)
+                            .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                        StrLenCap::BytesRange { min: 1, max: 0 }
+                    );
+                    // Verify exact dead-branch elimination on {a1, b1+50} ∩ {b1+51, a1} and {a1, b1+50} ∩ {b1+50, b1+51}:
+                    let p1 = StrLenCap::bytes_pair(a1, b1 + 50);
+                    let p2 = StrLenCap::bytes_pair(b1 + 51, a1);
+                    prop_assert_eq!(p1.intersect(p2).into_str_cap(), StrCap::Bytes(a1));
+                    let p3 = StrLenCap::bytes_pair(b1 + 50, b1 + 51);
+                    prop_assert_eq!(p1.intersect(p3).into_str_cap(), StrCap::Bytes(b1 + 50));
+                    prop_assert_eq!(p1.intersect(p1), StrLenCap::BytesPair(a1, b1 + 50));
+                    let dis = StrLenCap::bytes_pair(b1 + 52, b1 + 53);
+                    prop_assert_eq!(p1.intersect(dis).into_str_cap(), StrCap::Bytes(0));
+                }
+            }
+        }
+
+        mod union {
+            use proptest::prelude::*;
+
+            use super::super::super::{StrCap, StrLenCap};
+
+            fn admits(cap: StrLenCap, nc: usize, nb: usize) -> bool {
+                match cap {
+                    StrLenCap::Uncapped => true,
+                    StrLenCap::BytesRange { min, max } => nb >= min && nb <= max,
+                    StrLenCap::BytesPair(a, b) => nb == a || nb == b,
+                    StrLenCap::CharsRange { min, max } => nc >= min && nc <= max,
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn sound_over_all_valid_utf8_lengths_and_preserves_singleton_pairs(
+                    a1 in 0_usize..=20,
+                    b1 in 0_usize..=20,
+                    a2 in 0_usize..=20,
+                    b2 in 0_usize..=20,
+                ) {
+                    let shapes = [
+                        StrLenCap::Uncapped,
+                        StrLenCap::BytesRange { min: a1, max: b1 },
+                        StrLenCap::BytesPair(a1, b1),
+                        StrLenCap::CharsRange { min: a1, max: b1 },
+                    ];
+                    let rhs_shapes = [
+                        StrLenCap::Uncapped,
+                        StrLenCap::BytesRange { min: a2, max: b2 },
+                        StrLenCap::BytesPair(a2, b2),
+                        StrLenCap::CharsRange { min: a2, max: b2 },
+                    ];
+                    for &l in &shapes {
+                        for &r in &rhs_shapes {
+                            let u = l.union(r);
+                            let cap = u.into_str_cap();
+                            for nc in 0_usize..=8 {
+                                for nb in nc..=(nc * 4).min(24) {
+                                    if admits(l, nc, nb) || admits(r, nc, nb) {
+                                        prop_assert!(admits(u, nc, nb));
+                                        match cap {
+                                            StrCap::Uncapped => {}
+                                            StrCap::Bytes(m) => prop_assert!(nb <= m),
+                                            StrCap::Chars(m) => prop_assert!(nc <= m),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let s1 = StrLenCap::BytesRange { min: a1, max: a1 };
+                    let s2 = StrLenCap::BytesRange { min: a2, max: a2 };
+                    prop_assert_eq!(s1.union(s2), StrLenCap::bytes_pair(a1, a2));
+                    let non_singleton = StrLenCap::BytesRange { min: a2, max: a2 + 2 };
+                    prop_assert_eq!(
+                        s1.union(non_singleton),
+                        StrLenCap::BytesRange { min: a1.min(a2), max: a1.max(a2 + 2) }
+                    );
+                    let c1 = StrLenCap::CharsRange { min: a1, max: a1 + b1 };
+                    let c2 = StrLenCap::CharsRange { min: a2, max: a2 + b2 };
+                    prop_assert_eq!(
+                        c1.union(c2),
+                        StrLenCap::CharsRange {
+                            min: a1.min(a2),
+                            max: (a1 + b1).max(a2 + b2),
+                        }
+                    );
+                    // Empty identity on both sides and singleton CharsRange preservation:
+                    let empty_b = StrLenCap::BytesRange { min: 100, max: 50 };
+                    let empty_c = StrLenCap::CharsRange { min: 100, max: 50 };
+                    prop_assert_eq!(empty_b.union(s1), s1);
+                    prop_assert_eq!(s1.union(empty_b), s1);
+                    prop_assert_eq!(empty_c.union(s1), s1);
+                    prop_assert_eq!(s1.union(empty_c), s1);
+                    let sc = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
+                    prop_assert_eq!(
+                        sc.union(StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }),
+                        StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
+                    );
+                    prop_assert_eq!(
+                        StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }.union(sc),
+                        StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
+                    );
+                }
             }
         }
     }

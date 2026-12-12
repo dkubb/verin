@@ -96,8 +96,9 @@ pub use boundary::schemars::{
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
-    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCap, StrCapPolicy, deserialize_capped_map,
-    deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
+    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCap, StrCapPolicy, StrLenCap,
+    deserialize_capped_map, deserialize_capped_string, deserialize_capped_vec,
+    deserialize_normalized_str,
 };
 #[cfg(all(feature = "proptest", feature = "chrono"))]
 pub use boundary::testing::date_range_strategy;
@@ -126,7 +127,7 @@ pub use boundary::uuid::{
     UUID_STR_LEN, UuidVersion, UuidVersionError, UuidVersionGate, check_uuid_version_bytes,
     parse_uuid_version,
 };
-pub use composition::{And, Chain, Either, Or};
+pub use composition::{And, Chain, Either, Or, OrError};
 pub use kernel::{
     AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate, Refined,
     Value, force_gate,
@@ -145,14 +146,15 @@ pub use primitive::{
     AsciiHexDigit, AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost,
     BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral, CharOr,
     CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS,
-    Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAtLeast, DurationAtMost,
-    DurationInRange, EachChar, EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError,
-    IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither,
-    LenChars, LenEitherGate, LenEntries, LenError, LenItems, MapCarrier, NonEmpty, NonEmptyGate,
-    NonEmptyVec, NormalRelativePath, NormalizedPostcondition, NotNormalizedError, Numeric,
-    ParseError, PathError, PrintableLine, PrintableLineChar, RangeError, SeqCarrier, StrCarrier,
-    StrRule, ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii,
-    ValidationCollector, ValidationReport, Within, bytes_eq, check_distinct_by,
+    Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAboveMax, DurationAtLeast,
+    DurationAtMost, DurationBelowMin, DurationInRange, DurationRangeError, EachChar, EmptyError,
+    IndexBelow, IndexOutOfRange, InvalidCharError, IsAsciiLowercase, IsAsciiTrimmed,
+    IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries,
+    LenError, LenItems, MapCarrier, NonEmpty, NonEmptyGate, NonEmptyVec, NormalRelativePath,
+    NormalizedPostcondition, NotNormalizedError, Numeric, ParseError, PathError, PrintableLine,
+    PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector,
+    ValidationReport, Within, bytes_eq, check_distinct_by,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};

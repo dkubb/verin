@@ -43,21 +43,24 @@ pub use verin_core::{
     ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, Chain, CharLenError, CharLiteral, CharOr,
     CharPredicate, CharSet, CharSetOf, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
     DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, Either, EmptyError, Finite,
-    FiniteError, FloatCarrier, FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange,
-    InvalidCharError, IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes,
-    LenBytesEither, LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec,
-    NormalRelativePath, Normalize, NotNormalizedError, Numeric, Or, ParseError, PathError,
-    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
-    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, TrimAscii,
-    ValidationCollector, ValidationReport, Value, Within, bytes_eq, check_distinct_by,
+    DurationAboveMax, DurationAtLeast, DurationAtMost, DurationBelowMin, DurationInRange,
+    DurationRangeError, EachChar, Either, EmptyError, Finite, FiniteError, FloatCarrier,
+    FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange, InvalidCharError, IsAsciiLowercase,
+    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries,
+    LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, NotNormalizedError,
+    Numeric, Or, OrError, ParseError, PathError, Predicate, PredicateSchema, PrintableLine,
+    PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase,
+    ToAsciiUppercase, TotalMapError, Trim, TrimAscii, ValidationCollector, ValidationReport, Value,
+    Within, bytes_eq, check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
-pub use verin_core::{DeserializeRule, StrCap, StrCapPolicy, deserialize_normalized_str};
+pub use verin_core::{
+    DeserializeRule, StrCap, StrCapPolicy, StrLenCap, deserialize_normalized_str,
+};
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};
 #[cfg(feature = "unicode")]

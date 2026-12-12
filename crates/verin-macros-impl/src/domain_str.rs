@@ -914,17 +914,20 @@ pub fn expand_string_domain(
 
     #[cfg(feature = "serde")]
     let cap_expr = {
-        let cap = args.predicates().fold(verin_core::StrCap::Uncapped, |acc, pred| {
-            let next = match *pred {
-                StrPredSpec::Bytes(_, max) => verin_core::StrCap::Bytes(max),
-                StrPredSpec::BytesEither(pair) => {
-                    verin_core::StrCap::Bytes(pair.first().max(pair.second()))
-                }
-                StrPredSpec::Chars(_, max) => verin_core::StrCap::Chars(max),
-                _ => return acc,
-            };
-            acc.tightest(next)
-        });
+        let cap = args
+            .predicates()
+            .fold(verin_core::StrLenCap::Uncapped, |acc, pred| {
+                let next = match *pred {
+                    StrPredSpec::Bytes(min, max) => verin_core::StrLenCap::BytesRange { min, max },
+                    StrPredSpec::BytesEither(pair) => {
+                        verin_core::StrLenCap::bytes_pair(pair.first(), pair.second())
+                    }
+                    StrPredSpec::Chars(min, max) => verin_core::StrLenCap::CharsRange { min, max },
+                    _ => return acc,
+                };
+                acc.intersect(next)
+            })
+            .into_str_cap();
         match cap {
             verin_core::StrCap::Uncapped => quote!(::verin::__private::StrCap::Uncapped),
             verin_core::StrCap::Bytes(n) => quote!(::verin::__private::StrCap::Bytes(#n)),

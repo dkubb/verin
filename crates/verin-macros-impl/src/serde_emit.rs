@@ -293,6 +293,7 @@ pub fn emit_model_serde(
     let seq = crate::hygienic_ident("__verin_seq");
     let key_var = crate::hygienic_ident("__verin_key");
     let val_var = crate::hygienic_ident("__verin_val");
+    let err_var = crate::hygienic_ident("__verin_err");
     let other_var = crate::hygienic_ident("__verin_other");
     let fmt_var = crate::hygienic_ident("__verin_f");
     let hr_var = crate::hygienic_ident("__verin_human_readable");
@@ -349,14 +350,24 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(f.ident);
             let next_val = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value_seed(
-                        &mut #map,
-                        <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
+                    ::core::result::Result::map_err(
+                        ::verin::__private::serde::de::MapAccess::next_value_seed(
+                            &mut #map,
+                            <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
+                        ),
+                        |#err_var| ::verin::__private::serde::de::Error::custom(
+                            ::core::format_args!("field `{}`: {}", #key, #err_var),
+                        ),
                     )?
                 }
             } else {
                 quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map)?
+                    ::core::result::Result::map_err(
+                        ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map),
+                        |#err_var| ::verin::__private::serde::de::Error::custom(
+                            ::core::format_args!("field `{}`: {}", #key, #err_var),
+                        ),
+                    )?
                 }
             };
             quote! {
@@ -391,16 +402,27 @@ pub fn emit_model_serde(
         .enumerate()
         .map(|(idx, (f, local))| {
             let ty = &f.ty;
+            let key = crate::unraw_ident(f.ident);
             let next_elem = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element_seed(
-                        &mut #seq,
-                        <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
+                    ::core::result::Result::map_err(
+                        ::verin::__private::serde::de::SeqAccess::next_element_seed(
+                            &mut #seq,
+                            <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
+                        ),
+                        |#err_var| ::verin::__private::serde::de::Error::custom(
+                            ::core::format_args!("field `{}`: {}", #key, #err_var),
+                        ),
                     )?
                 }
             } else {
                 quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq)?
+                    ::core::result::Result::map_err(
+                        ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq),
+                        |#err_var| ::verin::__private::serde::de::Error::custom(
+                            ::core::format_args!("field `{}`: {}", #key, #err_var),
+                        ),
+                    )?
                 }
             };
             quote! {
@@ -435,6 +457,8 @@ pub fn emit_model_serde(
             fn #key_var() {}
             #[allow(dead_code)]
             fn #val_var() {}
+            #[allow(dead_code)]
+            fn #err_var() {}
             #[allow(dead_code)]
             fn #other_var() {}
             #[allow(dead_code)]
