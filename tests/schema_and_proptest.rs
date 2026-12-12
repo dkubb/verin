@@ -2774,51 +2774,127 @@ fn json_schema_soundness_and_precision_regressions() {
     #[derive(Debug, Clone, PartialEq)]
     struct SignDistinct(Vec<f64>);
     let sd_schema = schemars::schema_for!(SignDistinct);
-    assert!(SignDistinct::try_new(vec![0.0, -0.0]).is_ok());
+    let sd_val = SignDistinct::try_new(vec![0.0, -0.0]).unwrap();
+    assert_eq!(sd_val.as_inner().len(), 2);
     assert!(validate(&sd_schema, &json!([0.0, -0.0])));
-
-    #[verin::domain(len(2..=2), distinct, no_proptest)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct NestedNullDistinct(Vec<Option<Option<u8>>>);
-    let nnd_schema = schemars::schema_for!(NestedNullDistinct);
-    assert!(NestedNullDistinct::try_new(vec![None, Some(None)]).is_ok());
-    assert!(validate(&nnd_schema, &json!([null, null])));
-
-    #[verin::domain(len(2..=2), distinct, no_proptest)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct UnitOptDistinct(Vec<Option<()>>);
-    let uod_schema = schemars::schema_for!(UnitOptDistinct);
-    assert!(UnitOptDistinct::try_new(vec![None, Some(())]).is_ok());
-    assert!(validate(&uod_schema, &json!([null, null])));
-
-    // Transparent scalar struct with skipped tag: distinct in Rust Ord, equal in JSON (`[7, 7]`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
-    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-    #[cfg_attr(feature = "serde", serde(transparent))]
-    struct TaggedScalar {
-        n: u8,
-        #[cfg_attr(feature = "serde", serde(skip))]
-        tag: u8,
-    }
-    impl schemars::JsonSchema for TaggedScalar {
-        fn schema_name() -> std::borrow::Cow<'static, str> {
-            std::borrow::Cow::Borrowed("TaggedScalar")
-        }
-        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-            u8::json_schema(generator)
-        }
-    }
-    #[verin::domain(len(2..=2), distinct, no_proptest)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct TaggedDistinct(Vec<TaggedScalar>);
-    let td_val =
-        TaggedDistinct::try_new(vec![TaggedScalar { n: 7, tag: 0 }, TaggedScalar { n: 7, tag: 1 }])
-            .unwrap();
-    let tagged_schema = schemars::schema_for!(TaggedDistinct);
-    assert!(validate(&tagged_schema, &json!([7, 7])));
     #[cfg(feature = "serde")]
-    assert!(validate(&tagged_schema, &serde_json::to_value(&td_val).unwrap()));
-    assert_eq!(td_val.as_inner().len(), 2);
+    {
+        let sd_json = serde_json::to_string(&sd_val).unwrap();
+        let sd_back: SignDistinct = serde_json::from_str(&sd_json).unwrap();
+        assert_eq!(sd_back.as_inner().len(), 2);
+        assert!(!sd_back.as_inner()[0].is_sign_negative());
+        assert!(sd_back.as_inner()[1].is_sign_negative());
+        assert!(validate(&sd_schema, &serde_json::to_value(&sd_val).unwrap()));
+    }
+
+    // Without `serde`, non-injective distinct carriers still compile in-memory and
+    // their JSON Schema omits `uniqueItems` so serialized duplicates stay valid.
+    // With `serde` enabled, `WireInjective` rejects all three at compile time
+    // (covered by `tests/ui/reject_distinct_*.rs`).
+    #[cfg(not(feature = "serde"))]
+    {
+        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct NestedNullDistinct(Vec<Option<Option<u8>>>);
+        let nnd_schema = schemars::schema_for!(NestedNullDistinct);
+        assert!(NestedNullDistinct::try_new(vec![None, Some(None)]).is_ok());
+        assert!(validate(&nnd_schema, &json!([null, null])));
+
+        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UnitOptDistinct(Vec<Option<()>>);
+        let uod_schema = schemars::schema_for!(UnitOptDistinct);
+        assert!(UnitOptDistinct::try_new(vec![None, Some(())]).is_ok());
+        assert!(validate(&uod_schema, &json!([null, null])));
+
+        // Transparent scalar struct with skipped tag: distinct in Rust Ord, equal in JSON (`[7, 7]`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+        struct TaggedScalar {
+            n: u8,
+            tag: u8,
+        }
+        impl schemars::JsonSchema for TaggedScalar {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed("TaggedScalar")
+            }
+            fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                u8::json_schema(generator)
+            }
+        }
+        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct TaggedDistinct(Vec<TaggedScalar>);
+        let td_val = TaggedDistinct::try_new(vec![
+            TaggedScalar { n: 7, tag: 0 },
+            TaggedScalar { n: 7, tag: 1 },
+        ])
+        .unwrap();
+        let tagged_schema = schemars::schema_for!(TaggedDistinct);
+        assert!(validate(&tagged_schema, &json!([7, 7])));
+        assert_eq!(td_val.as_inner().len(), 2);
+    }
+
+    // With `serde` enabled, wire-injective distinct collections (scalars, single-layer
+    // `Option<NonNullWire>`, `#[verin::closed_set]`, and `#[verin::domain]`) satisfy
+    // bidirectional typed serde round-trips AND JSON Schema validation.
+    #[cfg(feature = "serde")]
+    {
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum InjectiveTag {
+            #[verin(wire = "alpha")]
+            Alpha,
+            #[verin(wire = "beta")]
+            Beta,
+        }
+
+        #[verin::domain(bytes(1..=4), each_char(ascii_lowercase))]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct InjectiveSlug(String);
+
+        #[verin::domain(len(0..=4), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UniqueOptBytes(Vec<Option<u8>>);
+
+        #[verin::domain(len(0..=4), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UniqueTags(Vec<InjectiveTag>);
+
+        #[verin::domain(len(0..=4), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UniqueSlugs(Vec<InjectiveSlug>);
+
+        let opt_val = UniqueOptBytes::try_new(vec![None, Some(0), Some(7)]).unwrap();
+        let opt_json = serde_json::to_string(&opt_val).unwrap();
+        assert_eq!(opt_json, "[null,0,7]");
+        let opt_back: UniqueOptBytes = serde_json::from_str(&opt_json).unwrap();
+        assert_eq!(opt_back, opt_val);
+        assert_eq!(serde_json::to_string(&opt_back).unwrap(), opt_json);
+        assert!(serde_json::from_str::<UniqueOptBytes>("[null,null]").is_err());
+        assert!(validate(&schemars::schema_for!(UniqueOptBytes), &json!([null, 0, 7])));
+
+        let tag_val = UniqueTags::try_new(vec![InjectiveTag::Alpha, InjectiveTag::Beta]).unwrap();
+        let tag_json = serde_json::to_string(&tag_val).unwrap();
+        assert_eq!(tag_json, r#"["alpha","beta"]"#);
+        let tag_back: UniqueTags = serde_json::from_str(&tag_json).unwrap();
+        assert_eq!(tag_back, tag_val);
+        assert_eq!(serde_json::to_string(&tag_back).unwrap(), tag_json);
+        assert!(serde_json::from_str::<UniqueTags>(r#"["alpha","alpha"]"#).is_err());
+        assert!(validate(&schemars::schema_for!(UniqueTags), &json!(["alpha", "beta"])));
+
+        let slug_val = UniqueSlugs::try_new(vec![
+            InjectiveSlug::try_new("a".to_owned()).unwrap(),
+            InjectiveSlug::try_new("b".to_owned()).unwrap(),
+        ])
+        .unwrap();
+        let slug_json = serde_json::to_string(&slug_val).unwrap();
+        assert_eq!(slug_json, r#"["a","b"]"#);
+        let slug_back: UniqueSlugs = serde_json::from_str(&slug_json).unwrap();
+        assert_eq!(slug_back, slug_val);
+        assert_eq!(serde_json::to_string(&slug_back).unwrap(), slug_json);
+        assert!(serde_json::from_str::<UniqueSlugs>(r#"["a","a"]"#).is_err());
+        assert!(validate(&schemars::schema_for!(UniqueSlugs), &json!(["a", "b"])));
+    }
 
     // Discrete ASCII lengths combined with normal_relative_path must not erase minLength 1.
     #[verin::domain(normal_relative_path, bytes(0 | 2), each_char(ascii_lowercase))]

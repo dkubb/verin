@@ -24,6 +24,15 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if requires_uuid_feature && !cfg!(feature = "uuid") {
                 return None;
             }
+            let requires_serde_feature = matches!(
+                name,
+                "reject_distinct_nested_option.rs"
+                    | "reject_distinct_unit_option.rs"
+                    | "reject_distinct_lossy_struct.rs"
+            );
+            if requires_serde_feature && !cfg!(feature = "serde") {
+                return None;
+            }
             Some(path)
         })
         .collect();

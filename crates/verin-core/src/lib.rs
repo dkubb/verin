@@ -97,9 +97,9 @@ pub use boundary::schemars::{
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
-    CapPolicy, DeserializeRule, RefinedFieldSeed, StrCap, StrCapPolicy, StrLenCap,
-    deserialize_capped_map, deserialize_capped_string, deserialize_capped_vec,
-    deserialize_normalized_str,
+    CapPolicy, DeserializeRule, NonNullWire, RefinedFieldSeed, SerializeRule, StrCap, StrCapPolicy,
+    StrLenCap, WireInjective, deserialize_capped_map, deserialize_capped_string,
+    deserialize_capped_vec, deserialize_normalized_str,
 };
 #[cfg(all(feature = "proptest", feature = "chrono"))]
 pub use boundary::testing::date_range_strategy;

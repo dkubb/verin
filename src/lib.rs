@@ -59,7 +59,8 @@ pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, Decimal
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
 pub use verin_core::{
-    DeserializeRule, StrCap, StrCapPolicy, StrLenCap, deserialize_normalized_str,
+    DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireInjective,
+    deserialize_normalized_str,
 };
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};

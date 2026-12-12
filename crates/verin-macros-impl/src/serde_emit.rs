@@ -6,6 +6,22 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, Type};
 
+/// Emit `impl verin::WireInjective` and `impl verin::NonNullWire` for a domain
+/// or closed set whose canonical `serde` wire representation is non-null and
+/// injective with respect to equality.
+#[cfg(feature = "serde")]
+pub(crate) fn emit_wire_injective(name: &Ident) -> TokenStream {
+    quote! {
+        impl ::verin::WireInjective for #name {}
+        impl ::verin::NonNullWire for #name {}
+    }
+}
+
+#[cfg(not(feature = "serde"))]
+pub(crate) fn emit_wire_injective(_name: &Ident) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit transparent `Serialize` + `Deserialize` delegating to `self.0`
 /// (`Refined<Inner, Pred>`) when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
@@ -70,7 +86,10 @@ pub fn emit_string_serde(
     } else {
         cap_expr.clone()
     };
+    let wire_impls = emit_wire_injective(name);
     quote! {
+        #wire_impls
+
         const _: () = {
             #[allow(dead_code)]
             fn #serializer() {}
@@ -124,7 +143,9 @@ pub fn emit_string_serde(
 /// is enabled.
 #[cfg(feature = "decimal-serde")]
 pub fn emit_decimal_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    emit_refined_serde(name, inner_ty, pred_ty)
+    let wire_impls = emit_wire_injective(name);
+    let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
+    quote! { #wire_impls #serde_impls }
 }
 
 #[cfg(not(feature = "decimal-serde"))]
@@ -141,7 +162,10 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
     let raw = crate::hygienic_ident("__verin_raw");
+    let wire_impls = emit_wire_injective(name);
     quote! {
+        #wire_impls
+
         const _: () = {
             #[allow(dead_code)]
             fn #serializer() {}
@@ -193,7 +217,9 @@ pub fn emit_url_serde(_name: &Ident) -> TokenStream {
 /// binary formats).
 #[cfg(feature = "uuid-serde")]
 pub fn emit_uuid_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    emit_refined_serde(name, inner_ty, pred_ty)
+    let wire_impls = emit_wire_injective(name);
+    let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
+    quote! { #wire_impls #serde_impls }
 }
 
 #[cfg(not(feature = "uuid-serde"))]
@@ -209,7 +235,10 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
     let raw = crate::hygienic_ident("__verin_raw");
+    let wire_impls = emit_wire_injective(name);
     quote! {
+        #wire_impls
+
         const _: () = {
             #[allow(dead_code)]
             fn #serializer() {}

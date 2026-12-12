@@ -26,7 +26,7 @@ use crate::domain_str::{
     parse_custom_predicate, parse_each_char, parse_normalizers, parse_usize_range,
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
-use crate::serde_emit::emit_refined_serde;
+use crate::serde_emit::{emit_refined_serde, emit_wire_injective};
 use crate::verus_emit::{IntSignedness, emit_numeric_verus, plan_widen_helper_names};
 
 enum DomainKind {
@@ -969,7 +969,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
+    let wire_impls = emit_wire_injective(name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = emit_domain_json_schema(name);
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = if known_int_bounds(inner_ty).0 == Some(0) {

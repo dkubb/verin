@@ -6,11 +6,18 @@
 //! streaming at `MAX + 1` items/entries (including duplicate map keys) without
 //! decoding tail input.
 
-use alloc::collections::BTreeMap;
+use alloc::borrow::{Cow, ToOwned};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Formatter};
 use core::marker::PhantomData;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+    NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+};
 use core::time::Duration;
 
 pub use ::serde;
@@ -1262,7 +1269,205 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
     }
 }
 
-impl<'de, T: Value + Ord + Deserialize<'de>> DeserializeRule<'de, Vec<T>> for Distinct {
+/// Marker trait for types whose canonical `serde` wire representation is
+/// injective with respect to `Eq`/`Ord`: distinct Rust values (`a != b`)
+/// serialize to distinct wire values so deserializing a serialized
+/// [`Distinct`] collection never collapses distinct elements into duplicates.
+///
+/// Implemented automatically for proved-injective built-in scalars, strings,
+/// `NonZero*`, `Duration`, `IpAddr`/`SocketAddr`, `Uuid`, `NaiveDate`,
+/// `Decimal`, `Url`, homogeneous arrays/tuples/collections of wire-injective
+/// types, `Option<T>` when `T: NonNullWire`, `#[verin::closed_set]` enums, and
+/// scalar/string/boundary `#[verin::domain]` wrappers.
+///
+/// Intentionally **not** implemented for `Option<Option<T>>`, `Option<()>`, or
+/// arbitrary user structs (for example structs with `#[serde(skip)]` fields).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not guarantee wire-injective `serde` serialization (`verin::WireInjective`)",
+    label = "distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates",
+    note = "`Option<Option<T>>`, `Option<()>`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly"
+)]
+pub trait WireInjective {}
+
+/// Marker trait for [`WireInjective`] types whose canonical `serde` wire
+/// representation is never `null`, allowing `Option<Self>` to remain
+/// [`WireInjective`] (`None` -> `null`, `Some(x)` -> non-null wire value).
+pub trait NonNullWire: WireInjective {}
+
+macro_rules! impl_non_null_wire {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl WireInjective for $ty {}
+            impl NonNullWire for $ty {}
+        )*
+    };
+}
+
+impl_non_null_wire!(
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroU128,
+    NonZeroUsize,
+    str,
+    String,
+    Duration,
+    IpAddr,
+    Ipv4Addr,
+    Ipv6Addr,
+    SocketAddr,
+    SocketAddrV4,
+    SocketAddrV6,
+);
+
+#[cfg(feature = "chrono")]
+impl_non_null_wire!(chrono::NaiveDate);
+
+#[cfg(feature = "decimal")]
+impl_non_null_wire!(rust_decimal::Decimal);
+
+#[cfg(feature = "url")]
+impl_non_null_wire!(url::Url);
+
+#[cfg(feature = "uuid")]
+impl_non_null_wire!(uuid::Uuid);
+
+/// Unit has cardinality 1 (vacuously wire-injective) but serializes as `null`,
+/// so it intentionally does **not** implement [`NonNullWire`] — preventing
+/// `Option<()>` from implementing [`WireInjective`].
+impl WireInjective for () {}
+
+/// Single-layer `Option<T>` is wire-injective only when `T` never serializes as
+/// `null`. `Option<T>` intentionally does **not** implement [`NonNullWire`], so
+/// `Option<Option<T>>` cannot implement [`WireInjective`].
+impl<T: NonNullWire> WireInjective for Option<T> {}
+
+impl<T: WireInjective + ?Sized> WireInjective for &T {}
+impl<T: NonNullWire + ?Sized> NonNullWire for &T {}
+
+impl<T: WireInjective + ?Sized> WireInjective for Box<T> {}
+impl<T: NonNullWire + ?Sized> NonNullWire for Box<T> {}
+
+impl<T: WireInjective + ToOwned + ?Sized> WireInjective for Cow<'_, T> {}
+impl<T: NonNullWire + ToOwned + ?Sized> NonNullWire for Cow<'_, T> {}
+
+impl<T: Value + WireInjective, P> WireInjective for Refined<T, P> {}
+impl<T: Value + NonNullWire, P> NonNullWire for Refined<T, P> {}
+
+impl<T: WireInjective, const N: usize> WireInjective for [T; N] {}
+impl<T: WireInjective, const N: usize> NonNullWire for [T; N] {}
+
+impl<T: WireInjective> WireInjective for Vec<T> {}
+impl<T: WireInjective> NonNullWire for Vec<T> {}
+
+impl<T: WireInjective> WireInjective for BTreeSet<T> {}
+impl<T: WireInjective> NonNullWire for BTreeSet<T> {}
+
+impl<K: WireInjective, V: WireInjective> WireInjective for BTreeMap<K, V> {}
+impl<K: WireInjective, V: WireInjective> NonNullWire for BTreeMap<K, V> {}
+
+macro_rules! impl_non_null_wire_tuples {
+    ($(($($t:ident),+)),* $(,)?) => {
+        $(
+            impl<$($t: WireInjective),+> WireInjective for ($($t,)+) {}
+            impl<$($t: WireInjective),+> NonNullWire for ($($t,)+) {}
+        )*
+    };
+}
+
+impl_non_null_wire_tuples!(
+    (T0),
+    (T0, T1),
+    (T0, T1, T2),
+    (T0, T1, T2, T3),
+    (T0, T1, T2, T3, T4),
+    (T0, T1, T2, T3, T4, T5),
+    (T0, T1, T2, T3, T4, T5, T6),
+    (T0, T1, T2, T3, T4, T5, T6, T7),
+);
+
+/// Predicate-level contract gating [`Serialize`] on [`Refined<T, P>`] so
+/// predicates with wire-injectivity requirements (such as [`Distinct`]) cannot
+/// emit lossy wire representations that fail to round-trip back through
+/// [`Deserialize`].
+pub trait SerializeRule<T>: Predicate<T> {}
+
+impl<P: Predicate<str>> SerializeRule<String> for StrRule<P> {}
+impl<T: Numeric, const MIN: i128, const MAX: i128> SerializeRule<T> for Within<MIN, MAX> {}
+impl<T: Numeric, const MIN: i128> SerializeRule<T> for AtLeast<MIN> {}
+impl<T: Numeric, const MAX: i128> SerializeRule<T> for AtMost<MAX> {}
+impl<const N: usize> SerializeRule<usize> for IndexBelow<N> {}
+impl<const MIN_NANOS: u128, const MAX_NANOS: u128> SerializeRule<Duration>
+    for DurationInRange<MIN_NANOS, MAX_NANOS>
+{
+}
+impl<const MIN_NANOS: u128> SerializeRule<Duration> for DurationAtLeast<MIN_NANOS> {}
+impl<const MAX_NANOS: u128> SerializeRule<Duration> for DurationAtMost<MAX_NANOS> {}
+impl<T: Value + FloatCarrier> SerializeRule<T> for Finite {}
+impl<
+    T: Value + FloatCarrier,
+    const MIN_NUM: i64,
+    const MIN_DEN: u64,
+    const MAX_NUM: i64,
+    const MAX_DEN: u64,
+> SerializeRule<T> for FloatInRange<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
+{
+}
+#[cfg(feature = "chrono-serde")]
+impl<const MIN_DAYS: i32, const MAX_DAYS: i32> SerializeRule<chrono::NaiveDate>
+    for DateInRange<MIN_DAYS, MAX_DAYS>
+{
+}
+#[cfg(feature = "chrono-serde")]
+impl<const MIN_DAYS: i32> SerializeRule<chrono::NaiveDate> for DateAtLeast<MIN_DAYS> {}
+#[cfg(feature = "chrono-serde")]
+impl<const MAX_DAYS: i32> SerializeRule<chrono::NaiveDate> for DateAtMost<MAX_DAYS> {}
+#[cfg(feature = "decimal-serde")]
+impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
+    SerializeRule<rust_decimal::Decimal>
+    for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
+{
+}
+#[cfg(feature = "decimal-serde")]
+impl<const MAX_SCALE: u32> SerializeRule<rust_decimal::Decimal> for DecimalMaxScale<MAX_SCALE> {}
+#[cfg(feature = "url-serde")]
+impl SerializeRule<url::Url> for HttpUrl {}
+#[cfg(feature = "uuid-serde")]
+impl<const V: u8> SerializeRule<Uuid> for UuidVersion<V> {}
+impl<T: Value, const MIN: usize, const MAX: usize> SerializeRule<Vec<T>> for LenItems<MIN, MAX> {}
+impl<T: Value + Ord + WireInjective> SerializeRule<Vec<T>> for Distinct {}
+impl<T: Value, C: DistinctChecker<T>> SerializeRule<Vec<T>> for DistinctBy<C> {}
+impl<K: Value + Ord, V: Value, const MIN: usize, const MAX: usize> SerializeRule<BTreeMap<K, V>>
+    for LenEntries<MIN, MAX>
+{
+}
+impl<T: Value, L: SerializeRule<T>, R: SerializeRule<T>> SerializeRule<T> for And<L, R> {}
+impl<T: Value, L: SerializeRule<T>, R: SerializeRule<T>> SerializeRule<T> for Or<L, R> {}
+
+impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de, Vec<T>>
+    for Distinct
+{
     const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
 
     #[inline]
@@ -1322,7 +1527,7 @@ where
     }
 }
 
-impl<T: Value + Serialize, P> Serialize for Refined<T, P> {
+impl<T: Value + Serialize, P: SerializeRule<T>> Serialize for Refined<T, P> {
     #[inline]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.as_inner().serialize(serializer)
