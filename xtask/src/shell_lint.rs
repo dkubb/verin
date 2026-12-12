@@ -919,10 +919,8 @@ fn collect_sorted_files(
         match entry {
             Ok(e) if e.file_type().is_file() => paths.push(e.into_path()),
             Ok(_) => {}
-            Err(err) => errors.push(ShellLintViolation::new(
-                ShellLintTag::Io,
-                format!("{error_context}: {err}"),
-            )),
+            Err(err) => errors
+                .push(ShellLintViolation::new(ShellLintTag::Io, format!("{error_context}: {err}"))),
         }
     }
     paths.sort();
@@ -959,7 +957,9 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
 
     let scripts_dir = repo_root.join("scripts");
     if scripts_dir.exists() {
-        for path in collect_sorted_files(WalkDir::new(&scripts_dir), "failed walking scripts/", &mut errors) {
+        for path in
+            collect_sorted_files(WalkDir::new(&scripts_dir), "failed walking scripts/", &mut errors)
+        {
             let Some((rel, content)) = read_repo_file(repo_root, &path, &mut errors) else {
                 continue;
             };

@@ -117,18 +117,20 @@ impl PlainConsumer {
 
     const fn doc_args(self) -> &'static [&'static str] {
         match self {
-            Self::Plain => const {
-                &[
-                    "doc",
-                    "--document-private-items",
-                    "--manifest-path",
-                    SubManifest::PlainConsumer.as_str(),
-                    "--no-deps",
-                ]
-            },
-            Self::NoStd => const {
-                &["doc", "--manifest-path", SubManifest::NoStdConsumer.as_str(), "--no-deps"]
-            },
+            Self::Plain => {
+                const {
+                    &[
+                        "doc",
+                        "--document-private-items",
+                        "--manifest-path",
+                        SubManifest::PlainConsumer.as_str(),
+                        "--no-deps",
+                    ]
+                }
+            }
+            Self::NoStd => {
+                const { &["doc", "--manifest-path", SubManifest::NoStdConsumer.as_str(), "--no-deps"] }
+            }
         }
     }
 }
@@ -379,8 +381,12 @@ fn run_verus_checked(
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
     let label = target.as_str();
-    let out =
-        runner.run_output(&Program::Tool(Tool::CargoVerus), target.args(), envs, Some(repo_root))?;
+    let out = runner.run_output(
+        &Program::Tool(Tool::CargoVerus),
+        target.args(),
+        envs,
+        Some(repo_root),
+    )?;
     print!("{}", out.stdout);
     eprint!("{}", out.stderr);
     if !out.success {
