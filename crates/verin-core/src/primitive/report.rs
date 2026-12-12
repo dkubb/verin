@@ -65,7 +65,8 @@ impl<E> ValidationCollector<E> {
         Self { errors: Vec::new(), limit, truncated: false }
     }
 
-    /// Create a collector storing at most `limit.max(1)` errors.
+    /// Create a collector storing at most `limit.max(1)` errors (effective
+    /// minimum of `1`, so `0` clamps to `1`).
     #[inline]
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
@@ -81,7 +82,8 @@ impl<E> ValidationCollector<E> {
         Self::with_refined_limit(refined)
     }
 
-    /// Record an error, marking the report truncated once `limit` is reached.
+    /// Record an error while fewer than `limit` errors are retained, or drop
+    /// it and mark the report truncated once an error arrives past `limit`.
     #[inline]
     pub fn push(&mut self, err: E) {
         if self.errors.len() < *self.limit.as_inner() {
@@ -261,7 +263,8 @@ vstd::prelude::verus! {
             Self { errors: Vec::new(), limit, truncated: false }
         }
 
-        /// Create a collector storing at most `limit.max(1)` errors.
+        /// Create a collector storing at most `limit.max(1)` errors (effective
+    /// minimum of `1`, so `0` clamps to `1`).
         #[inline]
         #[must_use]
         pub fn with_limit(limit: usize) -> (out: Self)
@@ -286,7 +289,8 @@ vstd::prelude::verus! {
             Self::with_refined_limit(refined)
         }
 
-        /// Record an error, marking the report truncated once `limit` is reached.
+        /// Record an error while fewer than `limit` errors are retained, or drop
+    /// it and mark the report truncated once an error arrives past `limit`.
         #[inline]
         pub fn push(&mut self, err: E)
             requires

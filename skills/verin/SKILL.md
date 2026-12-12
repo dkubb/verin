@@ -16,10 +16,15 @@ verified functions with `verin`.
 1. **Integer ranges & array indices:** Use `#[verin::domain(min..=max)]`,
     `#[verin::domain(min..)]`, `#[verin::domain(..=max)]`, or
     `#[verin::domain(index_below(N))]`.
-    - Unsigned `0..=MAX` auto-canonicalizes to `AtMost<MAX>` (no dead
-        `BelowMin` error variant).
+    - On a direct primitive carrier, partial ranges pinning one endpoint to
+        the carrier minimum or maximum (such as unsigned `0..=MAX`)
+        auto-canonicalize to `AtMost<MAX>` / `AtLeast<MIN>` (dropping the
+        unreachable error arm). Full-carrier ranges and aliased/opaque carrier
+        spellings keep both endpoints unless written with one-sided syntax
+        (`..=MAX` / `MIN..`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
-        `Implies` edges; invalid widenings fail to compile.
+        numeric and index `Implies` edges; invalid widenings fail to compile.
+        (For `Duration` domains, use `try_weaken` for checked conversion.)
 1. **Finite closed sets:** Use `#[verin::closed_set]` with
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
     total, panic-free indexed tables over every variant.
@@ -46,8 +51,10 @@ verified functions with `verin`.
     `#[verin::check(Variant, "message", exec = Self::check_fn, spec = Self::spec_fn)]`
     for Z3-verified `#[verifier::type_invariant]` models).
     - Call `try_new(...)` for fail-fast construction.
-    - Call `try_new_all(...)` or `try_new_all_capped(max_errors, ...)` to
-        collect a non-empty, bounded `ValidationReport<ModelError>`.
+    - Call `try_new_all(...)` (default cap 64) or
+        `try_new_all_capped(max_errors, ...)` (effective minimum 1) to collect
+        a non-empty, bounded `ValidationReport<ModelError>` in two phases:
+        field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
     `0.00..=1000000.00, max_scale = 2` (`Decimal`), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
@@ -60,33 +67,47 @@ verified functions with `verin`.
 
 - **DoS-capped `serde`:** Enable `features = ["serde"]` (plus companion
     `chrono-serde`, `decimal-serde`, `url-serde`, or `uuid-serde` when using
-    those foreign carriers with `serde`). Built-in string, collection, and
-    `#[verin::model]` deserializers abort streaming at `MAX + 1` bytes or items
-    and reject unknown or duplicate keys. Note that `MAX + 1` wire payloads
-    return the ingress cap error (e.g.
-    `"string byte length exceeds ingress cap"`) before domain `try_new` runs.
+    those foreign carriers with `serde`; enable `rust_decimal/std` or
+    `chrono/core-error` if propagating parse errors as `Box<dyn Error>`).
+    Bounded string deserializers reject oversized inputs before copying;
+    bounded collection and `#[verin::model]` deserializers materialize at most
+    `MAX` items/keys and reject the `MAX + 1`-th item, key, or
+    unknown/duplicate field before domain `try_new` runs. For maps with
+    normalized or scale-sensitive (`Decimal`) keys, use a bounded map domain or
+    field (`len_entries`) so duplicate aliases are rejected at ingress rather
+    than silently overwritten by ordinary `BTreeMap` deserialization.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    from `DomainType::schema()` (with strict closed objects for models,
-    `format: "uuid"` for RFC 9562 UUIDs, `format: "date"` for 4-digit RFC 3339
-    dates, and `minLength: 1` / `maxLength: 2048` / `pattern: "^https?://"` for
-    HTTP URLs where `url::Url` owns full URL parsing).
+    as a sound superset of all valid canonical outputs (strict closed objects
+    for models, exact `"const"` for singleton dates, `anyOf` exact-length
+    branches for discrete ASCII lengths, `propertyNames` for constrained map
+    keys, `format: "uuid"` for RFC 9562 UUIDs, `format: "date"` for 4-digit
+    RFC 3339 dates, and `minLength: 1` / `maxLength: 2048` /
+    `pattern: "^https?://"` for HTTP URLs). Note that wire equality (e.g.
+    `"1.0"` vs `"1.00"` for `Decimal`) and opaque predicates (trim, NFC,
+    relative path, non-singleton dates, `distinct_by`) remain enforced by
+    `try_new` / `Deserialize`.
 - **Constructive property testing:** Enable `features = ["proptest"]`. All
-    supported domain kinds and `#[verin::model]` structs derive constructive
-    `Arbitrary` impls. Use `verin::testing::assert_boundaries::<MyDomain>()`
-    and `verin::testing::prop_total(...)` to sample directly from `Schema` with
-    zero rejection loops (`bytes(A | B)`, `normal_relative_path`, and RFC 9562
-    UUIDs use dedicated 0%-rejection strategies; use `no_proptest` when
-    supplying a custom `Arbitrary`).
+    supported domain kinds and `#[verin::model]` structs derive `Arbitrary`
+    impls. Built-in scalar, ASCII/Unicode string, discrete-length,
+    `normal_relative_path`, and RFC 9562 UUID strategies sample constructively
+    with zero runner rejections; multi-field models with `#[verin::check]`
+    filter candidate tuples until cross-field checks pass, and `distinct` /
+    `distinct_by` collections perform bounded element retries (use
+    `no_proptest` when supplying a custom `Arbitrary`). Use
+    `verin::testing::assert_boundaries::<MyDomain>()` and
+    `verin::testing::prop_total(...)` to run the supplied strategy (panicking
+    on either a failing check or an aborted/empty strategy).
 - **Optional Verus formal verification:** Wrap functions or `impl` blocks with
     `verin::verus! { ... }`. Under plain `cargo`, specs and `proof { ... }`
     blocks are stripped with zero `vstd` dependency. Under `cargo verus verify`
-    (with `features = ["verus"]`), `#[verin::domain]`, `#[verin::closed_set]`,
-    and `#[verin::model]` (`exec = ..., spec = ...`) types automatically carry
-    `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
-    caller proofs.
+    (with `features = ["verus"]`), Verus-eligible `#[verin::domain]`,
+    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`)
+    declarations automatically carry `#[verifier::type_invariant]` and `View` /
+    `spec_<field>` accessors into caller proofs (non-eligible shapes fall back
+    cleanly to plain Rust).
 
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 

@@ -81,6 +81,11 @@ pub trait Normalize<T> {
 }
 
 /// Sealed library-proved subtyping edge allowing zero-cost [`Refined::weaken`].
+///
+/// The soundness condition is enforced by evaluating [`Implies::EdgeGate`] at
+/// compile time when [`Refined::weaken`] (or a generated `widens_to` helper) is
+/// instantiated; generic trait bounds alone do not evaluate the associated
+/// constant until monomorphization.
 #[diagnostic::on_unimplemented(
     message = "cannot prove `{Self}` implies `{W}` on `{T}`",
     label = "no sealed widening proof exists from `{Self}` to `{W}`",

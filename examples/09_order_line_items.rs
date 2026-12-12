@@ -15,6 +15,7 @@ pub struct Sku(String);
 /// One order line item; `#[derive(verin::Value)]` asserts zero interior mutability.
 #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct LineItem {
     /// Product SKU identifier.
     pub sku: Sku,
@@ -29,7 +30,11 @@ impl schemars::JsonSchema for LineItem {
     }
 
     fn schema_id() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed(core::any::type_name::<Self>())
+        std::borrow::Cow::Owned(format!(
+            "{}#{:?}",
+            core::any::type_name::<Self>(),
+            core::any::TypeId::of::<Self>()
+        ))
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {

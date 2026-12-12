@@ -3,8 +3,9 @@
 //!
 //! Least-power choice: use `#[verin::model]` + `#[verin::check(...)]` when an
 //! invariant spans multiple fields. Fields stay private, `try_new` fails fast
-//! for untrusted wire traffic, and `try_new_all` collects all field/invariant
-//! errors (capped) for user-facing API 422 responses.
+//! for untrusted wire traffic, and `try_new_all` collects errors in two phases
+//! (field errors first, then cross-field checks only if all fields pass,
+//! retaining the first 64 failures by default) for user-facing API 422 responses.
 
 use chrono::NaiveDate;
 

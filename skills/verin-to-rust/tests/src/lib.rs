@@ -605,12 +605,22 @@ pub mod standalone {
 
     // --- 3. Closed set + named-field TotalMap replacement ---
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-    #[serde(rename_all = "snake_case")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum FareTier {
         Economy,
         Business,
         First,
+    }
+
+    impl Serialize for FareTier {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let wire = match self {
+                Self::Economy => "economy",
+                Self::Business => "business",
+                Self::First => "first",
+            };
+            serializer.serialize_str(wire)
+        }
     }
 
     impl<'de> Deserialize<'de> for FareTier {
@@ -772,7 +782,9 @@ pub mod standalone {
                             None => break,
                         }
                     }
-                    if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    if items.len() == OrderLines::MAX_ITEMS
+                        && seq.next_element::<de::IgnoredAny>()?.is_some()
+                    {
                         return Err(de::Error::custom("order lines exceed 8-item ingress cap"));
                     }
                     OrderLines::try_new(items).map_err(de::Error::custom)
@@ -865,13 +877,29 @@ pub mod standalone {
                 }
             }
 
-            struct SpanVisitor;
+            struct SpanVisitor {
+                human_readable: bool,
+            }
 
             impl<'de> Visitor<'de> for SpanVisitor {
                 type Value = EditSpan;
 
                 fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                    f.write_str("an EditSpan JSON object with `start` and `end` fields")
+                    f.write_str("struct EditSpan")
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    if self.human_readable {
+                        return Err(de::Error::invalid_type(de::Unexpected::Seq, &self));
+                    }
+                    let start: usize =
+                        seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                    let end: usize =
+                        seq.next_element()?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                    if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::invalid_length(3, &self));
+                    }
+                    EditSpan::try_new(start, end).map_err(de::Error::custom)
                 }
 
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -899,7 +927,12 @@ pub mod standalone {
                 }
             }
 
-            deserializer.deserialize_struct("EditSpan", &["start", "end"], SpanVisitor)
+            let human_readable = deserializer.is_human_readable();
+            deserializer.deserialize_struct(
+                "EditSpan",
+                &["start", "end"],
+                SpanVisitor { human_readable },
+            )
         }
     }
 }
@@ -928,10 +961,13 @@ pub fn assert_discount_equiv(raw: u8) {
         (l, r) => panic!("DiscountRate mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
     let json = serde_json::to_string(&raw).unwrap_or_default();
-    assert_eq!(
-        serde_json::from_str::<verin_ref::DiscountRate>(&json).is_ok(),
-        serde_json::from_str::<standalone::DiscountRate>(&json).is_ok(),
-    );
+    let vj = serde_json::from_str::<verin_ref::DiscountRate>(&json);
+    let sj = serde_json::from_str::<standalone::DiscountRate>(&json);
+    assert_eq!(vj.is_ok(), sj.is_ok(), "DiscountRate serde mismatch on {raw}");
+    if let (Ok(vr), Ok(sr)) = (vj, sj) {
+        assert_eq!(*vr.as_inner(), raw);
+        assert_eq!(sr.get(), raw);
+    }
 }
 
 /// Assert exact admission, value, error-variant, widening, and JSON parity for `Port`/`UserPort`.
@@ -940,10 +976,20 @@ pub fn assert_discount_equiv(raw: u8) {
 ///
 /// Panics if `verin` and standalone implementations diverge on `raw`.
 pub fn assert_ports_equiv(raw: u16) {
+    let expected_json = raw.to_string();
     let vp = verin_ref::Port::try_new(raw);
     let sp = standalone::Port::try_new(raw);
     match (vp, sp) {
-        (Ok(vr), Ok(sr)) => assert_eq!(*vr.as_inner(), sr.get()),
+        (Ok(vr), Ok(sr)) => {
+            assert_eq!(*vr.as_inner(), raw);
+            assert_eq!(sr.get(), raw);
+            let vw = serde_json::to_string(&vr).unwrap();
+            let sw = serde_json::to_string(&sr).unwrap();
+            assert_eq!(vw, expected_json);
+            assert_eq!(sw, expected_json);
+            assert_eq!(*serde_json::from_str::<verin_ref::Port>(&vw).unwrap().as_inner(), raw);
+            assert_eq!(serde_json::from_str::<standalone::Port>(&sw).unwrap().get(), raw);
+        }
         (Err(verin_ref::PortError::BelowMin { value: 0 }), Err(standalone::PortError::Zero)) => {}
         (l, r) => panic!("Port mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
@@ -952,10 +998,18 @@ pub fn assert_ports_equiv(raw: u16) {
     let su = standalone::UserPort::try_new(raw);
     match (vu, su) {
         (Ok(vr), Ok(sr)) => {
-            assert_eq!(*vr.as_inner(), sr.get());
+            assert_eq!(*vr.as_inner(), raw);
+            assert_eq!(sr.get(), raw);
+            let vw_u = serde_json::to_string(&vr).unwrap();
+            let sw_u = serde_json::to_string(&sr).unwrap();
+            assert_eq!(vw_u, expected_json);
+            assert_eq!(sw_u, expected_json);
             let vw: verin_ref::Port = vr.widen();
             let sw: standalone::Port = sr.into();
-            assert_eq!(*vw.as_inner(), sw.get());
+            assert_eq!(*vw.as_inner(), raw);
+            assert_eq!(sw.get(), raw);
+            assert_eq!(serde_json::to_string(&vw).unwrap(), expected_json);
+            assert_eq!(serde_json::to_string(&sw).unwrap(), expected_json);
         }
         (
             Err(verin_ref::UserPortError::BelowMin { value: a }),
@@ -965,10 +1019,18 @@ pub fn assert_ports_equiv(raw: u16) {
     }
 
     let json = serde_json::to_string(&raw).unwrap_or_default();
-    assert_eq!(
-        serde_json::from_str::<verin_ref::UserPort>(&json).is_ok(),
-        serde_json::from_str::<standalone::UserPort>(&json).is_ok(),
-    );
+    let vpj = serde_json::from_str::<verin_ref::Port>(&json);
+    let spj = serde_json::from_str::<standalone::Port>(&json);
+    assert_eq!(vpj.is_ok(), spj.is_ok(), "Port serde mismatch on {raw}");
+    if let (Ok(vr), Ok(sr)) = (vpj, spj) {
+        assert_eq!(*vr.as_inner(), sr.get());
+    }
+    let vuj = serde_json::from_str::<verin_ref::UserPort>(&json);
+    let suj = serde_json::from_str::<standalone::UserPort>(&json);
+    assert_eq!(vuj.is_ok(), suj.is_ok(), "UserPort serde mismatch on {raw}");
+    if let (Ok(vr), Ok(sr)) = (vuj, suj) {
+        assert_eq!(*vr.as_inner(), sr.get());
+    }
 }
 
 /// Assert exact admission, canonicalization, borrowed-view, error-variant, and serde parity
@@ -997,10 +1059,35 @@ pub fn assert_carrier_equiv(raw: &str) {
         (l, r) => panic!("CarrierCode mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    // Borrowed zero-alloc view (no normalization):
+    // Borrowed zero-alloc view (no normalization): exact value and exact error/priority parity.
     let vref = verin_ref::CarrierCodeRef::try_new(raw);
     let sref = standalone::CarrierCodeRef::try_new(raw);
-    assert_eq!(vref.is_ok(), sref.is_ok());
+    match (vref, sref) {
+        (Ok(vr), Ok(sr)) => {
+            assert_eq!(vr.as_str(), raw);
+            assert_eq!(sr.as_str(), raw);
+        }
+        (Err(verin_ref::CarrierCodeRefError::NotNormalized), Err(_)) => {
+            assert!(
+                raw.trim() != raw || raw.bytes().any(|b| b.is_ascii_lowercase()),
+                "NotNormalized must correspond to unnormalized input {raw:?}"
+            );
+        }
+        (
+            Err(verin_ref::CarrierCodeRefError::Domain(verin_ref::CarrierCodeError::CharLen {
+                actual: a,
+            })),
+            Err(standalone::CarrierCodeError::CharLen { actual: b }),
+        ) => assert_eq!(a, b),
+        (
+            Err(verin_ref::CarrierCodeRefError::Domain(verin_ref::CarrierCodeError::InvalidChar {
+                byte_offset: ao,
+                ch: ac,
+            })),
+            Err(standalone::CarrierCodeError::InvalidChar { byte_offset: bo, ch: bc }),
+        ) => assert_eq!((ao, ac), (bo, bc)),
+        (l, r) => panic!("CarrierCodeRef mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
+    }
 
     // Wire JSON parity (including ingress cap!):
     let json = serde_json::to_string(raw).unwrap_or_default();
@@ -1041,6 +1128,9 @@ pub fn assert_git_oid_equiv(raw: &str) {
     let vj = serde_json::from_str::<verin_ref::GitTreeId>(&json);
     let sj = serde_json::from_str::<standalone::GitTreeId>(&json);
     assert_eq!(vj.is_ok(), sj.is_ok(), "GitTreeId serde mismatch on {raw:?}");
+    if let (Ok(vr), Ok(sr)) = (vj, sj) {
+        assert_eq!(vr.as_ref(), sr.to_string());
+    }
 }
 
 /// Assert exact admission, path value, error-variant, and serde parity for `SourcePath`.
@@ -1081,10 +1171,12 @@ pub fn assert_source_path_equiv(raw: &str) {
     }
 
     let json = serde_json::to_string(raw).unwrap_or_default();
-    assert_eq!(
-        serde_json::from_str::<verin_ref::SourcePath>(&json).is_ok(),
-        serde_json::from_str::<standalone::SourcePath>(&json).is_ok(),
-    );
+    let vj = serde_json::from_str::<verin_ref::SourcePath>(&json);
+    let sj = serde_json::from_str::<standalone::SourcePath>(&json);
+    assert_eq!(vj.is_ok(), sj.is_ok(), "SourcePath serde mismatch on {raw:?}");
+    if let (Ok(vr), Ok(sr)) = (vj, sj) {
+        assert_eq!(vr.as_ref(), sr.as_str());
+    }
 }
 
 /// Assert exact wire JSON and `TotalMap` lookup parity for `FareTier`.
@@ -1106,7 +1198,10 @@ pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
     let smap = standalone::FareTable { economy: fares.0, business: fares.1, first: fares.2 };
     if let (Ok(vt), Ok(st)) = (vj, sj) {
         assert_eq!(vmap[vt], smap.get(st));
-        assert_eq!(serde_json::to_string(&vt).ok(), serde_json::to_string(&st).ok());
+        let vw = serde_json::to_string(&vt).unwrap();
+        let sw = serde_json::to_string(&st).unwrap();
+        assert_eq!(vw, json);
+        assert_eq!(sw, json);
     }
 }
 
@@ -1141,10 +1236,14 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
     }
 
     let json = serde_json::to_string(&v_raw).unwrap_or_default();
-    assert_eq!(
-        serde_json::from_str::<verin_ref::OrderLines>(&json).is_ok(),
-        serde_json::from_str::<standalone::OrderLines>(&json).is_ok(),
-    );
+    let vj = serde_json::from_str::<verin_ref::OrderLines>(&json);
+    let sj = serde_json::from_str::<standalone::OrderLines>(&json);
+    assert_eq!(vj.is_ok(), sj.is_ok(), "OrderLines serde mismatch on {items:?}");
+    if let (Ok(vr), Ok(sr)) = (vj, sj) {
+        assert_eq!(vr.as_inner().len(), sr.len());
+        assert_eq!((vr.first().sku, vr.first().qty), (sr.first().sku, sr.first().qty));
+        assert_eq!((vr.last().sku, vr.last().qty), (sr.last().sku, sr.last().qty));
+    }
 }
 
 /// Assert exact admission, getter, error-variant, and raw JSON parity for `EditSpan`.
@@ -1158,7 +1257,9 @@ pub fn assert_edit_span_equiv(start: usize, end: usize, raw_json: &str) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!((*vr.start(), *vr.end()), (sr.start(), sr.end()));
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            let vw = serde_json::to_string(&vr).unwrap();
+            let sw = serde_json::to_string(&sr).unwrap();
+            assert_eq!(vw, sw);
         }
         (
             Err(verin_ref::EditSpanError::EmptyOrInverted),
@@ -1167,9 +1268,16 @@ pub fn assert_edit_span_equiv(start: usize, end: usize, raw_json: &str) {
         (l, r) => panic!("EditSpan mismatch on ({start}, {end}): verin={l:?}, standalone={r:?}"),
     }
 
-    let vj = serde_json::from_str::<verin_ref::EditSpan>(raw_json);
-    let sj = serde_json::from_str::<standalone::EditSpan>(raw_json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "EditSpan serde mismatch on {raw_json:?}");
+    // Always test the canonical wire document for `(start, end)` in addition to arbitrary `raw_json`.
+    let canonical = format!(r#"{{"start":{start},"end":{end}}}"#);
+    for doc in [canonical.as_str(), raw_json] {
+        let vj = serde_json::from_str::<verin_ref::EditSpan>(doc);
+        let sj = serde_json::from_str::<standalone::EditSpan>(doc);
+        assert_eq!(vj.is_ok(), sj.is_ok(), "EditSpan serde mismatch on {doc:?}");
+        if let (Ok(vr), Ok(sr)) = (vj, sj) {
+            assert_eq!((*vr.start(), *vr.end()), (sr.start(), sr.end()));
+        }
+    }
 }
 
 /// Structured fuzz input driving all 5 construct families simultaneously.
@@ -1184,57 +1292,90 @@ pub struct FuzzCase {
     pub raw_json: String,
 }
 
-/// Assert raw unquoted JSON wire-deserialization parity across all 9 construct types.
+/// Assert raw unquoted JSON wire-deserialization parity (admission AND decoded values) across all 9 construct types.
 ///
 /// # Panics
 ///
-/// Panics if `verin` and standalone implementations disagree on admitting `raw_json`.
+/// Panics if `verin` and standalone implementations disagree on admitting or decoding `raw_json`.
 pub fn assert_raw_json_equiv(raw_json: &str) {
-    assert_eq!(
-        serde_json::from_str::<verin_ref::DiscountRate>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::DiscountRate>(raw_json).is_ok(),
-        "DiscountRate raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::Port>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::Port>(raw_json).is_ok(),
-        "Port raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::UserPort>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::UserPort>(raw_json).is_ok(),
-        "UserPort raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::CarrierCode>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::CarrierCode>(raw_json).is_ok(),
-        "CarrierCode raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::GitTreeId>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::GitTreeId>(raw_json).is_ok(),
-        "GitTreeId raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::SourcePath>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::SourcePath>(raw_json).is_ok(),
-        "SourcePath raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::FareTier>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::FareTier>(raw_json).is_ok(),
-        "FareTier raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::OrderLines>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::OrderLines>(raw_json).is_ok(),
-        "OrderLines raw JSON mismatch on {raw_json:?}"
-    );
-    assert_eq!(
-        serde_json::from_str::<verin_ref::EditSpan>(raw_json).is_ok(),
-        serde_json::from_str::<standalone::EditSpan>(raw_json).is_ok(),
-        "EditSpan raw JSON mismatch on {raw_json:?}"
-    );
+    match (
+        serde_json::from_str::<verin_ref::DiscountRate>(raw_json),
+        serde_json::from_str::<standalone::DiscountRate>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("DiscountRate raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::Port>(raw_json),
+        serde_json::from_str::<standalone::Port>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("Port raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::UserPort>(raw_json),
+        serde_json::from_str::<standalone::UserPort>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("UserPort raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::CarrierCode>(raw_json),
+        serde_json::from_str::<standalone::CarrierCode>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("CarrierCode raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::GitTreeId>(raw_json),
+        serde_json::from_str::<standalone::GitTreeId>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.to_string()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("GitTreeId raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::SourcePath>(raw_json),
+        serde_json::from_str::<standalone::SourcePath>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("SourcePath raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::FareTier>(raw_json),
+        serde_json::from_str::<standalone::FareTier>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => {
+            assert_eq!(serde_json::to_string(&v).ok(), serde_json::to_string(&s).ok());
+        }
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("FareTier raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::OrderLines>(raw_json),
+        serde_json::from_str::<standalone::OrderLines>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => {
+            assert_eq!(v.as_inner().len(), s.len());
+            assert_eq!((v.first().sku, v.first().qty), (s.first().sku, s.first().qty));
+            assert_eq!((v.last().sku, v.last().qty), (s.last().sku, s.last().qty));
+        }
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("OrderLines raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+    match (
+        serde_json::from_str::<verin_ref::EditSpan>(raw_json),
+        serde_json::from_str::<standalone::EditSpan>(raw_json),
+    ) {
+        (Ok(v), Ok(s)) => assert_eq!((*v.start(), *v.end()), (s.start(), s.end())),
+        (Err(_), Err(_)) => {}
+        (v, s) => panic!("EditSpan raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
 }
 
 /// Single coverage-guided fuzz step exercising every construct family on arbitrary bytes.

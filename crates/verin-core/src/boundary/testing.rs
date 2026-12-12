@@ -1986,13 +1986,15 @@ where
     D::Raw::assert_domain_boundaries::<D>();
 }
 
-/// Run a property test checking that `check` holds across constructive samples
-/// drawn from `strategy` without panicking.
+/// Run a property test checking that `check` holds across samples drawn from
+/// `strategy` without panicking.
 ///
 /// # Panics
 ///
 /// Panics with the shrunk counterexample if `check` panics or fails for any
-/// generated sample.
+/// generated sample, or panics with `Err(TestError::Abort(...))` (with zero
+/// counterexample) if `strategy` aborts generation (for example, an empty
+/// interval or exhausted filter retries).
 pub fn prop_total<S, F>(strategy: S, check: F)
 where
     S: Strategy,

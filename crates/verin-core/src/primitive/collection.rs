@@ -86,8 +86,15 @@ impl<K, V> MapCarrier for BTreeMap<K, V> {
     type Value = V;
 }
 
-/// Sealed marker for `Vec<T>` predicates that statically guarantee at least
-/// one element (`len >= 1`).
+/// Sealed marker for `Vec<T>` predicates whose associated compile-time
+/// [`NonEmptyVec::NonEmptyGate`] certifies at least one element (`len >= 1`).
+///
+/// For hand-written [`crate::composition::And`] conjunctions, place the
+/// non-empty length predicate (`LenItems<MIN, MAX>` with `MIN >= 1`) on the
+/// left so `NonEmptyVec` applies; `#[verin::domain]` handles both clause orders
+/// automatically. Note that Rust evaluates `NonEmptyGate::CHECK` when an
+/// operation such as [`crate::Refined::first`] or [`crate::Refined::last`] is
+/// instantiated (monomorphized), not merely when checking a generic trait bound.
 ///
 /// Downstream crates cannot forge non-emptiness proofs on `And<Local, Local>`:
 ///

@@ -59,13 +59,24 @@ as a `#[verifier::type_invariant]` under Verus.
     `borrowed = FooRef` generates a zero-allocation `Copy` lifetime wrapper
     `pub struct FooRef<'a>(Refined<&'a str, ...>)` alongside `Borrow<str>` and
     `AsRef<str>`, preserving `#![forbid(unsafe_code)]` and Verus compatibility.
+    Generated `Borrow<T>` impls assume custom `Eq`/`Ord`/`Hash` impls agree
+    with the raw carrier's semantics; prefer derived traits on canonical
+    storage. Custom predicates and `distinct_by` projections must be pure
+    functions of the logical value (independent of allocation address or spare
+    capacity) when paired with infallible cloning or mutation rollback.
 1. **Invisible Verus plumbing in plain Rust.**
     Plain-Rust consumers see idiomatic Rust (`#[derive(verin::Value)]` for the
     no-interior-mutability contract, `FromStr`, `Borrow<str>`, `serde`,
     `schemars`, `proptest`) with zero Verus terminology. Under
-    `cfg(verus_keep_ghost)` (and `verin::verus!`), every domain, closed-set,
-    and verified model type emits `View` (`@`) and `#[verifier::type_invariant]`
-    automatically with zero `vstd` in plain or `no_std` builds.
+    `cfg(verus_keep_ghost)` (and `verin::verus!`), Verus-eligible declarations
+    (primitive integer/index domains, ASCII/UTF-8 string and path domains using
+    Verus-supported predicates, `Vec`/`BTreeMap` domains over built-in/integer
+    carriers, `#[verin::closed_set]`, and models with eligible fields and/or
+    `exec = ..., spec = ...` checks) emit `View` (`@`) / `spec_<field>` and
+    `#[verifier::type_invariant]` automatically, while non-eligible shapes
+    (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
+    carriers) fall back cleanly to plain Rust with zero `vstd` in plain or
+    `no_std` builds.
 
 ## Crate & Module Layout
 
@@ -109,12 +120,18 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       `#[diagnostic::on_unimplemented]` messages, invalid bounds, carrier
       mismatches, forbidden derives, and interior-mutability rejections
       (`Cell`/`RefCell`/`Mutex`/`Atomic*`).
-    - 3-way `Schema` differential oracle asserting, for pure domains,
+    - 3-way `Schema` differential oracle asserting, for exact pure domains,
       `T::try_new(x).is_ok() == schema_denotes(T::schema(), x)` and
-      `== jsonschema.is_valid(schemars, x)`. For normalized domains, ingress is
-      checked against an independent normalizer, canonical values against the
-      carried predicate, serialized canonical outputs against the exported
-      schema, and bidirectional wire round trips separately.
+      `== jsonschema.is_valid(schemars, x)`. For conservative/opaque domains
+      (Unicode trim/NFC, relative paths, non-ASCII byte envelopes, `Url`,
+      `Decimal`, `Duration`, non-singleton date ranges, wide `i128` outward
+      bounds, rounded rational float endpoints, and `distinct_by`), the
+      exported JSON Schema is a sound superset of all valid canonical outputs
+      and never rejects a valid value; callers still validate via `try_new` /
+      `Deserialize`. For normalized domains, ingress is checked against an
+      independent normalizer, canonical values against the carried predicate,
+      serialized canonical outputs against the exported schema, and
+      bidirectional wire round trips separately.
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus `<= MAX_ERRORS` on
       `try_new_all_capped`.

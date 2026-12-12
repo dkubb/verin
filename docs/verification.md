@@ -74,9 +74,11 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       directly on the real `exec` code.
     - `boundary::date::ymd_to_ce_days`: overflow-freedom across all `i32`/`u32`
       inputs, exact bidirectional calendar validity, epoch anchors, strict
-      monotonicity (`lemma_ce_days_monotone`), and full inverse round-trip
-      bijection (`lemma_ce_days_roundtrip` with `spec_ce_days_to_ymd`), reused
-      directly at proc-macro compile time by `verin-macros-impl`.
+      monotonicity (`lemma_ce_days_monotone`), and full two-way inverse
+      bijection (`lemma_ce_days_roundtrip` and `lemma_ce_days_to_ymd_roundtrip`
+      with `spec_ce_days_to_ymd`), reused directly at proc-macro compile time
+      by `verin-macros-impl` (with `i32` / `chrono::NaiveDate` range gates
+      enforced separately).
     - `boundary::uuid::check_uuid_version_bytes`: verified RFC 9562 variant and
       version nibble classification across versions 1, 3, 4, 5, 6, 7, and 8.
     - `primitive::report`: `ValidationReport<E>` (`#[verifier::type_invariant]`
@@ -91,10 +93,14 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       executable duplicate/missing-key rejection with pigeonhole cardinality
       proof (`verus_try_from_pairs`), and O(1) panic-free `get`.
 1. **Algebraic & Widening Soundness (`verin-core/src/verus_proofs.rs`):**
-    Soundness of all numeric, index, and duration widening edges, plus
-    `Schema::intersect` soundness, commutativity, and idempotence verified
-    directly against the real `CharSet`, `ValidationCollector`, `normalize`,
-    and `intersect_int_interval` implementations.
+    Soundness of all sealed numeric and index `Implies` widening edges (plus an
+    arithmetic duration interval-inclusion lemma; runtime duration widening
+    uses `try_weaken`), and `SpecIntSchema` / `Schema::intersect` soundness,
+    extensional commutativity, and idempotence (up to membership equivalence
+    across closed-set order and empty-alphabet normalization; opaque markers
+    indicate conservative over-approximation) verified directly against the
+    real `CharSet`, `ValidationCollector`, `normalize`, and
+    `intersect_int_interval` implementations.
 1. **Downstream Consumers (`tests/{plain,no_std,verus}_consumer`):** Automatic
     `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
     and `View` (`@`) propagation in `tests/verus_consumer`, paired with strict
@@ -129,13 +135,16 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 
 ## Additional Assurance Layers
 
-- **Kani Bounded Model Checking (`cargo xtask kani`):** 9 bit-precise CBMC
-    proofs in `crates/verin-core/src/kani_proofs.rs` (run in CI) verify
-    `Finite::check`, `FloatInRange::check`, `f32_inward_bounds`,
-    `DurationInRange`, `DurationAtLeast`, `DurationAtMost`, `UuidVersion`, and
-    `parse_uuid_version` across all IEEE-754 `f32`/`f64` bit patterns (quiet
-    and signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`), all `(u64, u32)`
-    `Duration` values, and all 128-bit UUID patterns with zero assumptions.
+- **Kani Bounded Model Checking (`cargo xtask kani`):** 16 bit-precise CBMC
+    proofs in `crates/verin-core/src/kani_proofs.rs` (run in CI: 10
+    unconditional, 3 `uuid`, 2 `decimal`, 1 `chrono`) verify `Finite::check`,
+    `FloatInRange::check`, `f32_inward_bounds`, `DurationInRange`,
+    `DurationAtLeast`, `DurationAtMost`, `DecimalInRange`, `DecimalMaxScale`,
+    `DateInRange`, `UuidVersion`, and `parse_uuid_version` across all IEEE-754
+    `f32`/`f64` bit patterns (quiet and signaling `NaN`, `-0.0`, `+0.0`,
+    subnormals, `±∞`), all `(u64, u32)` `Duration` values, `Decimal` mantissa
+    and scale pairs, `NaiveDate` CE-day bounds, and all 128-bit UUID patterns
+    with zero assumptions.
 - **Proof-Mutation Testing (`cargo xtask verus-mutants`):** Configured via
     `.verus-mutants.toml`, auditing verified specs and `exec` implementations
     against automated Verus proof mutations and redundancy checks

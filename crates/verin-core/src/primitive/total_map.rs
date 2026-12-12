@@ -153,7 +153,9 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         &self.values[key.index()]
     }
 
-    /// Map every value in place while preserving totality.
+    /// Consume this map and transform every value in key declaration order,
+    /// preserving each key's position and totality (allocating fresh storage
+    /// when `U` differs in layout from `V`).
     #[must_use]
     pub fn map<U, F: FnMut(V) -> U>(self, f: F) -> TotalMap<K, U> {
         TotalMap { values: self.values.into_iter().map(f).collect(), _key: PhantomData }

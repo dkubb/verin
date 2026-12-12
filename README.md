@@ -91,10 +91,14 @@ Reach for the smallest tool that expresses your invariant:
     items) with carried `#[verifier::type_invariant]` bounds and zero `vstd` in
     plain Cargo builds.
 
-> **Serde DoS Cap Note:** Bounded string, collection, and model deserializers
-> intentionally reject `MAX + 1` wire payloads at ingress (for example
-> `"string byte length exceeds ingress cap"`) before heap allocation or domain
-> `try_new` runs.
+> **Serde DoS Cap Note:** Bounded string deserializers check borrowed byte
+> length before copying into a `String`, while bounded collection and model
+> deserializers materialize at most the permitted prefix (`<= MAX` items or
+> keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate field
+> before the enclosing domain `try_new` or cross-field model check runs.
+> For `rust_decimal` or `chrono` parse errors propagated as `Box<dyn Error>`,
+> enable the upstream `rust_decimal/std` or `chrono/core-error` feature as
+> needed.
 
 ## Cargo Features
 
@@ -145,7 +149,7 @@ delegates to the same `xtask` subcommand):
 cargo xtask ci         # fmt, clippy, verify, shell-lint, tests, all 17 examples, rustdoc, docs, llms-full-check
 cargo xtask coverage   # 100.00% regions, functions, lines, and branches via llvm-cov JSON (0 #[coverage(off)])
 cargo xtask verus      # cargo-verus verify on verin-core + tests/verus_consumer (0 errors, 0 trigger notes)
-cargo xtask kani       # 9 Kani CBMC bit-precise proofs (IEEE-754 floats, Duration, RFC 9562 UUIDs)
+cargo xtask kani       # 16 Kani CBMC bit-precise proofs (IEEE-754 floats, Duration, Decimal, NaiveDate, RFC 9562 UUIDs)
 cargo xtask consumers  # plain_consumer (strict clippy::restriction) + no_std_consumer + verus_consumer (0 vstd)
 ```
 

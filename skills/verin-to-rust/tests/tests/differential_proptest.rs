@@ -134,8 +134,9 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     // Oversized OrderLines with invalid 9th element must abort on cap via IgnoredAny:
     let nine_with_bad_tail = r#"[{"sku":1,"qty":1},{"sku":2,"qty":1},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},"bad"]"#;
     assert_raw_json_equiv(nine_with_bad_tail);
-    let err = serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
-        .expect_err("9th element must trigger ingress cap before LineItem decode");
+    let err =
+        serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
+            .expect_err("9th element must trigger ingress cap before LineItem decode");
     assert!(err.to_string().contains("ingress cap"), "unexpected error: {err}");
 
     // Oversized EditSpan key must abort at 64-byte cap before echoing key in error:
