@@ -3452,6 +3452,44 @@ fn recursive_schema_identity_and_custom_definitions_path() {
         }
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    enum RecEnumKey {
+        Leaf,
+        Branch(RecEnumChildren),
+    }
+
+    impl schemars::JsonSchema for RecEnumKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("RecEnumKey")
+        }
+        fn schema_id() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("schema_and_proptest::RecEnumKey")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let branch_sub = generator.subschema_for::<RecEnumChildren>();
+            schemars::Schema::try_from(json!({
+                "oneOf": [
+                    { "type": "string", "const": "Leaf" },
+                    {
+                        "type": "object",
+                        "properties": { "Branch": branch_sub },
+                        "additionalProperties": false,
+                        "required": ["Branch"]
+                    }
+                ]
+            }))
+            .unwrap()
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct RecEnumChildren {
+        #[verin(len_entries(0..=2))]
+        items: std::collections::BTreeMap<RecEnumKey, u8>,
+    }
+
     fn check_all_paths<T: schemars::JsonSchema>(pos: &serde_json::Value, neg: &serde_json::Value) {
         for (draft7, path) in
             [(false, "/$defs"), (false, "/components/schemas"), (true, "/definitions")]
@@ -3520,4 +3558,95 @@ fn recursive_schema_identity_and_custom_definitions_path() {
         &json!({"children":[{"children":{}}]}),
         &json!({"children":[{"children":{"k":1}}]}),
     );
+
+    // Recursive enum key rooted at BOTH `RecEnumKey` and `RecEnumChildren`:
+    // valid unit key `"Leaf"` and valid empty map must pass BOTH serde and JSON Schema;
+    // unknown key `"Bad"` must fail serde; overflowing `maxProperties: 2` fails both.
+    let overflow_items = json!({"a": 1, "b": 2, "c": 3});
+    check_serde_and_paths::<RecEnumKey>(
+        &json!({"Branch":{"items":{"Leaf":1}}}),
+        &json!({"Branch":{"items":overflow_items}}),
+    );
+    check_serde_and_paths::<RecEnumKey>(
+        &json!({"Branch":{"items":{}}}),
+        &json!({"Branch":{"items":overflow_items}}),
+    );
+    check_serde_and_paths::<RecEnumChildren>(
+        &json!({"items":{"Leaf":1}}),
+        &json!({"items":overflow_items}),
+    );
+    check_serde_and_paths::<RecEnumChildren>(
+        &json!({"items":{}}),
+        &json!({"items":overflow_items}),
+    );
+    #[cfg(feature = "serde")]
+    {
+        assert!(
+            serde_json::from_value::<RecEnumKey>(json!({"Branch":{"items":{"Bad":1}}})).is_err()
+        );
+        assert!(serde_json::from_value::<RecEnumChildren>(json!({"items":{"Bad":1}})).is_err());
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn f32_non_dyadic_bounds_match_in_both_derived_and_public_schema_bridge() {
+    #[verin::domain(0.1..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RatioLo(f32);
+
+    #[verin::domain(0.0..=0.7)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RatioHi(f32);
+
+    #[verin::domain(-1.0..=-0.1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RatioNegHi(f32);
+
+    let lo = RatioLo::try_new(0.1_f32).unwrap();
+    let lo_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&lo).unwrap()).unwrap();
+    let hi = RatioHi::try_new(0.7_f32).unwrap();
+    let hi_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&hi).unwrap()).unwrap();
+    let neg_hi = RatioNegHi::try_new(-0.1_f32).unwrap();
+    let neg_hi_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&neg_hi).unwrap()).unwrap();
+
+    for (raw_schema, val, bad_val) in [
+        (
+            serde_json::to_value(schemars::schema_for!(RatioLo)).unwrap(),
+            &lo_json,
+            serde_json::json!(0.05),
+        ),
+        (
+            serde_json::to_value(verin::schema_to_schemars(&RatioLo::schema())).unwrap(),
+            &lo_json,
+            serde_json::json!(0.05),
+        ),
+        (
+            serde_json::to_value(schemars::schema_for!(RatioHi)).unwrap(),
+            &hi_json,
+            serde_json::json!(0.8),
+        ),
+        (
+            serde_json::to_value(verin::schema_to_schemars(&RatioHi::schema())).unwrap(),
+            &hi_json,
+            serde_json::json!(0.8),
+        ),
+        (
+            serde_json::to_value(schemars::schema_for!(RatioNegHi)).unwrap(),
+            &neg_hi_json,
+            serde_json::json!(-0.05),
+        ),
+        (
+            serde_json::to_value(verin::schema_to_schemars(&RatioNegHi::schema())).unwrap(),
+            &neg_hi_json,
+            serde_json::json!(-0.05),
+        ),
+    ] {
+        let validator = jsonschema::validator_for(&raw_schema).unwrap();
+        assert!(validator.is_valid(val), "expected {val} valid against {raw_schema}");
+        assert!(!validator.is_valid(&bad_val), "expected {bad_val} invalid against {raw_schema}");
+    }
 }

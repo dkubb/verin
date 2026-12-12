@@ -160,10 +160,6 @@ fn defs_ref_prefix(generator: &SchemarsGenerator) -> String {
     alloc::format!("#{path}/")
 }
 
-fn has_active_model_sentinel(defs: &Map<String, Value>) -> bool {
-    defs.keys().any(|k| k.starts_with(ACTIVE_MODEL_SENTINEL_PREFIX))
-}
-
 fn is_active_model_ref(defs: &Map<String, Value>, ref_str: &str) -> bool {
     defs.iter()
         .any(|(k, v)| k.starts_with(ACTIVE_MODEL_SENTINEL_PREFIX) && v.as_str() == Some(ref_str))
@@ -190,7 +186,7 @@ fn is_non_string_keyable_value(
     if follow_ref {
         if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
             if ref_str == "#" {
-                return has_active_model_sentinel(defs);
+                return is_active_model_ref(defs, "#");
             }
             if let Some(name) = ref_str.strip_prefix(ref_prefix) {
                 if is_active_model_ref(defs, ref_str) {
@@ -397,6 +393,15 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             obj.insert(String::from("type"), Value::from("number"));
             obj.insert(String::from("minimum"), Value::from(*min));
             obj.insert(String::from("maximum"), Value::from(*max));
+            JsonSchemaVal::from(obj)
+        }
+        Schema::Float32Interval { min, max } => {
+            let lo = f64::from(*min).min(f32_wire_f64(*min));
+            let hi = f64::from(*max).max(f32_wire_f64(*max));
+            let mut obj = Map::new();
+            obj.insert(String::from("type"), Value::from("number"));
+            obj.insert(String::from("minimum"), Value::from(lo));
+            obj.insert(String::from("maximum"), Value::from(hi));
             JsonSchemaVal::from(obj)
         }
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: _ } => {
@@ -809,13 +814,16 @@ fn model_map_schemars_with_prefix(
     defs: &Map<String, Value>,
     ref_prefix: &str,
     val_schema: JsonSchemaVal,
+    key_is_active_model: bool,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("object"));
     obj.insert(String::from("minProperties"), Value::from(min_entries));
     obj.insert(String::from("maxProperties"), Value::from(max_entries));
     obj.insert(String::from("additionalProperties"), Value::from(val_schema));
-    if let Some(prop_names) = key_schema_to_property_names(key_schema, defs, ref_prefix) {
+    if key_is_active_model {
+        obj.insert(String::from("propertyNames"), Value::Bool(false));
+    } else if let Some(prop_names) = key_schema_to_property_names(key_schema, defs, ref_prefix) {
         obj.insert(String::from("propertyNames"), prop_names);
     }
     JsonSchemaVal::from(obj)
@@ -824,7 +832,7 @@ fn model_map_schemars_with_prefix(
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// directly from `generator`, avoiding temporary local bindings in macro output.
 #[must_use]
-pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
+pub fn model_map_schemars_for<K: schemars::JsonSchema + 'static, V: schemars::JsonSchema>(
     min_entries: usize,
     max_entries: usize,
     generator: &mut SchemarsGenerator,
@@ -832,6 +840,8 @@ pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
     let key_schema = generator.subschema_for::<K>();
     let val_schema = generator.subschema_for::<V>();
     let ref_prefix = defs_ref_prefix(generator);
+    let key_sentinel = alloc::format!("{ACTIVE_MODEL_SENTINEL_PREFIX}{:?}", TypeId::of::<K>());
+    let key_is_active_model = generator.definitions().contains_key(&key_sentinel);
     model_map_schemars_with_prefix(
         min_entries,
         max_entries,
@@ -839,6 +849,7 @@ pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
         generator.definitions(),
         &ref_prefix,
         val_schema,
+        key_is_active_model,
     )
 }
 
@@ -860,6 +871,7 @@ pub fn model_map_schemars(
         defs,
         "#/$defs/",
         val_schema,
+        false,
     )
 }
 
@@ -972,6 +984,15 @@ mod tests {
             assert_eq!(flt_obj.get("type"), Some(&Value::from("number")));
             assert_eq!(flt_obj.get("minimum"), Some(&Value::from(0.25)));
             assert_eq!(flt_obj.get("maximum"), Some(&Value::from(1.5)));
+
+            let f32_obj = into_object(schema_to_schemars(&Schema::Float32Interval {
+                min: 0.1_f32,
+                max: 1.0,
+            }))
+            .unwrap();
+            assert_eq!(f32_obj.get("type"), Some(&Value::from("number")));
+            assert_eq!(f32_obj.get("minimum"), Some(&Value::from(0.1)));
+            assert_eq!(f32_obj.get("maximum"), Some(&Value::from(1.0)));
 
             let cs_obj = into_object(schema_to_schemars(&Schema::ClosedSet {
                 variants: vec!["free", "pro"],
@@ -1554,6 +1575,13 @@ mod tests {
             let mut custom = schemars::generate::SchemaSettings::openapi3().into_generator();
             drop(custom.subschema_for::<RecMapKey>());
             assert_eq!(custom.definitions()["RecMapKey"]["propertyNames"], Value::Bool(false));
+
+            let root_rec = Value::from(
+                schemars::generate::SchemaSettings::draft2020_12()
+                    .into_generator()
+                    .into_root_schema_for::<RecMapKey>(),
+            );
+            assert_eq!(root_rec["propertyNames"], Value::Bool(false));
         }
     }
 
@@ -2078,12 +2106,29 @@ mod tests {
             active_defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
             let mut root_ref = Map::new();
             root_ref.insert(String::from("$ref"), Value::from("#"));
+            // A non-root active sentinel (`#/$defs/InProgress`) must NOT mark root `#` non-string-keyable.
             assert_eq!(
                 Value::from(model_map_schemars(
                     0,
                     2,
                     &JsonSchemaVal::from(root_ref.clone()),
                     &active_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+            let mut root_active_defs = active_defs.clone();
+            root_active_defs.insert(
+                String::from("__verin_active_model_root"),
+                Value::String(String::from("#")),
+            );
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(root_ref.clone()),
+                    &root_active_defs,
                     JsonSchemaVal::from(true),
                 ))["propertyNames"],
                 Value::Bool(false)
@@ -2388,6 +2433,17 @@ mod proptests {
                 } else {
                     prop_assert!(false);
                 }
+
+                #[allow(clippy::cast_possible_truncation)]
+                let f32_val = Value::from(schema_to_schemars(&Schema::Float32Interval {
+                    min: min_f as f32,
+                    max: max_f as f32,
+                }));
+                let f32_obj = f32_val.as_object().unwrap();
+                prop_assert_eq!(f32_obj.get("type"), Some(&Value::from("number")));
+                prop_assert!(
+                    f32_obj["minimum"].as_f64().unwrap() <= f32_obj["maximum"].as_f64().unwrap()
+                );
 
                 // Empty charset always clamps maxLength to 0.
                 let empty_cs_val = Value::from(schema_to_schemars(&Schema::Str {
@@ -3068,6 +3124,13 @@ mod proptests {
                 let mut custom = schemars::generate::SchemaSettings::openapi3().into_generator();
                 drop(custom.subschema_for::<PropRecMapKey>());
                 prop_assert_eq!(&custom.definitions()["PropRecMapKey"]["propertyNames"], &Value::Bool(false));
+
+                let root_rec = Value::from(
+                    schemars::generate::SchemaSettings::draft2020_12()
+                        .into_generator()
+                        .into_root_schema_for::<PropRecMapKey>(),
+                );
+                prop_assert_eq!(&root_rec["propertyNames"], &Value::Bool(false));
             }
         }
     }
@@ -3559,11 +3622,27 @@ mod proptests {
                 active_defs.insert(String::from("SelfCycleRef"), Value::Object(cycle_def.clone()));
                 let mut root_ref = Map::new();
                 root_ref.insert(String::from("$ref"), Value::from("#"));
-                let root_ref_active = Value::from(model_map_schemars(
+                let root_ref_child_active = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(root_ref.clone()),
                     &active_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    root_ref_child_active.as_object().unwrap().get("propertyNames"),
+                    None
+                );
+                let mut root_active_defs = active_defs.clone();
+                root_active_defs.insert(
+                    String::from("__verin_active_model_root"),
+                    Value::String(String::from("#")),
+                );
+                let root_ref_active = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(root_ref.clone()),
+                    &root_active_defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(&root_ref_active["propertyNames"], &Value::Bool(false));

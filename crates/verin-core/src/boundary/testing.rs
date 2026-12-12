@@ -1492,6 +1492,9 @@ impl Arbitrary for Schema {
         let float_interval =
             (f64::range_strategy(-1_000.0, 1_000.0), f64::range_strategy(-1_000.0, 1_000.0))
                 .prop_map(|(a, b)| Self::FloatInterval { min: a.min(b), max: a.max(b) });
+        let float32_interval =
+            (f32::range_strategy(-1_000.0, 1_000.0), f32::range_strategy(-1_000.0, 1_000.0))
+                .prop_map(|(a, b)| Self::Float32Interval { min: a.min(b), max: a.max(b) });
         let str_schema = (
             0_usize..=16_usize,
             proptest::option::of(0_usize..=16_usize),
@@ -1542,6 +1545,7 @@ impl Arbitrary for Schema {
         proptest::prop_oneof![
             int_interval,
             float_interval,
+            float32_interval,
             str_schema,
             closed_set,
             seq,
@@ -1732,6 +1736,11 @@ fn float_bounds_from_schema(
             if (min.to_bits(), max.to_bits()) != (finite_min.to_bits(), finite_max.to_bits()) =>
         {
             Some((min, max))
+        }
+        Schema::Float32Interval { min, max } => {
+            let (lo, hi) = (f64::from(min), f64::from(max));
+            ((lo.to_bits(), hi.to_bits()) != (finite_min.to_bits(), finite_max.to_bits()))
+                .then_some((lo, hi))
         }
         _ => None,
     }

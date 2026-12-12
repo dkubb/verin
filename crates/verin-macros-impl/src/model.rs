@@ -120,6 +120,21 @@ fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
         && fork.parse::<LitInt>().is_ok()
 }
 
+const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
+    if day < 1 {
+        return false;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= max_day
+}
+
 fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
     let negative = input.parse::<Token![-]>().is_ok();
     if !negative {
@@ -143,15 +158,20 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
     let day_lit: LitInt = input.parse()?;
     crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
     let day: u32 = day_lit.base10_parse()?;
-    let days = verin_core::ymd_to_ce_days(year, month, day).ok_or_else(|| {
-        syn::Error::new(span, format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"))
-    })?;
-    let refined_days = NaiveDateCeDays::const_try_new(days).map_err(|_| {
-        syn::Error::new(
+    if !is_valid_gregorian_ymd(year, month, day) {
+        return Err(syn::Error::new(
             span,
-            format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
-        )
-    })?;
+            format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"),
+        ));
+    }
+    let refined_days = verin_core::ymd_to_ce_days(year, month, day)
+        .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
+        .ok_or_else(|| {
+            syn::Error::new(
+                span,
+                format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
+            )
+        })?;
     Ok((refined_days, span))
 }
 
@@ -1786,7 +1806,19 @@ mod tests {
                     (quote!(2024 - 12 - 32..), "invalid Gregorian date"),
                     (quote!(2025 - 02 - 29..=2026 - 01 - 01), "invalid Gregorian date"),
                     (quote!(2025 - 01 - 01..=2025 - 01 - 99), "invalid Gregorian date"),
-                    (quote!(999999999 - 01 - 01..=999999999 - 01 - 02), "invalid Gregorian date"),
+                    (
+                        quote!(6000000 - 01 - 01..=6000000 - 01 - 02),
+                        "outside chrono::NaiveDate range",
+                    ),
+                    (
+                        quote!(-6000000 - 01 - 01..=-6000000 - 01 - 01),
+                        "outside chrono::NaiveDate range",
+                    ),
+                    (
+                        quote!(999999999 - 01 - 01..=999999999 - 01 - 02),
+                        "outside chrono::NaiveDate range",
+                    ),
+                    (quote!(999999999 - 02 - 29..=999999999 - 03 - 01), "invalid Gregorian date"),
                     (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
                     (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
                     (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),
@@ -2969,7 +3001,22 @@ mod proptests {
                         (quote!(2024 - 12 - 32..), "invalid Gregorian date"),
                         (quote!(2025 - 02 - 29..=2026 - 01 - 01), "invalid Gregorian date"),
                         (quote!(2025 - 01 - 01..=2025 - 01 - 99), "invalid Gregorian date"),
-                        (quote!(999999999 - 01 - 01..=999999999 - 01 - 02), "invalid Gregorian date"),
+                        (
+                            quote!(6000000 - 01 - 01..=6000000 - 01 - 02),
+                            "outside chrono::NaiveDate range",
+                        ),
+                        (
+                            quote!(-6000000 - 01 - 01..=-6000000 - 01 - 01),
+                            "outside chrono::NaiveDate range",
+                        ),
+                        (
+                            quote!(999999999 - 01 - 01..=999999999 - 01 - 02),
+                            "outside chrono::NaiveDate range",
+                        ),
+                        (
+                            quote!(999999999 - 02 - 29..=999999999 - 03 - 01),
+                            "invalid Gregorian date",
+                        ),
                         (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
                         (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
                         (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),

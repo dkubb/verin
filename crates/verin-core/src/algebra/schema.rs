@@ -548,12 +548,20 @@ pub enum Schema {
         /// Inclusive upper bound.
         max: i128,
     },
-    /// Closed finite floating-point interval `[min, max]` (`min <= max`).
+    /// Closed finite `f64` floating-point interval `[min, max]` (`min <= max`).
     FloatInterval {
         /// Inclusive finite lower bound.
         min: f64,
         /// Inclusive finite upper bound.
         max: f64,
+    },
+    /// Closed finite `f32` floating-point interval `[min, max]` (`min <= max`),
+    /// preserving single-precision endpoints through schema projection.
+    Float32Interval {
+        /// Inclusive finite `f32` lower bound.
+        min: f32,
+        /// Inclusive finite `f32` upper bound.
+        max: f32,
     },
     /// String length and character-class constraints.
     Str {
@@ -1119,6 +1127,18 @@ impl Schema {
                 }
             }
             (
+                Self::Float32Interval { min: a1, max: b1 },
+                Self::Float32Interval { min: a2, max: b2 },
+            ) => {
+                if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
+                    Self::Empty
+                } else {
+                    let min = a1.max(*a2).max(f32::MIN);
+                    let max = b1.min(*b2).min(f32::MAX);
+                    if min > max { Self::Empty } else { Self::Float32Interval { min, max } }
+                }
+            }
+            (
                 Self::Str {
                     min_chars: cmin1,
                     max_chars: cmax1,
@@ -1198,7 +1218,13 @@ impl Schema {
     #[must_use]
     pub fn denotes_f64(&self, value: f64) -> bool {
         value.is_finite()
-            && matches!(self, Self::FloatInterval { min, max } if value >= *min && value <= *max)
+            && match self {
+                Self::FloatInterval { min, max } => value >= *min && value <= *max,
+                Self::Float32Interval { min, max } => {
+                    value >= f64::from(*min) && value <= f64::from(*max)
+                }
+                _ => false,
+            }
     }
 
     /// Denotation oracle for string and closed-set schemas.
@@ -1671,9 +1697,26 @@ impl<const N: usize> PredicateSchema<usize> for IndexBelow<N> {
     }
 }
 
+fn float_finite_schema(is_f32: bool) -> Schema {
+    if is_f32 {
+        Schema::Float32Interval { min: f32::MIN, max: f32::MAX }
+    } else {
+        Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
+    }
+}
+
+fn float_range_schema(is_f32: bool, raw_min: f64, raw_max: f64) -> Schema {
+    if is_f32 {
+        let (min, max) = crate::boundary::float::f32_inward_bounds(raw_min, raw_max);
+        Schema::Float32Interval { min, max }
+    } else {
+        Schema::FloatInterval { min: raw_min, max: raw_max }
+    }
+}
+
 impl<T: FloatCarrier> PredicateSchema<T> for Finite {
     fn schema() -> Schema {
-        Schema::FloatInterval { min: T::FINITE_MIN_F64, max: T::FINITE_MAX_F64 }
+        float_finite_schema(T::IS_F32)
     }
 }
 
@@ -1687,11 +1730,11 @@ impl<
 {
     fn schema() -> Schema {
         force_gate::<FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>>();
-        let (min, max) = T::clamp_range_inward(
+        float_range_schema(
+            T::IS_F32,
             crate::boundary::float::FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64,
             crate::boundary::float::FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64,
-        );
-        Schema::FloatInterval { min, max }
+        )
     }
 }
 
@@ -2191,6 +2234,29 @@ mod tests {
                     Schema::Empty
                 );
 
+                let f32_a = Schema::Float32Interval { min: 0.0, max: 1.0 };
+                let f32_b = Schema::Float32Interval { min: 0.5, max: 2.0 };
+                let f32_disjoint = Schema::Float32Interval { min: 1.5, max: 2.0 };
+                assert_eq!(f32_a.intersect(&f32_b), Schema::Float32Interval { min: 0.5, max: 1.0 });
+                assert_eq!(f32_a.intersect(&f32_disjoint), Schema::Empty);
+                assert_eq!(
+                    Schema::Float32Interval { min: f32::NAN, max: 1.0 }.intersect(&f32_a),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    Schema::Float32Interval { min: 0.0, max: f32::NAN }.intersect(&f32_a),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    f32_a.intersect(&Schema::Float32Interval { min: f32::NAN, max: 1.0 }),
+                    Schema::Empty
+                );
+                assert_eq!(
+                    f32_a.intersect(&Schema::Float32Interval { min: 0.0, max: f32::NAN }),
+                    Schema::Empty
+                );
+                assert_eq!(f32_a.intersect(&flt_a), Schema::Empty);
+
                 let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"], opaque: false };
                 let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"], opaque: false };
                 let cs3 = Schema::ClosedSet { variants: vec!["z"], opaque: false };
@@ -2564,6 +2630,12 @@ mod tests {
                 assert!(!s.denotes_f64(f64::NAN));
                 assert!(!s.denotes_f64(f64::INFINITY));
                 assert!(!s.denotes_f64(f64::NEG_INFINITY));
+
+                let s32 = Schema::Float32Interval { min: 0.25, max: 0.75 };
+                assert!(!s32.denotes_f64(0.24));
+                assert!(s32.denotes_f64(0.25));
+                assert!(s32.denotes_f64(0.75));
+                assert!(!s32.denotes_f64(0.76));
 
                 assert!(!Schema::Empty.denotes_f64(0.5));
                 assert!(!Schema::Opaque.denotes_f64(0.5));
@@ -3124,10 +3196,7 @@ mod tests {
                         let f32_schema = <Finite as PredicateSchema<f32>>::schema();
                         assert_eq!(
                             f32_schema,
-                            Schema::FloatInterval {
-                                min: f64::from(f32::MIN),
-                                max: f64::from(f32::MAX),
-                            }
+                            Schema::Float32Interval { min: f32::MIN, max: f32::MAX }
                         );
                         assert!(f32_schema.denotes_f64(f64::from(f32::MAX)));
                         assert!(!f32_schema.denotes_f64(1.0e39));
@@ -3153,7 +3222,7 @@ mod tests {
                         );
                         assert_eq!(
                             <FloatInRange<-1, 2, 1, 2> as PredicateSchema<f32>>::schema(),
-                            Schema::FloatInterval { min: -0.5, max: 0.5 }
+                            Schema::Float32Interval { min: -0.5, max: 0.5 }
                         );
                     }
                 }
@@ -4121,6 +4190,44 @@ mod proptests {
                         Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
                     );
                     proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
+
+                    #[allow(clippy::cast_precision_loss)]
+                    let f32_1 = Schema::Float32Interval {
+                        min: a1.min(b1) as f32,
+                        max: a1.max(b1) as f32,
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let f32_2 = Schema::Float32Interval {
+                        min: a2.min(b2) as f32,
+                        max: a2.max(b2) as f32,
+                    };
+                    let f32_inter = f32_1.intersect(&f32_2);
+                    proptest::prop_assert_eq!(
+                        f32_inter.denotes_f64(fprobe),
+                        f32_1.denotes_f64(fprobe) && f32_2.denotes_f64(fprobe)
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Float32Interval { min: 0.0, max: 1.0 }
+                            .intersect(&Schema::Float32Interval { min: 2.0, max: 3.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Float32Interval { min: f32::NAN, max: 1.0 }.intersect(&f32_2),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Float32Interval { min: 0.0, max: f32::NAN }.intersect(&f32_2),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f32_1.intersect(&Schema::Float32Interval { min: f32::NAN, max: 1.0 }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(
+                        f32_1.intersect(&Schema::Float32Interval { min: 0.0, max: f32::NAN }),
+                        Schema::Empty
+                    );
+                    proptest::prop_assert_eq!(f32_1.intersect(&f1), Schema::Empty);
                 }
             }
 
@@ -4490,6 +4597,20 @@ mod proptests {
                     proptest::prop_assert!(!s.denotes_f64(f64::NEG_INFINITY));
                     proptest::prop_assert!(!Schema::Empty.denotes_f64(lo));
                     proptest::prop_assert!(!Schema::Opaque.denotes_f64(lo));
+
+                    #[allow(clippy::cast_possible_truncation)]
+                    let lo32 = lo as f32;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let hi32 = hi as f32;
+                    let s32 = Schema::Float32Interval { min: lo32, max: hi32 };
+                    proptest::prop_assert_eq!(
+                        s32.denotes_f64(probe),
+                        probe >= f64::from(lo32) && probe <= f64::from(hi32)
+                    );
+                    proptest::prop_assert!(s32.denotes_f64(f64::from(lo32)));
+                    proptest::prop_assert!(s32.denotes_f64(f64::from(hi32)));
+                    proptest::prop_assert!(!s32.denotes_f64(f64::from(lo32) - 1.0));
+                    proptest::prop_assert!(!s32.denotes_f64(f64::from(hi32) + 1.0));
                 }
             }
         }
