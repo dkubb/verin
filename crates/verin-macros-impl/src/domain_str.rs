@@ -818,6 +818,30 @@ fn pred_schema_expr(pred: &StrPredSpec) -> TokenStream {
     }
 }
 
+#[cfg(feature = "proptest")]
+fn pred_sample_hint_expr(pred: &StrPredSpec) -> Option<TokenStream> {
+    match pred {
+        StrPredSpec::BytesEither(pair) => {
+            let (a, b) = (pair.first(), pair.second());
+            Some(
+                quote!(<::verin::LenBytesEither<#a, #b> as ::verin::StrSchemaOf>::__str_sample_hint()),
+            )
+        }
+        StrPredSpec::EachChar(first, rest) => {
+            let char_ty = char_pred_tokens(first, rest);
+            Some(quote!(<::verin::EachChar<#char_ty> as ::verin::StrSchemaOf>::__str_sample_hint()))
+        }
+        StrPredSpec::NormalRelativePath => {
+            Some(quote!(<::verin::NormalRelativePath as ::verin::StrSchemaOf>::__str_sample_hint()))
+        }
+        StrPredSpec::Chars(..)
+        | StrPredSpec::Bytes(..)
+        | StrPredSpec::NonEmpty
+        | StrPredSpec::PrintableLine
+        | StrPredSpec::Custom(..) => None,
+    }
+}
+
 fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
     match atom {
         CharAtom::AsciiUppercase => verin_core::CharSet::ASCII_UPPERCASE,
@@ -1364,7 +1388,24 @@ pub fn expand_string_domain(
 
     #[cfg(feature = "proptest")]
     let sample_hint_method = if has_custom {
-        TokenStream::new()
+        let mut hint_exprs: Vec<TokenStream> =
+            args.predicates().filter_map(pred_sample_hint_expr).collect();
+        if let Some(post) = &post_pred_ty
+            && is_trimmed
+        {
+            hint_exprs.push(quote!(<#post as ::verin::StrSchemaOf>::__str_sample_hint()));
+        }
+        hint_exprs
+            .into_iter()
+            .reduce(|acc, next| quote!(::verin::__private::intersect_str_sample_hints(#acc, #next)))
+            .map_or_else(TokenStream::new, |hint_body| {
+                quote! {
+                    #[inline]
+                    fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
+                        #hint_body
+                    }
+                }
+            })
     } else {
         quote! {
             #[inline]
@@ -1970,6 +2011,65 @@ mod tests {
             assert!(path_either.contains("LenBytesEither"));
             #[cfg(feature = "proptest")]
             assert!(path_either.contains("str_domain_strategy_from_pred :: < Self > (false)"));
+
+            // Custom predicate still preserves non-custom sample hints (single and intersected).
+            let custom_hint_multi = expand_string_domain(
+                &vis,
+                &format_ident!("CustomHintMulti"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![StrNorm::TrimAscii],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(8, 16).unwrap(),
+                        ),
+                        StrPredSpec::EachChar(
+                            CharAtom::Literal('x'),
+                            vec![CharAtom::Literal('猫')],
+                        ),
+                        StrPredSpec::Chars(1, 16),
+                        StrPredSpec::Custom(
+                            format_ident!("Extra"),
+                            Box::new(syn::parse_quote!(MyPred)),
+                        ),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!custom_hint_multi.contains("compile_error"));
+            #[cfg(feature = "proptest")]
+            {
+                assert!(custom_hint_multi.contains("fn __str_sample_hint"));
+                assert!(custom_hint_multi.contains("intersect_str_sample_hints"));
+                assert!(custom_hint_multi.contains("IsAsciiTrimmed"));
+            }
+
+            let custom_hint_none = expand_string_domain(
+                &vis,
+                &format_ident!("CustomHintNone"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Chars(1, 8),
+                    rest_preds: vec![StrPredSpec::Custom(
+                        format_ident!("Extra"),
+                        Box::new(syn::parse_quote!(MyPred)),
+                    )],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!custom_hint_none.contains("compile_error"));
+            #[cfg(feature = "proptest")]
+            assert!(!custom_hint_none.contains("fn __str_sample_hint"));
 
             let dot_path = expand_string_domain(
                 &vis,
@@ -3641,8 +3741,10 @@ mod proptests {
                     prop_assert!(upper_only.contains(&expected_chars_cap));
                 }
                 #[cfg(feature = "proptest")]
-                prop_assert!(upper_only.contains("fn __str_sample_hint"));
-                prop_assert!(!full.contains("fn __str_sample_hint"));
+                {
+                    prop_assert!(upper_only.contains("fn __str_sample_hint"));
+                    prop_assert!(full.contains("fn __str_sample_hint"));
+                }
 
                 let upper_conflict = expand_string_domain(
                     &vis,
@@ -4126,6 +4228,41 @@ mod proptests {
                 {
                     prop_assert!(bytes_zero_or_two.contains("str_discrete_lens_schemars"));
                     prop_assert!(bytes_zero_or_two.contains("& [2usize]"));
+                }
+
+                let custom_hints = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![StrNorm::TrimAscii],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![
+                            StrPredSpec::BytesEither(
+                                crate::domain_str::DistinctPair::try_new(8, 16).unwrap(),
+                            ),
+                            StrPredSpec::EachChar(
+                                CharAtom::Literal('x'),
+                                vec![CharAtom::Literal('猫')],
+                            ),
+                            StrPredSpec::Custom(
+                                format_ident!("Extra"),
+                                Box::new(syn::parse_quote!(MyPred)),
+                            ),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!custom_hints.contains("compile_error"));
+                #[cfg(feature = "proptest")]
+                {
+                    prop_assert!(custom_hints.contains("fn __str_sample_hint"));
+                    prop_assert!(custom_hints.contains("intersect_str_sample_hints"));
+                    prop_assert!(custom_hints.contains("IsAsciiTrimmed"));
                 }
             }
         }

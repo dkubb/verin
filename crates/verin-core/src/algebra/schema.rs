@@ -1289,6 +1289,9 @@ pub struct StrSampleHint {
     pub non_ascii_literals: Option<Vec<char>>,
     /// Endpoint trimming requirement carried by [`IsTrimmed`] or [`IsAsciiTrimmed`].
     pub trim_mode: StrTrimMode,
+    /// Whether the predicate requires Unicode NFC normalization ([`IsNfc`]).
+    #[cfg(feature = "unicode")]
+    pub require_nfc: bool,
 }
 
 #[cfg(any(test, feature = "proptest"))]
@@ -1310,6 +1313,19 @@ fn union_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char
         (Some(xs), None) | (None, Some(xs)) => Some(xs),
         (None, None) => None,
     }
+}
+
+#[cfg(any(test, feature = "proptest"))]
+fn union_non_ascii_literals(
+    a_allow_non_ascii: bool,
+    a_lits: Option<Vec<char>>,
+    b_allow_non_ascii: bool,
+    b_lits: Option<Vec<char>>,
+) -> Option<Vec<char>> {
+    if (a_allow_non_ascii && a_lits.is_none()) || (b_allow_non_ascii && b_lits.is_none()) {
+        return None;
+    }
+    union_char_opt(a_lits, b_lits)
 }
 
 #[cfg(any(test, feature = "proptest"))]
@@ -1339,13 +1355,18 @@ const fn combine_trim_mode(a: StrTrimMode, b: StrTrimMode) -> StrTrimMode {
     }
 }
 
+/// Intersect two constructive string sampling hints.
 #[cfg(any(test, feature = "proptest"))]
-fn intersect_str_sample_hints(a: StrSampleHint, b: StrSampleHint) -> StrSampleHint {
+#[doc(hidden)]
+#[must_use]
+pub fn intersect_str_sample_hints(a: StrSampleHint, b: StrSampleHint) -> StrSampleHint {
     StrSampleHint {
         is_normal_relative_path: a.is_normal_relative_path || b.is_normal_relative_path,
         discrete_byte_lens: intersect_usize_opt(a.discrete_byte_lens, b.discrete_byte_lens),
         non_ascii_literals: intersect_char_opt(a.non_ascii_literals, b.non_ascii_literals),
         trim_mode: combine_trim_mode(a.trim_mode, b.trim_mode),
+        #[cfg(feature = "unicode")]
+        require_nfc: a.require_nfc || b.require_nfc,
     }
 }
 
@@ -1418,7 +1439,12 @@ impl<A: CharSetOf, B: CharSetOf> CharSetOf for CharOr<A, B> {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __non_ascii_literals() -> Option<Vec<char>> {
-        union_char_opt(A::__non_ascii_literals(), B::__non_ascii_literals())
+        union_non_ascii_literals(
+            A::CHAR_SET.allow_non_ascii,
+            A::__non_ascii_literals(),
+            B::CHAR_SET.allow_non_ascii,
+            B::__non_ascii_literals(),
+        )
     }
 }
 
@@ -1480,12 +1506,7 @@ impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
         force_gate::<LenEitherGate<A, B>>();
-        StrSampleHint {
-            is_normal_relative_path: false,
-            discrete_byte_lens: Some(alloc::vec![A, B]),
-            non_ascii_literals: None,
-            trim_mode: StrTrimMode::None,
-        }
+        StrSampleHint { discrete_byte_lens: Some(alloc::vec![A, B]), ..StrSampleHint::default() }
     }
 }
 
@@ -1516,12 +1537,7 @@ impl<C: CharSetOf> StrSchemaOf for EachChar<C> {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
-        StrSampleHint {
-            is_normal_relative_path: false,
-            discrete_byte_lens: None,
-            non_ascii_literals: C::__non_ascii_literals(),
-            trim_mode: StrTrimMode::None,
-        }
+        StrSampleHint { non_ascii_literals: C::__non_ascii_literals(), ..StrSampleHint::default() }
     }
 }
 
@@ -1539,12 +1555,7 @@ impl StrSchemaOf for NormalRelativePath {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
-        StrSampleHint {
-            is_normal_relative_path: true,
-            discrete_byte_lens: None,
-            non_ascii_literals: None,
-            trim_mode: StrTrimMode::None,
-        }
+        StrSampleHint { is_normal_relative_path: true, ..StrSampleHint::default() }
     }
 }
 
@@ -1562,12 +1573,7 @@ impl StrSchemaOf for IsTrimmed {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
-        StrSampleHint {
-            is_normal_relative_path: false,
-            discrete_byte_lens: None,
-            non_ascii_literals: None,
-            trim_mode: StrTrimMode::Unicode,
-        }
+        StrSampleHint { trim_mode: StrTrimMode::Unicode, ..StrSampleHint::default() }
     }
 }
 
@@ -1585,12 +1591,7 @@ impl StrSchemaOf for IsAsciiTrimmed {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __str_sample_hint() -> StrSampleHint {
-        StrSampleHint {
-            is_normal_relative_path: false,
-            discrete_byte_lens: None,
-            non_ascii_literals: None,
-            trim_mode: StrTrimMode::Ascii,
-        }
+        StrSampleHint { trim_mode: StrTrimMode::Ascii, ..StrSampleHint::default() }
     }
 }
 
@@ -1905,6 +1906,11 @@ impl StrSchemaOf for IsNfc {
             charset: CharSet::ANY,
             opaque: true,
         }
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint { require_nfc: true, ..StrSampleHint::default() }
     }
 }
 
@@ -3650,11 +3656,12 @@ mod tests {
         use super::super::{
             CharSetOf, PredicateSchema, StrSampleHint, StrSchemaOf, intersect_char_opt,
             intersect_str_sample_hints, intersect_usize_opt, non_ascii_literal_opt, union_char_opt,
+            union_non_ascii_literals,
         };
         use crate::composition::And;
         use crate::primitive::{
             AsciiLowercase, CharLiteral, CharOr, EachChar, LenBytesEither, NonEmpty,
-            NormalRelativePath, StrRule, Within,
+            NormalRelativePath, PrintableLineChar, StrRule, Within,
         };
 
         #[test]
@@ -3672,6 +3679,66 @@ mod tests {
             assert_eq!(union_char_opt(None, Some(vec!['ß'])), Some(vec!['ß']));
             assert_eq!(union_char_opt(Some(vec!['é']), Some(vec!['é', 'ß'])), Some(vec!['é', 'ß']));
 
+            assert_eq!(union_non_ascii_literals(true, None, true, Some(vec!['é'])), None);
+            assert_eq!(union_non_ascii_literals(true, Some(vec!['é']), true, None), None);
+            assert_eq!(
+                union_non_ascii_literals(false, None, true, Some(vec!['é'])),
+                Some(vec!['é'])
+            );
+            assert_eq!(
+                union_non_ascii_literals(true, Some(vec!['é']), false, None),
+                Some(vec!['é'])
+            );
+            assert_eq!(
+                union_non_ascii_literals(true, Some(vec!['é']), true, Some(vec!['ß'])),
+                Some(vec!['é', 'ß'])
+            );
+            assert_eq!(union_non_ascii_literals(false, None, false, None), None);
+        }
+
+        #[test]
+        fn unrestricted_char_or_union_and_nfc_hints_preserve_support() {
+            struct AnyTestChar;
+            impl crate::primitive::CharPredicate for AnyTestChar {
+                fn test(_: char) -> bool {
+                    true
+                }
+            }
+            impl CharSetOf for AnyTestChar {
+                const CHAR_SET: super::super::CharSet = super::super::CharSet::ANY;
+            }
+            assert!(<AnyTestChar as crate::primitive::CharPredicate>::test('a'));
+            assert_eq!(
+                <CharOr<AnyTestChar, CharLiteral<'é'>> as CharSetOf>::__non_ascii_literals(),
+                None
+            );
+            assert_eq!(
+                <CharOr<CharLiteral<'é'>, AnyTestChar> as CharSetOf>::__non_ascii_literals(),
+                None
+            );
+            assert_eq!(
+                <CharOr<PrintableLineChar, CharLiteral<'é'>> as CharSetOf>::__non_ascii_literals(),
+                Some(vec!['é'])
+            );
+            #[cfg(feature = "unicode")]
+            {
+                let nfc_hint =
+                    <crate::boundary::unicode::IsNfc as StrSchemaOf>::__str_sample_hint();
+                assert!(nfc_hint.require_nfc);
+                assert!(
+                    intersect_str_sample_hints(StrSampleHint::default(), nfc_hint.clone())
+                        .require_nfc
+                );
+                assert!(intersect_str_sample_hints(nfc_hint, StrSampleHint::default()).require_nfc);
+                assert!(
+                    !intersect_str_sample_hints(StrSampleHint::default(), StrSampleHint::default())
+                        .require_nfc
+                );
+            }
+        }
+
+        #[test]
+        fn combines_trim_path_and_predicate_schema_hints() {
             assert_eq!(intersect_usize_opt(None, None), None);
             assert_eq!(intersect_usize_opt(Some(vec![4, 8]), None), Some(vec![4, 8]));
             assert_eq!(intersect_usize_opt(None, Some(vec![8, 16])), Some(vec![8, 16]));
@@ -3736,8 +3803,7 @@ mod tests {
                 StrSampleHint {
                     is_normal_relative_path: true,
                     discrete_byte_lens: Some(vec![4, 8]),
-                    non_ascii_literals: None,
-                    trim_mode: super::super::StrTrimMode::None,
+                    ..StrSampleHint::default()
                 }
             );
         }
@@ -5863,12 +5929,23 @@ mod proptests {
         use super::super::{
             CharSetOf, PredicateSchema, StrSampleHint, StrSchemaOf, intersect_char_opt,
             intersect_str_sample_hints, intersect_usize_opt, non_ascii_literal_opt, union_char_opt,
+            union_non_ascii_literals,
         };
         use crate::composition::And;
         use crate::primitive::{
             AsciiLowercase, CharLiteral, CharOr, EachChar, LenBytesEither, NonEmpty,
-            NormalRelativePath, StrRule, Within,
+            NormalRelativePath, PrintableLineChar, StrRule, Within,
         };
+
+        struct AnyPropChar;
+        impl crate::primitive::CharPredicate for AnyPropChar {
+            fn test(_: char) -> bool {
+                true
+            }
+        }
+        impl CharSetOf for AnyPropChar {
+            const CHAR_SET: super::super::CharSet = super::super::CharSet::ANY;
+        }
 
         proptest::proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -5899,6 +5976,26 @@ mod proptests {
                     }
                 }
 
+                let u_any = union_non_ascii_literals(p1, a_chars.clone(), p2, b_chars.clone());
+                if (p1 && a_chars.is_none()) || (p2 && b_chars.is_none()) {
+                    proptest::prop_assert_eq!(u_any, None);
+                } else {
+                    proptest::prop_assert_eq!(u_any, u);
+                }
+                proptest::prop_assert!(<AnyPropChar as crate::primitive::CharPredicate>::test(ch));
+                proptest::prop_assert_eq!(
+                    <CharOr<AnyPropChar, CharLiteral<'é'>> as CharSetOf>::__non_ascii_literals(),
+                    None
+                );
+                proptest::prop_assert_eq!(
+                    <CharOr<CharLiteral<'é'>, AnyPropChar> as CharSetOf>::__non_ascii_literals(),
+                    None
+                );
+                proptest::prop_assert_eq!(
+                    <CharOr<PrintableLineChar, CharLiteral<'é'>> as CharSetOf>::__non_ascii_literals(),
+                    Some(vec!['é'])
+                );
+
                 let il = intersect_usize_opt(a_lens.clone(), b_lens.clone());
                 if let (Some(xs), Some(ys)) = (&a_lens, &b_lens) {
                     let expected: Vec<usize> = xs.iter().copied().filter(|x| ys.contains(x)).collect();
@@ -5926,15 +6023,27 @@ mod proptests {
                     discrete_byte_lens: a_lens,
                     non_ascii_literals: a_chars,
                     trim_mode: t1,
+                    #[cfg(feature = "unicode")]
+                    require_nfc: p1,
                 };
                 let h2 = StrSampleHint {
                     is_normal_relative_path: p2,
                     discrete_byte_lens: b_lens,
                     non_ascii_literals: b_chars,
                     trim_mode: t2,
+                    #[cfg(feature = "unicode")]
+                    require_nfc: p2,
                 };
                 let merged = intersect_str_sample_hints(h1.clone(), h2);
                 proptest::prop_assert_eq!(merged.is_normal_relative_path, p1 || p2);
+                #[cfg(feature = "unicode")]
+                {
+                    proptest::prop_assert_eq!(merged.require_nfc, p1 || p2);
+                    proptest::prop_assert!(
+                        <crate::boundary::unicode::IsNfc as StrSchemaOf>::__str_sample_hint()
+                            .require_nfc
+                    );
+                }
                 proptest::prop_assert_eq!(
                     merged.trim_mode,
                     if p1 {

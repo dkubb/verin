@@ -3650,3 +3650,91 @@ fn f32_non_dyadic_bounds_match_in_both_derived_and_public_schema_bridge() {
         assert!(!validator.is_valid(&bad_val), "expected {bad_val} invalid against {raw_schema}");
     }
 }
+
+#[cfg(feature = "proptest")]
+#[test]
+fn string_sample_hints_preserve_literals_trim_mode_and_trimmed_path_lookahead() {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+    use verin::testing::{
+        str_domain_strategy, str_domain_strategy_from_pred, str_domain_strategy_trimmed,
+    };
+
+    #[verin::domain(chars(1), bytes(3), each_char('x' | '猫'), predicate(verin::NonEmpty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Cat(String);
+
+    #[verin::domain(normalize(trim_ascii), chars(1), each_char('\x0b'), predicate(verin::NonEmpty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Vt(String);
+
+    #[verin::domain(normalize(trim), normal_relative_path, chars(5), each_char(' ' | '.' | '/'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimDotPath(String);
+
+    #[verin::domain(
+        normalize(trim),
+        normal_relative_path,
+        chars(4),
+        bytes(5),
+        each_char(' ' | '.' | '/' | 'é')
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MbTrimPath(String);
+
+    assert_eq!(Cat::try_new("猫".to_string()).unwrap().as_str(), "猫");
+    assert_eq!(Vt::try_new("\x0b".to_string()).unwrap().as_str(), "\x0b");
+    assert_eq!(TrimDotPath::try_new(". / .".to_string()).unwrap().as_str(), ". / .");
+    assert_eq!(MbTrimPath::try_new("é/ .".to_string()).unwrap().as_str(), "é/ .");
+
+    for seed in 1_u64..=64 {
+        let mut runner = TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(seed),
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        assert_eq!(
+            str_domain_strategy::<Cat>().new_tree(&mut runner).unwrap().current().as_str(),
+            "猫"
+        );
+        assert_eq!(
+            str_domain_strategy_trimmed::<Cat>().new_tree(&mut runner).unwrap().current().as_str(),
+            "猫"
+        );
+        assert_eq!(
+            str_domain_strategy_from_pred::<Cat>(false)
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str(),
+            "猫"
+        );
+        assert_eq!(
+            str_domain_strategy::<Vt>().new_tree(&mut runner).unwrap().current().as_str(),
+            "\x0b"
+        );
+        assert_eq!(
+            str_domain_strategy_trimmed::<Vt>().new_tree(&mut runner).unwrap().current().as_str(),
+            "\x0b"
+        );
+        assert_eq!(
+            str_domain_strategy_from_pred::<Vt>(true)
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str(),
+            "\x0b"
+        );
+        let mut path_tree =
+            proptest::arbitrary::any::<TrimDotPath>().new_tree(&mut runner).unwrap();
+        assert_eq!(path_tree.current().as_str().chars().count(), 5);
+        while path_tree.simplify() {
+            assert_eq!(path_tree.current().as_str().chars().count(), 5);
+        }
+        let mb_tree = proptest::arbitrary::any::<MbTrimPath>().new_tree(&mut runner).unwrap();
+        assert_eq!(mb_tree.current().as_str().chars().count(), 4);
+        assert_eq!(mb_tree.current().as_str().len(), 5);
+    }
+}
