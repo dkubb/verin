@@ -1,16 +1,22 @@
 //! Implementation of `verin::verus! { ... }`.
 //!
 //! Under ordinary `cargo` (`#[cfg(not(verus_keep_ghost))]`), parses one or more
-//! Verus-annotated `fn` items, stripping specification clauses (`requires`,
-//! `ensures`, `decreases`, `recommends`, `opens_invariants`, `no_unwind`),
-//! named return bindings (`-> (out: T)`), and `proof { ... }` blocks so the
-//! functions compile with zero Verus dependency and zero runtime overhead.
+//! Verus-annotated `fn` or `impl` items using `syn`'s Rust item/type/`where`
+//! grammar, stripping specification clauses (`requires`, `ensures`, `returns`,
+//! `default_ensures`, `decreases`, `recommends`, `opens_invariants`,
+//! `no_unwind`), named return bindings (`-> (out: T)`), ghost (`spec`/`proof`)
+//! functions, and standalone Verus `proof { ... }` statements while preserving
+//! all Rust attributes, macro definitions/invocations, type signatures, `where`
+//! bounds, and Rust struct literals/patterns named `proof`.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream verbatim to `::verin::__private::verus! { ... }`.
 
-use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::quote;
+use syn::Token;
+use syn::parse::ParseStream;
+use syn::parse::discouraged::Speculative;
 
 fn is_verus_clause(ident: &str) -> bool {
     matches!(
@@ -26,58 +32,162 @@ fn is_verus_clause(ident: &str) -> bool {
     )
 }
 
-fn is_arrow(tokens: &[TokenTree], i: usize) -> bool {
-    matches!(
-        (tokens.get(i), tokens.get(i + 1)),
-        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
-            if a.as_char() == '-' && a.spacing() == Spacing::Joint && b.as_char() == '>'
-    )
+fn is_verus_clause_peek(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    fork.parse::<syn::Ident>().is_ok_and(|id| is_verus_clause(&id.to_string()))
 }
 
-fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
+fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
+    if input.peek(syn::token::Brace) {
+        return true;
+    }
+    let fork = input.fork();
+    match fork.parse::<TokenTree>() {
+        Ok(TokenTree::Punct(p)) => matches!(
+            p.as_char(),
+            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
+        ),
+        Ok(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_clause(&s)
+        }
+        _ => false,
+    }
+}
+
+fn try_parse_named_return(input: ParseStream<'_>) -> Option<syn::Type> {
+    let fork = input.fork();
+    let group: Group = fork.parse().ok()?;
     if group.delimiter() != Delimiter::Parenthesis {
         return None;
     }
-    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-    match inner.as_slice() {
-        [TokenTree::Ident(_), TokenTree::Punct(colon), rest @ ..]
-            if colon.as_char() == ':'
-                && !rest.is_empty()
-                && !matches!(rest.first(), Some(TokenTree::Punct(p)) if p.as_char() == ':') =>
+    let ty = syn::parse::Parser::parse2(
+        |inner: ParseStream<'_>| -> syn::Result<syn::Type> {
+            let _name: syn::Ident = inner.parse()?;
+            if inner.peek(Token![::]) {
+                return Err(inner.error("path separator"));
+            }
+            let _colon: Token![:] = inner.parse()?;
+            let ty: syn::Type = inner.parse()?;
+            if !inner.is_empty() {
+                return Err(inner.error("trailing tokens"));
+            }
+            Ok(ty)
+        },
+        group.stream(),
+    )
+    .ok()?;
+    input.advance_to(&fork);
+    Some(ty)
+}
+
+fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
+    let Ok(where_tok) = input.parse::<Token![where]>() else {
+        return TokenStream::new();
+    };
+    let mut predicates: syn::punctuated::Punctuated<syn::WherePredicate, Token![,]> =
+        syn::punctuated::Punctuated::new();
+    while !input.peek(syn::token::Brace) {
+        let fork = input.fork();
+        let Ok(pred) = fork.parse::<syn::WherePredicate>() else {
+            break;
+        };
+        input.advance_to(&fork);
+        predicates.push_value(pred);
+        if let Ok(comma) = input.parse::<Token![,]>() {
+            predicates.push_punct(comma);
+        } else {
+            break;
+        }
+    }
+    quote!(#where_tok #predicates)
+}
+
+fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
+    let fork = input.fork();
+    if let Ok(body) = fork.parse::<Group>() {
+        if body.delimiter() == Delimiter::Brace {
+            input.advance_to(&fork);
+            return Ok(body);
+        }
+    }
+    if !is_verus_clause_peek(input) {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+        ));
+    }
+    while let Ok(tt) = input.parse::<TokenTree>() {
+        if let TokenTree::Group(body) = tt {
+            if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
+                return Ok(body);
+            }
+        }
+    }
+    Err(syn::Error::new(
+        Span::call_site(),
+        "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+    ))
+}
+
+fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
+    let TokenTree::Punct(hash) = &tokens[i] else {
+        return None;
+    };
+    if hash.as_char() != '#' {
+        return None;
+    }
+    match (tokens.get(i + 1), tokens.get(i + 2)) {
+        (Some(TokenTree::Group(_)), _) => Some(2),
+        (Some(TokenTree::Punct(_)), Some(TokenTree::Group(_))) => Some(3),
+        _ => None,
+    }
+}
+
+fn opaque_macro_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
+    let (TokenTree::Ident(id), Some(TokenTree::Punct(bang))) = (&tokens[i], tokens.get(i + 1))
+    else {
+        return None;
+    };
+    if bang.as_char() != '!' {
+        return None;
+    }
+    match (tokens.get(i + 2), tokens.get(i + 3)) {
+        (Some(TokenTree::Ident(_)), Some(TokenTree::Group(_))) if id == "macro_rules" => Some(4),
+        (Some(TokenTree::Group(_)), _)
+            if !matches!(
+                id.to_string().as_str(),
+                "if" | "else" | "while" | "match" | "return" | "break" | "in"
+            ) =>
         {
-            Some(rest.to_vec())
+            Some(3)
         }
         _ => None,
     }
 }
 
-fn is_macro_invocation(tokens: &[TokenTree], i: usize) -> bool {
-    matches!(
-        (tokens.get(i), tokens.get(i + 1), tokens.get(i + 2)),
-        (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
-            if bang.as_char() == '!'
-                && !matches!(
-                    id.to_string().as_str(),
-                    "if" | "else" | "while" | "match" | "return" | "break" | "in"
-                )
-    )
+fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
+    let candidate: TokenStream =
+        [proof_ident.clone(), TokenTree::Group(group.clone())].into_iter().collect();
+    syn::parse2::<syn::ExprStruct>(candidate.clone()).is_ok()
+        || matches!(
+            syn::parse::Parser::parse2(syn::Pat::parse_single, candidate),
+            Ok(syn::Pat::Struct(_))
+        )
 }
 
-fn is_struct_literal_body(group: &Group) -> bool {
-    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-    match inner.as_slice() {
-        [TokenTree::Punct(a), TokenTree::Punct(b), ..] => (a.as_char(), b.as_char()) == ('.', '.'),
-        [TokenTree::Ident(_), TokenTree::Punct(p), rest @ ..] => {
-            p.as_char() == ','
-                || (p.as_char() == ':'
-                    && !matches!(rest.first(), Some(TokenTree::Punct(q)) if q.as_char() == ':'))
-        }
-        [TokenTree::Ident(_)] => true,
-        _ => false,
+fn is_verus_proof_block(tokens: &[TokenTree], i: usize, in_brace_block: bool) -> bool {
+    if !in_brace_block {
+        return false;
     }
-}
-
-fn is_verus_proof_block(prev: Option<&TokenTree>, group: &Group) -> bool {
+    let (TokenTree::Ident(id), Some(TokenTree::Group(group))) = (&tokens[i], tokens.get(i + 1))
+    else {
+        return false;
+    };
+    if id != "proof" || group.delimiter() != Delimiter::Brace {
+        return false;
+    }
+    let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
     let allowed_prev = match prev {
         None => true,
         Some(TokenTree::Punct(p)) => p.as_char() == ';',
@@ -86,36 +196,33 @@ fn is_verus_proof_block(prev: Option<&TokenTree>, group: &Group) -> bool {
         }
         Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
     };
-    allowed_prev && !is_struct_literal_body(group)
+    allowed_prev && !is_rust_struct_lit_or_pat(&tokens[i], group)
 }
 
-fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
+fn strip_proof_blocks(stream: TokenStream, in_brace_block: bool) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        if is_macro_invocation(&tokens, i) {
-            out.push(tokens[i].clone());
-            out.push(tokens[i + 1].clone());
-            out.push(tokens[i + 2].clone());
-            i += 3;
+        if let Some(attr_len) = opaque_attr_len(&tokens, i) {
+            out.extend_from_slice(&tokens[i..i + attr_len]);
+            i += attr_len;
             continue;
         }
-        let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
-        let is_proof_block = matches!(
-            (&tokens[i], tokens.get(i + 1)),
-            (TokenTree::Ident(id), Some(TokenTree::Group(g)))
-                if id == "proof"
-                    && g.delimiter() == Delimiter::Brace
-                    && is_verus_proof_block(prev, g)
-        );
-        if is_proof_block {
+        if let Some(mac_len) = opaque_macro_len(&tokens, i) {
+            out.extend_from_slice(&tokens[i..i + mac_len]);
+            i += mac_len;
+            continue;
+        }
+        if is_verus_proof_block(&tokens, i, in_brace_block) {
             i += 2;
             continue;
         }
         match &tokens[i] {
             TokenTree::Group(g) => {
-                let mut rebuilt = Group::new(g.delimiter(), strip_proof_blocks(g.stream()));
+                let inner_is_brace = g.delimiter() == Delimiter::Brace;
+                let mut rebuilt =
+                    Group::new(g.delimiter(), strip_proof_blocks(g.stream(), inner_is_brace));
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
             }
@@ -126,173 +233,138 @@ fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
     out.into_iter().collect()
 }
 
-fn is_type_prefix(tokens: &[TokenTree], i: usize) -> bool {
-    if let Some(prev2) = i.checked_sub(2) {
-        if is_arrow(tokens, prev2)
-            || matches!(
-                (tokens.get(prev2), tokens.get(prev2 + 1)),
-                (Some(TokenTree::Punct(q)), Some(TokenTree::Ident(_))) if q.as_char() == '\''
-            )
-        {
-            return true;
+fn parse_impl_item(
+    attrs: &[syn::Attribute],
+    impl_tok: Token![impl],
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
+    let mut generics: syn::Generics = input.parse()?;
+
+    let trait_part = {
+        let fork = input.fork();
+        let bang = fork.parse::<Token![!]>().ok();
+        let trait_res = fork.parse::<syn::Path>().and_then(|path| {
+            let for_tok: Token![for] = fork.parse()?;
+            Ok((path, for_tok))
+        });
+        if let Ok((path, for_tok)) = trait_res {
+            input.advance_to(&fork);
+            quote!(#bang #path #for_tok)
+        } else {
+            TokenStream::new()
         }
-    }
-    match tokens.get(i.wrapping_sub(1)) {
-        Some(TokenTree::Punct(p)) => matches!(p.as_char(), ':' | '&' | '+' | '=' | '*'),
-        Some(TokenTree::Ident(id)) => {
-            matches!(id.to_string().as_str(), "mut" | "const" | "dyn" | "impl" | "where")
-        }
-        _ => false,
-    }
-}
-
-fn update_angle_depth(tokens: &[TokenTree], i: usize, angle_depth: &mut usize) {
-    if let TokenTree::Punct(p) = &tokens[i] {
-        if p.as_char() == '<' {
-            *angle_depth += 1;
-        } else if p.as_char() == '>' && *angle_depth > 0 && !is_arrow(tokens, i - 1) {
-            *angle_depth -= 1;
-        }
-    }
-}
-
-fn is_clause_start(tokens: &[TokenTree], i: usize, angle_depth: usize) -> bool {
-    angle_depth == 0
-        && matches!(&tokens[i], TokenTree::Ident(id) if is_verus_clause(&id.to_string()))
-        && !is_type_prefix(tokens, i)
-}
-
-fn is_ghost_fn(header: &[TokenTree], fn_pos: usize) -> bool {
-    header[..fn_pos]
-        .iter()
-        .any(|t| matches!(t, TokenTree::Ident(id) if id == "spec" || id == "proof"))
-}
-
-fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStream> {
-    let Some(fn_pos) = header.iter().position(|t| matches!(t, TokenTree::Ident(id) if id == "fn"))
-    else {
-        return Err(syn::Error::new(
-            Span::call_site(),
-            "`verin::verus!` currently supports `fn` and `impl` items",
-        ));
     };
 
-    if is_ghost_fn(header, fn_pos) {
-        return Ok(TokenStream::new());
-    }
+    let self_ty: syn::Type = input.parse()?;
+    generics.where_clause = input.parse()?;
+    let content;
+    let _brace = syn::braced!(content in input);
+    let inner_items = parse_items(&content)?;
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+    let where_clause = &generics.where_clause;
+    Ok(quote! {
+        #(#attrs)*
+        #impl_tok #lt #params #gt #trait_part #self_ty #where_clause {
+            #(#inner_items)*
+        }
+    })
+}
 
-    let Some(params_pos) = header.iter().enumerate().skip(fn_pos).find_map(|(idx, t)| {
-        matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis).then_some(idx)
-    }) else {
+fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Result<TokenStream> {
+    let vis: syn::Visibility = input.parse()?;
+    let mut is_ghost = false;
+    let mut rust_quals = Vec::<TokenStream>::new();
+
+    let fn_tok = loop {
+        if let Ok(tok) = input.parse::<Token![fn]>() {
+            break tok;
+        }
+        if let Ok(tok) = input.parse::<Token![const]>() {
+            rust_quals.push(quote!(#tok));
+        } else if let Ok(tok) = input.parse::<Token![async]>() {
+            rust_quals.push(quote!(#tok));
+        } else if let Ok(ident) = input.fork().parse::<syn::Ident>() {
+            match ident.to_string().as_str() {
+                "spec" | "proof" => {
+                    drop(input.parse::<syn::Ident>());
+                    is_ghost = true;
+                }
+                "open" | "closed" | "exec" => {
+                    drop(input.parse::<syn::Ident>());
+                }
+                _ => {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "`verin::verus!` currently supports `fn` and `impl` items",
+                    ));
+                }
+            }
+        } else {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`verin::verus!` currently supports `fn` and `impl` items",
+            ));
+        }
+    };
+
+    let fn_ident: syn::Ident = input.parse()?;
+    let generics: syn::Generics = input.parse()?;
+
+    let Ok(params_group) = input.parse::<Group>() else {
         return Err(syn::Error::new(
             Span::call_site(),
             "`verin::verus!` expected a parameter list `(...)` after `fn`",
         ));
     };
-
-    let mut plain_header: Vec<TokenTree> = header[..params_pos].to_vec();
-    let mut i = params_pos;
-    let mut angle_depth = 0_usize;
-    while i < header.len() {
-        if is_clause_start(header, i, angle_depth) {
-            break;
-        }
-        if is_arrow(header, i) {
-            plain_header.push(header[i].clone());
-            plain_header.push(header[i + 1].clone());
-            i += 2;
-            if let Some(TokenTree::Group(g)) = header.get(i) {
-                if let Some(ret_ty) = unwrap_named_return(g) {
-                    plain_header.extend(ret_ty);
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        update_angle_depth(header, i, &mut angle_depth);
-        plain_header.push(header[i].clone());
-        i += 1;
-    }
-
-    let plain_body = strip_proof_blocks(body.stream());
-    let plain_header_ts: TokenStream = plain_header.into_iter().collect();
-    Ok(quote! { #plain_header_ts { #plain_body } })
-}
-
-fn is_clause_continuation(next: Option<&TokenTree>) -> bool {
-    match next {
-        Some(TokenTree::Punct(p)) => {
-            matches!(
-                p.as_char(),
-                ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
-            )
-        }
-        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
-        Some(TokenTree::Ident(id)) => {
-            let s = id.to_string();
-            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_clause(&s)
-        }
-        _ => false,
-    }
-}
-
-fn is_impl_header(header: &[TokenTree]) -> bool {
-    header.iter().all(|t| !matches!(t, TokenTree::Ident(id) if id == "fn"))
-        && header.iter().any(|t| matches!(t, TokenTree::Ident(id) if id == "impl"))
-}
-
-fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
-    let mut plain_items = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    let mut in_clause = false;
-    let mut angle_depth = 0_usize;
-    while i < tokens.len() {
-        update_angle_depth(tokens, i, &mut angle_depth);
-        if is_clause_start(tokens, i, angle_depth) {
-            let header = &tokens[start..i];
-            let has_fn_params = header
-                .iter()
-                .position(|t| matches!(t, TokenTree::Ident(id) if id == "fn"))
-                .is_some_and(|fn_pos| {
-                    header[fn_pos..].iter().any(|t| {
-                        matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
-                    })
-                });
-            if has_fn_params {
-                in_clause = true;
-            }
-        }
-        if let TokenTree::Group(g) = &tokens[i] {
-            if g.delimiter() == Delimiter::Brace {
-                if in_clause && is_clause_continuation(tokens.get(i + 1)) {
-                    i += 1;
-                    continue;
-                }
-                let header = &tokens[start..i];
-                if is_impl_header(header) {
-                    let inner_tokens: Vec<TokenTree> = g.stream().into_iter().collect();
-                    let inner_items = strip_items(&inner_tokens)?;
-                    let header_ts: TokenStream = header.iter().cloned().collect();
-                    plain_items.push(quote! { #header_ts { #(#inner_items)* } });
-                } else {
-                    plain_items.push(strip_single_fn(header, g)?);
-                }
-                start = i + 1;
-                in_clause = false;
-                angle_depth = 0;
-            }
-        }
-        i += 1;
-    }
-
-    if start < tokens.len() {
+    if params_group.delimiter() != Delimiter::Parenthesis {
         return Err(syn::Error::new(
             Span::call_site(),
-            "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+            "`verin::verus!` expected a parameter list `(...)` after `fn`",
         ));
     }
 
+    let ret_tokens = if let Ok(arrow) = input.parse::<Token![->]>() {
+        if let Some(named_ty) = try_parse_named_return(input) {
+            quote!(#arrow #named_ty)
+        } else {
+            let ty: syn::Type = input.parse()?;
+            quote!(#arrow #ty)
+        }
+    } else {
+        TokenStream::new()
+    };
+
+    let where_tokens = parse_verus_where_clause(input);
+    let body = consume_clauses_and_body(input)?;
+
+    if is_ghost {
+        return Ok(TokenStream::new());
+    }
+
+    let plain_body = strip_proof_blocks(body.stream(), true);
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+    Ok(quote! {
+        #(#attrs)*
+        #vis #(#rust_quals)* #fn_tok #fn_ident #lt #params #gt #params_group #ret_tokens #where_tokens {
+            #plain_body
+        }
+    })
+}
+
+fn parse_items(input: ParseStream<'_>) -> syn::Result<Vec<TokenStream>> {
+    let mut plain_items = Vec::new();
+    while !input.is_empty() {
+        let attrs = input.call(syn::Attribute::parse_outer)?;
+        if let Ok(impl_tok) = input.parse::<Token![impl]>() {
+            plain_items.push(parse_impl_item(&attrs, impl_tok, input)?);
+        } else {
+            plain_items.push(parse_verus_fn(&attrs, input)?);
+        }
+    }
     Ok(plain_items)
 }
 
@@ -303,15 +375,14 @@ fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
 /// Returns a [`syn::Error`] if the input is empty or contains malformed Verus
 /// specification clauses.
 pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
-    let tokens: Vec<TokenTree> = input.clone().into_iter().collect();
-    if tokens.is_empty() {
+    if input.is_empty() {
         return Err(syn::Error::new(
             Span::call_site(),
             "`verin::verus!` requires at least one function item",
         ));
     }
 
-    let plain_items = strip_items(&tokens)?;
+    let plain_items = syn::parse::Parser::parse2(parse_items, input.clone())?;
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -344,6 +415,7 @@ mod tests {
         use super::super::expand;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn strips_free_fn_specs_named_returns_and_proof_blocks() {
             let input = quote! {
                 fn f(a: u64) -> (out: u64)
@@ -363,7 +435,6 @@ mod tests {
                 fn h(a: u64) -> [u64; 1] {
                     [a]
                 }
-                fn bracket_colon() -> [a: u64] {}
                 fn plain(a: u64) -> u64 {
                     a
                 }
@@ -373,10 +444,51 @@ mod tests {
                 {
                     x
                 }
-                fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 {
+                fn with_where_and_clause<K, returns, V>(_k: K, _r: returns, v: V) -> V
+                    where K: Copy, returns: Copy, V: Approved,
+                    requires true,
+                {
+                    v
+                }
+                fn with_where_no_comma<T>(x: T) -> T
+                    where T: Copy
+                    requires true,
+                {
+                    x
+                }
+                fn with_named_abs() -> (result: ::core::option::Option<u8>)
+                    ensures result.is_some(),
+                {
+                    Some(7)
+                }
+                fn with_const_generic() -> Holder<{ 1 + 2 }> {
+                    Holder
+                }
+                fn with_macro_ret() -> ty! { u8 } {
+                    7
+                }
+                fn with_clause_lifetimes<'requires, 'b>(s: &'requires str) -> &'b str
+                    where 'requires: 'b,
+                {
+                    s
+                }
+                fn with_hrtb<T>(x: T) -> T
+                    where T: for<'a> returns<'a>
+                {
+                    x
+                }
+                fn with_fn_trait_generic<F: Fn() -> u8, requires: Copy>(f: F, v: requires) -> (u8, requires) {
+                    (f(), v)
+                }
+                pub const fn const_exec(a: u64) -> u64 {
                     a
                 }
-                fn dash_not_arrow() -= {}
+                async fn async_exec(a: u64) -> u64 {
+                    a
+                }
+                exec fn explicit_exec(a: u64) -> u64 {
+                    a
+                }
                 fn unit_fn(a: u64) {
                     let _ = a;
                 }
@@ -388,6 +500,9 @@ mod tests {
                 }
                 fn requires(a: u64) -> u64 {
                     a
+                }
+                fn bare_hash() {
+                    #
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
@@ -402,32 +517,44 @@ mod tests {
                     }
                     fn g(a: u64) -> (u64, u64) { (a, a) }
                     fn h(a: u64) -> [u64; 1] { [a] }
-                    fn bracket_colon() -> [a: u64] {}
                     fn plain(a: u64) -> u64 { a }
                     fn empty_tuple() -> () {}
                     fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
-                    fn with_bracket_gen<[u8; 1]>(a: u64) -> u64 { a }
-                    fn dash_not_arrow() -= {}
+                    fn with_where_and_clause<K, returns, V>(_k: K, _r: returns, v: V) -> V
+                        where K: Copy, returns: Copy, V: Approved,
+                    { v }
+                    fn with_where_no_comma<T>(x: T) -> T where T: Copy { x }
+                    fn with_named_abs() -> ::core::option::Option<u8> { Some(7) }
+                    fn with_const_generic() -> Holder<{ 1 + 2 }> { Holder }
+                    fn with_macro_ret() -> ty! { u8 } { 7 }
+                    fn with_clause_lifetimes<'requires, 'b>(s: &'requires str) -> &'b str
+                        where 'requires: 'b,
+                    { s }
+                    fn with_hrtb<T>(x: T) -> T where T: for<'a> returns<'a> { x }
+                    fn with_fn_trait_generic<F: Fn() -> u8, requires: Copy>(f: F, v: requires) -> (u8, requires) {
+                        (f(), v)
+                    }
+                    pub const fn const_exec(a: u64) -> u64 { a }
+                    async fn async_exec(a: u64) -> u64 { a }
+                    fn explicit_exec(a: u64) -> u64 { a }
                     fn unit_fn(a: u64) { let _ = a; }
                     #[inline]
                     pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
                     fn requires(a: u64) -> u64 { a }
+                    fn bare_hash() { # }
                 }
             }
             .to_string();
             assert_eq!(plain_part.trim(), expected_plain);
-            let spaced_ts: proc_macro2::TokenStream =
-                "fn spaced_arrow() - > (out: u64) {}".parse().unwrap();
-            let spaced_out = expand(&spaced_ts).unwrap().to_string();
-            assert!(spaced_out.contains("- > (out : u64)"));
             assert!(verus_part.contains(&input.to_string()));
         }
 
         #[test]
         fn strips_impl_items_clause_continuations_and_ghost_fns() {
             let input = quote! {
-                impl Foo {
+                impl Holder<{ 1 + 2 }> {
                     pub open spec fn s(a: u64) -> bool { a > 0 }
+                    closed spec fn c(a: u64) -> bool { a > 0 }
                     proof fn p(a: u64) {}
                     pub fn with_match_comma(a: u64) -> (out: u64)
                         ensures match out { 0 => true, _ => true },
@@ -467,13 +594,19 @@ mod tests {
                         default_ensures { out } is Some || { out } matches None,
                     { a }
                 }
+                impl Container<fn(u8) -> u8> {
+                    pub fn f() -> (out: u8) ensures out == 7, { 7 }
+                }
+                impl<T> Trait for (T,) where T: Copy {
+                    fn t(x: T) -> T { x }
+                }
             };
             let rendered = expand(&input).unwrap().to_string();
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             let expected_plain = quote! {
                 ::verin::__verin_if_not_verus! {
-                    impl Foo {
+                    impl Holder<{ 1 + 2 }> {
                         pub fn with_match_comma(a: u64) -> u64 { a }
                         pub fn with_match_brace(a: u64) -> u64 { a }
                         pub fn with_match_clause(a: u64) -> u64 { a }
@@ -487,6 +620,12 @@ mod tests {
                         pub fn with_clause_arith_and_cast(a: u64) -> u64 { a }
                         pub fn with_matches_is_and_returns(a: Option<u64>) -> Option<u64> { a }
                     }
+                    impl Container<fn(u8) -> u8> {
+                        pub fn f() -> u8 { 7 }
+                    }
+                    impl<T> Trait for (T,) where T: Copy {
+                        fn t(x: T) -> T { x }
+                    }
                 }
             }
             .to_string();
@@ -497,24 +636,32 @@ mod tests {
                 "pub fn tight(x: &u64) -> (out:&u64) { x }".parse().unwrap();
             let tight_out = expand(&tight_ref).unwrap().to_string();
             assert!(tight_out.contains("pub fn tight (x : & u64) -> & u64 { x }"));
-            let degenerate_colon: proc_macro2::TokenStream =
-                "pub fn degen() -> (out:) {}".parse().unwrap();
-            let degen_out = expand(&degenerate_colon).unwrap().to_string();
-            assert!(degen_out.contains("-> (out :)"));
         }
 
         #[test]
-        fn preserves_nested_macros_ordinary_rust_proof_and_clause_named_return_types() {
+        #[allow(clippy::too_many_lines)]
+        fn preserves_opaque_attrs_macro_rules_ordinary_rust_proof_and_clause_aliases() {
             let input = quote! {
-                fn nested_macros(flag: bool) -> u64 {
+                fn nested_macros_and_attrs(flag: bool) -> u64 {
+                    #![allow(unused)]
+                    #[my_attr(proof { 7 })]
+                    #[cfg_attr(all(), my_attr(proof { 7 }))]
+                    struct Local;
+                    macro_rules! output {
+                        (proof { 7 }) => { 7 };
+                        () => { 0 };
+                    }
                     if !(flag) {
+                        proof { assert(true); }
+                    }
+                    if !flag {
                         proof { assert(true); }
                     }
                     let _ = flag != (false);
                     let a = my_mac!(proof { 7 });
                     let b = my_mac![proof { 7 }];
                     let c = my_mac! { proof { 7 } };
-                    a + (b) + c
+                    a + (b) + c + output! {}
                 }
                 fn ordinary_proof_syntax(proof: bool, base: proof) -> u64 {
                     if proof {
@@ -524,6 +671,14 @@ mod tests {
                     proof { ; ; }
                     proof { a + b; }
                     let _ = proof { x: 1 };
+                    let _ = [proof {}];
+                    drop(proof {});
+                    let _ = (proof {});
+                    let _ = match base {
+                        proof { x: _, .. } => 1,
+                    };
+                    proof { #[cfg(all())] x: 1 };
+                    proof { 0: 1 };
                     proof { x: !proof };
                     proof { x };
                     proof { x, y };
@@ -537,26 +692,42 @@ mod tests {
                 fn ret_alias_path() -> crate::requires { 0 }
                 fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                 fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
-                fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 requires a > 0 { a }
             };
             let rendered = expand(&input).unwrap().to_string();
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             let expected_plain = quote! {
                 ::verin::__verin_if_not_verus! {
-                    fn nested_macros(flag: bool) -> u64 {
+                    fn nested_macros_and_attrs(flag: bool) -> u64 {
+                        #![allow(unused)]
+                        #[my_attr(proof { 7 })]
+                        #[cfg_attr(all(), my_attr(proof { 7 }))]
+                        struct Local;
+                        macro_rules! output {
+                            (proof { 7 }) => { 7 };
+                            () => { 0 };
+                        }
                         if !(flag) {}
+                        if !flag {}
                         let _ = flag != (false);
                         let a = my_mac!(proof { 7 });
                         let b = my_mac![proof { 7 }];
                         let c = my_mac! { proof { 7 } };
-                        a + (b) + c
+                        a + (b) + c + output! {}
                     }
                     fn ordinary_proof_syntax(proof: bool, base: proof) -> u64 {
                         if proof {
                             #[allow(dead_code)]
                         }
                         let _ = proof { x: 1 };
+                        let _ = [proof {}];
+                        drop(proof {});
+                        let _ = (proof {});
+                        let _ = match base {
+                            proof { x: _, .. } => 1,
+                        };
+                        proof { #[cfg(all())] x: 1 };
+                        proof { 0: 1 };
                         proof { x: !proof };
                         proof { x };
                         proof { x, y };
@@ -569,7 +740,6 @@ mod tests {
                     fn ret_alias_path() -> crate::requires { 0 }
                     fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                     fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
-                    fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 { a }
                 }
             }
             .to_string();
@@ -581,18 +751,34 @@ mod tests {
         fn rejects_empty_unsupported_and_incomplete_items() {
             for bad in [
                 quote!(),
+                quote!(#!),
                 quote!(
                     struct NotAFn {}
                 ),
+                quote!(123),
                 quote!(
                     impl Foo {
                         struct BadInsideImpl {}
                     }
                 ),
+                quote!(impl<1> Foo {}),
+                quote!(impl 123 {}),
+                quote!(impl Foo where 123 {}),
+                quote!(impl Foo),
+                quote!(pub(in 123) fn bad_vis() {}),
+                quote!(fn bad_named_ty() -> (out: 123) {}),
+                quote!(fn 123() {}),
+                quote!(fn bad_gen<1>() {}),
+                quote!(fn bad_ret() -> 123 {}),
+                quote!(fn bad_params_eof),
                 quote!(fn missing_params {}),
-                quote!(fn missing_params_bracket<[u8; 1]> {}),
+                quote!(fn missing_params_generic<T> {}),
                 quote!(pub(crate) fn missing_params_after_vis {}),
                 quote!(fn trailing_no_body(x: u64)),
+                quote!(fn trailing_paren(x: u64) ()),
+                quote!(fn trailing_clause_no_body(x: u64) requires x > 0),
+                quote!(fn bad_trailing_clause(x: u64) bogus {}),
+                quote!(fn bad_named_ret() -> (out: u64, extra) {}),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
@@ -638,20 +824,39 @@ mod proptests {
                         ensures true,
                     { (a, a) }
                     fn arr(a: u64) -> [u64; 1] { [a] }
-                    fn bracket_colon() -> [a: u64] {}
                     fn plain(a: u64) -> u64 { a }
                     fn empty_ret() -> () {}
                     fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
-                    fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
-                    fn dash_non_arrow() -= {}
+                    fn with_where_clause<K, returns, V>(_k: K, _r: returns, v: V) -> V
+                        where K: Copy, returns: Copy, V: Approved,
+                        requires true,
+                    { v }
+                    fn with_where_no_comma<T>(x: T) -> T where T: Copy requires true { x }
+                    fn with_named_abs() -> (result: ::core::option::Option<u8>)
+                        ensures result.is_some(),
+                    { Some(7) }
+                    fn with_const_gen() -> Holder<{ 1 + 2 }> { Holder }
+                    fn with_mac_ret() -> ty! { u8 } { 7 }
+                    fn with_clause_lt<'requires, 'b>(s: &'requires str) -> &'b str
+                        where 'requires: 'b,
+                    { s }
+                    fn with_hrtb<T>(x: T) -> T where T: for<'a> returns<'a> { x }
+                    fn with_fn_gen<F: Fn() -> u8, requires: Copy>(f: F, v: requires) -> (u8, requires) {
+                        (f(), v)
+                    }
+                    pub const fn const_exec(a: u64) -> u64 { a }
+                    async fn async_exec(a: u64) -> u64 { a }
+                    exec fn explicit_exec(a: u64) -> u64 { a }
                     fn unit_fn(a: u64) { let _ = a; }
                     #[inline]
                     pub(crate) fn attr_named(a: u64) -> (out: (u64, u64))
                         requires a > 0,
                     { (a, a) }
                     fn requires(a: u64) -> u64 { a }
-                    impl #ty_name {
+                    fn bare_hash() { # }
+                    impl #ty_name<{ 1 + 2 }> {
                         pub open spec fn s(a: u64) -> bool { a > 0 }
+                        closed spec fn c(a: u64) -> bool { a > 0 }
                         proof fn p(a: u64) {}
                         pub fn m_comma(a: u64) -> (out: u64)
                             ensures match out { 0 => true, _ => true },
@@ -683,19 +888,42 @@ mod proptests {
                             default_ensures { out } is Some || { out } matches None,
                         { a }
                     }
+                    impl Container<fn(u8) -> u8> {
+                        pub fn f() -> (out: u8) ensures out == 7, { 7 }
+                    }
+                    impl<T> Trait for (T,) where T: Copy {
+                        fn t(x: T) -> T { x }
+                    }
                     fn nested_mac(flag: bool) -> u64 {
+                        #![allow(unused)]
+                        #[my_attr(proof { #bound })]
+                        #[cfg_attr(all(), my_attr(proof { #bound }))]
+                        struct Local;
+                        macro_rules! output {
+                            (proof { #bound }) => { #bound };
+                            () => { 0 };
+                        }
                         if !(flag) { proof { assert(true); } }
+                        if !flag { proof { assert(true); } }
                         let _ = flag != (false);
                         let a = my_mac!(proof { #bound });
                         let b = my_mac![proof { #bound }];
                         let c = my_mac! { proof { #bound } };
-                        a + (b) + c
+                        a + (b) + c + output! {}
                     }
                     fn ordinary_proof(proof: bool, base: proof) -> u64 {
                         if proof { #[allow(dead_code)] proof { assert(true); } }
                         proof { ; ; }
                         proof { a + b; }
                         let _ = proof { x: 1 };
+                        let _ = [proof {}];
+                        drop(proof {});
+                        let _ = (proof {});
+                        let _ = match base {
+                            proof { x: _, .. } => 1,
+                        };
+                        proof { #[cfg(all())] x: 1 };
+                        proof { 0: 1 };
                         proof { x: !proof };
                         proof { x };
                         proof { x, y };
@@ -709,7 +937,6 @@ mod proptests {
                     fn ret_alias_path() -> crate::requires { 0 }
                     fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                     fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
-                    fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 requires a > 0 { a }
                 };
                 let rendered = expand(&input).unwrap().to_string();
 
@@ -724,17 +951,32 @@ mod proptests {
                         }
                         fn tup(a: u64) -> (u64, u64) { (a, a) }
                         fn arr(a: u64) -> [u64; 1] { [a] }
-                        fn bracket_colon() -> [a: u64] {}
                         fn plain(a: u64) -> u64 { a }
                         fn empty_ret() -> () {}
                         fn with_where<T>(x: T) -> T where T: core::fmt::Debug { x }
-                        fn with_bracket<[u8; 1]>(a: u64) -> u64 { a }
-                        fn dash_non_arrow() -= {}
+                        fn with_where_clause<K, returns, V>(_k: K, _r: returns, v: V) -> V
+                            where K: Copy, returns: Copy, V: Approved,
+                        { v }
+                        fn with_where_no_comma<T>(x: T) -> T where T: Copy { x }
+                        fn with_named_abs() -> ::core::option::Option<u8> { Some(7) }
+                        fn with_const_gen() -> Holder<{ 1 + 2 }> { Holder }
+                        fn with_mac_ret() -> ty! { u8 } { 7 }
+                        fn with_clause_lt<'requires, 'b>(s: &'requires str) -> &'b str
+                            where 'requires: 'b,
+                        { s }
+                        fn with_hrtb<T>(x: T) -> T where T: for<'a> returns<'a> { x }
+                        fn with_fn_gen<F: Fn() -> u8, requires: Copy>(f: F, v: requires) -> (u8, requires) {
+                            (f(), v)
+                        }
+                        pub const fn const_exec(a: u64) -> u64 { a }
+                        async fn async_exec(a: u64) -> u64 { a }
+                        fn explicit_exec(a: u64) -> u64 { a }
                         fn unit_fn(a: u64) { let _ = a; }
                         #[inline]
                         pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
                         fn requires(a: u64) -> u64 { a }
-                        impl #ty_name {
+                    fn bare_hash() { # }
+                        impl #ty_name<{ 1 + 2 }> {
                             pub fn m_comma(a: u64) -> u64 { a }
                             pub fn m_brace(a: u64) -> u64 { a }
                             pub fn m_clause(a: u64) -> u64 { a }
@@ -748,17 +990,40 @@ mod proptests {
                             pub fn clause_arith_and_cast(a: u64) -> u64 { a }
                             pub fn matches_is_returns(a: Option<u64>) -> Option<u64> { a }
                         }
+                        impl Container<fn(u8) -> u8> {
+                            pub fn f() -> u8 { 7 }
+                        }
+                        impl<T> Trait for (T,) where T: Copy {
+                            fn t(x: T) -> T { x }
+                        }
                         fn nested_mac(flag: bool) -> u64 {
+                            #![allow(unused)]
+                            #[my_attr(proof { #bound })]
+                            #[cfg_attr(all(), my_attr(proof { #bound }))]
+                            struct Local;
+                            macro_rules! output {
+                                (proof { #bound }) => { #bound };
+                                () => { 0 };
+                            }
                             if !(flag) {}
+                            if !flag {}
                             let _ = flag != (false);
                             let a = my_mac!(proof { #bound });
                             let b = my_mac![proof { #bound }];
                             let c = my_mac! { proof { #bound } };
-                            a + (b) + c
+                            a + (b) + c + output! {}
                         }
                         fn ordinary_proof(proof: bool, base: proof) -> u64 {
                             if proof { #[allow(dead_code)] }
                             let _ = proof { x: 1 };
+                            let _ = [proof {}];
+                            drop(proof {});
+                            let _ = (proof {});
+                            let _ = match base {
+                                proof { x: _, .. } => 1,
+                            };
+                            proof { #[cfg(all())] x: 1 };
+                            proof { 0: 1 };
                             proof { x: !proof };
                             proof { x };
                             proof { x, y };
@@ -771,7 +1036,6 @@ mod proptests {
                         fn ret_alias_path() -> crate::requires { 0 }
                         fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                         fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
-                        fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 { a }
                     }
                 }
                 .to_string();
@@ -783,23 +1047,31 @@ mod proptests {
                 let expected_tight = format!("pub fn tight_{suffix} (x : & u64) -> & u64 {{ x }}");
                 let tight_out = expand(&tight_ts).unwrap().to_string();
                 prop_assert!(tight_out.contains(&expected_tight));
-                let degen_src = format!("pub fn degen_{suffix}() -> (out:) {{}}");
-                let degen_ts: proc_macro2::TokenStream = degen_src.parse().unwrap();
-                let degen_out = expand(&degen_ts).unwrap().to_string();
-                prop_assert!(degen_out.contains("-> (out :)"));
-                let spaced_src = format!("fn spaced_{suffix}() - > (out: u64) {{}}");
-                let spaced_ts: proc_macro2::TokenStream = spaced_src.parse().unwrap();
-                let spaced_out = expand(&spaced_ts).unwrap().to_string();
-                prop_assert!(spaced_out.contains("- > (out : u64)"));
 
                 for bad in [
                     quote!(),
+                    quote!(#!),
                     quote!(struct #ty_name {}),
+                    quote!(123),
                     quote!(impl #ty_name { struct Bad {} }),
+                    quote!(impl<1> #ty_name {}),
+                    quote!(impl 123 {}),
+                    quote!(impl #ty_name where 123 {}),
+                    quote!(impl #ty_name),
+                    quote!(pub(in 123) fn #fn_name() {}),
+                    quote!(fn #fn_name() -> (out: 123) {}),
+                    quote!(fn 123() {}),
+                    quote!(fn #fn_name<1>() {}),
+                    quote!(fn #fn_name() -> 123 {}),
+                    quote!(fn #fn_name),
                     quote!(fn #fn_name {}),
-                    quote!(fn #fn_name<[u8; 1]> {}),
+                    quote!(fn #fn_name<T> {}),
                     quote!(pub(crate) fn #fn_name {}),
                     quote!(fn #fn_name(x: u64)),
+                    quote!(fn #fn_name(x: u64) ()),
+                    quote!(fn #fn_name(x: u64) requires x > 0),
+                    quote!(fn #fn_name(x: u64) bogus {}),
+                    quote!(fn #fn_name() -> (out: u64, extra) {}),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());

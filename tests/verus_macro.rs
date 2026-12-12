@@ -139,3 +139,202 @@ fn verus_macro_preserves_nested_macros_ordinary_rust_proof_and_clause_aliases() 
         (1, 2, 3, 4, 5, 6, 7, 8)
     );
 }
+
+#[test]
+#[allow(
+    non_camel_case_types,
+    dead_code,
+    unused_braces,
+    unused_parens,
+    unused_macros,
+    clippy::too_many_lines,
+    clippy::elidable_lifetime_names,
+    clippy::init_numbered_fields,
+    clippy::unnecessary_operation,
+    clippy::drop_non_drop,
+    clippy::match_single_binding,
+    clippy::unnecessary_wraps
+)]
+fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
+    use core::cell::Cell;
+
+    struct Holder<const N: usize>;
+    struct Container<T>(T);
+    trait Approved {}
+    struct Tagged;
+    impl Approved for Tagged {}
+    trait returns<'a> {}
+    impl<'a> returns<'a> for u8 {}
+
+    macro_rules! ty_brace {
+        ($t:ty) => {
+            $t
+        };
+    }
+
+    struct EmptyProof {}
+    struct proof {
+        n: u8,
+    }
+    fn bump(t: &Cell<u8>) -> u8 {
+        t.set(t.get() + 7);
+        3
+    }
+
+    mod tuple_proof {
+        use core::cell::Cell;
+        pub struct proof(pub u8);
+        pub fn bump_tuple(t: &Cell<u8>) -> u8 {
+            t.set(t.get() + 5);
+            1
+        }
+        verin::verus! {
+            pub fn run(t: &Cell<u8>) {
+                let _ = proof { 0: bump_tuple(t) };
+                proof { 0: bump_tuple(t) };
+            }
+        }
+    }
+
+    mod empty_proof {
+        pub struct proof {}
+        macro_rules! forward_expr {
+            ($e:expr) => {
+                verin::verus! {
+                    pub fn from_expr() -> proof { $e }
+                }
+            };
+        }
+        macro_rules! forward_block {
+            ($b:block) => {
+                verin::verus! {
+                    pub fn from_block() -> proof { $b }
+                }
+            };
+        }
+        forward_expr!(proof {});
+        forward_block!({ proof {} });
+
+        verin::verus! {
+            pub fn exercise(unit: proof) -> u8 {
+                let _: [proof; 1] = [proof {}];
+                drop(proof {});
+                let _: proof = (proof {});
+                match unit {
+                    proof {} => 7,
+                }
+            }
+        }
+    }
+
+    verin::verus! {
+        fn const_generic_ret() -> Holder<{ 1 + 2 }> {
+            Holder
+        }
+
+        fn macro_brace_ret() -> ty_brace! { u8 } {
+            7
+        }
+
+        fn named_absolute_ret() -> (result: ::core::option::Option<u8>)
+            ensures result.is_some(),
+        {
+            Some(7)
+        }
+
+        fn clause_lifetimes<'requires, 'returns, 'b>(
+            s: &'requires str,
+            _t: &'returns str,
+        ) -> &'b str
+            where 'requires: 'b,
+        {
+            s
+        }
+
+        fn hrtb_clause_trait<T>(x: T) -> T
+            where T: for<'a> returns<'a>
+        {
+            x
+        }
+
+        fn fn_trait_then_clause_generic<F: Fn() -> u8, requires: Copy>(
+            f: F,
+            v: requires,
+        ) -> (u8, requires) {
+            (f(), v)
+        }
+
+        fn where_preserves_trailing_bounds<K, returns, V>(_k: K, reply: returns, v: V) -> (returns, returns, V)
+            where K: Copy, returns: Copy, V: Approved,
+        {
+            (reply, reply, v)
+        }
+
+        fn local_macro_defs_are_opaque(t: &Cell<u8>) -> ((u8, u8), (u8, u8), (u8, u8)) {
+            macro_rules! m_paren ( (proof { 7 }) => { 7 }; () => { 0 }; );
+            macro_rules! m_bracket [ (proof { 7 }) => { 7 }; () => { 0 }; ];
+            macro_rules! m_brace { (proof { 7 }) => { 7 }; () => { 0 }; }
+            macro_rules! m_body {
+                () => {
+                    proof { #[cfg(all())] n: bump(t) }
+                };
+            }
+            let _ = m_body!();
+            (
+                (m_paren!(), m_paren!(proof { 7 })),
+                (m_bracket!(), m_bracket!(proof { 7 })),
+                (m_brace!(), m_brace!(proof { 7 })),
+            )
+        }
+
+        fn proof_field_variants(t: &Cell<u8>) {
+            proof { #[cfg(all())] n: bump(t) };
+            proof { #[allow(non_snake_case)] n: bump(t) };
+            proof { n: ::core::convert::identity(bump(t)) };
+            #[cfg(all())]
+            proof { #[cfg(all())] n: bump(t) };
+            let _ = [proof { #[cfg(all())] n: bump(t) }];
+            drop(proof { #[cfg(all())] n: bump(t) });
+            let _ = (proof { #[cfg(all())] n: bump(t) },);
+            let f = || {
+                proof { #[cfg(all())] n: bump(t) };
+            };
+            f();
+        }
+
+        impl Holder<{ 1 + 2 }> {
+            fn value() -> u8 { 7 }
+        }
+
+        impl Container<fn(u8) -> u8> {
+            fn seven() -> (out: u8) ensures out == 7, { 7 }
+        }
+    }
+
+    let _: Holder<3> = const_generic_ret();
+    assert_eq!(Holder::<3>::value(), 7);
+    assert_eq!(Container::<fn(u8) -> u8>::seven(), 7);
+    assert_eq!(macro_brace_ret(), 7);
+    assert_eq!(named_absolute_ret(), Some(7));
+    assert_eq!(clause_lifetimes("ok", "ok"), "ok");
+    assert_eq!(hrtb_clause_trait(7u8), 7);
+    assert_eq!(fn_trait_then_clause_generic(|| 7, 3u8), (7, 3));
+    let (r1, r2, _) = where_preserves_trailing_bounds(1u8, 2u8, Tagged);
+    assert_eq!((r1, r2), (2, 2));
+
+    let t = Cell::new(0);
+    assert_eq!(local_macro_defs_are_opaque(&t), ((0, 7), (0, 7), (0, 7)));
+    assert_eq!(t.get(), 7);
+
+    let t2 = Cell::new(0);
+    proof_field_variants(&t2);
+    assert_eq!(t2.get(), 56);
+
+    let t3 = Cell::new(0);
+    tuple_proof::run(&t3);
+    assert_eq!(t3.get(), 10);
+
+    let _ = empty_proof::from_expr();
+    let _ = empty_proof::from_block();
+    assert_eq!(empty_proof::exercise(empty_proof::proof {}), 7);
+}
