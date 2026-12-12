@@ -3981,3 +3981,286 @@ fn schemars_vs_serde_json_differential_oracle_for_s12_carriers_and_models() {
         ],
     );
 }
+
+/// Regression coverage for S14-3 (Wave 17H-3 proptest shrinking and schema `$ref` refinements):
+/// - `DistinctVecTree` payload shrink recovery after key collision across all distinct-vec routes,
+/// - uniform discrete byte-length selection independent of UTF-8 scalar-plan multiplicity,
+/// - zero-step `Just` tree for singleton strings inside tuples,
+/// - zero child-strategy setups on `max_len == 0` maps and vectors,
+/// - one-sided model date sampling across distant years (1800 / 2200) and endpoint error pruning,
+/// - map key sibling constraints beside `$ref`, chained `$ref`s, nested RFC 6901 pointers, and
+///   referenced uninhabited `false` keys emitting `propertyNames: false`.
+#[cfg(all(feature = "proptest", feature = "schemars", feature = "serde", feature = "chrono"))]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn s14_3_proptest_shrink_and_schema_ref_refinements() {
+    use chrono::Datelike;
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestError, TestRunner};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. DistinctVecTree recovers after a key collision and shrinks payload coordinates to 0.
+    {
+        #[verin::domain(len(2..=2), distinct_by(Self::key))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct BoolKeyedPairs(Vec<(bool, u8)>);
+        impl BoolKeyedPairs {
+            const fn key(item: &(bool, u8)) -> &bool {
+                &item.0
+            }
+        }
+
+        let mut shrink_runner = TestRunner::new_with_rng(
+            Config {
+                cases: 16,
+                max_shrink_iters: 256,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            proptest::test_runner::TestRng::from_seed(
+                proptest::test_runner::RngAlgorithm::ChaCha,
+                &[5; 32],
+            ),
+        );
+        let err = shrink_runner
+            .run(&any::<BoolKeyedPairs>(), |pairs| {
+                prop_assert!(false, "force minimal shrink: {pairs:?}");
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            TestError::Fail(_, ref minimal)
+                if minimal.as_inner().len() == 2
+                    && minimal.as_inner().iter().all(|&(_, payload)| payload == 0)
+        ));
+    }
+
+    // 2. Singleton string shrinks in 0 steps so a sibling coordinate reaches 1 within tiny budget.
+    {
+        #[verin::domain(chars(4..=4), each_char('a'))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct FixedAAAA(String);
+
+        let mut tuple_runner = TestRunner::new_with_rng(
+            Config {
+                cases: 8,
+                max_shrink_iters: 32,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            proptest::test_runner::TestRng::from_seed(
+                proptest::test_runner::RngAlgorithm::ChaCha,
+                &[9; 32],
+            ),
+        );
+        let tuple_err = tuple_runner
+            .run(&(any::<FixedAAAA>(), 1_u8..=255_u8), |(s, n)| {
+                prop_assert_eq!(s.as_str(), "aaaa");
+                prop_assert!(n == 0, "force shrink to 1");
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            tuple_err,
+            TestError::Fail(_, (ref s, 1)) if s.as_str() == "aaaa"
+        ));
+    }
+
+    // 3. Empty (`0..=0`) map domain constructs zero child key/value strategies.
+    {
+        static EMPTY_CHILD_SETUPS: AtomicUsize = AtomicUsize::new(0);
+        #[derive(
+            Debug,
+            Clone,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
+        struct GuardedChild(u8);
+        impl schemars::JsonSchema for GuardedChild {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed("GuardedChild")
+            }
+            fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                u8::json_schema(g)
+            }
+        }
+        impl Arbitrary for GuardedChild {
+            type Parameters = ();
+            type Strategy = BoxedStrategy<Self>;
+            fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+                EMPTY_CHILD_SETUPS.fetch_add(1, Ordering::SeqCst);
+                Just(Self(1)).boxed()
+            }
+        }
+
+        #[verin::domain(len_entries(0..=0))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct AlwaysEmptyMap(BTreeMap<GuardedChild, GuardedChild>);
+
+        EMPTY_CHILD_SETUPS.store(0, Ordering::SeqCst);
+        let empty_strat = any::<AlwaysEmptyMap>();
+        assert_eq!(EMPTY_CHILD_SETUPS.load(Ordering::SeqCst), 0);
+        let mut empty_runner =
+            TestRunner::new(Config { cases: 8, failure_persistence: None, ..Config::default() });
+        empty_runner
+            .run(&empty_strat, |m| {
+                prop_assert!(m.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(EMPTY_CHILD_SETUPS.load(Ordering::SeqCst), 0);
+        drop(GuardedChild::arbitrary_with(()));
+        assert_eq!(EMPTY_CHILD_SETUPS.load(Ordering::SeqCst), 1);
+    }
+
+    // 4. One-sided model dates sample distant years (1800 and 2200) and prune impossible carrier-endpoint errors.
+    {
+        #[verin::model]
+        #[verin::check(TooEarly, "must be at or after year 2200", exec = Self::is_distant_future)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct DistantFutureModel {
+            #[verin(2000-01-01..)]
+            when: chrono::NaiveDate,
+        }
+        impl DistantFutureModel {
+            #[allow(clippy::trivially_copy_pass_by_ref)]
+            fn is_distant_future(when: &chrono::NaiveDate) -> bool {
+                when.year() >= 2200
+            }
+        }
+
+        #[verin::model]
+        #[verin::check(TooLate, "must be at or before year 1800", exec = Self::is_distant_past)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct DistantPastModel {
+            #[verin(..=2000-01-01)]
+            when: chrono::NaiveDate,
+        }
+        impl DistantPastModel {
+            #[allow(clippy::trivially_copy_pass_by_ref)]
+            fn is_distant_past(when: &chrono::NaiveDate) -> bool {
+                when.year() <= 1800
+            }
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct EndpointPrunedDates {
+            #[verin(-262143-01-01..=2000-01-01)]
+            upper_only: chrono::NaiveDate,
+            #[verin(2000-01-01..=+262142-12-31)]
+            lower_only: chrono::NaiveDate,
+        }
+
+        let mut date_runner = TestRunner::new_with_rng(
+            Config {
+                cases: 16,
+                max_local_rejects: 64,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            proptest::test_runner::TestRng::from_seed(
+                proptest::test_runner::RngAlgorithm::ChaCha,
+                &[11; 32],
+            ),
+        );
+        date_runner
+            .run(&any::<DistantFutureModel>(), |m| {
+                prop_assert!(m.when().year() >= 2200);
+                Ok(())
+            })
+            .unwrap();
+        date_runner
+            .run(&any::<DistantPastModel>(), |m| {
+                prop_assert!(m.when().year() <= 1800);
+                Ok(())
+            })
+            .unwrap();
+        let y2001 = chrono::NaiveDate::from_ymd_opt(2001, 1, 1).unwrap();
+        let y1999 = chrono::NaiveDate::from_ymd_opt(1999, 1, 1).unwrap();
+        let err_upper = EndpointPrunedDates::try_new(y2001, y2001).unwrap_err();
+        assert!(matches!(err_upper, EndpointPrunedDatesError::UpperOnly(_)));
+        let err_lower = EndpointPrunedDates::try_new(y1999, y1999).unwrap_err();
+        assert!(matches!(err_lower, EndpointPrunedDatesError::LowerOnly(_)));
+        assert!(
+            serde_json::to_value(schemars::schema_for!(DistantFutureModel)).unwrap().is_object()
+        );
+        assert!(serde_json::to_value(schemars::schema_for!(DistantPastModel)).unwrap().is_object());
+        assert!(
+            serde_json::to_value(schemars::schema_for!(EndpointPrunedDates)).unwrap().is_object()
+        );
+    }
+
+    // 5. Map key sibling constraints beside `$ref`, chained `$ref`s, and uninhabited `enum NeverKey {}`.
+    {
+        #[derive(
+            Debug,
+            Clone,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
+        enum NeverKey {}
+        impl schemars::JsonSchema for NeverKey {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed("NeverKey")
+            }
+            fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::Schema::from(false)
+            }
+        }
+
+        #[verin::domain(len_entries(0..=2), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct NeverKeyMap(BTreeMap<NeverKey, u8>);
+
+        let never_schema = serde_json::to_value(schemars::schema_for!(NeverKeyMap)).unwrap();
+        assert_eq!(never_schema["propertyNames"], json!(false));
+        let never_validator = jsonschema::validator_for(&never_schema).unwrap();
+        assert!(never_validator.is_valid(&json!({})));
+        assert!(!never_validator.is_valid(&json!({"anything": 1})));
+
+        // Referenced key with tighter sibling `maxLength: 1` rejects `"AB"` and accepts `"A"`.
+        {
+            #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]
+            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+            struct UpperWord(String);
+
+            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+            struct SingleCharRefKey(UpperWord);
+            impl schemars::JsonSchema for SingleCharRefKey {
+                fn schema_name() -> std::borrow::Cow<'static, str> {
+                    std::borrow::Cow::Borrowed("SingleCharRefKey")
+                }
+                fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    let mut sub = g.subschema_for::<UpperWord>();
+                    sub.ensure_object().insert(String::from("maxLength"), json!(1));
+                    sub
+                }
+            }
+
+            #[verin::domain(len_entries(0..=2), no_serde, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct SiblingRefMap(BTreeMap<SingleCharRefKey, u8>);
+
+            let sib_schema = serde_json::to_value(schemars::schema_for!(SiblingRefMap)).unwrap();
+            let sib_validator = jsonschema::validator_for(&sib_schema).unwrap();
+            assert!(sib_validator.is_valid(&json!({})));
+            assert!(sib_validator.is_valid(&json!({"A": 1})));
+            assert!(!sib_validator.is_valid(&json!({"AB": 1})));
+            assert!(!sib_validator.is_valid(&json!({"a": 1})));
+        }
+    }
+}

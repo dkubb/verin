@@ -223,7 +223,17 @@ impl Parse for FieldConstraint {
                         "date range minimum must be less than or equal to maximum",
                     )
                 })?;
-                Self::DateRange(ordered)
+                if *min_days.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS
+                    && *max_days.as_inner() < verin_core::NAIVE_DATE_MAX_CE_DAYS
+                {
+                    Self::DateAtMost(max_days)
+                } else if *max_days.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS
+                    && *min_days.as_inner() > verin_core::NAIVE_DATE_MIN_CE_DAYS
+                {
+                    Self::DateAtLeast(min_days)
+                } else {
+                    Self::DateRange(ordered)
+                }
             } else if input.parse::<Token![..]>().is_ok() {
                 if !input.is_empty() {
                     return Err(input
@@ -482,12 +492,12 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
         }
         FieldConstraint::DateAtLeast(min) => {
             let min = *min.as_inner();
-            let max = min.saturating_add(36_500);
+            let max = verin_core::NAIVE_DATE_MAX_CE_DAYS;
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtMost(max) => {
             let max = *max.as_inner();
-            let min = max.saturating_sub(36_500);
+            let min = verin_core::NAIVE_DATE_MIN_CE_DAYS;
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::LenItems(range) => {
@@ -1792,6 +1802,19 @@ mod tests {
                 );
                 assert_eq!(parse(quote!(2025 - 01 - 01..)), "DateAtLeast(739252)");
                 assert_eq!(parse(quote!(..=2035 - 12 - 31)), "DateAtMost(743268)");
+                assert_eq!(parse(quote!(-262143 - 01 - 01..=2025 - 01 - 01)), "DateAtMost(739252)");
+                assert_eq!(
+                    parse(quote!(2025 - 01 - 01..=+262142 - 12 - 31)),
+                    "DateAtLeast(739252)"
+                );
+                assert_eq!(
+                    parse(quote!(-262143 - 01 - 01..=+262142 - 12 - 31)),
+                    format!(
+                        "DateRange({},{})",
+                        verin_core::NAIVE_DATE_MIN_CE_DAYS,
+                        verin_core::NAIVE_DATE_MAX_CE_DAYS
+                    )
+                );
                 assert_eq!(parse(quote!(len(1..=3))), "LenItems(1,3)");
                 assert_eq!(parse(quote!(len_entries(0..=8))), "LenEntries(0,8)");
                 assert_eq!(parse(quote!(bytes(1..=16))), "Bytes(1,16)");
@@ -3023,6 +3046,22 @@ mod proptests {
                     );
                     prop_assert_eq!(parse(quote!(2025 - 01 - 01..)), "DateAtLeast(739252)");
                     prop_assert_eq!(parse(quote!(..=2035 - 12 - 31)), "DateAtMost(743268)");
+                    prop_assert_eq!(
+                        parse(quote!(-262143 - 01 - 01..=2025 - 01 - 01)),
+                        "DateAtMost(739252)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(2025 - 01 - 01..=+262142 - 12 - 31)),
+                        "DateAtLeast(739252)"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(-262143 - 01 - 01..=+262142 - 12 - 31)),
+                        format!(
+                            "DateRange({},{})",
+                            verin_core::NAIVE_DATE_MIN_CE_DAYS,
+                            verin_core::NAIVE_DATE_MAX_CE_DAYS
+                        )
+                    );
 
                     prop_assert_eq!(
                         parse(quote!(len(#min_len..=#max_len))),

@@ -33,9 +33,18 @@ const MAX_COLLECTION_EXACT_UPPER: usize = 64;
 const MAX_STR_SAMPLE_SPAN: usize = 64;
 const MAX_STR_EXACT_UPPER: usize = 256;
 
-fn collection_len_strategy(min_len: usize, max_len: usize) -> Option<BoxedStrategy<usize>> {
+enum CollectionLenPlan {
+    Reject,
+    Zero,
+    Bounded(BoxedStrategy<usize>),
+}
+
+fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     if min_len > max_len {
-        return None;
+        return CollectionLenPlan::Reject;
+    }
+    if max_len == 0 {
+        return CollectionLenPlan::Zero;
     }
     let span_hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN));
     let mid = min_len.midpoint(span_hi);
@@ -43,7 +52,7 @@ fn collection_len_strategy(min_len: usize, max_len: usize) -> Option<BoxedStrate
     if max_len > span_hi && max_len <= MAX_COLLECTION_EXACT_UPPER {
         edges.push(max_len);
     }
-    Some(
+    CollectionLenPlan::Bounded(
         proptest::prop_oneof![
             2 => proptest::sample::select(edges),
             6 => min_len..=span_hi,
@@ -256,6 +265,83 @@ fn pick_pool_char(
         .unwrap_or(fallback)
 }
 
+fn collect_dp_transitions(
+    plan: &Utf8Pools,
+    dp: &[u8],
+    stride: usize,
+    is_edge: bool,
+    rem: (usize, usize),
+    prev_was_slash: bool,
+    out: &str,
+) -> ([(bool, usize); 5], usize) {
+    let (rem_c, rem_b) = rem;
+    let mask = if is_edge { plan.edge_mask } else { plan.mid_mask };
+    let mut all = [(false, 0_usize); 5];
+    let mut all_len = 0_usize;
+    for w in 1_usize..=4 {
+        let dp_ok = if rem_c == 0 {
+            rem_b == w
+        } else {
+            rem_b >= w && (dp[rem_c * stride + (rem_b - w)] & 0b01) != 0
+        };
+        if (mask & (1_u8 << (w - 1))) != 0 && dp_ok {
+            all[all_len] = (false, w);
+            all_len += 1;
+        }
+    }
+    if !is_edge
+        && plan.allow_slash
+        && !prev_was_slash
+        && (dp[rem_c * stride + (rem_b - 1)] & 0b10) != 0
+        && !matches!(out.rsplit('/').next(), Some("." | ".."))
+    {
+        all[all_len] = (true, 1);
+        all_len += 1;
+    }
+    (all, all_len)
+}
+
+fn try_unique_dp_string(nc: usize, nb: usize, plan: &Utf8Pools, dp: &[u8]) -> Option<String> {
+    let stride = nb + 1;
+    let mut out = String::with_capacity(nb);
+    let mut rem_c = nc;
+    let mut rem_b = nb;
+    let mut prev_was_slash = false;
+    let edge_w1_only_dot = !plan.edge_pools[0].iter().any(|&c| c != '.');
+    for idx in 0..nc {
+        rem_c -= 1;
+        let is_edge = idx == 0 || idx + 1 == nc;
+        let (all, all_len) =
+            collect_dp_transitions(plan, dp, stride, is_edge, (rem_c, rem_b), prev_was_slash, &out);
+        if all_len != 1 {
+            return None;
+        }
+        let (is_slash, w) = all[0];
+        if is_slash {
+            out.push('/');
+            prev_was_slash = true;
+        } else {
+            let pool = if is_edge { &plan.edge_pools[w - 1] } else { &plan.mid_pools[w - 1] };
+            let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
+            let mut count = 0_usize;
+            let mut chosen = '\0';
+            for &ch in pool {
+                if !plan.is_path || !is_path_bad_char(ch, nc, idx, &out, next_forced_dot) {
+                    count += 1;
+                    if count > 1 {
+                        return None;
+                    }
+                    chosen = ch;
+                }
+            }
+            out.push(chosen);
+            prev_was_slash = false;
+        }
+        rem_b -= w;
+    }
+    Some(out)
+}
+
 fn synthesize_dp(
     nc: usize,
     nb: usize,
@@ -272,29 +358,8 @@ fn synthesize_dp(
     for (idx, &(t_pick, ch_pick)) in choices.iter().take(nc).enumerate() {
         rem_c -= 1;
         let is_edge = idx == 0 || idx + 1 == nc;
-        let mask = if is_edge { plan.edge_mask } else { plan.mid_mask };
-        let mut all = [(false, 0_usize); 5];
-        let mut all_len = 0_usize;
-        for w in 1_usize..=4 {
-            let dp_ok = if rem_c == 0 {
-                rem_b == w
-            } else {
-                rem_b >= w && (dp[rem_c * stride + (rem_b - w)] & 0b01) != 0
-            };
-            if (mask & (1_u8 << (w - 1))) != 0 && dp_ok {
-                all[all_len] = (false, w);
-                all_len += 1;
-            }
-        }
-        if !is_edge
-            && plan.allow_slash
-            && !prev_was_slash
-            && (dp[rem_c * stride + (rem_b - 1)] & 0b10) != 0
-            && !matches!(out.rsplit('/').next(), Some("." | ".."))
-        {
-            all[all_len] = (true, 1);
-            all_len += 1;
-        }
+        let (all, all_len) =
+            collect_dp_transitions(plan, dp, stride, is_edge, (rem_c, rem_b), prev_was_slash, &out);
         let (is_slash, w) = all[usize::from(t_pick) % all_len];
         if is_slash {
             out.push('/');
@@ -310,45 +375,66 @@ fn synthesize_dp(
     out
 }
 
+fn collect_discrete_dp_groups(
+    min_c: usize,
+    max_c: Option<usize>,
+    min_b: usize,
+    max_b: Option<usize>,
+    lens: &[usize],
+    plan: &Utf8Pools,
+    any_mask: u8,
+) -> Vec<(usize, Vec<usize>)> {
+    let min_bpc = (any_mask.trailing_zeros() as usize) + 1;
+    let max_bpc = 8 - (any_mask.leading_zeros() as usize);
+    let mut sorted = lens.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut groups = Vec::new();
+    for nb in sorted {
+        if nb < min_b || max_b.is_some_and(|mb| nb > mb) {
+            continue;
+        }
+        if nb == 0 {
+            if min_c == 0 {
+                groups.push((0, alloc::vec![0]));
+            }
+            continue;
+        }
+        let nc_lo = min_c.max(nb.div_ceil(max_bpc)).max(1);
+        let nc_hi_raw = max_c.unwrap_or(nb / min_bpc).min(nb / min_bpc);
+        if nc_lo > nc_hi_raw {
+            continue;
+        }
+        let span_hi = nc_hi_raw.min(nc_lo.saturating_add(MAX_STR_SAMPLE_SPAN));
+        let mut cand_ncs: Vec<usize> = (nc_lo..=span_hi).collect();
+        if nc_hi_raw > span_hi && nc_hi_raw <= MAX_STR_EXACT_UPPER {
+            cand_ncs.push(nc_hi_raw);
+        }
+        let mut feasible_ncs = Vec::new();
+        for nc in cand_ncs {
+            let dp = build_utf8_dp(plan, nc, nb);
+            if (dp[nc * (nb + 1) + nb] & 0b01) != 0 {
+                feasible_ncs.push(nc);
+            }
+        }
+        if !feasible_ncs.is_empty() {
+            groups.push((nb, feasible_ncs));
+        }
+    }
+    groups
+}
+
 fn collect_dp_groups(
     min_c: usize,
     max_c: Option<usize>,
     min_b: usize,
     max_b: Option<usize>,
-    discrete_lens: Option<&[usize]>,
     plan: &Utf8Pools,
     any_mask: u8,
 ) -> Vec<(usize, Vec<usize>)> {
     let min_bpc = (any_mask.trailing_zeros() as usize) + 1;
     let max_bpc = 8 - (any_mask.leading_zeros() as usize);
     let mut groups = Vec::new();
-    if let Some(lens) = discrete_lens {
-        for &nb in lens {
-            if nb < min_b || max_b.is_some_and(|mb| nb > mb) {
-                continue;
-            }
-            if nb == 0 {
-                if min_c == 0 {
-                    groups.push((0, alloc::vec![0]));
-                }
-                continue;
-            }
-            let nc_lo = min_c.max(nb.div_ceil(max_bpc)).max(1);
-            let nc_hi_raw = max_c.unwrap_or(nb / min_bpc).min(nb / min_bpc);
-            let span_hi = nc_hi_raw.min(nc_lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-            let mut cand_ncs: Vec<usize> = (nc_lo..=span_hi).collect();
-            if nc_hi_raw > span_hi && nc_hi_raw <= MAX_STR_EXACT_UPPER {
-                cand_ncs.push(nc_hi_raw);
-            }
-            for nc in cand_ncs {
-                let dp = build_utf8_dp(plan, nc, nb);
-                if (dp[nc * (nb + 1) + nb] & 0b01) != 0 {
-                    groups.push((nc, alloc::vec![nb]));
-                }
-            }
-        }
-        return groups;
-    }
     let lo_c = min_c.max(min_b.div_ceil(max_bpc));
     let default_span = if plan.is_path { 31 } else { 16 };
     let hi_c_raw = max_c.unwrap_or_else(|| lo_c.saturating_add(default_span));
@@ -380,6 +466,39 @@ fn collect_dp_groups(
     groups
 }
 
+fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> BoxedStrategy<T> {
+    if items.len() == 1 {
+        return proptest::strategy::Just(items[0].clone()).boxed();
+    }
+    if items.len() <= 3 {
+        return proptest::sample::select(items).boxed();
+    }
+    let first = items[0].clone();
+    let last = items[items.len() - 1].clone();
+    let mid = items[items.len() / 2].clone();
+    proptest::prop_oneof![
+        2 => proptest::sample::select(alloc::vec![first, last, mid]),
+        6 => proptest::sample::select(items),
+    ]
+    .boxed()
+}
+
+fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Utf8Pools) -> BoxedStrategy<String> {
+    if nc == 0 {
+        return proptest::strategy::Just(String::new()).boxed();
+    }
+    let dp = build_utf8_dp(&plan, nc, nb);
+    if let Some(unique) = try_unique_dp_string(nc, nb, &plan, &dp) {
+        return proptest::strategy::Just(unique).boxed();
+    }
+    proptest::collection::vec(
+        (proptest::arbitrary::any::<u8>(), proptest::arbitrary::any::<u16>()),
+        nc..=nc,
+    )
+    .prop_map(move |choices| synthesize_dp(nc, nb, &plan, &dp, &choices))
+    .boxed()
+}
+
 fn dp_str_strategy(
     min_c: usize,
     max_c: Option<usize>,
@@ -399,41 +518,42 @@ fn dp_str_strategy(
         };
     }
 
-    let groups = collect_dp_groups(min_c, max_c, min_b, max_b, discrete_lens, &plan, any_mask);
+    if let Some(lens) = discrete_lens {
+        let groups = collect_discrete_dp_groups(min_c, max_c, min_b, max_b, lens, &plan, any_mask);
+        if groups.is_empty() {
+            return rejecting_strategy("empty string length plan");
+        }
+        if groups.len() == 1 && groups[0].1.len() == 1 {
+            return dp_fixed_len_strategy(groups[0].1[0], groups[0].0, plan);
+        }
+        let group_strat = if groups.len() == 1 {
+            proptest::strategy::Just(groups[0].clone()).boxed()
+        } else {
+            proptest::sample::select(groups).boxed()
+        };
+        return group_strat
+            .prop_flat_map(move |(nb, ncs)| {
+                let p = plan.clone();
+                select_with_edges(ncs)
+                    .prop_flat_map(move |nc| dp_fixed_len_strategy(nc, nb, p.clone()))
+                    .boxed()
+            })
+            .boxed();
+    }
+
+    let groups = collect_dp_groups(min_c, max_c, min_b, max_b, &plan, any_mask);
     if groups.is_empty() {
         return rejecting_strategy("empty string length plan");
     }
+    if groups.len() == 1 && groups[0].1.len() == 1 {
+        return dp_fixed_len_strategy(groups[0].0, groups[0].1[0], plan);
+    }
 
-    let first = groups[0].clone();
-    let last = groups[groups.len() - 1].clone();
-    let mid = groups[groups.len() / 2].clone();
-    let group_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![first, last, mid]),
-        6 => proptest::sample::select(groups),
-    ];
-    group_strat
+    select_with_edges(groups)
         .prop_flat_map(move |(nc, nbs)| {
             let p = plan.clone();
-            if nc == 0 {
-                return proptest::strategy::Just(String::new()).boxed();
-            }
-            let first_b = nbs[0];
-            let last_b = nbs[nbs.len() - 1];
-            let center_b = nbs[nbs.len() / 2];
-            let nb_strat = proptest::prop_oneof![
-                2 => proptest::sample::select(alloc::vec![first_b, last_b, center_b]),
-                6 => proptest::sample::select(nbs),
-            ];
-            nb_strat
-                .prop_flat_map(move |nb| {
-                    let dp = build_utf8_dp(&p, nc, nb);
-                    let p2 = p.clone();
-                    proptest::collection::vec(
-                        (proptest::arbitrary::any::<u8>(), proptest::arbitrary::any::<u16>()),
-                        nc..=nc,
-                    )
-                    .prop_map(move |choices| synthesize_dp(nc, nb, &p2, &dp, &choices))
-                })
+            select_with_edges(nbs)
+                .prop_flat_map(move |nb| dp_fixed_len_strategy(nc, nb, p.clone()))
                 .boxed()
         })
         .boxed()
@@ -572,6 +692,9 @@ pub fn bounded_str_strategy(
         .unwrap_or_else(|| lo.saturating_add(16));
     if lo > raw_hi {
         return rejecting_strategy("empty bounded ASCII string range");
+    }
+    if raw_hi == 0 {
+        return proptest::strategy::Just(String::new()).boxed();
     }
     let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
     let mid = lo.midpoint(hi);
@@ -1002,11 +1125,21 @@ pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono
     if lo > hi {
         return rejecting_strategy("empty NaiveDate interval");
     }
+    if lo == hi {
+        return proptest::strategy::Just(lo)
+            .prop_filter_map("admissible NaiveDate", NaiveDate::from_num_days_from_ce_opt)
+            .boxed();
+    }
+    let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
+    let local_lo_hi = lo.saturating_add(36_500).min(hi);
+    let local_hi_lo = hi.saturating_sub(36_500).max(lo);
     proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, near_lo, near_hi]),
-        6 => lo..=hi,
+        2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+        2 => lo..=local_lo_hi,
+        2 => local_hi_lo..=hi,
+        4 => lo..=hi,
     ]
     .prop_filter_map("admissible NaiveDate", NaiveDate::from_num_days_from_ce_opt)
     .boxed()
@@ -1065,18 +1198,30 @@ where
     http_url_raw_strategy().prop_filter_map("admissible http url", |u| D::try_new(u).ok()).boxed()
 }
 
+fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
+    proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
+}
+
+fn empty_map_strategy<K: core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>()
+-> BoxedStrategy<BTreeMap<K, V>> {
+    proptest::strategy::Just(()).prop_map(|()| BTreeMap::new()).boxed()
+}
+
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
 /// length in `min_len..=max_len`.
 pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<Vec<T>>
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
-    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-        return rejecting_strategy("empty vec length interval");
-    };
-    len_strat
-        .prop_flat_map(|len| proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len))
-        .boxed()
+    match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
+        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
+        CollectionLenPlan::Bounded(len_strat) => len_strat
+            .prop_flat_map(|len| {
+                proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len)
+            })
+            .boxed(),
+    }
 }
 
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` [`DomainType`]s
@@ -1207,7 +1352,7 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
             return true;
         }
         while let Some(idx) = self.shrink.next_included_from_item_cursor() {
-            if self.trees[idx].simplify() {
+            while self.trees[idx].simplify() {
                 if (self.is_valid)(&self.active_vec()) {
                     self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
                     return true;
@@ -1446,12 +1591,19 @@ where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
-    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-        return rejecting_strategy("empty distinct vec length interval");
+    let raw_strat: BoxedStrategy<Vec<T>> = match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => {
+            return rejecting_strategy("empty distinct vec length interval");
+        }
+        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
+        CollectionLenPlan::Bounded(len_strat) => DistinctVecStrategy {
+            len_strat,
+            elem_strat: proptest::arbitrary::any::<T>().boxed(),
+            min_len,
+        }
+        .boxed(),
     };
-    DistinctVecStrategy { len_strat, elem_strat: proptest::arbitrary::any::<T>().boxed(), min_len }
-        .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
-        .boxed()
+    raw_strat.prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok()).boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for key-distinct `Vec<T>`
@@ -1470,18 +1622,21 @@ where
     K: Ord + ?Sized + 'static,
     F: Fn(&T) -> &K + Clone + 'static,
 {
-    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-        return rejecting_strategy("empty distinct-by vec length interval");
+    let raw_strat: BoxedStrategy<Vec<T>> = match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => {
+            return rejecting_strategy("empty distinct-by vec length interval");
+        }
+        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
+        CollectionLenPlan::Bounded(len_strat) => DistinctByVecStrategy {
+            len_strat,
+            elem_strat: proptest::arbitrary::any::<T>().boxed(),
+            min_len,
+            key_fn,
+            _key: core::marker::PhantomData,
+        }
+        .boxed(),
     };
-    DistinctByVecStrategy {
-        len_strat,
-        elem_strat: proptest::arbitrary::any::<T>().boxed(),
-        min_len,
-        key_fn,
-        _key: core::marker::PhantomData,
-    }
-    .prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok())
-    .boxed()
+    raw_strat.prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok()).boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
@@ -1491,16 +1646,17 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-        return rejecting_strategy("empty map length interval");
-    };
-    DistinctMapStrategy {
-        len_strat,
-        key_strat: proptest::arbitrary::any::<K>().boxed(),
-        val_strat: proptest::arbitrary::any::<V>().boxed(),
-        min_len,
+    match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => rejecting_strategy("empty map length interval"),
+        CollectionLenPlan::Zero => empty_map_strategy::<K, V>(),
+        CollectionLenPlan::Bounded(len_strat) => DistinctMapStrategy {
+            len_strat,
+            key_strat: proptest::arbitrary::any::<K>().boxed(),
+            val_strat: proptest::arbitrary::any::<V>().boxed(),
+            min_len,
+        }
+        .boxed(),
     }
-    .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>`
@@ -1781,17 +1937,18 @@ where
         return rejecting_strategy("empty vec length interval");
     };
     if requires_distinct {
-        let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
-            return rejecting_strategy("empty distinct vec length interval");
-        };
-        DistinctPredVecStrategy::<T> {
-            len_strat,
-            elem_strat: proptest::arbitrary::any::<T>().boxed(),
-            min_len,
-            is_fresh,
-            is_valid,
+        match collection_len_plan(min_len, max_len) {
+            CollectionLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
+            CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
+            CollectionLenPlan::Bounded(len_strat) => DistinctPredVecStrategy::<T> {
+                len_strat,
+                elem_strat: proptest::arbitrary::any::<T>().boxed(),
+                min_len,
+                is_fresh,
+                is_valid,
+            }
+            .boxed(),
         }
-        .boxed()
     } else {
         bounded_vec_strategy::<T>(min_len, max_len)
     }
@@ -3397,6 +3554,214 @@ mod tests {
                 })
                 .unwrap();
         }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn discrete_lengths_are_uniform_and_singletons_shrink_in_zero_steps() {
+            let cfg = Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            // Discrete byte-length selection weights each feasible byte length uniformly
+            // regardless of how many UTF-8 scalar-count plans exist for each byte length.
+            let mut rng_runner = TestRunner::new_with_rng(
+                cfg,
+                proptest::test_runner::TestRng::from_seed(
+                    proptest::test_runner::RngAlgorithm::ChaCha,
+                    &[19; 32],
+                ),
+            );
+            let utf8_schema = crate::algebra::Schema::Str {
+                min_chars: 1,
+                max_chars: Some(2),
+                min_bytes: 1,
+                max_bytes: Some(2),
+                charset: crate::algebra::CharSet::ANY,
+                opaque: false,
+            };
+            let hint_12 = crate::algebra::schema::StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![2, 1, 2, 10]),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let strat_12 = super::super::raw_str_strategy_with_hint(&utf8_schema, &hint_12);
+            let mut len1 = 0_usize;
+            let mut len2 = 0_usize;
+            for _ in 0..400 {
+                let s = proptest::strategy::ValueTree::current(
+                    &proptest::strategy::Strategy::new_tree(&strat_12, &mut rng_runner).unwrap(),
+                );
+                assert!(matches!(s.len(), 1 | 2));
+                if s.len() == 1 {
+                    len1 += 1;
+                } else {
+                    len2 += 1;
+                }
+            }
+            assert!((150..=250).contains(&len1), "expected balanced len1, got {len1}/{len2}");
+            // Single discrete byte length with multiple scalar plans (2 bytes -> 1 or 2 chars)
+            // and singleton string (`Just` tree, 0 shrink steps).
+            let hint_two = crate::algebra::schema::StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![2]),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let strat_two = super::super::raw_str_strategy_with_hint(&utf8_schema, &hint_two);
+            let s2 = proptest::strategy::ValueTree::current(
+                &proptest::strategy::Strategy::new_tree(&strat_two, &mut rng_runner).unwrap(),
+            );
+            assert_eq!(s2.len(), 2);
+
+            let single_schema = crate::algebra::Schema::Str {
+                min_chars: 3,
+                max_chars: Some(3),
+                min_bytes: 3,
+                max_bytes: Some(3),
+                charset: crate::algebra::CharSet::literal('a'),
+                opaque: false,
+            };
+            let single_strat = super::super::raw_str_strategy_with_hint(
+                &single_schema,
+                &crate::algebra::schema::StrSampleHint::default(),
+            );
+            let mut single_tree =
+                proptest::strategy::Strategy::new_tree(&single_strat, &mut rng_runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&single_tree), "aaa");
+            assert!(!proptest::strategy::ValueTree::simplify(&mut single_tree));
+
+            // Forced-slash singleton path ("é/é") and bad-char-filtered singleton path ("a").
+            let slash_path_schema = crate::algebra::Schema::Str {
+                min_chars: 3,
+                max_chars: Some(3),
+                min_bytes: 5,
+                max_bytes: Some(5),
+                charset: crate::algebra::CharSet {
+                    ascii_mask: crate::algebra::CharSet::literal('/').ascii_mask,
+                    allow_non_ascii: true,
+                },
+                opaque: false,
+            };
+            let slash_hint = crate::algebra::schema::StrSampleHint {
+                is_normal_relative_path: true,
+                non_ascii_literals: Some(alloc::vec!['é']),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let slash_strat =
+                super::super::raw_str_strategy_with_hint(&slash_path_schema, &slash_hint);
+            let mut slash_tree =
+                proptest::strategy::Strategy::new_tree(&slash_strat, &mut rng_runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&slash_tree), "é/é");
+            assert!(!proptest::strategy::ValueTree::simplify(&mut slash_tree));
+
+            let dot_a_schema = crate::algebra::Schema::Str {
+                min_chars: 1,
+                max_chars: Some(1),
+                min_bytes: 1,
+                max_bytes: Some(1),
+                charset: crate::algebra::CharSet::literal('.')
+                    .union(crate::algebra::CharSet::literal('a')),
+                opaque: false,
+            };
+            let dot_a_hint = crate::algebra::schema::StrSampleHint {
+                is_normal_relative_path: true,
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let dot_a_strat = super::super::raw_str_strategy_with_hint(&dot_a_schema, &dot_a_hint);
+            let mut dot_a_tree =
+                proptest::strategy::Strategy::new_tree(&dot_a_strat, &mut rng_runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&dot_a_tree), "a");
+            assert!(!proptest::strategy::ValueTree::simplify(&mut dot_a_tree));
+
+            // Multi-width (non-singleton) single-(nc, nb) plan (`nc=2, nb=3` with `a | é`)
+            // hits `all_len != 1` inside `try_unique_dp_string`.
+            let multi_w_schema = crate::algebra::Schema::Str {
+                min_chars: 2,
+                max_chars: Some(2),
+                min_bytes: 3,
+                max_bytes: Some(3),
+                charset: crate::algebra::CharSet {
+                    ascii_mask: crate::algebra::CharSet::literal('a').ascii_mask,
+                    allow_non_ascii: true,
+                },
+                opaque: false,
+            };
+            let multi_w_hint = crate::algebra::schema::StrSampleHint {
+                non_ascii_literals: Some(alloc::vec!['é']),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let multi_w_strat =
+                super::super::raw_str_strategy_with_hint(&multi_w_schema, &multi_w_hint);
+            let multi_w_val = proptest::strategy::ValueTree::current(
+                &proptest::strategy::Strategy::new_tree(&multi_w_strat, &mut rng_runner).unwrap(),
+            );
+            assert_eq!(multi_w_val.len(), 3);
+            assert_eq!(multi_w_val.chars().count(), 2);
+
+            // Single discrete length whose exact char count is infeasible (`nc_lo > nc_hi_raw`) is skipped.
+            let imposs_discrete = crate::algebra::schema::StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![5]),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let imposs_schema = crate::algebra::Schema::Str {
+                min_chars: 1,
+                max_chars: Some(1),
+                min_bytes: 1,
+                max_bytes: Some(8),
+                charset: crate::algebra::CharSet::ASCII_LOWERCASE,
+                opaque: false,
+            };
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::raw_str_strategy_with_hint(&imposs_schema, &imposs_discrete),
+                    &mut rng_runner,
+                )
+                .is_err()
+            );
+
+            // Empty discrete byte length `0` with `min_c == 0` yields 0-step `Just("")`.
+            let zero_hint = crate::algebra::schema::StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![0]),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let zero_schema = crate::algebra::Schema::Str {
+                min_chars: 0,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet::ASCII_LOWERCASE,
+                opaque: false,
+            };
+            let mut zero_tree = proptest::strategy::Strategy::new_tree(
+                &super::super::raw_str_strategy_with_hint(&zero_schema, &zero_hint),
+                &mut rng_runner,
+            )
+            .unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&zero_tree), "");
+            assert!(!proptest::strategy::ValueTree::simplify(&mut zero_tree));
+
+            // Discrete length 0 with `min_c == 1` is skipped while length 1 succeeds.
+            let zero_and_one = crate::algebra::schema::StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![0, 1]),
+                ..crate::algebra::schema::StrSampleHint::default()
+            };
+            let min1_schema = crate::algebra::Schema::Str {
+                min_chars: 1,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet::ASCII_LOWERCASE,
+                opaque: false,
+            };
+            let min1_val = proptest::strategy::ValueTree::current(
+                &proptest::strategy::Strategy::new_tree(
+                    &super::super::raw_str_strategy_with_hint(&min1_schema, &zero_and_one),
+                    &mut rng_runner,
+                )
+                .unwrap(),
+            );
+            assert_eq!(min1_val.len(), 1);
+        }
     }
 
     mod normal_relative_path_strategy_with_lens {
@@ -4277,12 +4642,25 @@ mod tests {
                 })
                 .unwrap();
             TestRunner::new(cfg())
+                .run(&bounded_str_strategy(1, Some(128), 1, Some(128)), |s| {
+                    assert!((1..=128).contains(&s.len()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
                 .run(&bounded_str_strategy(1, Some(4096), 1, Some(4096)), |s| {
                     assert!((1..=65).contains(&s.len()));
                     Ok(())
                 })
                 .unwrap();
             let mut runner = TestRunner::new(cfg());
+            let mut empty_tree = proptest::strategy::Strategy::new_tree(
+                &bounded_str_strategy(0, Some(0), 0, Some(0)),
+                &mut runner,
+            )
+            .unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&empty_tree), "");
+            assert!(!proptest::strategy::ValueTree::simplify(&mut empty_tree));
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &bounded_str_strategy(2, Some(2), 1, Some(1)),
@@ -4804,6 +5182,37 @@ mod tests {
                 })
                 .unwrap();
             let mut runner = TestRunner::new(cfg());
+            let mut single_date =
+                proptest::strategy::Strategy::new_tree(&date_range_strategy(lo, lo), &mut runner)
+                    .unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&single_date).num_days_from_ce(), lo);
+            assert!(!proptest::strategy::ValueTree::simplify(&mut single_date));
+
+            // One-sided real date bounds sample distant years (1800 and 2200 around 2000).
+            let y2000 = ymd_to_ce_days(2000, 1, 1).unwrap();
+            let y1800 = ymd_to_ce_days(1800, 1, 1).unwrap();
+            let y2200 = ymd_to_ce_days(2200, 1, 1).unwrap();
+            let min_ce = chrono::NaiveDate::MIN.num_days_from_ce();
+            let max_ce = chrono::NaiveDate::MAX.num_days_from_ce();
+            let mut saw_distant_future = false;
+            let mut saw_distant_past = false;
+            let ge_strat = date_range_strategy(y2000, max_ce);
+            let le_strat = date_range_strategy(min_ce, y2000);
+            for _ in 0..64 {
+                let hi_d = proptest::strategy::ValueTree::current(
+                    &proptest::strategy::Strategy::new_tree(&ge_strat, &mut runner).unwrap(),
+                );
+                let lo_d = proptest::strategy::ValueTree::current(
+                    &proptest::strategy::Strategy::new_tree(&le_strat, &mut runner).unwrap(),
+                );
+                assert!(hi_d.num_days_from_ce() >= y2000);
+                assert!(lo_d.num_days_from_ce() <= y2000);
+                saw_distant_future |= hi_d.num_days_from_ce() >= y2200;
+                saw_distant_past |= lo_d.num_days_from_ce() <= y1800;
+            }
+            assert!(saw_distant_future);
+            assert!(saw_distant_past);
+
             let beyond = chrono::NaiveDate::MAX.num_days_from_ce() + 1;
             assert!(
                 proptest::strategy::Strategy::new_tree(
@@ -4886,6 +5295,16 @@ mod tests {
                 })
                 .unwrap();
             let mut runner = TestRunner::new(cfg());
+            let mut empty_tree = proptest::strategy::Strategy::new_tree(
+                &bounded_vec_strategy::<u8>(0, 0),
+                &mut runner,
+            )
+            .unwrap();
+            assert_eq!(
+                proptest::strategy::ValueTree::current(&empty_tree),
+                alloc::vec::Vec::<u8>::new()
+            );
+            assert!(!proptest::strategy::ValueTree::simplify(&mut empty_tree));
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &bounded_vec_strategy::<u8>(2, 1),
@@ -4938,6 +5357,13 @@ mod tests {
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &vec_distinct_domain_strategy::<DistinctVecDom, u16>(2, 1),
+                    &mut runner,
+                )
+                .is_err()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &vec_distinct_domain_strategy::<DistinctVecDom, u16>(0, 0),
                     &mut runner,
                 )
                 .is_err()
@@ -5066,6 +5492,42 @@ mod tests {
             assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree), alloc::vec![10, 30]);
             while proptest::strategy::ValueTree::simplify(&mut shrink_tree) {}
             assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree), alloc::vec![0]);
+
+            // Key collision on a multi-coordinate item restores the rejected key and continues
+            // shrinking independent payload coordinates down to the minimal valid pair.
+            let mut runner = TestRunner::new(Config {
+                cases: 8,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let mut payload_tree = super::super::DistinctVecTree::new(
+                alloc::vec![
+                    alloc::boxed::Box::new(proptest::strategy::Just((false, 0_u8))),
+                    alloc::boxed::Box::new(proptest::tuple::TupleValueTree::new((
+                        proptest::strategy::Strategy::new_tree(
+                            &proptest::bool::weighted(1.0),
+                            &mut runner,
+                        )
+                        .unwrap(),
+                        proptest::num::u8::BinarySearch::new(10),
+                    ))),
+                ],
+                2,
+                alloc::boxed::Box::new(|items: &alloc::vec::Vec<(bool, u8)>| {
+                    let mut seen = alloc::collections::BTreeSet::new();
+                    items.iter().all(|(k, _)| seen.insert(*k))
+                }),
+            );
+            assert!(proptest::strategy::ValueTree::simplify(&mut payload_tree));
+            assert_eq!(
+                proptest::strategy::ValueTree::current(&payload_tree),
+                alloc::vec![(false, 0), (true, 5)]
+            );
+            while proptest::strategy::ValueTree::simplify(&mut payload_tree) {}
+            assert_eq!(
+                proptest::strategy::ValueTree::current(&payload_tree),
+                alloc::vec![(false, 0), (true, 0)]
+            );
         }
     }
 
@@ -5114,6 +5576,13 @@ mod tests {
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 1, pair_key),
+                    &mut runner,
+                )
+                .is_err()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(0, 0, pair_key),
                     &mut runner,
                 )
                 .is_err()
@@ -5201,6 +5670,13 @@ mod tests {
                 assert!(steps < 128, "fixed distinct map shrink must terminate");
             }
             assert!(!proptest::strategy::ValueTree::complicate(&mut map_tree));
+            let mut empty_map_tree = proptest::strategy::Strategy::new_tree(
+                &bounded_map_strategy::<u8, u16>(0, 0),
+                &mut runner,
+            )
+            .unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&empty_map_tree).len(), 0);
+            assert!(!proptest::strategy::ValueTree::simplify(&mut empty_map_tree));
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &bounded_map_strategy::<u8, u16>(2, 1),
@@ -5234,6 +5710,85 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+
+        #[test]
+        fn max_zero_collections_skip_child_strategy_setup() {
+            use crate::kernel::DomainType;
+
+            static CHILD_SETUPS: core::sync::atomic::AtomicUsize =
+                core::sync::atomic::AtomicUsize::new(0);
+            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+            struct CountingKey(u8);
+            impl crate::kernel::Value for CountingKey {}
+            impl proptest::arbitrary::Arbitrary for CountingKey {
+                type Parameters = ();
+                type Strategy = proptest::strategy::BoxedStrategy<Self>;
+                fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+                    CHILD_SETUPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                    proptest::strategy::Strategy::boxed(proptest::strategy::Just(Self(0)))
+                }
+            }
+            type EmptyDistinctDom = super::super::test_support::TestDom<
+                alloc::vec::Vec<CountingKey>,
+                crate::composition::And<
+                    crate::primitive::LenItems<0, 0>,
+                    crate::primitive::Distinct,
+                >,
+                super::super::test_support::OpaqueSchema,
+            >;
+            fn counting_key_id(k: &CountingKey) -> &u8 {
+                &k.0
+            }
+
+            let mut runner = TestRunner::new(Config {
+                cases: 8,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            CHILD_SETUPS.store(0, core::sync::atomic::Ordering::SeqCst);
+            let empty_map_strat = bounded_map_strategy::<CountingKey, CountingKey>(0, 0);
+            let empty_vec_strat = super::super::bounded_vec_strategy::<CountingKey>(0, 0);
+            let empty_ref_vec_strat =
+                <alloc::vec::Vec<CountingKey> as super::super::RefinedSample>::refined_strategy::<
+                    crate::composition::And<
+                        crate::primitive::LenItems<0, 0>,
+                        crate::primitive::Distinct,
+                    >,
+                >();
+            let empty_dist_strat =
+                super::super::vec_distinct_domain_strategy::<EmptyDistinctDom, CountingKey>(0, 0);
+            assert_eq!(*counting_key_id(&CountingKey(7)), 7);
+            let empty_dist_by_strat = super::super::vec_distinct_by_domain_strategy::<
+                EmptyDistinctDom,
+                CountingKey,
+                _,
+                _,
+            >(0, 0, counting_key_id);
+            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 0);
+            let mut m_tree =
+                proptest::strategy::Strategy::new_tree(&empty_map_strat, &mut runner).unwrap();
+            assert!(proptest::strategy::ValueTree::current(&m_tree).is_empty());
+            assert!(!proptest::strategy::ValueTree::simplify(&mut m_tree));
+            let v_tree =
+                proptest::strategy::Strategy::new_tree(&empty_vec_strat, &mut runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&v_tree).len(), 0);
+            let rv_tree =
+                proptest::strategy::Strategy::new_tree(&empty_ref_vec_strat, &mut runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&rv_tree).as_inner().len(), 0);
+            let dist_tree =
+                proptest::strategy::Strategy::new_tree(&empty_dist_strat, &mut runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&dist_tree).as_inner().len(), 0);
+            let by_tree =
+                proptest::strategy::Strategy::new_tree(&empty_dist_by_strat, &mut runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&by_tree).as_inner().len(), 0);
+            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 0);
+
+            // Positive control: `max_len == 1` builds both key and value strategies once.
+            let pos_map = bounded_map_strategy::<CountingKey, CountingKey>(1, 1);
+            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 2);
+            let pos_tree = proptest::strategy::Strategy::new_tree(&pos_map, &mut runner).unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&pos_tree).len(), 1);
         }
 
         #[test]
@@ -5485,6 +6040,17 @@ mod tests {
                     )
                     .err()
                     .unwrap();
+                    let zero_tree = proptest::strategy::Strategy::new_tree(
+                        &Vec::<u8>::refined_strategy::<
+                            crate::composition::And<LenItems<0, 0>, Distinct>,
+                        >(),
+                        &mut zero_runner,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        proptest::strategy::ValueTree::current(&zero_tree).as_inner().as_slice(),
+                        &[] as &[u8],
+                    );
                     assert_eq!(empty_err.message(), "empty vec length interval");
                     assert!(
                         alloc::format!("{distinct_strat:?}").contains("DistinctPredVecStrategy")
@@ -6810,11 +7376,31 @@ mod proptests {
                     })
                     .unwrap();
                 TestRunner::new(cfg())
+                    .run(&bounded_str_strategy(lo, Some(128), lo, Some(128)), |s| {
+                        prop_assert!((lo..=128).contains(&s.len()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
                     .run(&bounded_str_strategy(lo, Some(4096), lo, Some(4096)), |s| {
                         prop_assert!((lo..=lo + 64).contains(&s.len()));
                         Ok(())
                     })
                     .unwrap();
+                let mut runner = TestRunner::new(cfg());
+                let empty_tree = proptest::strategy::Strategy::new_tree(
+                    &bounded_str_strategy(0, Some(0), 0, Some(0)),
+                    &mut runner,
+                )
+                .unwrap();
+                prop_assert_eq!(proptest::strategy::ValueTree::current(&empty_tree), "");
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &bounded_str_strategy(lo + 2, Some(lo + 2), lo + 1, Some(lo + 1)),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -7306,13 +7892,30 @@ mod proptests {
                 let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
                 let hi = lo + span;
                 let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
+                TestRunner::new(cfg.clone())
                     .run(&date_range_strategy(lo, hi), |d| {
                         let ce = d.num_days_from_ce();
                         prop_assert!((lo..=hi).contains(&ce));
                         Ok(())
                     })
                     .unwrap();
+                let mut runner = TestRunner::new(cfg);
+                let single_tree = proptest::strategy::Strategy::new_tree(
+                    &date_range_strategy(lo, lo),
+                    &mut runner,
+                )
+                .unwrap();
+                prop_assert_eq!(
+                    proptest::strategy::ValueTree::current(&single_tree).num_days_from_ce(),
+                    lo
+                );
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &date_range_strategy(hi + 1, lo),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -7403,6 +8006,15 @@ mod proptests {
                     })
                     .unwrap();
                 let mut runner = TestRunner::new(cfg());
+                let empty_tree = proptest::strategy::Strategy::new_tree(
+                    &bounded_vec_strategy::<u8>(0, 0),
+                    &mut runner,
+                )
+                .unwrap();
+                prop_assert_eq!(
+                    proptest::strategy::ValueTree::current(&empty_tree),
+                    alloc::vec::Vec::<u8>::new()
+                );
                 prop_assert!(
                     proptest::strategy::Strategy::new_tree(
                         &bounded_vec_strategy::<u8>(lo + 1, lo),
@@ -7471,6 +8083,13 @@ mod proptests {
                 prop_assert!(
                     proptest::strategy::Strategy::new_tree(
                         &vec_distinct_domain_strategy::<DistinctVecDom, u16>(3, 2),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &vec_distinct_domain_strategy::<DistinctVecDom, u16>(0, 0),
                         &mut runner,
                     )
                     .is_err()
@@ -7547,6 +8166,15 @@ mod proptests {
                     )
                     .is_err()
                 );
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
+                            0, 0, pair_key,
+                        ),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
                 TestRunner::new(cfg)
                     .run(
                         &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
@@ -7583,6 +8211,12 @@ mod proptests {
                 let hi = lo + span;
                 let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
                 let mut runner = TestRunner::new(cfg.clone());
+                let empty_map_tree = proptest::strategy::Strategy::new_tree(
+                    &bounded_map_strategy::<u8, u16>(0, 0),
+                    &mut runner,
+                )
+                .unwrap();
+                prop_assert_eq!(proptest::strategy::ValueTree::current(&empty_map_tree).len(), 0);
                 prop_assert!(
                     proptest::strategy::Strategy::new_tree(
                         &bounded_map_strategy::<u8, u16>(hi + 1, hi),

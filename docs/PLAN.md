@@ -67,7 +67,7 @@ All open work is externalized here and worked strictly in order.
   `r#Clone`/`r#derive`, keep `distinct_by` projection type-checking and
   `WireInjective` at `max <= 1`, normalize raw/parenthesized `Vec`/`BTreeMap`
   spellings, attach field name context to model cap errors).
-- [ ] **S14-3:** Wave 17H-3 proptest and schema refinements (`DistinctVecTree`
+- [x] **S14-3:** Wave 17H-3 proptest and schema refinements (`DistinctVecTree`
   payload shrink recovery, discrete byte-length feasibility selection,
   singleton string `Just` tree, `max_len == 0` map shortcut, one-sided model
   date endpoints, map key sibling/chained `$ref` resolution).
