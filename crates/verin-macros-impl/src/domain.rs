@@ -525,20 +525,40 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // Auto-canonicalize ranges pinned to a known primitive carrier floor or
     // ceiling (e.g. `0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`) into
     // one-sided `AtMost` / `AtLeast` so no unreachable `BelowMin` or `AboveMax`
-    // error variant is generated.
+    // error variant is generated. Every discarded bound is verified at compile
+    // time against `<#inner_ty as ::verin::Numeric>` so shadowed primitive
+    // aliases (e.g. `use core::primitive::i64 as i32`) can never widen a range.
     let (known_min, known_max) = known_int_bounds(inner_ty);
-    let constraint = match raw_constraint {
+    let (constraint, canon_guard) = match raw_constraint {
         NumericConstraint::Within(range)
             if known_min == Some(range.min()) && known_max != Some(range.max()) =>
         {
-            NumericConstraint::AtMost(range.max())
+            let expected_min = range.min();
+            (
+                NumericConstraint::AtMost(range.max()),
+                quote! {
+                    const _: () = assert!(
+                        <#inner_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
+                        "carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed"
+                    );
+                },
+            )
         }
         NumericConstraint::Within(range)
             if known_max == Some(range.max()) && known_min != Some(range.min()) =>
         {
-            NumericConstraint::AtLeast(range.min())
+            let expected_max = range.max();
+            (
+                NumericConstraint::AtLeast(range.min()),
+                quote! {
+                    const _: () = assert!(
+                        <#inner_ty as ::verin::Numeric>::MAX_I128 == #expected_max,
+                        "carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed"
+                    );
+                },
+            )
         }
-        other => other,
+        other => (other, TokenStream::new()),
     };
 
     let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match constraint {
@@ -840,6 +860,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     Ok(quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
         #unsigned_guard
+        #canon_guard
 
         ::verin::__verin_if_not_verus! {
             #(#attrs)*
@@ -1939,6 +1960,7 @@ mod proptests {
                         .unwrap()
                         .to_string();
                 prop_assert!(u8_pinned_max.contains(":: verin :: AtLeast"));
+                prop_assert!(u8_pinned_max.contains("MAX_I128 == 255i128"));
                 prop_assert!(!u8_pinned_max.contains("AboveMax"));
 
                 let i8_pinned_min =
@@ -1946,6 +1968,7 @@ mod proptests {
                         .unwrap()
                         .to_string();
                 prop_assert!(i8_pinned_min.contains(":: verin :: AtMost"));
+                prop_assert!(i8_pinned_min.contains("MIN_I128 == - 128i128"));
                 prop_assert!(!i8_pinned_min.contains("BelowMin"));
 
                 let i128_pinned_max = expand(

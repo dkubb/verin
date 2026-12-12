@@ -824,8 +824,26 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     FieldConstraint::NumWithin(range) => {
                         let (known_min, known_max) = crate::domain::known_int_bounds(ty);
                         match (known_min == Some(range.min()), known_max == Some(range.max())) {
-                            (true, false) => FieldConstraint::NumAtMost(range.max()),
-                            (false, true) => FieldConstraint::NumAtLeast(range.min()),
+                            (true, false) => {
+                                let expected_min = range.min();
+                                gates.push(quote! {
+                                    const _: () = assert!(
+                                        <#ty as ::verin::Numeric>::MIN_I128 == #expected_min,
+                                        "carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed"
+                                    );
+                                });
+                                FieldConstraint::NumAtMost(range.max())
+                            }
+                            (false, true) => {
+                                let expected_max = range.max();
+                                gates.push(quote! {
+                                    const _: () = assert!(
+                                        <#ty as ::verin::Numeric>::MAX_I128 == #expected_max,
+                                        "carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed"
+                                    );
+                                });
+                                FieldConstraint::NumAtLeast(range.min())
+                            }
                             _ => FieldConstraint::NumWithin(range),
                         }
                     }
@@ -1543,6 +1561,8 @@ mod tests {
                 "K (:: verin :: AboveMax < u8 >)",
                 "Pct (:: verin :: AboveMax < u8 >)",
                 "Ch (:: verin :: BelowMin < u8 >)",
+                "MIN_I128 == 0i128",
+                "MAX_I128 == 255i128",
                 "BadOrder ,",
                 "Self :: BadOrder => f . write_str (\"end before start\")",
                 ":: verin :: DateInRange < 738945i32 , 743023i32 >",
@@ -2531,6 +2551,8 @@ mod proptests {
                     "K (:: verin :: AboveMax < u8 >)",
                     "Pct (:: verin :: AboveMax < u8 >)",
                     "Ch (:: verin :: BelowMin < u8 >)",
+                    "MIN_I128 == 0i128",
+                    "MAX_I128 == 255i128",
                     "BadOrder ,",
                     "Self :: BadOrder => f . write_str (\"end before start\")",
                     ":: verin :: DateInRange < 738945i32 , 743023i32 >",
