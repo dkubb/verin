@@ -133,6 +133,47 @@ fn refined_try_push_rolls_back_element_on_predicate_panic() {
     );
 }
 
+#[test]
+fn refined_try_push_restores_capacity_before_panicking_item_drop() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use verin::{Predicate, Refined};
+
+    // Ledger #26: if dropping the rejected item panics during rollback,
+    // both elements and original capacity must already be restored.
+    #[derive(Debug, PartialEq, Eq)]
+    struct PanicDrop {
+        id: u8,
+        arm: bool,
+    }
+    impl verin::Value for PanicDrop {}
+    impl Drop for PanicDrop {
+        fn drop(&mut self) {
+            assert!(!self.arm, "simulated panic dropping rejected item");
+        }
+    }
+    struct ExactCap1;
+    impl Predicate<Vec<PanicDrop>> for ExactCap1 {
+        type Error = usize;
+
+        fn check(value: &Vec<PanicDrop>) -> Result<(), usize> {
+            if value.len() <= 1 && value.capacity() <= 1 { Ok(()) } else { Err(value.capacity()) }
+        }
+    }
+
+    let mut exact =
+        Refined::<Vec<PanicDrop>, ExactCap1>::try_new(vec![PanicDrop { id: 1, arm: false }])
+            .unwrap();
+    let drop_panic = catch_unwind(AssertUnwindSafe(|| {
+        let _ = exact.try_push(PanicDrop { id: 2, arm: true });
+    }));
+    assert!(drop_panic.is_err(), "panicking item drop must unwind");
+    assert_eq!(exact.as_inner().len(), 1);
+    assert_eq!(exact.as_inner()[0].id, 1);
+    assert_eq!(exact.as_inner().capacity(), 1, "capacity must be restored before item drop runs");
+    assert_eq!(ExactCap1::check(exact.as_inner()), Ok(()));
+}
+
 #[cfg(feature = "proptest")]
 #[test]
 fn distinct_collections_and_maps_respect_min_len_and_full_carrier_cardinality() {

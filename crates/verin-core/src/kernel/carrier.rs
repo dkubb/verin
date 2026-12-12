@@ -350,12 +350,13 @@ impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
         struct RestoreOnDrop<'a, U>(&'a mut Vec<U>, usize);
         impl<U> Drop for RestoreOnDrop<'_, U> {
             fn drop(&mut self) {
-                drop(self.0.pop());
+                let popped = self.0.pop();
                 if self.0.capacity() != self.1 {
                     let mut restored = Vec::with_capacity(self.1);
                     restored.append(self.0);
                     *self.0 = restored;
                 }
+                drop(popped);
             }
         }
 
