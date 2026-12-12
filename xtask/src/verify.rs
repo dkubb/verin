@@ -516,15 +516,19 @@ fn check_forbidden_derives_above_verin_macro(
     for attr in attrs {
         flatten_meta_in_order(&attr.meta, &mut flat);
     }
-    let Some((verin_idx, verin_macro)) = flat
-        .iter()
-        .enumerate()
-        .find_map(|(idx, meta)| parse_verin_item_meta(meta, allowed_macros).map(|m| (idx, m)))
-    else {
-        return;
-    };
-    for meta in &flat[..verin_idx] {
-        scan_meta_for_forbidden_derive(file, item_ident, verin_macro, meta, errors);
+    for (idx, meta) in flat.iter().enumerate() {
+        let mut active_after: Option<VerinItemMacro> = None;
+        for later in &flat[idx + 1..] {
+            if let Some(m) = parse_verin_item_meta(later, allowed_macros) {
+                active_after = match active_after {
+                    Some(VerinItemMacro::Model) => Some(VerinItemMacro::Model),
+                    _ => Some(m),
+                };
+            }
+        }
+        if let Some(verin_macro) = active_after {
+            scan_meta_for_forbidden_derive(file, item_ident, verin_macro, meta, errors);
+        }
     }
 }
 
@@ -1362,6 +1366,16 @@ mod tests {
             (
                 "tests/plain_consumer/src/ex.rs",
                 "#[cfg_attr(all(), cfg_attr(all(), derive(Default)))]\n#[verin::model]\npub struct Order { qty: u8 }",
+                "`Default` derive placed above `#[verin::model]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(any(), verin::closed_set)]\n#[derive(serde::Deserialize)]\n#[verin::closed_set]\npub enum Concealed { Enabled }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(any(), verin::model)]\n#[derive(Default)]\n#[verin::model]\npub struct ConcealedModel { qty: u8 }",
                 "`Default` derive placed above `#[verin::model]`",
             ),
             // Lex and AST parse errors.

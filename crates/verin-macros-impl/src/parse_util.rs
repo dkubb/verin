@@ -64,14 +64,15 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
                 let inner = preserve_expr_none_groups(g.stream());
                 let needs_parens = syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| {
-                    matches!(
+                    !matches!(
                         peel_expr_group(&expr),
-                        syn::Expr::Binary(_)
-                            | syn::Expr::Unary(_)
-                            | syn::Expr::Cast(_)
-                            | syn::Expr::Range(_)
-                            | syn::Expr::Closure(_)
-                            | syn::Expr::Assign(_)
+                        syn::Expr::Path(_)
+                            | syn::Expr::Lit(_)
+                            | syn::Expr::Paren(_)
+                            | syn::Expr::Tuple(_)
+                            | syn::Expr::Array(_)
+                            | syn::Expr::Block(_)
+                            | syn::Expr::Macro(_)
                     )
                 });
                 let delim = if needs_parens { Delimiter::Parenthesis } else { Delimiter::None };
@@ -499,6 +500,7 @@ mod tests {
             // while all precedence-sensitive compound expressions get wrapped.
             let atom_group = Group::new(Delimiter::None, quote!(MyType));
             let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
+            let ref_group = Group::new(Delimiter::None, quote!(&Limit));
             let neg_group = Group::new(Delimiter::None, quote!(-1));
             let cast_group = Group::new(Delimiter::None, quote!(1 as u8));
             let range_group = Group::new(Delimiter::None, quote!(1..2));
@@ -509,6 +511,7 @@ mod tests {
                 [
                     TokenTree::Group(atom_group),
                     TokenTree::Group(non_expr),
+                    TokenTree::Group(ref_group),
                     TokenTree::Group(neg_group),
                     TokenTree::Group(cast_group),
                     TokenTree::Group(range_group),
@@ -521,7 +524,7 @@ mod tests {
             let preserved_brace = preserve_expr_none_groups(brace_ts);
             assert_eq!(
                 preserved_brace.to_string(),
-                "{ MyType fn (u8) -> u8 (- 1) (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
+                "{ MyType fn (u8) -> u8 (& Limit) (- 1) (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
             );
         }
     }
@@ -1139,6 +1142,7 @@ mod proptests {
 
                 let atom = Group::new(Delimiter::None, quote!(#a));
                 let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
+                let ref_group = Group::new(Delimiter::None, quote!(&Limit));
                 let neg = Group::new(Delimiter::None, quote!(-#b));
                 let cast = Group::new(Delimiter::None, quote!(#a as u16));
                 let range = Group::new(Delimiter::None, quote!(#a..#b));
@@ -1149,6 +1153,7 @@ mod proptests {
                     [
                         TokenTree::Group(atom),
                         TokenTree::Group(non_expr),
+                        TokenTree::Group(ref_group),
                         TokenTree::Group(neg),
                         TokenTree::Group(cast),
                         TokenTree::Group(range),
@@ -1160,7 +1165,7 @@ mod proptests {
                 )));
                 let preserved_brace = preserve_expr_none_groups(brace);
                 let expected_brace = format!(
-                    "{{ {a}u8 fn (u8) -> u8 (- {b}u8) ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
+                    "{{ {a}u8 fn (u8) -> u8 (& Limit) (- {b}u8) ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
                 );
                 prop_assert_eq!(preserved_brace.to_string(), expected_brace);
             }

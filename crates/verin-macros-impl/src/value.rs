@@ -56,22 +56,14 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         TokenStream::new()
     } else {
         let assert_fn = crate::hygienic_ident("__verin_assert_value");
-        let check_trait = crate::hygienic_ident("__VerinCheckValueFields");
-        let check_fn = crate::hygienic_ident("__verin_check_value_fields");
         let t_param = crate::hygienic_ident("__VerinValueT");
         quote! {
-            const _: () = {
-                trait #check_trait {
-                    #[allow(dead_code)]
-                    fn #check_fn();
+            impl #impl_generics ::verin::__private::CheckValueFields for #name #ty_generics #where_clause {
+                fn __verin_check_fields() {
+                    fn #assert_fn<#t_param: ::verin::Value + ?Sized>() {}
+                    #( #assert_fn::<#field_tys>(); )*
                 }
-                impl #impl_generics #check_trait for #name #ty_generics #where_clause {
-                    fn #check_fn() {
-                        fn #assert_fn<#t_param: ::verin::Value + ?Sized>() {}
-                        #( #assert_fn::<#field_tys>(); )*
-                    }
-                }
-            };
+            }
         }
     };
 
@@ -107,7 +99,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where T : :: verin :: Value { }"));
-            assert!(named.contains("impl < 'a , T , const N : usize > __VerinCheckValueFields for S < 'a , T , N > where T : :: verin :: Value"));
+            assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , N > where T : :: verin :: Value"));
             assert!(named.contains("__verin_assert_value :: < & 'a u8 > ()"));
             assert!(named.contains("__verin_assert_value :: < [T ; N] > ()"));
             assert!(named.contains("__verin_assert_value :: < Option < Box < Self > > > ()"));
@@ -196,7 +188,7 @@ mod proptests {
                     "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , N > where T : :: verin :: Value {{ }}"
                 );
                 let expected_check = format!(
-                    "impl < 'a , T , const N : usize > __VerinCheckValueFields for {g_name} < 'a , T , N > where T : :: verin :: Value"
+                    "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , N > where T : :: verin :: Value"
                 );
                 prop_assert!(g_out.contains(&expected_g));
                 prop_assert!(g_out.contains(&expected_check));

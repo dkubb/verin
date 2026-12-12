@@ -1745,3 +1745,55 @@ mod error_and_codec_regressions {
         }
     }
 }
+
+/// Forwarded `&Limit` `$e:expr` fragments must preserve reference binding (`(&Limit).bound()` == 3,
+/// never `&Limit.bound()` == 9), and structs named `__VerinCheckValueFields` must derive `Value`.
+mod forwarded_ref_and_value_name_hygiene {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    #[allow(dead_code)]
+    struct __VerinCheckValueFields(u8);
+
+    struct Limit;
+
+    trait Bound {
+        fn bound(self) -> u8;
+    }
+
+    impl Bound for Limit {
+        fn bound(self) -> u8 {
+            9
+        }
+    }
+
+    impl Bound for &Limit {
+        fn bound(self) -> u8 {
+            3
+        }
+    }
+
+    macro_rules! def_ref_checked_model {
+        ($e:expr) => {
+            #[verin::model(no_proptest)]
+            #[verin::check(
+                                                    TooHigh,
+                                                    "exceeds bound",
+                                                    exec = |v: &u8| *v <= $e.bound()
+                                                )]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct RefChecked {
+                val: u8,
+            }
+        };
+    }
+
+    def_ref_checked_model!(&Limit);
+
+    #[test]
+    fn forwarded_ref_expr_preserves_reference_method_dispatch_and_value_name_is_hygienic() {
+        assert_eq!(__VerinCheckValueFields(1).0, 1);
+        assert!(RefChecked::try_new(3).is_ok());
+        assert!(RefChecked::try_new(4).is_err());
+        assert!(RefChecked::try_new(9).is_err());
+        assert!(RefChecked::try_new_all(4).is_err());
+    }
+}

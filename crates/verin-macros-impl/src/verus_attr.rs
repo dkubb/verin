@@ -105,6 +105,14 @@ fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
 
 fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
     while let Ok(tt) = input.parse::<TokenTree>() {
+        if let TokenTree::Punct(ref p) = tt {
+            if p.as_char() == ';' {
+                return Err(syn::Error::new(
+                    p.span(),
+                    "`verin::verus!` requires a `{ ... }` body on ghost functions (bodiless `;` declarations are not allowed)",
+                ));
+            }
+        }
         if let TokenTree::Group(body) = tt {
             if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
                 return Ok(());
@@ -190,16 +198,21 @@ fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
         )
 }
 
-fn is_verus_proof_block(tokens: &[TokenTree], i: usize, in_brace_block: bool) -> bool {
+fn is_verus_proof_block(
+    tokens: &[TokenTree],
+    i: usize,
+    in_brace_block: bool,
+    is_unit_tail: bool,
+) -> Option<usize> {
     if !in_brace_block {
-        return false;
+        return None;
     }
     let (TokenTree::Ident(id), Some(TokenTree::Group(group))) = (&tokens[i], tokens.get(i + 1))
     else {
-        return false;
+        return None;
     };
     if id != "proof" || group.delimiter() != Delimiter::Brace {
-        return false;
+        return None;
     }
     let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
     let allowed_prev = match prev {
@@ -211,19 +224,32 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, in_brace_block: bool) ->
         Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
     };
     if !allowed_prev {
-        return false;
+        return None;
     }
     if group.stream().is_empty() {
         return match tokens.get(i + 2) {
-            None => false,
-            Some(TokenTree::Punct(p)) => !matches!(p.as_char(), ';' | ',' | '.' | '?' | '=' | '|'),
-            Some(_) => true,
+            None => is_unit_tail.then_some(2),
+            Some(TokenTree::Punct(p)) if p.as_char() == ';' => Some(3),
+            Some(TokenTree::Punct(p)) if p.as_char() == '#' => Some(2),
+            Some(TokenTree::Punct(p))
+                if p.as_char() == '!' && p.spacing() == proc_macro2::Spacing::Alone =>
+            {
+                Some(2)
+            }
+            Some(TokenTree::Ident(next_id)) if next_id != "as" => Some(2),
+            Some(TokenTree::Literal(_)) => Some(2),
+            Some(TokenTree::Group(next_g)) if next_g.delimiter() == Delimiter::Brace => Some(2),
+            Some(_) => None,
         };
     }
-    !is_rust_struct_lit_or_pat(&tokens[i], group)
+    (!is_rust_struct_lit_or_pat(&tokens[i], group)).then_some(2)
 }
 
-fn strip_proof_blocks(stream: TokenStream, in_brace_block: bool) -> TokenStream {
+fn strip_proof_blocks(
+    stream: TokenStream,
+    in_brace_block: bool,
+    is_unit_tail: bool,
+) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -238,15 +264,17 @@ fn strip_proof_blocks(stream: TokenStream, in_brace_block: bool) -> TokenStream 
             i += mac_len;
             continue;
         }
-        if is_verus_proof_block(&tokens, i, in_brace_block) {
-            i += 2;
+        if let Some(proof_len) = is_verus_proof_block(&tokens, i, in_brace_block, is_unit_tail) {
+            i += proof_len;
             continue;
         }
         match &tokens[i] {
             TokenTree::Group(g) => {
                 let inner_is_brace = g.delimiter() == Delimiter::Brace;
-                let mut rebuilt =
-                    Group::new(g.delimiter(), strip_proof_blocks(g.stream(), inner_is_brace));
+                let mut rebuilt = Group::new(
+                    g.delimiter(),
+                    strip_proof_blocks(g.stream(), inner_is_brace, false),
+                );
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
             }
@@ -374,7 +402,7 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
     let where_tokens = parse_verus_where_clause(input);
     let body = consume_clauses_and_body(input)?;
 
-    let plain_body = strip_proof_blocks(body.stream(), true);
+    let plain_body = strip_proof_blocks(body.stream(), true, ret_tokens.is_empty());
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -549,6 +577,26 @@ mod tests {
                     proof {}
                     !x
                 }
+                fn empty_proof_unit() {
+                    proof {}
+                }
+                fn empty_proof_operands() -> (i8, i8, i8, bool, u8) {
+                    let a = { proof {} - 1 };
+                    let b = { proof {} * &7 };
+                    let c = { proof {}[0] };
+                    let d = { proof {} != proof {} };
+                    let e = { proof {} as u8 };
+                    (a, b, c, d, e)
+                }
+                fn empty_proof_follow_kinds() -> u8 {
+                    proof {}
+                    #[allow(unused)]
+                    proof {}
+                    { let _ = 1; }
+                    proof {}
+                    let x = 1;
+                    x
+                }
                 proof fn tracked_ret(x: u8) -> (tracked y: u8)
                     ensures y == x,
                 {
@@ -614,12 +662,26 @@ mod tests {
                     fn empty_proof_stmt() -> u8 { 7 }
                     fn empty_proof_tail() -> proof { proof {} }
                     fn empty_proof_punct(x: proof) -> u8 {
-                        proof {};
                         match x {
                             proof {} => 1,
                         }
                     }
                     fn empty_proof_unary(x: u8) -> u8 { !x }
+                    fn empty_proof_unit() {}
+                    fn empty_proof_operands() -> (i8, i8, i8, bool, u8) {
+                        let a = { proof {} - 1 };
+                        let b = { proof {} * &7 };
+                        let c = { proof {}[0] };
+                        let d = { proof {} != proof {} };
+                        let e = { proof {} as u8 };
+                        (a, b, c, d, e)
+                    }
+                    fn empty_proof_follow_kinds() -> u8 {
+                        #[allow(unused)]
+                        { let _ = 1; }
+                        let x = 1;
+                        x
+                    }
                     extern "C" fn ext_c(x: u8) -> u8 { x }
                     extern fn ext_plain(x: u8) -> u8 { x }
                     fn bare_hash() { # }
@@ -861,6 +923,7 @@ mod tests {
                 quote!(fn bad_trailing_clause(x: u64) bogus {}),
                 quote!(fn bad_named_ret() -> (out: u64, extra) {}),
                 quote!(spec fn ghost_no_body(x: int) -> int),
+                "spec fn ghost_semi() -> bool; pub fn kept() -> bool { true }".parse().unwrap(),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
@@ -1028,6 +1091,24 @@ mod proptests {
                         }
                     }
                     fn empty_proof_unary(x: u8) -> u8 { proof {} !x }
+                    fn empty_proof_unit() { proof {} }
+                    fn empty_proof_operands() -> (i8, i8, i8, bool, u8) {
+                        let a = { proof {} - 1 };
+                        let b = { proof {} * &7 };
+                        let c = { proof {}[0] };
+                        let d = { proof {} != proof {} };
+                        let e = { proof {} as u8 };
+                        (a, b, c, d, e)
+                    }
+                    fn empty_proof_follow_kinds() -> u8 {
+                        proof {}
+                        #[allow(unused)]
+                        proof {}
+                        { let _ = 1; }
+                        proof {}
+                        let x = 1;
+                        x
+                    }
                     proof fn tracked_ret(x: u8) -> (tracked y: u8) ensures y == x { x }
                     spec fn ho_spec() -> spec_fn(int) -> int { |x: int| x }
                     spec fn ghost_brace_clause(x: u8) -> bool ensures { x } == x { true }
@@ -1136,12 +1217,26 @@ mod proptests {
                         fn empty_proof_stmt() -> u8 { 7 }
                         fn empty_proof_tail() -> proof { proof {} }
                         fn empty_proof_punct(x: proof) -> u8 {
-                            proof {};
                             match x {
                                 proof {} => 1,
                             }
                         }
                         fn empty_proof_unary(x: u8) -> u8 { !x }
+                        fn empty_proof_unit() {}
+                        fn empty_proof_operands() -> (i8, i8, i8, bool, u8) {
+                            let a = { proof {} - 1 };
+                            let b = { proof {} * &7 };
+                            let c = { proof {}[0] };
+                            let d = { proof {} != proof {} };
+                            let e = { proof {} as u8 };
+                            (a, b, c, d, e)
+                        }
+                        fn empty_proof_follow_kinds() -> u8 {
+                            #[allow(unused)]
+                            { let _ = 1; }
+                            let x = 1;
+                            x
+                        }
                         extern "C" fn ext_c(x: u8) -> u8 { x }
                         extern fn ext_plain(x: u8) -> u8 { x }
                     }
@@ -1181,6 +1276,9 @@ mod proptests {
                     quote!(fn #fn_name(x: u64) bogus {}),
                     quote!(fn #fn_name() -> (out: u64, extra) {}),
                     quote!(spec fn #fn_name(x: int) -> int),
+                    format!("spec fn {fn_name}() -> bool; pub fn kept() -> bool {{ true }}")
+                        .parse()
+                        .unwrap(),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());

@@ -369,3 +369,74 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
     let _ = empty_proof::from_block();
     assert_eq!(empty_proof::exercise(empty_proof::proof {}), 7);
 }
+
+#[test]
+#[allow(non_camel_case_types)]
+fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs() {
+    struct proof {}
+
+    impl core::ops::Sub<i8> for proof {
+        type Output = i8;
+        fn sub(self, _: i8) -> i8 {
+            23
+        }
+    }
+
+    impl core::ops::Mul<&i8> for proof {
+        type Output = i8;
+        fn mul(self, _: &i8) -> i8 {
+            32
+        }
+    }
+
+    impl core::ops::Index<usize> for proof {
+        type Output = [i8; 1];
+        fn index(&self, _: usize) -> &[i8; 1] {
+            &[42]
+        }
+    }
+
+    fn plain_sub() -> i8 {
+        proof {} - 1
+    }
+    fn plain_mul() -> i8 {
+        proof {} * &7
+    }
+    fn plain_idx() -> [i8; 1] {
+        proof {}[0]
+    }
+
+    verin::verus! {
+        fn wrapped_sub() -> i8 {
+            proof {} - 1
+        }
+        fn wrapped_mul() -> i8 {
+            proof {} * &7
+        }
+        fn wrapped_idx() -> [i8; 1] {
+            proof {}[0]
+        }
+    }
+
+    mod no_proof_struct_in_scope {
+        verin::verus! {
+            pub fn trailing_unit_proof() {
+                proof {}
+            }
+            pub fn semicolon_unit_proof() {
+                proof {};
+            }
+            pub fn semicolon_before_val() -> u8 {
+                proof {};
+                9
+            }
+        }
+    }
+
+    assert_eq!(wrapped_sub(), plain_sub());
+    assert_eq!(wrapped_mul(), plain_mul());
+    assert_eq!(wrapped_idx(), plain_idx());
+    no_proof_struct_in_scope::trailing_unit_proof();
+    no_proof_struct_in_scope::semicolon_unit_proof();
+    assert_eq!(no_proof_struct_in_scope::semicolon_before_val(), 9);
+}

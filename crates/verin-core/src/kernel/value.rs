@@ -38,6 +38,14 @@ use vstd::prelude::*;
 )]
 pub trait Value {}
 
+/// Hidden trait implemented by `#[derive(verin::Value)]` to type-check every
+/// field against [`Value`] without declaring any local trait name in caller scope.
+#[doc(hidden)]
+pub trait CheckValueFields {
+    /// Compile-time-only field assertion hook (never called at runtime).
+    fn __verin_check_fields();
+}
+
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
         $(impl Value for $ty {})*
@@ -644,12 +652,14 @@ mod proptests {
                 })]
 
                 #[test]
-                fn always_zero_sized_and_equal(_seed in any::<u64>()) {
-                    let a = SelfRefModelSeal::new();
-                    let b = SelfRefModelSeal::new();
-                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
+                fn always_zero_sized_and_equal(seed in any::<u64>()) {
+                    let a = (seed, SelfRefModelSeal::new());
+                    let b = (seed, SelfRefModelSeal::new());
+                    let c = (seed.wrapping_add(1), SelfRefModelSeal::new());
+                    prop_assert_eq!(core::mem::size_of_val(&a.1), 0);
                     prop_assert_eq!(&a, &b);
-                    prop_assert_eq!(a.cmp(&b), Ordering::Equal);
+                    prop_assert_ne!(&a, &c);
+                    prop_assert_eq!(a.1.cmp(&b.1), Ordering::Equal);
                 }
             }
         }
@@ -668,8 +678,10 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_formats_consistently(_n in 0u8..8u8) {
-                        prop_assert_eq!(format!("{:?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
+                    fn always_formats_consistently(n in 0u64..1000u64) {
+                        let rendered = format!("{:?}", (n, SelfRefModelSeal::new()));
+                        let expected = format!("({n}, SelfRefModelSeal)");
+                        prop_assert_eq!(rendered, expected);
                     }
                 }
             }
