@@ -155,6 +155,100 @@ fn string_normalized_path_and_closed_set_text_round_trips() {
     }
 }
 
+#[test]
+fn numeric_float_index_and_decimal_text_round_trips() {
+    #[verin::domain(0..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Pct(u8);
+
+    #[verin::domain(-128..=127)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SignedByte(i8);
+
+    #[verin::domain(-170141183460469231731687303715884105728..=170141183460469231731687303715884105727)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WideI128(i128);
+
+    #[verin::domain(index_below(16))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Index(usize);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitF32(f32);
+
+    #[verin::domain(-1000.0..=1000.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct BoundedF64(f64);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF32(f32);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF64(f64);
+
+    for raw in [0_u8, 42, 100] {
+        assert_display_from_str_bidirectional(&Pct::try_new(raw).unwrap());
+        assert_display_from_str_wire_bidirectional::<Pct>(&raw.to_string());
+    }
+    for raw in [i8::MIN, -1, 0, 1, i8::MAX] {
+        assert_display_from_str_bidirectional(&SignedByte::try_new(raw).unwrap());
+        assert_display_from_str_wire_bidirectional::<SignedByte>(&raw.to_string());
+    }
+    for raw in [i128::MIN, -(1_i128 << 64), -1, 0, 1, 1_i128 << 64, i128::MAX] {
+        assert_display_from_str_bidirectional(&WideI128::try_new(raw).unwrap());
+        assert_display_from_str_wire_bidirectional::<WideI128>(&raw.to_string());
+    }
+    for raw in [0_usize, 7, 15] {
+        assert_display_from_str_bidirectional(&Index::try_new(raw).unwrap());
+        assert_display_from_str_wire_bidirectional::<Index>(&raw.to_string());
+    }
+    for raw in [0.0_f32, -0.0_f32, 0.25, 0.5, 1.0] {
+        assert_display_from_str_bidirectional(&UnitF32::try_new(raw).unwrap());
+    }
+    for text in ["0", "-0", "0.25", "0.5", "1"] {
+        assert_display_from_str_wire_bidirectional::<UnitF32>(text);
+    }
+    for raw in [-1000.0_f64, -0.125, -0.0, 0.0, 42.5, 1000.0] {
+        assert_display_from_str_bidirectional(&BoundedF64::try_new(raw).unwrap());
+    }
+    for text in ["-1000", "-0", "0", "42.5", "1000"] {
+        assert_display_from_str_wire_bidirectional::<BoundedF64>(text);
+    }
+    for raw in [f32::MIN, -0.0_f32, 0.0_f32, f32::from_bits(1), f32::MAX] {
+        assert_display_from_str_bidirectional(&FiniteF32::try_new(raw).unwrap());
+    }
+    for text in ["-0", "0", "1.5"] {
+        assert_display_from_str_wire_bidirectional::<FiniteF32>(text);
+    }
+    for raw in [f64::MIN, -0.0_f64, 0.0_f64, f64::from_bits(1), f64::MAX] {
+        assert_display_from_str_bidirectional(&FiniteF64::try_new(raw).unwrap());
+    }
+    for text in ["-0", "0", "3.25"] {
+        assert_display_from_str_wire_bidirectional::<FiniteF64>(text);
+    }
+
+    #[cfg(feature = "decimal")]
+    {
+        use rust_decimal::Decimal;
+
+        #[verin::domain(0.00..=10000.00, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Price(Decimal);
+
+        for raw in
+            [Decimal::new(0, 0), Decimal::new(0, 2), Decimal::new(1234, 2), Decimal::new(100, 0)]
+        {
+            assert_display_from_str_bidirectional(&Price::try_new(raw).unwrap());
+        }
+        for text in ["0", "0.00", "12.34", "100", "10000.00"] {
+            assert_display_from_str_wire_bidirectional::<Price>(text);
+        }
+    }
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn numeric_float_and_duration_json_round_trips() {
@@ -1008,8 +1102,11 @@ mod proptests {
             map in any::<PropMap>(),
             model in any::<PropModel>(),
         ) {
+            assert_display_from_str_bidirectional(&ch);
             assert_json_bidirectional(&ch);
+            assert_display_from_str_bidirectional(&off);
             assert_json_bidirectional(&off);
+            assert_display_from_str_bidirectional(&score);
             assert_json_bidirectional(&score);
             assert_json_bidirectional(&delay);
             assert_str_bidirectional(&code);
@@ -1024,66 +1121,68 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
-    #[verin::domain(0.00..=1000.00, max_scale = 2)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct PropPrice(rust_decimal::Decimal);
-
-    #[cfg(feature = "chrono-serde")]
-    #[verin::model]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct PropDateModel {
-        #[verin(2020-01-01..=2035-12-31)]
-        date: chrono::NaiveDate,
-    }
-
-    #[cfg(feature = "url-serde")]
-    #[verin::domain(http_url)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct PropWebhook(url::Url);
-
-    #[cfg(feature = "uuid-serde")]
-    #[verin::domain(uuid_v7)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct PropUuidV7(uuid::Uuid);
-
     #[cfg(all(
         feature = "decimal-serde",
         feature = "chrono-serde",
         feature = "url-serde",
         feature = "uuid-serde"
     ))]
-    proptest! {
-        #![proptest_config(proptest::test_runner::Config {
-            cases: 64,
-            failure_persistence: None,
-            ..proptest::test_runner::Config::default()
-        })]
+    mod boundary_carriers {
+        use proptest::prelude::*;
 
-        #[test]
-        fn all_boundary_carrier_codecs_satisfy_bidirectional_round_trip(
-            price in any::<PropPrice>(),
-            date_model in any::<PropDateModel>(),
-            webhook in any::<PropWebhook>(),
-            id in any::<PropUuidV7>(),
-        ) {
-            if price.as_inner().is_zero() && price.as_inner().is_sign_negative() {
-                // `rust_decimal` canonicalizes `-0` to `+0` on parse/deserialize; verify
-                // semantic equality and idempotent canonical round-trip on the decoded value.
-                let wire = serde_json::to_string(&price).expect("serialize -0 decimal");
-                let decoded: PropPrice = serde_json::from_str(&wire).expect("deserialize -0");
-                prop_assert_eq!(decoded, price);
-                assert_json_bidirectional(&decoded);
-                assert_display_from_str_bidirectional(&decoded);
-            } else {
-                assert_json_bidirectional(&price);
-                assert_display_from_str_bidirectional(&price);
+        use super::super::{assert_display_from_str_bidirectional, assert_json_bidirectional};
+
+        #[verin::domain(0.00..=1000.00, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct PropPrice(rust_decimal::Decimal);
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PropDateModel {
+            #[verin(2020-01-01..=2035-12-31)]
+            date: chrono::NaiveDate,
+        }
+
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PropWebhook(url::Url);
+
+        #[verin::domain(uuid_v7)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct PropUuidV7(uuid::Uuid);
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn all_boundary_carrier_codecs_satisfy_bidirectional_round_trip(
+                price in any::<PropPrice>(),
+                date_model in any::<PropDateModel>(),
+                webhook in any::<PropWebhook>(),
+                id in any::<PropUuidV7>(),
+            ) {
+                if price.as_inner().is_zero() && price.as_inner().is_sign_negative() {
+                    // `rust_decimal` canonicalizes `-0` to `+0` on parse/deserialize; verify
+                    // semantic equality and idempotent canonical round-trip on the decoded value.
+                    let wire = serde_json::to_string(&price).expect("serialize -0 decimal");
+                    let decoded: PropPrice = serde_json::from_str(&wire).expect("deserialize -0");
+                    prop_assert_eq!(decoded, price);
+                    assert_json_bidirectional(&decoded);
+                    assert_display_from_str_bidirectional(&decoded);
+                } else {
+                    assert_json_bidirectional(&price);
+                    assert_display_from_str_bidirectional(&price);
+                }
+                assert_json_bidirectional(&date_model);
+                assert_display_from_str_bidirectional(&webhook);
+                assert_json_bidirectional(&webhook);
+                assert_display_from_str_bidirectional(&id);
+                assert_json_bidirectional(&id);
             }
-            assert_json_bidirectional(&date_model);
-            assert_display_from_str_bidirectional(&webhook);
-            assert_json_bidirectional(&webhook);
-            assert_display_from_str_bidirectional(&id);
-            assert_json_bidirectional(&id);
         }
     }
 }

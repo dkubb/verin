@@ -1457,11 +1457,27 @@ fn strict_json_schema_format_validation_accepts_all_valid_dates_and_urls() {
             NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(),
         )
         .unwrap();
-        let wire = serde_json::to_string(&model).unwrap();
-        let roundtrip: UnboundedDates = serde_json::from_str(&wire).unwrap();
-        assert_eq!(roundtrip, model);
-        let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
-        assert!(validator.is_valid(&value), "strict format validation rejected {wire}: {schema}");
+        let sample_value = serde_json::json!({
+            "future": model.future().to_string(),
+            "past": model.past().to_string(),
+            "extended": model.extended().to_string(),
+            "bounded": model.bounded().to_string(),
+        });
+        assert!(
+            validator.is_valid(&sample_value),
+            "strict format validation rejected {sample_value}: {schema}"
+        );
+        #[cfg(feature = "chrono-serde")]
+        {
+            let wire = serde_json::to_string(&model).unwrap();
+            let roundtrip: UnboundedDates = serde_json::from_str(&wire).unwrap();
+            assert_eq!(roundtrip, model);
+            let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert!(
+                validator.is_valid(&value),
+                "strict format validation rejected {wire}: {schema}"
+            );
+        }
         assert_eq!(schema["properties"]["bounded"]["format"], serde_json::json!("date"));
         assert!(schema["properties"]["future"].get("format").is_none());
         assert!(schema["properties"]["past"].get("format").is_none());
@@ -1485,14 +1501,22 @@ fn strict_json_schema_format_validation_accepts_all_valid_dates_and_urls() {
             "http://example.com/ok",
         ] {
             let hook: Webhook = raw.parse().unwrap();
-            let wire = serde_json::to_string(&hook).unwrap();
-            let decoded: Webhook = serde_json::from_str(&wire).unwrap();
-            assert_eq!(decoded, hook);
-            let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            let canonical = serde_json::json!(hook.as_inner().as_str());
             assert!(
-                validator.is_valid(&value),
-                "strict format validation rejected {wire}: {schema}"
+                validator.is_valid(&canonical),
+                "strict format validation rejected {canonical}: {schema}"
             );
+            #[cfg(feature = "url-serde")]
+            {
+                let wire = serde_json::to_string(&hook).unwrap();
+                let decoded: Webhook = serde_json::from_str(&wire).unwrap();
+                assert_eq!(decoded, hook);
+                let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+                assert!(
+                    validator.is_valid(&value),
+                    "strict format validation rejected {wire}: {schema}"
+                );
+            }
         }
         assert!(!validator.is_valid(&serde_json::json!("ftp://example.com/bad")));
     }
