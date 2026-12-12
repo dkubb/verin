@@ -223,7 +223,7 @@ fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub fn expand_boundary_domain(
     vis: &Visibility,
     name: &Ident,
@@ -232,18 +232,40 @@ pub fn expand_boundary_domain(
     args: &BoundaryDomainArgs,
     no_proptest: bool,
 ) -> syn::Result<TokenStream> {
+    expand_boundary_domain_with_emit(
+        vis,
+        name,
+        attrs,
+        inner_ty,
+        args,
+        no_proptest,
+        &crate::EmitControls::default(),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn expand_boundary_domain_with_emit(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    args: &BoundaryDomainArgs,
+    no_proptest: bool,
+    emit: &crate::EmitControls,
+) -> syn::Result<TokenStream> {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
     let (body, arb_impl) = match args {
         BoundaryDomainArgs::Finite => (
-            expand_float_finite(vis, name, attrs, inner_ty, &err_name),
+            expand_float_finite(vis, name, attrs, inner_ty, &err_name, emit),
             emit_float_finite_arbitrary(name),
         ),
-        BoundaryDomainArgs::HttpUrl => {
-            (expand_http_url(vis, name, attrs, inner_ty, &err_name), emit_http_url_arbitrary(name))
-        }
+        BoundaryDomainArgs::HttpUrl => (
+            expand_http_url(vis, name, attrs, inner_ty, &err_name, emit),
+            emit_http_url_arbitrary(name),
+        ),
         BoundaryDomainArgs::UuidVersion(version) => (
-            expand_uuid_version(vis, name, attrs, inner_ty, &err_name, *version),
+            expand_uuid_version(vis, name, attrs, inner_ty, &err_name, *version, emit),
             emit_uuid_arbitrary(name, *version),
         ),
         BoundaryDomainArgs::DecimalScaleOnly(ms) => {
@@ -255,7 +277,15 @@ pub fn expand_boundary_domain(
             }
             let max_96 = (1_i128 << 96) - 1;
             (
-                expand_decimal(vis, name, attrs, inner_ty, &err_name, DecimalSpec::ScaleOnly(*ms)),
+                expand_decimal(
+                    vis,
+                    name,
+                    attrs,
+                    inner_ty,
+                    &err_name,
+                    DecimalSpec::ScaleOnly(*ms),
+                    emit,
+                ),
                 emit_decimal_arbitrary(name, -max_96, 0, max_96, 0, *ms.as_inner()),
             )
         }
@@ -280,6 +310,7 @@ pub fn expand_boundary_domain(
                 (
                     expand_float_range(
                         vis, name, attrs, inner_ty, &err_name, min_num, min_den, max_num, max_den,
+                        emit,
                     ),
                     emit_float_range_arbitrary(name, min_num, min_den, max_num, max_den),
                 )
@@ -297,7 +328,7 @@ pub fn expand_boundary_domain(
                     None => (DecimalSpec::RangeOnly(*min, *max), verin_core::DECIMAL_MAX_SCALE),
                 };
                 (
-                    expand_decimal(vis, name, attrs, inner_ty, &err_name, spec),
+                    expand_decimal(vis, name, attrs, inner_ty, &err_name, spec, emit),
                     emit_decimal_arbitrary(
                         name,
                         min.mantissa,
@@ -434,6 +465,7 @@ fn expand_float_range(
     min_den: u64,
     max_num: i64,
     max_den: u64,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -450,8 +482,8 @@ fn expand_float_range(
         ::verin::__private::FloatCarrierRangeGate<#inner_ty, #min_num, #min_den, #max_num, #max_den>
     };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
-    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_float_json_schema(name, inner_ty);
+    let serde_impls = emit.serde.apply(emit_refined_serde(name, inner_ty, &pred_ty));
+    let schema_impls = emit.schemars.apply(emit_float_json_schema(name, inner_ty));
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
@@ -572,6 +604,7 @@ fn expand_float_finite(
     attrs: &[Attribute],
     inner_ty: &Type,
     err_name: &Ident,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -583,8 +616,8 @@ fn expand_float_finite(
     let local_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::Finite };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
-    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_float_json_schema(name, inner_ty);
+    let serde_impls = emit.serde.apply(emit_refined_serde(name, inner_ty, &pred_ty));
+    let schema_impls = emit.schemars.apply(emit_float_json_schema(name, inner_ty));
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -682,6 +715,7 @@ fn expand_decimal(
     inner_ty: &Type,
     err_name: &Ident,
     spec: DecimalSpec,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -831,8 +865,8 @@ fn expand_decimal(
     };
 
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
-    let serde_impls = emit_decimal_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_decimal_json_schema(name);
+    let serde_impls = emit.serde.apply(emit_decimal_serde(name, inner_ty, &pred_ty));
+    let schema_impls = emit.schemars.apply(emit_decimal_json_schema(name));
 
     quote! {
         #(#gates)*
@@ -919,6 +953,7 @@ fn expand_http_url(
     attrs: &[Attribute],
     inner_ty: &Type,
     err_name: &Ident,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -932,8 +967,8 @@ fn expand_http_url(
         crate::emit_local_masks(&[&raw_var, &actual_var, &err_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::HttpUrl };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
-    let serde_impls = emit_url_serde(name);
-    let schema_impls = emit_http_url_json_schema(name);
+    let serde_impls = emit.serde.apply(emit_url_serde(name));
+    let schema_impls = emit.schemars.apply(emit_http_url_json_schema(name));
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -1081,6 +1116,7 @@ fn expand_uuid_version(
     inner_ty: &Type,
     err_name: &Ident,
     version: Rfc9562Version,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -1103,8 +1139,8 @@ fn expand_uuid_version(
     let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name);
-    let serde_impls = emit_uuid_serde(name, inner_ty, &pred_ty);
-    let schema_impls = emit_uuid_json_schema(name, version);
+    let serde_impls = emit.serde.apply(emit_uuid_serde(name, inner_ty, &pred_ty));
+    let schema_impls = emit.schemars.apply(emit_uuid_json_schema(name, version));
     quote! {
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 

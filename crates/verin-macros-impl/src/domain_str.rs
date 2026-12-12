@@ -881,13 +881,25 @@ fn prune_redundant_non_empty<'a>(
     kept
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub fn expand_string_domain(
     vis: &Visibility,
     name: &Ident,
     attrs: &[syn::Attribute],
     inner_ty: &Type,
     args: &StrDomainArgs,
+) -> TokenStream {
+    expand_string_domain_with_emit(vis, name, attrs, inner_ty, args, &crate::EmitControls::default())
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn expand_string_domain_with_emit(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[syn::Attribute],
+    inner_ty: &Type,
+    args: &StrDomainArgs,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let f_var = crate::hygienic_ident("__verin_fmt");
@@ -989,7 +1001,7 @@ pub fn expand_string_domain(
     };
     #[cfg(not(feature = "serde"))]
     let cap_expr = TokenStream::new();
-    let serde_impls = emit_string_serde(name, &cap_expr, !args.normalizers.is_empty());
+    let serde_impls = emit.serde.apply(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -1051,10 +1063,10 @@ pub fn expand_string_domain(
                 .collect()
         })
     };
-    let schema_impls = match discrete_ascii_lens.as_deref() {
+    let schema_impls = emit.schemars.apply(match discrete_ascii_lens.as_deref() {
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
-    };
+    });
     let requires_non_empty = args.predicates().any(guarantees_non_empty);
     if combined_charset.is_empty() && requires_non_empty {
         return syn::Error::new(

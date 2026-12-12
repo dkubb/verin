@@ -809,23 +809,6 @@ fn verus_field_spec(
     }
 }
 
-fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
-    if attr.is_empty() {
-        return Ok(false);
-    }
-    let ident: Ident = syn::parse2(crate::peel_outer_none_groups(attr.clone())).map_err(|_| {
-        syn::Error::new(Span::call_site(), "`#[verin::model]` only accepts optional `no_proptest`")
-    })?;
-    if ident == "no_proptest" {
-        Ok(true)
-    } else {
-        Err(syn::Error::new(
-            ident.span(),
-            format!("unrecognized `#[verin::model]` argument `{ident}`; expected `no_proptest`"),
-        ))
-    }
-}
-
 struct ModelField {
     clean: TokenStream,
     ident: Ident,
@@ -844,7 +827,7 @@ struct ModelField {
 /// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let no_proptest = parse_model_attr(attr)?;
+    let (no_proptest, emit) = crate::EmitControls::parse_attr_options(attr, "#[verin::model]")?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -1231,8 +1214,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             pred_ty: f.pred_ty.clone(),
         })
         .collect();
-    let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields, is_composite);
-    let schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
+    let serde_impls =
+        emit.serde.apply(emit_model_serde(name, &serde_fields, has_date_fields, is_composite));
+    let schema_impls = emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields));
     let arb_impls = if no_proptest {
         TokenStream::new()
     } else {
@@ -2449,7 +2433,7 @@ mod tests {
 
             assert!(
                 expand(
-                    &quote!(),
+                    &quote!(no_serde, schemars_cfg(feature = "schema")),
                     quote!(
                         #[doc = "benign doc"]
                         #[cfg_attr(all(), allow(dead_code))]

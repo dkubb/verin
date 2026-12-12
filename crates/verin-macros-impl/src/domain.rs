@@ -13,16 +13,18 @@ use syn::{
 use crate::bounds::OrderedRange;
 use crate::domain_boundary::{
     BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
-    expand_boundary_domain, looks_like_float_or_decimal_range, parse_decimal_or_float_range,
+    expand_boundary_domain_with_emit, looks_like_float_or_decimal_range,
+    parse_decimal_or_float_range,
 };
 use crate::domain_collection::{
-    CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain,
+    CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain_with_emit,
 };
 use crate::domain_duration::{
-    DurationConstraint, expand_duration_domain, looks_like_duration_range, parse_duration_range,
+    DurationConstraint, expand_duration_domain_with_emit, looks_like_duration_range,
+    parse_duration_range,
 };
 use crate::domain_str::{
-    StrDomainArgs, StrPredSpec, expand_string_domain, parse_bytes_spec, parse_chars_spec,
+    StrDomainArgs, StrPredSpec, expand_string_domain_with_emit, parse_bytes_spec, parse_chars_spec,
     parse_custom_predicate, parse_each_char, parse_normalizers, parse_usize_range,
 };
 use crate::schema_emit::{emit_domain_json_schema, emit_int_arbitrary};
@@ -46,6 +48,7 @@ pub(crate) enum NumericConstraint {
 
 struct DomainArgs {
     kind: DomainKind,
+    emit: crate::EmitControls,
 }
 
 impl Parse for DomainArgs {
@@ -60,6 +63,7 @@ impl Parse for DomainArgs {
         let mut borrowed: Option<Ident> = None;
         let mut no_proptest = false;
         let mut error_copy = false;
+        let mut emit = crate::EmitControls::default();
         let mut vec_len: Option<OrderedRange<usize>> = None;
         let mut vec_distinct: Option<VecDistinct> = None;
         let mut map_len: Option<OrderedRange<usize>> = None;
@@ -71,7 +75,8 @@ impl Parse for DomainArgs {
 
         while !input.is_empty() {
             if let Ok(ident) = input.parse::<Ident>() {
-                match ident.to_string().as_str() {
+                if !emit.parse_clause(&ident, input, "#[verin::domain]")? {
+                    match ident.to_string().as_str() {
                     "index_below" => {
                         if num_constraint.is_some() {
                             return Err(syn::Error::new(
@@ -271,6 +276,7 @@ impl Parse for DomainArgs {
                             ));
                         }
                     }
+                    }
                 }
             } else {
                 if num_constraint.is_some() || dur_constraint.is_some() || dec_range.is_some() {
@@ -416,7 +422,7 @@ impl Parse for DomainArgs {
             }
         };
 
-        Ok(Self { kind })
+        Ok(Self { kind, emit })
     }
 }
 
@@ -581,23 +587,47 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let (raw_constraint, widens_to, no_proptest) = match args.kind {
         DomainKind::String(str_args) => {
-            return Ok(expand_string_domain(vis, name, attrs, inner_ty, &str_args));
+            return Ok(expand_string_domain_with_emit(
+                vis,
+                name,
+                attrs,
+                inner_ty,
+                &str_args,
+                &args.emit,
+            ));
         }
         DomainKind::Duration { constraint: dur, no_proptest } => {
-            return Ok(expand_duration_domain(vis, name, attrs, inner_ty, &dur, no_proptest));
+            return Ok(expand_duration_domain_with_emit(
+                vis,
+                name,
+                attrs,
+                inner_ty,
+                &dur,
+                no_proptest,
+                &args.emit,
+            ));
         }
         DomainKind::Collection(coll) => {
-            return Ok(expand_collection_domain(
+            return Ok(expand_collection_domain_with_emit(
                 vis,
                 name,
                 &item_struct.generics,
                 attrs,
                 inner_ty,
                 &coll,
+                &args.emit,
             ));
         }
         DomainKind::Boundary { args: boundary, no_proptest } => {
-            return expand_boundary_domain(vis, name, attrs, inner_ty, &boundary, no_proptest);
+            return expand_boundary_domain_with_emit(
+                vis,
+                name,
+                attrs,
+                inner_ty,
+                &boundary,
+                no_proptest,
+                &args.emit,
+            );
         }
         DomainKind::Numeric { constraint, widens_to, no_proptest } => {
             (constraint, widens_to, no_proptest)
@@ -1032,8 +1062,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let wire_impls = emit_wire_injective(name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let serde_impls = quote! { #wire_impls #serde_impls };
-    let schema_impls = emit_domain_json_schema(name);
+    let serde_impls = args.emit.serde.apply(quote! { #wire_impls #serde_impls });
+    let schema_impls = args.emit.schemars.apply(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = if known_int_bounds(inner_ty).0 == Some(0) {
         (
@@ -1821,7 +1851,7 @@ mod tests {
             assert!(fin.contains(":: verin :: Finite"));
 
             let hook = expand(
-                quote!(http_url),
+                quote!(http_url, no_serde, schemars_cfg(feature = "schema")),
                 quote!(
                     pub struct Hook(Url);
                 ),
@@ -1829,6 +1859,21 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(hook.contains(":: verin :: HttpUrl"));
+            assert!(!hook.contains("Serialize for Hook"));
+            #[cfg(feature = "schemars")]
+            assert!(hook.contains("# [cfg (feature = \"schema\")]"));
+
+            let gated_num = expand(
+                quote!(1..=10, serde_cfg(feature = "wire"), no_schemars),
+                quote!(
+                    pub struct GatedNum(u8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!gated_num.contains("JsonSchema for GatedNum"));
+            #[cfg(feature = "serde")]
+            assert!(gated_num.contains("# [cfg (feature = \"wire\")]"));
         }
 
         #[test]
@@ -1928,6 +1973,12 @@ mod tests {
                     quote!(max_scale = 2),
                     quote!(
                         pub struct BadFloat(f64);
+                    ),
+                ),
+                (
+                    quote!(1..=10, no_serde, serde_cfg(test)),
+                    quote!(
+                        pub struct BadEmit(u8);
                     ),
                 ),
             ] {
@@ -2384,9 +2435,14 @@ mod proptests {
                     expand(quote!(finite), quote!(pub struct #name(f64);)).unwrap().to_string();
                 prop_assert!(fin_dom.contains(":: verin :: Finite"));
 
-                let url_dom =
-                    expand(quote!(http_url), quote!(pub struct #name(Url);)).unwrap().to_string();
+                let url_dom = expand(
+                    quote!(http_url, no_serde, schemars_cfg(feature = "schema")),
+                    quote!(pub struct #name(Url);),
+                )
+                .unwrap()
+                .to_string();
                 prop_assert!(url_dom.contains(":: verin :: HttpUrl"));
+                prop_assert!(!url_dom.contains("Serialize for"));
 
                 for (attr, item) in [
                     (quote!(), quote!(pub struct #name(u8);)),
@@ -2403,6 +2459,7 @@ mod proptests {
                     (quote!(..=10), quote!(pub struct #name(u8) where u8: Copy;)),
                     (quote!(..=10), quote!(#[derive(Deserialize)] pub struct #name(u8);)),
                     (quote!(..=10), quote!(#[derive(Default)] pub struct #name(u8);)),
+                    (quote!(1..=10, no_serde, serde_cfg(test)), quote!(pub struct #name(u8);)),
                     (quote!(non_empty, borrowed = A, borrowed = B), quote!(pub struct #name(String);)),
                     (quote!(1..=5, widens_to(A, A)), quote!(pub struct #name(u8);)),
                     (quote!(index_below(4foo)), quote!(pub struct #name(usize);)),

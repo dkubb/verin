@@ -24,12 +24,8 @@ use crate::verus_emit::{child_mod_vis, verus_ext_eq, verus_implies};
 /// the same wire name.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    if !attr.is_empty() {
-        return Err(syn::Error::new(
-            attr.span(),
-            "`#[verin::closed_set]` does not accept attribute arguments",
-        ));
-    }
+    let (no_proptest, emit) =
+        crate::EmitControls::parse_attr_options(attr, "#[verin::closed_set]")?;
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
     for attr in &item_enum.attrs {
@@ -158,9 +154,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         |acc, (id, idx)| quote!(if idx == (#idx as nat) { Self::#id } else { #acc }),
     );
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
-    let serde_impls = emit_closed_set_serde(name, max_wire_bytes);
-    let schema_impls = emit_closed_set_json_schema(name);
-    let arb_impls = emit_closed_set_arbitrary(name);
+    let serde_impls = emit.serde.apply(emit_closed_set_serde(name, max_wire_bytes));
+    let schema_impls = emit.schemars.apply(emit_closed_set_json_schema(name));
+    let arb_impls =
+        if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
     let verus_mod = quote::format_ident!("__verin_verus_closed_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
@@ -664,6 +661,21 @@ mod tests {
             .to_string();
             assert!(shared_out.contains("assert (sa [1usize as int] == sb [1usize as int])"));
             assert!(!shared_out.contains("assert (sa [0usize as int] == sb [0usize as int])"));
+
+            let gated = expand(
+                &quote!(no_proptest, serde_cfg(feature = "s"), no_schemars),
+                quote!(
+                    pub enum Gated {
+                        A,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!gated.contains("Arbitrary for Gated"));
+            assert!(!gated.contains("JsonSchema for Gated"));
+            #[cfg(feature = "serde")]
+            assert!(gated.contains("# [cfg (feature = \"s\")]"));
         }
 
         #[test]
@@ -945,6 +957,20 @@ mod proptests {
                 } else {
                     prop_assert!(distinct_out.contains("closed spec fn view"));
                 }
+
+                let gated_out = expand(
+                    &quote!(no_proptest, no_serde, schemars_cfg(feature = "schema")),
+                    quote!(
+                        #vis enum #name {
+                            #[verin(wire = #wire_a)]
+                            First,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!gated_out.contains("Arbitrary for"));
+                prop_assert!(!gated_out.contains("Serialize for"));
 
                 let pair_res = expand(
                     &quote!(),

@@ -33,7 +33,7 @@ All open work is externalized here and worked strictly in order.
 - [x] **S12-2:** Composite `#[verin::model]` without inline checks (`f49ba0e`).
 - [x] **S12-3:** Generic bounded collection domains (`Vec<T>`,
   `BTreeMap<K, V>`) and public capped serde re-exports.
-- [ ] **S12-4:** Workspace feature-unification controls (`no_serde`,
+- [x] **S12-4:** Workspace feature-unification controls (`no_serde`,
   `no_schemars`, `serde_cfg(...)`, `schemars_cfg(...)`) across `domain`,
   `closed_set`, and `model`.
 - [ ] **S12-5:** Named `const` range bounds (numeric, collection, string) and

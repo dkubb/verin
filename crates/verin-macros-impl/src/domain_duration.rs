@@ -115,7 +115,7 @@ fn parse_duration_nanos(expr: &Expr) -> syn::Result<Duration> {
         .ok_or_else(|| syn::Error::new(lit.span(), "duration literal exceeds Duration::MAX"))
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub fn expand_duration_domain(
     vis: &Visibility,
     name: &Ident,
@@ -123,6 +123,27 @@ pub fn expand_duration_domain(
     inner_ty: &syn::Type,
     constraint: &DurationConstraint,
     no_proptest: bool,
+) -> TokenStream {
+    expand_duration_domain_with_emit(
+        vis,
+        name,
+        attrs,
+        inner_ty,
+        constraint,
+        no_proptest,
+        &crate::EmitControls::default(),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn expand_duration_domain_with_emit(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[syn::Attribute],
+    inner_ty: &syn::Type,
+    constraint: &DurationConstraint,
+    no_proptest: bool,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
@@ -300,8 +321,8 @@ pub fn expand_duration_domain(
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let wire_impls = emit_wire_injective(name);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
-    let serde_impls = quote! { #wire_impls #serde_impls };
-    let schema_impls = emit_duration_json_schema(name);
+    let serde_impls = emit.serde.apply(quote! { #wire_impls #serde_impls });
+    let schema_impls = emit.schemars.apply(emit_duration_json_schema(name));
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),

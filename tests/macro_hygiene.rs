@@ -2324,3 +2324,100 @@ mod wave_17d2_hygiene_regressions {
         forwarded_array_len::verify();
     }
 }
+
+/// Workspace feature-unification controls (`no_serde`, `no_schemars`,
+/// `serde_cfg(...)`, `schemars_cfg(...)`) allow downstream crates to opt out of
+/// or cfg-gate generated `serde` / `schemars` impls per type even when Cargo
+/// unifies `verin/serde` or `verin/schemars` across a workspace.
+mod emit_controls_integration {
+    #[verin::domain(1..=10, no_serde, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LocalOnlyCount(u8);
+
+    // Proves `no_serde` genuinely suppresses generated `Serialize`/`Deserialize`
+    // even when `verin/serde` is enabled, allowing custom manual codecs without conflict.
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for LocalOnlyCount {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_u8(self.into_inner())
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for LocalOnlyCount {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let raw = u8::deserialize(d)?;
+            Self::try_new(raw).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[verin::closed_set(no_proptest, serde_cfg(any()), schemars_cfg(any()))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum UnexportedKind {
+        Alpha,
+        Beta,
+    }
+
+    // Proves `serde_cfg(any())` evaluates false and suppresses the impls cleanly.
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for UnexportedKind {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(self.as_str())
+        }
+    }
+
+    #[verin::closed_set(serde_cfg(all()), schemars_cfg(all()))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ExportedKind {
+        #[verin(wire = "one")]
+        One,
+        #[verin(wire = "two")]
+        Two,
+    }
+
+    #[verin::model(serde_cfg(all()), schemars_cfg(all()))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct GatedModel {
+        kind: ExportedKind,
+    }
+
+    #[verin::domain(chars(1..=8), no_serde, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InternalLabel(String);
+
+    #[verin::domain(len(0..=4), serde_cfg(all()), schemars_cfg(all()))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GatedList<Item>(Vec<Item>);
+
+    #[test]
+    fn per_type_serde_and_schemars_controls_honor_opt_out_and_cfg_gates() {
+        let count = LocalOnlyCount::try_new(5).unwrap();
+        assert_eq!(count.into_inner(), 5);
+        assert_eq!(UnexportedKind::Alpha.as_str(), "Alpha");
+        let label = InternalLabel::try_new("ok".to_owned()).unwrap();
+        assert_eq!(label.as_str(), "ok");
+        let model = GatedModel::new(ExportedKind::One);
+        assert_eq!(*model.kind(), ExportedKind::One);
+        let list = GatedList::try_new(vec![1_u8, 2]).unwrap();
+        assert_eq!(list.as_inner(), &[1, 2]);
+
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde_json::to_string(&count).unwrap(), "5");
+            assert_eq!(serde_json::from_str::<LocalOnlyCount>("5").unwrap(), count);
+            assert_eq!(serde_json::to_string(&UnexportedKind::Beta).unwrap(), "\"Beta\"");
+            let mjson = serde_json::to_string(&model).unwrap();
+            assert_eq!(serde_json::from_str::<GatedModel>(&mjson).unwrap(), model);
+            let ljson = serde_json::to_string(&list).unwrap();
+            assert_eq!(serde_json::from_str::<GatedList<u8>>(&ljson).unwrap(), list);
+        }
+
+        #[cfg(feature = "schemars")]
+        {
+            let ms = serde_json::to_value(schemars::schema_for!(GatedModel)).unwrap();
+            assert_eq!(ms["type"], "object");
+            let ls = serde_json::to_value(schemars::schema_for!(GatedList<u8>)).unwrap();
+            assert_eq!(ls["type"], "array");
+        }
+    }
+}

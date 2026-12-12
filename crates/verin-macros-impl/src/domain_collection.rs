@@ -74,7 +74,7 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub fn expand_collection_domain(
     vis: &Visibility,
     name: &Ident,
@@ -82,6 +82,27 @@ pub fn expand_collection_domain(
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &CollectionDomainArgs,
+) -> TokenStream {
+    expand_collection_domain_with_emit(
+        vis,
+        name,
+        generics,
+        attrs,
+        inner_ty,
+        args,
+        &crate::EmitControls::default(),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn expand_collection_domain_with_emit(
+    vis: &Visibility,
+    name: &Ident,
+    generics: &syn::Generics,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    args: &CollectionDomainArgs,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let mut reserved = std::collections::BTreeSet::new();
@@ -129,9 +150,15 @@ pub fn expand_collection_domain(
                 &pred_ty,
                 &struct_extra,
             );
-            let serde_impls = quote! { #wire_impls #refined_serde };
-            let schema_impls =
-                emit_map_json_schema(name, generics, &struct_extra, inner_ty, min, max);
+            let serde_impls = emit.serde.apply(quote! { #wire_impls #refined_serde });
+            let schema_impls = emit.schemars.apply(emit_map_json_schema(
+                name,
+                generics,
+                &struct_extra,
+                inner_ty,
+                min,
+                max,
+            ));
             let arb_impl = if args.no_proptest {
                 TokenStream::new()
             } else {
@@ -317,6 +344,7 @@ pub fn expand_collection_domain(
             &err_name,
             VecSpec::Len(len.min(), len.max(), distinct.as_ref()),
             args.no_proptest,
+            emit,
         ),
         CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
             vis,
@@ -327,6 +355,7 @@ pub fn expand_collection_domain(
             &err_name,
             VecSpec::DistinctOnly(distinct),
             args.no_proptest,
+            emit,
         ),
     }
 }
@@ -344,6 +373,7 @@ fn build_distinct_tokens(
     generics: &syn::Generics,
     elem_ty: &Type,
     distinct: &VecDistinct,
+    emit: &crate::EmitControls,
     fmt_var: &Ident,
     index_var: &Ident,
     helper_items: &mut Vec<TokenStream>,
@@ -375,7 +405,7 @@ fn build_distinct_tokens(
             let items_mask = crate::emit_local_masks(&[&items_var]);
             let (impl_generics, _, where_clause) = generics.split_for_impl();
             let wire_key_impl = if *wire_key_preserving {
-                emit_wire_key_preserving(&checker_ident, generics, elem_ty)
+                emit.serde.apply(emit_wire_key_preserving(&checker_ident, generics, elem_ty))
             } else {
                 TokenStream::new()
             };
@@ -422,6 +452,7 @@ fn expand_vec_domain(
     err_name: &Ident,
     spec: VecSpec<'_>,
     no_proptest: bool,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -506,6 +537,7 @@ fn expand_vec_domain(
                         generics,
                         elem_ty,
                         d,
+                        emit,
                         &fmt_var,
                         &index_var,
                         &mut helper_items,
@@ -547,6 +579,7 @@ fn expand_vec_domain(
                 generics,
                 elem_ty,
                 d,
+                emit,
                 &fmt_var,
                 &index_var,
                 &mut helper_items,
@@ -601,7 +634,7 @@ fn expand_vec_domain(
             &pred_ty,
             &struct_extra,
         );
-        quote! { #wire_impls #refined_serde }
+        emit.serde.apply(quote! { #wire_impls #refined_serde })
     } else {
         TokenStream::new()
     };
@@ -611,7 +644,7 @@ fn expand_vec_domain(
         }
         VecSpec::DistinctOnly(distinct) => (0, None, matches!(distinct, VecDistinct::Ord)),
     };
-    let schema_impls = emit_vec_json_schema(
+    let schema_impls = emit.schemars.apply(emit_vec_json_schema(
         name,
         generics,
         &struct_extra,
@@ -619,7 +652,7 @@ fn expand_vec_domain(
         schema_min,
         schema_max,
         schema_unique,
-    );
+    ));
     let arb_impl = if no_proptest {
         TokenStream::new()
     } else {
