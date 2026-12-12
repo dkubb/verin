@@ -1,18 +1,23 @@
 //! Implementation of `verin::verus! { ... }`.
 //!
 //! Under ordinary `cargo` (`#[cfg(not(verus_keep_ghost))]`), parses one or more
-//! Verus-annotated `fn` or `impl` items using `syn`'s Rust item/type/`where`
-//! grammar, stripping specification clauses (`requires`, `ensures`, `returns`,
-//! `default_ensures`, `decreases`, `recommends`, `opens_invariants`,
-//! `no_unwind`), named return bindings (`-> (out: T)`), ghost (`spec`/`proof`)
-//! functions, and standalone Verus `proof { ... }` statements while preserving
-//! all Rust attributes, macro definitions/invocations, type signatures, `where`
-//! bounds, and Rust struct literals/patterns named `proof`.
+//! Verus-annotated `fn`, `impl`, `struct`, `enum`, `const`, or `ghost struct`
+//! items using `syn`'s Rust item/type/`where` grammar, stripping specification
+//! clauses (`requires`, `ensures`, `returns`, `default_ensures`, `decreases`,
+//! `recommends`, `opens_invariants`, `no_unwind`), loop clauses (`invariant`,
+//! `invariant_except_break`, `invariant_ensures`, `ensures`, `decreases`),
+//! named return bindings (`-> (out: T)`), ghost (`spec`/`proof`/`ghost`/`tracked`)
+//! items and fields, `#[verifier::...]` attributes, and standalone Verus
+//! `proof { ... }` statements while preserving all Rust attributes, macro
+//! definitions/invocations, type signatures, `where` bounds, and Rust struct
+//! literals/patterns named `proof`.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
-//! stream verbatim to `::verin::__private::verus! { ... }`.
+//! stream to `::verin::__private::verus! { ... }`, attaching targeted
+//! `#[allow(missing_docs)]` when `enum` items are present so Verus-synthesized
+//! `is_*`/`arrow_*` helpers stay clean under `#![deny(missing_docs)]`.
 
-use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
 use syn::Token;
 use syn::parse::ParseStream;
@@ -30,6 +35,21 @@ fn is_verus_clause(ident: &str) -> bool {
             | "opens_invariants"
             | "no_unwind"
     )
+}
+
+fn is_verus_loop_clause(ident: &str) -> bool {
+    matches!(
+        ident,
+        "invariant" | "invariant_except_break" | "invariant_ensures" | "ensures" | "decreases"
+    )
+}
+
+fn is_verifier_attr(attr: &syn::Attribute) -> bool {
+    attr.path().segments.first().is_some_and(|seg| seg.ident == "verifier")
+}
+
+fn filter_plain_attrs(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs.iter().filter(|attr| !is_verifier_attr(attr)).cloned().collect()
 }
 
 fn is_verus_clause_peek(input: ParseStream<'_>) -> bool {
@@ -186,18 +206,21 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
     ))
 }
 
-fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
+fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<(usize, bool)> {
     let TokenTree::Punct(hash) = &tokens[i] else {
         return None;
     };
     if hash.as_char() != '#' {
         return None;
     }
-    match (tokens.get(i + 1), tokens.get(i + 2)) {
-        (Some(TokenTree::Group(_)), _) => Some(2),
-        (Some(TokenTree::Punct(_)), Some(TokenTree::Group(_))) => Some(3),
-        _ => None,
-    }
+    let (len, group) = match (tokens.get(i + 1), tokens.get(i + 2)) {
+        (Some(TokenTree::Group(g)), _) => (2, g),
+        (Some(TokenTree::Punct(_)), Some(TokenTree::Group(g))) => (3, g),
+        _ => return None,
+    };
+    let is_verifier =
+        matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(id)) if id == "verifier");
+    Some((len, is_verifier))
 }
 
 fn opaque_macro_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
@@ -377,7 +400,7 @@ fn find_stmt_head(tokens: &[TokenTree], brace_idx: usize) -> usize {
         }
     }
     while k < brace_idx {
-        if let Some(attr_len) = opaque_attr_len(tokens, k) {
+        if let Some((attr_len, _)) = opaque_attr_len(tokens, k) {
             k += attr_len;
             continue;
         }
@@ -451,13 +474,211 @@ fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> B
     BraceContext::Block { unit_tail }
 }
 
+struct LoopRewrite<'a> {
+    strip_iter_name: Option<usize>,
+    clause_start: Option<usize>,
+    body_idx: usize,
+    body: &'a Group,
+}
+
+fn is_loop_clause_continuation(tokens: &[TokenTree], brace_idx: usize) -> bool {
+    match tokens.get(brace_idx + 1) {
+        Some(TokenTree::Punct(p)) => matches!(
+            p.as_char(),
+            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
+        ),
+        Some(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_loop_clause(&s)
+        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+            matches!(
+                &tokens[brace_idx - 1],
+                TokenTree::Ident(id) if id == "else" || is_verus_loop_clause(&id.to_string())
+            ) || find_match_head(tokens, brace_idx).is_some()
+        }
+        _ => false,
+    }
+}
+
+fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(usize, &Group)> {
+    let mut j = clause_start + 1;
+    while j < tokens.len() {
+        if let TokenTree::Group(g) = &tokens[j] {
+            if g.delimiter() == Delimiter::Brace && !is_loop_clause_continuation(tokens, j) {
+                return Some((j, g));
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+fn loop_header_skeleton(
+    tokens: &[TokenTree],
+    head: usize,
+    skip_pair: Option<usize>,
+    end: usize,
+) -> TokenStream {
+    let mut ts = TokenStream::new();
+    let mut k = head;
+    while k < end {
+        if skip_pair == Some(k) {
+            k += 2;
+            continue;
+        }
+        let tt = match &tokens[k] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))
+            }
+            other => other.clone(),
+        };
+        ts.extend(core::iter::once(tt));
+        k += 1;
+    }
+    ts.extend(core::iter::once(TokenTree::Group(Group::new(
+        Delimiter::Brace,
+        TokenStream::new(),
+    ))));
+    ts
+}
+
+fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
+    let mut k = head + 1;
+    while k < tokens.len() {
+        match &tokens[k] {
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Ident(id) if k > head + 1 && is_verus_loop_clause(&id.to_string()) => {
+                if syn::parse2::<syn::ExprWhile>(loop_header_skeleton(tokens, head, None, k))
+                    .is_ok()
+                {
+                    let (body_idx, body) = find_loop_body_brace(tokens, k)?;
+                    return Some(LoopRewrite {
+                        strip_iter_name: None,
+                        clause_start: Some(k),
+                        body_idx,
+                        body,
+                    });
+                }
+            }
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Brace
+                    && k > head + 1
+                    && syn::parse2::<syn::ExprWhile>(loop_header_skeleton(tokens, head, None, k))
+                        .is_ok() =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
+    let mut in_idx = head + 1;
+    while in_idx < tokens.len() {
+        match &tokens[in_idx] {
+            TokenTree::Ident(id) if id == "in" => break,
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            _ => in_idx += 1,
+        }
+    }
+    if in_idx >= tokens.len() {
+        return None;
+    }
+    let strip_iter_name = match (tokens.get(in_idx + 1), tokens.get(in_idx + 2)) {
+        (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(p)))
+            if p.as_char() == ':' && p.spacing() == Spacing::Alone =>
+        {
+            Some(in_idx + 1)
+        }
+        _ => None,
+    };
+    let expr_start = strip_iter_name.map_or(in_idx + 1, |idx| idx + 2);
+    let mut k = expr_start;
+    while k < tokens.len() {
+        match &tokens[k] {
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Ident(id) if k > expr_start && is_verus_loop_clause(&id.to_string()) => {
+                if syn::parse2::<syn::ExprForLoop>(loop_header_skeleton(
+                    tokens,
+                    head,
+                    strip_iter_name,
+                    k,
+                ))
+                .is_ok()
+                {
+                    let (body_idx, body) = find_loop_body_brace(tokens, k)?;
+                    return Some(LoopRewrite {
+                        strip_iter_name,
+                        clause_start: Some(k),
+                        body_idx,
+                        body,
+                    });
+                }
+            }
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Brace
+                    && k > expr_start
+                    && syn::parse2::<syn::ExprForLoop>(loop_header_skeleton(
+                        tokens,
+                        head,
+                        strip_iter_name,
+                        k,
+                    ))
+                    .is_ok() =>
+            {
+                return strip_iter_name.map(|_| LoopRewrite {
+                    strip_iter_name,
+                    clause_start: None,
+                    body_idx: k,
+                    body: g,
+                });
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite<'_>> {
+    let TokenTree::Ident(id) = &tokens[i] else {
+        return None;
+    };
+    match id.to_string().as_str() {
+        "loop" => {
+            let Some(TokenTree::Ident(next_id)) = tokens.get(i + 1) else {
+                return None;
+            };
+            if !is_verus_loop_clause(&next_id.to_string()) {
+                return None;
+            }
+            let (body_idx, body) = find_loop_body_brace(tokens, i + 1)?;
+            Some(LoopRewrite {
+                strip_iter_name: None,
+                clause_start: Some(i + 1),
+                body_idx,
+                body,
+            })
+        }
+        "while" => find_while_rewrite(tokens, i),
+        "for" => find_for_rewrite(tokens, i),
+        _ => None,
+    }
+}
+
 fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        if let Some(attr_len) = opaque_attr_len(&tokens, i) {
-            out.extend_from_slice(&tokens[i..i + attr_len]);
+        if let Some((attr_len, is_verifier)) = opaque_attr_len(&tokens, i) {
+            if !is_verifier {
+                out.extend_from_slice(&tokens[i..i + attr_len]);
+            }
             i += attr_len;
             continue;
         }
@@ -469,6 +690,29 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
         if let Some(proof_len) = is_verus_proof_block(&tokens, i, ctx) {
             pop_trailing_outer_attrs(&mut out);
             i += proof_len;
+            continue;
+        }
+        if let Some(rw) = find_loop_rewrite(&tokens, i) {
+            out.push(tokens[i].clone());
+            let header_end = rw.clause_start.unwrap_or(rw.body_idx);
+            let mut header_tokens = TokenStream::new();
+            let mut k = i + 1;
+            while k < header_end {
+                if rw.strip_iter_name == Some(k) {
+                    k += 2;
+                    continue;
+                }
+                header_tokens.extend(core::iter::once(tokens[k].clone()));
+                k += 1;
+            }
+            out.extend(strip_proof_blocks(header_tokens, BraceContext::NonBlock));
+            let mut rebuilt = Group::new(
+                Delimiter::Brace,
+                strip_proof_blocks(rw.body.stream(), BraceContext::Block { unit_tail: true }),
+            );
+            rebuilt.set_span(rw.body.span());
+            out.push(TokenTree::Group(rebuilt));
+            i = rw.body_idx + 1;
             continue;
         }
         match &tokens[i] {
@@ -501,6 +745,286 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     out.into_iter().collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemContext {
+    TopLevel,
+    ImplBlock,
+}
+
+struct ParsedItems {
+    plain: Vec<TokenStream>,
+    verus_enum_mods: Vec<TokenStream>,
+    verus_rest: Vec<TokenStream>,
+}
+
+fn slice_consumed(start: &syn::parse::ParseBuffer<'_>, end: ParseStream<'_>) -> TokenStream {
+    let end_cursor = end.cursor();
+    let mut cur = start.cursor();
+    let mut ts = TokenStream::new();
+    while let Some((tt, next)) = cur.token_tree() {
+        if cur >= end_cursor {
+            break;
+        }
+        ts.extend(core::iter::once(tt));
+        cur = next;
+    }
+    ts
+}
+
+fn is_ghost_field_modifier(input: ParseStream<'_>, is_named: bool) -> bool {
+    let fork = input.fork();
+    let Ok(id) = fork.parse::<syn::Ident>() else {
+        return false;
+    };
+    if id != "ghost" && id != "tracked" {
+        return false;
+    }
+    if is_named {
+        fork.parse::<syn::Ident>().is_ok()
+    } else {
+        !fork.is_empty() && !fork.peek(Token![,]) && !fork.peek(Token![::]) && !fork.peek(Token![<])
+    }
+}
+
+fn consume_until_comma_or_end(content: ParseStream<'_>) {
+    let mut angle_depth: usize = 0;
+    let mut prev_dash = false;
+    while let Ok(tt) = content.parse::<TokenTree>() {
+        match tt {
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                angle_depth += 1;
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !prev_dash {
+                    angle_depth = angle_depth.saturating_sub(1);
+                }
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '-' => {
+                prev_dash = true;
+            }
+            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
+                return;
+            }
+            _ => {
+                prev_dash = false;
+            }
+        }
+    }
+}
+
+fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream> {
+    let mut fields = Vec::new();
+    while !content.is_empty() {
+        let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
+        let field_vis: syn::Visibility = content.parse()?;
+        if is_ghost_field_modifier(content, true) {
+            drop(content.parse::<syn::Ident>());
+            consume_until_comma_or_end(content);
+            continue;
+        }
+        let name: syn::Ident = content.parse()?;
+        let colon: Token![:] = content.parse()?;
+        let ty: syn::Type = content.parse()?;
+        let comma = content.parse::<Token![,]>().ok();
+        fields.push(quote!(#(#field_attrs)* #field_vis #name #colon #ty,));
+        if comma.is_none() {
+            break;
+        }
+    }
+    if !content.is_empty() {
+        return Err(content.error("expected `,` between struct fields"));
+    }
+    Ok(quote!(#(#fields)*))
+}
+
+fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream> {
+    let mut fields = Vec::new();
+    while !content.is_empty() {
+        let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
+        let field_vis: syn::Visibility = content.parse()?;
+        if is_ghost_field_modifier(content, false) {
+            drop(content.parse::<syn::Ident>());
+            consume_until_comma_or_end(content);
+            continue;
+        }
+        let ty: syn::Type = content.parse()?;
+        let comma = content.parse::<Token![,]>().ok();
+        fields.push(quote!(#(#field_attrs)* #field_vis #ty,));
+        if comma.is_none() {
+            break;
+        }
+    }
+    if !content.is_empty() {
+        return Err(content.error("expected `,` between tuple fields"));
+    }
+    Ok(quote!(#(#fields)*))
+}
+
+fn consume_ghost_type_item(input: ParseStream<'_>) -> syn::Result<()> {
+    let _ident: syn::Ident = input.parse()?;
+    let mut generics: syn::Generics = input.parse()?;
+    if input.peek(syn::token::Paren) {
+        drop(input.parse::<Group>());
+        generics.where_clause = input.parse()?;
+        let _semi: Token![;] = input.parse()?;
+        return Ok(());
+    }
+    generics.where_clause = input.parse()?;
+    if input.peek(syn::token::Brace) {
+        drop(input.parse::<Group>());
+        return Ok(());
+    }
+    let _semi: Token![;] = input.parse()?;
+    Ok(())
+}
+
+fn parse_plain_struct(
+    attrs: &[syn::Attribute],
+    vis: &syn::Visibility,
+    struct_tok: Token![struct],
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
+    let ident: syn::Ident = input.parse()?;
+    let mut generics: syn::Generics = input.parse()?;
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+    if input.peek(syn::token::Paren) {
+        let content;
+        let _paren = syn::parenthesized!(content in input);
+        let fields = parse_plain_tuple_fields(&content)?;
+        generics.where_clause = input.parse()?;
+        let semi: Token![;] = input.parse()?;
+        let where_clause = &generics.where_clause;
+        return Ok(quote! {
+            #(#attrs)*
+            #vis #struct_tok #ident #lt #params #gt (#fields) #where_clause #semi
+        });
+    }
+    generics.where_clause = input.parse()?;
+    let where_clause = &generics.where_clause;
+    if input.peek(syn::token::Brace) {
+        let content;
+        let _brace = syn::braced!(content in input);
+        let fields = parse_plain_named_fields(&content)?;
+        return Ok(quote! {
+            #(#attrs)*
+            #vis #struct_tok #ident #lt #params #gt #where_clause {
+                #fields
+            }
+        });
+    }
+    let semi: Token![;] = input.parse()?;
+    Ok(quote! {
+        #(#attrs)*
+        #vis #struct_tok #ident #lt #params #gt #where_clause #semi
+    })
+}
+
+fn parse_plain_enum(
+    attrs: &[syn::Attribute],
+    vis: &syn::Visibility,
+    enum_tok: Token![enum],
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
+    let ident: syn::Ident = input.parse()?;
+    let mut generics: syn::Generics = input.parse()?;
+    generics.where_clause = input.parse()?;
+    let content;
+    let _brace = syn::braced!(content in input);
+    let mut variants = Vec::new();
+    while !content.is_empty() {
+        let var_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
+        let var_ident: syn::Ident = content.parse()?;
+        let fields_tokens = if content.peek(syn::token::Brace) {
+            let fields_content;
+            let _fb = syn::braced!(fields_content in content);
+            let inner = parse_plain_named_fields(&fields_content)?;
+            quote!({ #inner })
+        } else if content.peek(syn::token::Paren) {
+            let fields_content;
+            let _fp = syn::parenthesized!(fields_content in content);
+            let inner = parse_plain_tuple_fields(&fields_content)?;
+            quote!((#inner))
+        } else {
+            TokenStream::new()
+        };
+        let disc = if let Ok(eq) = content.parse::<Token![=]>() {
+            let expr: syn::Expr = content.parse()?;
+            quote!(#eq #expr)
+        } else {
+            TokenStream::new()
+        };
+        let comma = content.parse::<Token![,]>().ok();
+        variants.push(quote!(#(#var_attrs)* #var_ident #fields_tokens #disc,));
+        if comma.is_none() {
+            break;
+        }
+    }
+    if !content.is_empty() {
+        return Err(content.error("expected `,` between enum variants"));
+    }
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+    let where_clause = &generics.where_clause;
+    Ok(quote! {
+        #(#attrs)*
+        #vis #enum_tok #ident #lt #params #gt #where_clause {
+            #(#variants)*
+        }
+    })
+}
+
+fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
+    let _ident: syn::Ident = input.parse()?;
+    let _colon: Token![:] = input.parse()?;
+    while let Ok(tt) = input.parse::<TokenTree>() {
+        if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
+            return Ok(());
+        }
+    }
+    Err(syn::Error::new(
+        Span::call_site(),
+        "`verin::verus!` expected `;` at end of ghost `const` item",
+    ))
+}
+
+fn parse_plain_const(
+    attrs: &[syn::Attribute],
+    vis: &syn::Visibility,
+    const_tok: Token![const],
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
+    let ident: syn::Ident = input.parse()?;
+    let colon: Token![:] = input.parse()?;
+    let ty: syn::Type = input.parse()?;
+    let eq: Token![=] = input.parse()?;
+    let mut raw_expr = TokenStream::new();
+    let mut semi = None;
+    while let Ok(tt) = input.parse::<TokenTree>() {
+        if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
+            semi = Some(tt);
+            break;
+        }
+        raw_expr.extend(core::iter::once(tt));
+    }
+    let Some(semi) = semi else {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "`verin::verus!` expected `;` at end of `const` item",
+        ));
+    };
+    let plain_expr = strip_proof_blocks(raw_expr, BraceContext::NonBlock);
+    let _validated: syn::Expr = syn::parse2(plain_expr.clone())?;
+    Ok(quote! {
+        #(#attrs)*
+        #vis #const_tok #ident #colon #ty #eq #plain_expr #semi
+    })
+}
+
 fn parse_impl_item(
     attrs: &[syn::Attribute],
     impl_tok: Token![impl],
@@ -527,7 +1051,8 @@ fn parse_impl_item(
     generics.where_clause = input.parse()?;
     let content;
     let _brace = syn::braced!(content in input);
-    let inner_items = parse_items(&content)?;
+    let inner = parse_items_in_ctx(&content, ItemContext::ImplBlock)?;
+    let inner_items = inner.plain;
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -540,49 +1065,14 @@ fn parse_impl_item(
     })
 }
 
-fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Result<TokenStream> {
-    let vis: syn::Visibility = input.parse()?;
-    let mut is_ghost = false;
-    let mut rust_quals = Vec::<TokenStream>::new();
-
-    let fn_tok = loop {
-        if let Ok(tok) = input.parse::<Token![fn]>() {
-            break tok;
-        }
-        if let Ok(tok) = input.parse::<Token![const]>() {
-            rust_quals.push(quote!(#tok));
-        } else if let Ok(tok) = input.parse::<Token![async]>() {
-            rust_quals.push(quote!(#tok));
-        } else if let Ok(tok) = input.parse::<Token![extern]>() {
-            if let Ok(abi) = input.parse::<syn::LitStr>() {
-                rust_quals.push(quote!(#tok #abi));
-            } else {
-                rust_quals.push(quote!(#tok));
-            }
-        } else if let Ok(ident) = input.fork().parse::<syn::Ident>() {
-            match ident.to_string().as_str() {
-                "spec" | "proof" => {
-                    drop(input.parse::<syn::Ident>());
-                    is_ghost = true;
-                }
-                "open" | "closed" | "exec" | "broadcast" => {
-                    drop(input.parse::<syn::Ident>());
-                }
-                _ => {
-                    return Err(syn::Error::new(
-                        Span::call_site(),
-                        "`verin::verus!` currently supports `fn` and `impl` items",
-                    ));
-                }
-            }
-        } else {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "`verin::verus!` currently supports `fn` and `impl` items",
-            ));
-        }
-    };
-
+fn parse_verus_fn_body(
+    attrs: &[syn::Attribute],
+    vis: &syn::Visibility,
+    is_ghost: bool,
+    rust_quals: &[TokenStream],
+    fn_tok: Token![fn],
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
     let fn_ident: syn::Ident = input.parse()?;
     let generics: syn::Generics = input.parse()?;
 
@@ -633,17 +1123,139 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
     })
 }
 
-fn parse_items(input: ParseStream<'_>) -> syn::Result<Vec<TokenStream>> {
-    let mut plain_items = Vec::new();
-    while !input.is_empty() {
-        let attrs = input.call(syn::Attribute::parse_outer)?;
-        if let Ok(impl_tok) = input.parse::<Token![impl]>() {
-            plain_items.push(parse_impl_item(&attrs, impl_tok, input)?);
+fn parse_verus_vis_item(
+    attrs: &[syn::Attribute],
+    input: ParseStream<'_>,
+    ctx: ItemContext,
+) -> syn::Result<(TokenStream, Option<syn::Ident>)> {
+    let vis: syn::Visibility = input.parse()?;
+    let mut is_ghost = false;
+    let mut rust_quals = Vec::<TokenStream>::new();
+
+    loop {
+        if let Ok(fn_tok) = input.parse::<Token![fn]>() {
+            return Ok((parse_verus_fn_body(attrs, &vis, is_ghost, &rust_quals, fn_tok, input)?, None));
+        }
+        if let Ok(const_tok) = input.parse::<Token![const]>() {
+            if input.peek(Token![fn]) {
+                rust_quals.push(quote!(#const_tok));
+                continue;
+            }
+            if !rust_quals.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "`verin::verus!` does not allow function qualifiers on `const` items",
+                ));
+            }
+            if is_ghost {
+                consume_ghost_const(input)?;
+                return Ok((TokenStream::new(), None));
+            }
+            return Ok((parse_plain_const(attrs, &vis, const_tok, input)?, None));
+        }
+        if let Ok(struct_tok) = input.parse::<Token![struct]>() {
+            if ctx != ItemContext::TopLevel || !rust_quals.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "`verin::verus!` only supports `struct` items at top level",
+                ));
+            }
+            if is_ghost {
+                consume_ghost_type_item(input)?;
+                return Ok((TokenStream::new(), None));
+            }
+            return Ok((parse_plain_struct(attrs, &vis, struct_tok, input)?, None));
+        }
+        if let Ok(enum_tok) = input.parse::<Token![enum]>() {
+            if ctx != ItemContext::TopLevel || !rust_quals.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "`verin::verus!` only supports `enum` items at top level",
+                ));
+            }
+            let pub_enum_ident = matches!(vis, syn::Visibility::Public(_))
+                .then(|| input.fork().parse::<syn::Ident>().ok())
+                .flatten();
+            if is_ghost {
+                consume_ghost_type_item(input)?;
+                return Ok((TokenStream::new(), pub_enum_ident));
+            }
+            return Ok((parse_plain_enum(attrs, &vis, enum_tok, input)?, pub_enum_ident));
+        }
+        if let Ok(tok) = input.parse::<Token![async]>() {
+            rust_quals.push(quote!(#tok));
+        } else if let Ok(tok) = input.parse::<Token![extern]>() {
+            if let Ok(abi) = input.parse::<syn::LitStr>() {
+                rust_quals.push(quote!(#tok #abi));
+            } else {
+                rust_quals.push(quote!(#tok));
+            }
+        } else if let Ok(ident) = input.fork().parse::<syn::Ident>() {
+            match ident.to_string().as_str() {
+                "spec" | "proof" | "ghost" | "tracked" => {
+                    drop(input.parse::<syn::Ident>());
+                    is_ghost = true;
+                }
+                "open" | "closed" | "exec" | "broadcast" | "uninterp" => {
+                    drop(input.parse::<syn::Ident>());
+                }
+                _ => {
+                    return Err(syn::Error::new(
+                        Span::call_site(),
+                        "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+                    ));
+                }
+            }
         } else {
-            plain_items.push(parse_verus_fn(&attrs, input)?);
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+            ));
         }
     }
-    Ok(plain_items)
+}
+
+fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<ParsedItems> {
+    let mut plain = Vec::new();
+    let mut verus_enum_mods = Vec::new();
+    let mut verus_rest = Vec::new();
+    while !input.is_empty() {
+        let item_start = input.fork();
+        let attrs = filter_plain_attrs(&input.call(syn::Attribute::parse_outer)?);
+        let pub_enum_ident = if let Ok(impl_tok) = input.parse::<Token![impl]>() {
+            if ctx != ItemContext::TopLevel {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "`verin::verus!` only supports `impl` items at top level",
+                ));
+            }
+            plain.push(parse_impl_item(&attrs, impl_tok, input)?);
+            None
+        } else {
+            let (plain_item, enum_ident) = parse_verus_vis_item(&attrs, input, ctx)?;
+            plain.push(plain_item);
+            enum_ident
+        };
+        if ctx == ItemContext::TopLevel {
+            let raw_item = slice_consumed(&item_start, input);
+            if let Some(enum_ident) = pub_enum_ident {
+                let mod_ident = quote::format_ident!("__verin_verus_enum_{enum_ident}");
+                verus_enum_mods.push(quote! {
+                    #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
+                    mod #mod_ident {
+                        use super::*;
+                        ::verin::__private::verus! {
+                            #raw_item
+                        }
+                    }
+                    pub use #mod_ident::#enum_ident;
+                });
+            } else {
+                verus_rest.push(raw_item);
+            }
+        }
+    }
+    Ok(ParsedItems { plain, verus_enum_mods, verus_rest })
 }
 
 /// Expand `verin::verus! { ... }` into dual plain-Rust and Verus-verified items.
@@ -656,11 +1268,24 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
     if input.is_empty() {
         return Err(syn::Error::new(
             Span::call_site(),
-            "`verin::verus!` requires at least one function item",
+            "`verin::verus!` requires at least one item",
         ));
     }
 
-    let plain_items = syn::parse::Parser::parse2(parse_items, input.clone())?;
+    let parsed = syn::parse::Parser::parse2(
+        |stream: ParseStream<'_>| parse_items_in_ctx(stream, ItemContext::TopLevel),
+        input.clone(),
+    )?;
+    let plain_items = parsed.plain;
+    let verus_enum_mods = parsed.verus_enum_mods;
+    let verus_rest_block = (!parsed.verus_rest.is_empty()).then(|| {
+        let rest = &parsed.verus_rest;
+        quote! {
+            ::verin::__private::verus! {
+                #(#rest)*
+            }
+        }
+    });
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -677,9 +1302,8 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
                 SpecOrd as _, SpecSub as _, View as _,
             };
 
-            ::verin::__private::verus! {
-                #input
-            }
+            #(#verus_enum_mods)*
+            #verus_rest_block
         }
     })
 }
@@ -1113,7 +1737,9 @@ mod tests {
                 quote!(),
                 quote!(#!),
                 quote!(
-                    struct NotAFn {}
+                    union NotSupported {
+                        x: u8,
+                    }
                 ),
                 quote!(123),
                 quote!(
@@ -1121,6 +1747,61 @@ mod tests {
                         struct BadInsideImpl {}
                     }
                 ),
+                quote!(
+                    impl Foo {
+                        enum BadEnumInsideImpl {}
+                    }
+                ),
+                quote!(
+                    impl Foo {
+                        impl BadImplInsideImpl {}
+                    }
+                ),
+                quote!(async const BAD_CONST: u8 = 1;),
+                quote!(async struct BadAsyncStruct;),
+                quote!(async enum BadAsyncEnum {}),
+                quote!(spec const MISSING_SEMI: int = 1),
+                quote!(spec const 123: int = 1;),
+                quote!(spec const NO_COLON int = 1;),
+                quote!(const 123: u8 = 1;),
+                quote!(const NO_COLON u8 = 1;),
+                quote!(const BAD_TY: 123 = 1;),
+                quote!(const NO_EQ: u8 1;),
+                quote!(const BAD_EXPR: u8 = ;),
+                quote!(const NO_SEMI: u8 = 1),
+                quote!(struct 123;),
+                quote!(struct BadGen<1>;),
+                quote!(struct BadWhere where 123;),
+                quote!(struct MissingSemi),
+                quote!(struct BadTuple(u8) where 123;),
+                quote!(struct BadTupleSemi(u8)),
+                quote!(struct BadTupleField(u8 u16);),
+                quote!(struct BadTupleAttr(#! u8);),
+                quote!(struct BadTupleVis(pub(in 123) u8);),
+                quote!(struct BadTupleTy(123);),
+                quote!(struct BadNamed { a: u8 b: u16 }),
+                quote!(struct BadNamedAttr { #! a: u8 }),
+                quote!(struct BadNamedVis { pub(in 123) a: u8 }),
+                quote!(struct BadNamedIdent { 123: u8 }),
+                quote!(struct BadNamedColon { a u8 }),
+                quote!(struct BadNamedTy { a: 123 }),
+                quote!(ghost struct 123;),
+                quote!(ghost struct BadGen<1>;),
+                quote!(ghost struct BadTuple(int) where 123;),
+                quote!(ghost struct BadTupleSemi(int)),
+                quote!(ghost struct BadWhere where 123;),
+                quote!(ghost struct MissingSemi),
+                quote!(ghost enum 123 {}),
+                quote!(enum 123 {}),
+                quote!(enum BadGen<1> {}),
+                quote!(enum BadWhere where 123 {}),
+                quote!(enum MissingBrace),
+                quote!(enum BadVar { A B }),
+                quote!(enum BadVarAttr { #! A }),
+                quote!(enum BadVarIdent { 123 }),
+                quote!(enum BadVarDisc { A = }),
+                quote!(enum BadVarNamed { A { a: 123 } }),
+                quote!(enum BadVarTuple { A(123) }),
                 quote!(impl<1> Foo {}),
                 quote!(impl 123 {}),
                 quote!(impl Foo where 123 {}),
@@ -1283,6 +1964,285 @@ mod tests {
             assert!(!plain.contains("cfg (any ())"));
             assert!(plain.contains("(1 + 2) * 2 + x"));
             assert!(plain.contains("let _ = { proof { } } as u8 ;"));
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn supports_structs_enums_consts_ghost_types_and_loop_clauses() {
+            let input = quote! {
+                /// Maximum items.
+                #[verifier::opaque]
+                pub const MAX_ITEMS: usize = { proof { assert(true); } 16 };
+                exec const EXEC_LIMIT: u8 = 2 + 2;
+                pub open spec const SPEC_LIMIT: int = 16;
+                proof const PROOF_LIMIT: int = 1;
+
+                pub ghost struct GhostNamed {
+                    pub f: spec_fn(int) -> int,
+                }
+                ghost struct GhostTuple<T>(T, int) where T: Copy;
+                ghost struct GhostUnit;
+                pub ghost enum GhostEnum {
+                    A(int),
+                }
+
+                #[derive(Debug, Clone)]
+                #[verifier::ext_equal]
+                pub struct NamedStruct<T>
+                where
+                    T: Copy,
+                {
+                    #[verifier::spec]
+                    pub ghost map: Map<int, spec_fn(int) -> int>,
+                    pub x: T,
+                    pub ghost: bool,
+                    pub tracked tr: Tracked<u8>,
+                    last: u8
+                }
+
+                pub struct TupleStruct<T>(
+                    pub T,
+                    ghost int,
+                    pub tracked Tracked<u8>,
+                    ghost,
+                    ghost::Inner,
+                    ghost<u8>
+                ) where T: Copy;
+
+                pub struct OnlyGhostField(ghost);
+                pub struct UnitStruct;
+
+                /// Public enum wrapped in a Verus child module.
+                #[derive(Debug)]
+                #[verifier::ext_equal]
+                pub enum Action<T>
+                where
+                    T: Copy,
+                {
+                    /// Unit variant.
+                    Idle = 0,
+                    /// Tuple variant with ghost field.
+                    Step(T, ghost int),
+                    /// Named variant with tracked field.
+                    Halt {
+                        code: u8,
+                        tracked witness: Tracked<u8>,
+                    }
+                }
+
+                enum PrivateEnum {
+                    One,
+                    Two(u8),
+                }
+
+                impl UnitStruct {
+                    pub const INNER: usize = 3;
+                    spec const GHOST_INNER: int = 3;
+                }
+
+                fn loops_and_clauses(mut i: u32, n: u32, flag: bool, xs: [u8; 2]) -> u32 {
+                    #[verifier::loop_isolation(false)]
+                    while i < n
+                        invariant
+                            i <= n,
+                        decreases
+                            n - i,
+                    {
+                        proof { assert(i < n); }
+                        i += 1;
+                    }
+                    {
+                        let _ = 1;
+                    }
+                    while { proof { assert(true); } i < n }
+                        invariant
+                            { i <= n }
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            if flag { true } else { false }
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            match i { 0 => true, _ => true }
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            { i } + 1 > 0
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant_ensures
+                            i <= n
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            { i } as u32 == i
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            { opt } matches Some(_) && { opt } is Some
+                    {
+                        i += 1;
+                    }
+                    while i < n
+                        invariant
+                            true
+                    {
+                        i += 1;
+                    }
+                    {
+                        let _ = 2;
+                    }
+                    while i < n
+                        invariant
+                            { arr }[0] == 1
+                    {
+                        i += 1;
+                    }
+                    while (flag) {
+                        i += 1;
+                    }
+                    while invariant {
+                        break;
+                    }
+                    while i < decreases {
+                        break;
+                    }
+                    for &x in 0..n
+                        invariant
+                            x <= n,
+                    {
+                        proof {}
+                        i += x;
+                    }
+                    for x in it: 0..n
+                        invariant
+                            it.index == x,
+                    {
+                        proof {}
+                        i += x;
+                    }
+                    for x in it: 0..n {
+                        i += x;
+                    }
+                    for x in foo::bar() {
+                        i += x;
+                    }
+                    for x in xs + ys {
+                        i += x;
+                    }
+                    for x in (0..n) {
+                        i += x;
+                    }
+                    for x in a + { xs } {
+                        i += x;
+                    }
+                    for x in a + invariant {
+                        i += x;
+                    }
+                    for Foo { x } in { proof {}; xs }
+                        invariant
+                            true,
+                    {
+                        i += u32::from(x);
+                    }
+                    for _ in invariant {
+                        break;
+                    }
+                    loop
+                        invariant_except_break
+                            i <= n,
+                        ensures
+                            i == n,
+                        decreases
+                            n - i,
+                    {
+                        proof {}
+                        break;
+                    }
+                    loop {
+                        break;
+                    }
+                    // Degenerate fragments without loop bodies stay untouched without panic.
+                    while i;
+                    while i invariant true;
+                    for x;
+                    for x in;
+                    for x in xs invariant true;
+                    loop invariant true;
+                    loop foo;
+                    loop 123;
+                    i
+                }
+                fn eof_while() { while a }
+                fn eof_for() { for x }
+                fn eof_for_expr() { for x in xs }
+            };
+            let rendered = expand(&input).unwrap().to_string();
+            let (plain_part, verus_part) =
+                rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain_part.contains("pub const MAX_ITEMS : usize = { 16 } ;"));
+            assert!(plain_part.contains("const EXEC_LIMIT : u8 = 2 + 2 ;"));
+            assert!(!plain_part.contains("SPEC_LIMIT"));
+            assert!(!plain_part.contains("PROOF_LIMIT"));
+            assert!(!plain_part.contains("GhostNamed"));
+            assert!(!plain_part.contains("GhostTuple"));
+            assert!(!plain_part.contains("GhostUnit"));
+            assert!(!plain_part.contains("GhostEnum"));
+            assert!(!plain_part.contains("verifier"));
+            assert!(!plain_part.contains("Tracked"));
+            assert!(plain_part.contains("pub x : T , pub ghost : bool , last : u8 ,"));
+            assert!(plain_part.contains("pub struct TupleStruct < T > (pub T , ghost , ghost :: Inner , ghost < u8 > ,) where T : Copy ;"));
+            assert!(plain_part.contains("pub struct OnlyGhostField (ghost ,) ;"));
+            assert!(plain_part.contains("pub struct UnitStruct ;"));
+            assert!(plain_part.contains("pub enum Action < T > where T : Copy"));
+            assert!(plain_part.contains("Idle = 0 ,"));
+            assert!(plain_part.contains("Step (T ,) ,"));
+            assert!(plain_part.contains("Halt { code : u8 , } ,"));
+            assert!(plain_part.contains("enum PrivateEnum { One , Two (u8 ,) , }"));
+            assert!(plain_part.contains("impl UnitStruct { pub const INNER : usize = 3 ; }"));
+            assert!(plain_part.contains("while i < n { i += 1 ; } { let _ = 1 ; }"));
+            assert!(plain_part.contains("while { i < n } { i += 1 ; }"));
+            assert!(plain_part.contains("while invariant { break ; }"));
+            assert!(plain_part.contains("while i < decreases { break ; }"));
+            assert!(plain_part.contains("for & x in 0 .. n { i += x ; }"));
+            assert!(plain_part.contains("for x in foo :: bar () { i += x ; }"));
+            assert!(plain_part.contains("for Foo { x } in { xs } { i += u32 :: from (x) ; }"));
+            assert!(plain_part.contains("for _ in invariant { break ; }"));
+            assert!(plain_part.contains("loop { break ; }"));
+            assert!(!plain_part.contains("invariant_except_break"));
+            assert!(!plain_part.contains("invariant_ensures"));
+            assert!(!plain_part.contains("it . index"));
+
+            // Verus side wraps `pub enum` items in `#[allow(missing_docs, ...)]` modules.
+            assert!(verus_part.contains("mod __verin_verus_enum_Action"));
+            assert!(verus_part.contains("pub use __verin_verus_enum_Action :: Action ;"));
+            assert!(verus_part.contains("mod __verin_verus_enum_GhostEnum"));
+            assert!(!verus_part.contains("mod __verin_verus_enum_PrivateEnum"));
+
+            // Standalone `pub enum` (empty `verus_rest`) omits empty `verus! {}` block.
+            let enum_only = quote! {
+                pub enum OnlyEnum {
+                    A,
+                }
+            };
+            let enum_only_out = expand(&enum_only).unwrap().to_string();
+            let (_, enum_only_verus) =
+                enum_only_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(enum_only_verus.contains("mod __verin_verus_enum_OnlyEnum"));
+            assert_eq!(enum_only_verus.matches("__private :: verus !").count(), 1);
         }
     }
 }
@@ -1608,9 +2568,56 @@ mod proptests {
                 for bad in [
                     quote!(),
                     quote!(#!),
-                    quote!(struct #ty_name {}),
+                    quote!(union #ty_name { x: u8 }),
                     quote!(123),
                     quote!(impl #ty_name { struct Bad {} }),
+                    quote!(impl #ty_name { enum Bad {} }),
+                    quote!(impl #ty_name { impl Bad {} }),
+                    quote!(async const BAD_CONST: u8 = 1;),
+                    quote!(async struct #ty_name;),
+                    quote!(async enum #ty_name {}),
+                    quote!(spec const BAD_SEMI: int = 1),
+                    quote!(spec const 123: int = 1;),
+                    quote!(spec const BAD_COLON int = 1;),
+                    quote!(const 123: u8 = 1;),
+                    quote!(const BAD_COLON u8 = 1;),
+                    quote!(const BAD_TY: 123 = 1;),
+                    quote!(const BAD_EQ: u8 1;),
+                    quote!(const BAD_EXPR: u8 = ;),
+                    quote!(const BAD_SEMI: u8 = 1),
+                    quote!(struct 123;),
+                    quote!(struct #ty_name<1>;),
+                    quote!(struct #ty_name where 123;),
+                    quote!(struct #ty_name),
+                    quote!(struct #ty_name(u8) where 123;),
+                    quote!(struct #ty_name(u8)),
+                    quote!(struct #ty_name(u8 u16);),
+                    quote!(struct #ty_name(#! u8);),
+                    quote!(struct #ty_name(pub(in 123) u8);),
+                    quote!(struct #ty_name(123);),
+                    quote!(struct #ty_name { a: u8 b: u16 }),
+                    quote!(struct #ty_name { #! a: u8 }),
+                    quote!(struct #ty_name { pub(in 123) a: u8 }),
+                    quote!(struct #ty_name { 123: u8 }),
+                    quote!(struct #ty_name { a u8 }),
+                    quote!(struct #ty_name { a: 123 }),
+                    quote!(ghost struct 123;),
+                    quote!(ghost struct #ty_name<1>;),
+                    quote!(ghost struct #ty_name(int) where 123;),
+                    quote!(ghost struct #ty_name(int)),
+                    quote!(ghost struct #ty_name where 123;),
+                    quote!(ghost struct #ty_name),
+                    quote!(ghost enum 123 {}),
+                    quote!(enum 123 {}),
+                    quote!(enum #ty_name<1> {}),
+                    quote!(enum #ty_name where 123 {}),
+                    quote!(enum #ty_name),
+                    quote!(enum #ty_name { A B }),
+                    quote!(enum #ty_name { #! A }),
+                    quote!(enum #ty_name { 123 }),
+                    quote!(enum #ty_name { A = }),
+                    quote!(enum #ty_name { A { a: 123 } }),
+                    quote!(enum #ty_name { A(123) }),
                     quote!(impl<1> #ty_name {}),
                     quote!(impl 123 {}),
                     quote!(impl #ty_name where 123 {}),
@@ -1785,6 +2792,110 @@ mod proptests {
                 prop_assert!(!extra_plain.contains("cfg (any ())"));
                 prop_assert!(extra_plain.contains(&expected_fwd));
                 prop_assert!(extra_plain.contains(needle_cast));
+
+                let s12_items = quote! {
+                    #[verifier::opaque]
+                    pub const MAX_BOUND: u64 = { proof { assert(true); } #bound };
+                    exec const EXEC_BOUND: u64 = #bound + 1;
+                    pub open spec const SPEC_BOUND: int = #bound;
+                    pub ghost struct GhostS { pub f: spec_fn(int) -> int }
+                    ghost struct GhostT<T>(T, int) where T: Copy;
+                    ghost struct GhostU;
+                    pub ghost enum GhostE { A(int) }
+                    #[verifier::ext_equal]
+                    pub struct #ty_name<T> where T: Copy {
+                        pub ghost map: Map<int, spec_fn(int) -> int>,
+                        pub val: T,
+                        pub ghost: bool,
+                        pub tracked tr: Tracked<u8>,
+                        last: u8
+                    }
+                    pub struct Tup<T>(pub T, ghost int, tracked Tracked<u8>, ghost, ghost::Inner, ghost<u8>) where T: Copy;
+                    pub struct OnlyGhostTup(ghost);
+                    pub struct UnitS;
+                    pub enum Act<T> where T: Copy {
+                        Idle = 0,
+                        Step(T, ghost int),
+                        Halt { code: u8, tracked w: Tracked<u8> }
+                    }
+                    enum PrivAct { One, Two(u8) }
+                    impl UnitS {
+                        pub const N: u64 = #bound;
+                        spec const SN: int = #bound;
+                    }
+                    fn #fn_name(mut i: u64, n: u64, flag: bool, xs: [u64; 1]) -> u64 {
+                        #[verifier::loop_isolation(false)]
+                        while i < n invariant i <= n, decreases n - i, { proof {} i += 1; }
+                        { let _ = 1; }
+                        while { proof {} i < n } invariant { i <= n } { i += 1; }
+                        while i < n invariant if flag { true } else { false } { i += 1; }
+                        while i < n invariant match i { 0 => true, _ => true } { i += 1; }
+                        while i < n invariant { i } + 1 > 0 { i += 1; }
+                        while i < n invariant_ensures i <= n { i += 1; }
+                        while i < n invariant { i } as u64 == i { i += 1; }
+                        while i < n invariant { opt } matches Some(_) && { opt } is Some { i += 1; }
+                        while i < n invariant true { i += 1; } { let _ = 2; }
+                        while i < n invariant { arr }[0] == 1 { i += 1; }
+                        while (flag) { i += 1; }
+                        while invariant { break; }
+                        while i < decreases { break; }
+                        for &x in 0..n invariant x <= n, { proof {} i += x; }
+                        for x in it: 0..n invariant it.index == x, { proof {} i += x; }
+                        for x in it: 0..n { i += x; }
+                        for x in foo::bar() { i += x; }
+                        for x in xs + ys { i += x; }
+                        for x in (0..n) { i += x; }
+                        for x in a + { xs } { i += x; }
+                        for x in a + invariant { i += x; }
+                        for Foo { x } in { proof {}; xs } invariant true, { i += x; }
+                        for _ in invariant { break; }
+                        loop invariant_except_break i <= n, ensures i == n, decreases n - i, { proof {} break; }
+                        loop { break; }
+                        while i;
+                        while i invariant true;
+                        for x;
+                        for x in;
+                        for x in xs invariant true;
+                        loop invariant true;
+                        loop foo;
+                        loop 123;
+                        i
+                    }
+                    fn eof_while() { while a }
+                    fn eof_for() { for x }
+                    fn eof_for_expr() { for x in xs }
+                };
+                let s12_out = expand(&s12_items).unwrap().to_string();
+                let (s12_plain, s12_verus) =
+                    s12_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected_const = format!("pub const MAX_BOUND : u64 = {{ {bound}u64 }} ;");
+                prop_assert!(s12_plain.contains(&expected_const));
+                prop_assert!(!s12_plain.contains("SPEC_BOUND"));
+                prop_assert!(!s12_plain.contains("GhostS"));
+                prop_assert!(!s12_plain.contains("verifier"));
+                prop_assert!(!s12_plain.contains("Tracked"));
+                let needle_while_next = "while i < n { i += 1 ; } { let _ = 1 ; }";
+                let needle_while_blk = "while { i < n } { i += 1 ; }";
+                let needle_for_plain = "for & x in 0 .. n { i += x ; }";
+                let needle_for_pat = "for Foo { x } in { xs } { i += x ; }";
+                let needle_loop_plain = "loop { break ; }";
+                prop_assert!(s12_plain.contains(needle_while_next));
+                prop_assert!(s12_plain.contains(needle_while_blk));
+                prop_assert!(s12_plain.contains(needle_for_plain));
+                prop_assert!(s12_plain.contains(needle_for_pat));
+                prop_assert!(s12_plain.contains(needle_loop_plain));
+                prop_assert!(!s12_plain.contains("invariant_except_break"));
+                prop_assert!(!s12_plain.contains("invariant_ensures"));
+                prop_assert!(!s12_plain.contains("it . index"));
+                prop_assert!(s12_verus.contains("mod __verin_verus_enum_Act"));
+                prop_assert!(s12_verus.contains("pub use __verin_verus_enum_Act :: Act ;"));
+                prop_assert!(!s12_verus.contains("mod __verin_verus_enum_PrivAct"));
+
+                let only_enum = quote!(pub enum #ty_name { A });
+                let only_enum_out = expand(&only_enum).unwrap().to_string();
+                let (_, only_enum_verus) =
+                    only_enum_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                prop_assert_eq!(only_enum_verus.matches("__private :: verus !").count(), 1);
             }
         }
     }

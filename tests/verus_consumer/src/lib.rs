@@ -1366,3 +1366,120 @@ mod proof_consumer_hygiene_regressions {
         Two,
     }
 }
+
+/// Verified `struct`, `enum`, `const`, `ghost struct`, and iterative loops
+/// inside `verin::verus!` under `#[deny(missing_docs)]`.
+#[deny(missing_docs)]
+pub mod verus_items_and_loops {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::int;
+
+    verin::verus! {
+        /// Maximum step count verified in specs and exec code.
+        pub const MAX_STEPS: usize = 16;
+
+        /// Ghost-only model struct stripped under plain `cargo`.
+        pub ghost struct StepGhostModel {
+            /// Logical count.
+            pub count: int,
+        }
+
+        /// Lifecycle action enum whose Verus-synthesized helpers stay warning-free.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum LifecycleAction {
+            /// Remain idle.
+            Idle,
+            /// Advance by a bounded delta.
+            Step(u8),
+            /// Halt with an error code.
+            Halt {
+                /// Numeric halt code.
+                code: u8,
+            },
+        }
+
+        impl LifecycleAction {
+            /// Returns `true` when this action is [`LifecycleAction::Idle`].
+            pub fn is_idle_action(&self) -> (out: bool)
+                ensures
+                    out == (*self is Idle),
+            {
+                matches!(self, LifecycleAction::Idle)
+            }
+        }
+
+        /// Outcome record defined once inside `verin::verus!`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct TransitionOutcome {
+            /// Chosen action.
+            pub action: LifecycleAction,
+            /// Whether the machine is still active.
+            pub active: bool,
+        }
+
+        /// Sum `0..n` using an iterative `while` loop with `invariant` and `decreases`.
+        pub fn sum_up_to(n: u32) -> (out: u64)
+            requires
+                n <= 1000,
+            ensures
+                out <= (n as u64) * 1000,
+        {
+            let mut i: u32 = 0;
+            let mut acc: u64 = 0;
+            while i < n
+                invariant
+                    i <= n,
+                    n <= 1000,
+                    acc <= (i as u64) * 1000,
+                decreases
+                    n - i,
+            {
+                acc = acc + (i as u64);
+                i = i + 1;
+            }
+            acc
+        }
+
+        /// Count matching bytes using a `for` loop with named Verus iterator and `invariant`.
+        pub fn count_zeros(slice: &[u8]) -> (out: usize)
+            ensures
+                out <= slice.len(),
+        {
+            let mut count: usize = 0;
+            for idx in it: 0..slice.len()
+                invariant
+                    count <= idx,
+                    it.index == idx,
+            {
+                if slice[idx] == 0 {
+                    count = count + 1;
+                }
+            }
+            count
+        }
+
+        /// Find the first index `>= start` reaching `limit` using `loop` with `invariant_except_break`, `ensures`, and `decreases`.
+        pub fn advance_until(start: u32, limit: u32) -> (out: u32)
+            requires
+                start <= limit,
+            ensures
+                out == limit,
+        {
+            let mut cur = start;
+            loop
+                invariant_except_break
+                    cur <= limit,
+                ensures
+                    cur == limit,
+                decreases
+                    limit - cur,
+            {
+                if cur == limit {
+                    break;
+                }
+                cur = cur + 1;
+            }
+            cur
+        }
+    }
+}

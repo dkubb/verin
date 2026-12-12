@@ -636,3 +636,122 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
     assert_eq!(unit_match_arm_proofs::nonempty_proof_in_match_arm(true), 7);
     assert_eq!(unit_match_arm_proofs::nonempty_proof_in_match_arm(false), 7);
 }
+
+/// Verified items (`struct`, `enum`, `const`, `ghost struct`) and iterative loops
+/// execute cleanly under plain `cargo` with `#[deny(missing_docs)]`.
+#[deny(missing_docs)]
+mod verus_items_and_loops_runtime {
+    verin::verus! {
+        /// Maximum step ceiling.
+        pub const MAX_STEPS: usize = 8;
+
+        /// Ghost-only model struct stripped under plain `cargo`.
+        pub ghost struct GhostModel {
+            /// Logical counter.
+            pub count: int,
+        }
+
+        /// Spec-only constant stripped under plain `cargo`.
+        pub open spec const SPEC_CEILING: int = 8;
+
+        /// Action enum.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Action {
+            /// Do nothing.
+            Idle,
+            /// Advance by delta.
+            Step(u8),
+            /// Stop with code.
+            Halt {
+                /// Halt code.
+                code: u8,
+            },
+        }
+
+        /// Outcome struct.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Outcome {
+            /// Chosen action.
+            pub action: Action,
+            /// Step count.
+            pub steps: usize,
+        }
+
+        /// Iterative `while` loop with `invariant` and `decreases`.
+        pub fn sum_up_to(n: u32) -> (out: u32)
+            requires n <= 100,
+            ensures out <= n * n,
+        {
+            let mut i = 0;
+            let mut acc = 0;
+            #[verifier::loop_isolation(false)]
+            while i < n
+                invariant
+                    i <= n,
+                decreases
+                    n - i,
+            {
+                proof { assert(i < n); }
+                acc += i;
+                i += 1;
+            }
+            acc
+        }
+
+        /// Iterative `for` loop with named iterator and `invariant`.
+        #[allow(clippy::needless_range_loop)]
+        pub fn count_zeros(slice: &[u8]) -> (out: usize)
+            ensures out <= slice.len(),
+        {
+            let mut count = 0;
+            for idx in it: 0..slice.len()
+                invariant
+                    count <= idx,
+                    it.index == idx,
+            {
+                if slice[idx] == 0 {
+                    count += 1;
+                }
+            }
+            count
+        }
+
+        /// Iterative `loop` with `invariant_except_break`, `ensures`, and `decreases`.
+        pub fn advance_until(start: u32, limit: u32) -> (out: u32)
+            requires start <= limit,
+            ensures out == limit,
+        {
+            let mut cur = start;
+            loop
+                invariant_except_break
+                    cur <= limit,
+                ensures
+                    cur == limit,
+                decreases
+                    limit - cur,
+            {
+                if cur == limit {
+                    break;
+                }
+                cur += 1;
+            }
+            cur
+        }
+    }
+}
+
+#[test]
+fn verus_macro_supports_structs_enums_consts_and_loop_clauses_at_runtime() {
+    use verus_items_and_loops_runtime::{
+        Action, MAX_STEPS, Outcome, advance_until, count_zeros, sum_up_to,
+    };
+
+    assert_eq!(MAX_STEPS, 8);
+    let outcome = Outcome { action: Action::Step(3), steps: MAX_STEPS };
+    assert_eq!(outcome.action, Action::Step(3));
+    assert_eq!(Action::Halt { code: 7 }, Action::Halt { code: 7 });
+    assert_eq!(Action::Idle, Action::Idle);
+    assert_eq!(sum_up_to(5), 10);
+    assert_eq!(count_zeros(&[0, 1, 0, 2, 0]), 3);
+    assert_eq!(advance_until(2, 7), 7);
+}
