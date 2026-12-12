@@ -504,6 +504,114 @@ fn edit_span_map_serializer_parity() {
     }
 }
 
+#[derive(Debug)]
+struct BytesDeErr(String);
+impl std::fmt::Display for BytesDeErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for BytesDeErr {}
+impl serde::de::Error for BytesDeErr {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+struct RawBytesDeserializer<'a>(&'a [u8]);
+impl<'de> serde::Deserializer<'de> for RawBytesDeserializer<'de> {
+    type Error = BytesDeErr;
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_bytes(self.0)
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn order_lines_sequence_error_priority_parity() {
+    // 1. Duplicate followed by a boolean inside the cap reports the element type error.
+    let dup_then_bool = r#"[{"sku":1,"qty":1},{"sku":1,"qty":2},true]"#;
+    assert_raw_json_equiv(dup_then_bool);
+    let dup_bool_v = serde_json::from_str::<verin_ref::OrderLines>(dup_then_bool).unwrap_err();
+    let dup_bool_s = serde_json::from_str::<standalone::OrderLines>(dup_then_bool).unwrap_err();
+    assert_eq!(
+        classify_serde_error(&dup_bool_v),
+        SerdeErrorCause::InvalidType("boolean `true`".to_owned())
+    );
+    assert_eq!(classify_serde_error(&dup_bool_v), classify_serde_error(&dup_bool_s));
+
+    // 2. Extra (MAX + 1)-th item reports the ingress cap error (even after a duplicate prefix).
+    let nine_with_dup = r#"[{"sku":1,"qty":1},{"sku":1,"qty":2},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},{"sku":9,"qty":1}]"#;
+    assert_raw_json_equiv(nine_with_dup);
+    let cap_v = serde_json::from_str::<verin_ref::OrderLines>(nine_with_dup).unwrap_err();
+    let cap_s = serde_json::from_str::<standalone::OrderLines>(nine_with_dup).unwrap_err();
+    assert_eq!(classify_serde_error(&cap_v), SerdeErrorCause::SeqIngressCap);
+    assert_eq!(classify_serde_error(&cap_v), classify_serde_error(&cap_s));
+
+    // 3. Complete duplicate pair within the cap reports the post-decode duplicate index.
+    let dup_pair = r#"[{"sku":7,"qty":1},{"sku":7,"qty":2}]"#;
+    assert_raw_json_equiv(dup_pair);
+    let dup_pair_v = serde_json::from_str::<verin_ref::OrderLines>(dup_pair).unwrap_err();
+    let dup_pair_s = serde_json::from_str::<standalone::OrderLines>(dup_pair).unwrap_err();
+    assert!(
+        dup_pair_v.to_string().to_ascii_lowercase().contains("duplicate")
+            && dup_pair_v.to_string().contains('1'),
+        "unexpected verin error: {dup_pair_v}"
+    );
+    assert!(
+        dup_pair_s.to_string().to_ascii_lowercase().contains("duplicate")
+            && dup_pair_s.to_string().contains('1'),
+        "unexpected standalone error: {dup_pair_s}"
+    );
+}
+
+#[test]
+fn source_path_rejects_byte_tokens_and_preserves_roundtrip_sizes() {
+    use serde::Deserialize as _;
+
+    // Valid UTF-8 byte token is rejected by BOTH verin and standalone visitors (string-only parity).
+    let v_bytes = verin_ref::SourcePath::deserialize(RawBytesDeserializer(b"src/lib.rs"));
+    let s_bytes = standalone::SourcePath::deserialize(RawBytesDeserializer(b"src/lib.rs"));
+    assert!(v_bytes.is_err(), "verin SourcePath must reject byte tokens");
+    assert!(s_bytes.is_err(), "standalone SourcePath must reject byte tokens");
+
+    // Invalid UTF-8 byte token is also rejected by both.
+    let v_bad = verin_ref::SourcePath::deserialize(RawBytesDeserializer(&[0xff, 0xfe]));
+    let s_bad = standalone::SourcePath::deserialize(RawBytesDeserializer(&[0xff, 0xfe]));
+    assert!(v_bad.is_err());
+    assert!(s_bad.is_err());
+
+    // Valid string round-trip parity across four representative path sizes.
+    for target_len in [8_usize, 64, 512, 4096] {
+        let mut path = String::with_capacity(target_len);
+        while path.len() + 2 <= target_len {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push('a');
+        }
+        while path.len() < target_len {
+            path.push('b');
+        }
+        assert_eq!(path.len(), target_len);
+        assert_source_path_equiv(&path);
+        let vp = verin_ref::SourcePath::try_new(path.clone()).unwrap();
+        let sp = standalone::SourcePath::try_new(path).unwrap();
+        let vj = serde_json::to_string(&vp).unwrap();
+        let sj = serde_json::to_string(&sp).unwrap();
+        assert_eq!(vj, sj);
+        assert_eq!(serde_json::from_str::<verin_ref::SourcePath>(&vj).unwrap(), vp);
+        assert_eq!(serde_json::from_str::<standalone::SourcePath>(&sj).unwrap(), sp);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 256,

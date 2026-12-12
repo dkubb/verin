@@ -97,7 +97,12 @@ verified functions with `verin`.
     collection `serde` codecs require `WireInjective` (`SerializeRule` +
     `DeserializeRule`), excluding lossy representations such as
     `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs at
-    compile time (single-layer `Option<T>` works when `T: NonNullWire`).
+    compile time (single-layer `Option<T>` works when `T: NonNullWire`);
+    `distinct_by(Item::key, wire_key_preserving)` makes the caller's
+    projected-key stability opt-in explicit whenever `serde` is enabled.
+    Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
+    through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
+    parsing does not shift a valid singleton by 1 ULP outside its bounds.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,

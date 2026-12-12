@@ -90,7 +90,12 @@ as a `#[verifier::type_invariant]` under Verus.
     without `Copy`). Distinct collection `serde` codecs require
     `WireInjective` (`SerializeRule` + `DeserializeRule`), excluding lossy
     wire representations such as `Option<Option<T>>`, `Option<()>`, and
-    arbitrary skipped-field structs at compile time.
+    arbitrary skipped-field structs at compile time; `distinct_by(Item::key,
+    wire_key_preserving)` makes the caller's projected-key stability obligation
+    explicit whenever `serde` is enabled. Downstream crates round-tripping
+    singleton or 1-ULP-tight `f64` domains through `serde_json` must enable
+    `serde_json/float_roundtrip` so JSON float parsing does not shift a valid
+    singleton by 1 ULP outside its domain bounds.
 
 ## Crate & Module Layout
 

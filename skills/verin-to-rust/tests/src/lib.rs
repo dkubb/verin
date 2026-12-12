@@ -550,8 +550,7 @@ pub mod standalone {
 
     // --- 2c. Normal relative path ---
 
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    #[serde(try_from = "String", into = "String")]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
     pub struct SourcePath(String);
 
@@ -631,6 +630,31 @@ pub mod standalone {
     impl From<SourcePath> for String {
         fn from(value: SourcePath) -> Self {
             value.0
+        }
+    }
+
+    impl Serialize for SourcePath {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+
+    impl<'de> Deserialize<'de> for SourcePath {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct SourcePathVisitor;
+            impl Visitor<'_> for SourcePathVisitor {
+                type Value = SourcePath;
+                fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                    f.write_str("a normal relative path string")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    SourcePath::try_new(v.to_owned()).map_err(E::custom)
+                }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                    SourcePath::try_new(v).map_err(E::custom)
+                }
+            }
+            deserializer.deserialize_str(SourcePathVisitor)
         }
     }
 

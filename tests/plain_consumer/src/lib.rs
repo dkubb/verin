@@ -401,5 +401,31 @@ mod tests {
         assert!(Refined::<String, StrRule<IsNfc>>::try_new("\u{00e9}".to_owned()).is_ok());
         assert!(Refined::<String, StrRule<IsNfc>>::try_new("e\u{0301}".to_owned()).is_err());
         assert_eq!(NormalizeNfc::normalize("e\u{0301}".to_owned()), "\u{00e9}");
+
+        // Singleton f64 domains require `serde_json/float_roundtrip` in downstream consumers
+        // so valid singletons never drift by 1 ULP during JSON deserialization.
+        #[verin::domain(1.0000000000000007..=1.0000000000000007, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct HighSingleton(f64);
+
+        #[verin::domain(0.9007199254740993..=0.9007199254740993, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct LowSingleton(f64);
+
+        #[verin::domain(1.0..=1.0, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct UnitSingleton(f64);
+
+        let hi = HighSingleton::try_new(1.000_000_000_000_000_7_f64).expect("valid high singleton");
+        let hi_json = serde_json::to_string(&hi).expect("serialize high singleton");
+        assert_eq!(serde_json::from_str::<HighSingleton>(&hi_json).expect("roundtrip high"), hi);
+
+        let lo = LowSingleton::try_new(0.900_719_925_474_099_3_f64).expect("valid low singleton");
+        let lo_json = serde_json::to_string(&lo).expect("serialize low singleton");
+        assert_eq!(serde_json::from_str::<LowSingleton>(&lo_json).expect("roundtrip low"), lo);
+
+        let one = UnitSingleton::try_new(1.0_f64).expect("valid unit singleton");
+        let one_json = serde_json::to_string(&one).expect("serialize unit singleton");
+        assert_eq!(serde_json::from_str::<UnitSingleton>(&one_json).expect("roundtrip unit"), one);
     }
 }

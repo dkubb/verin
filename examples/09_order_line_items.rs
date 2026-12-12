@@ -1,8 +1,10 @@
 //! Bounded, non-empty, unique collection (`OrderLines`).
 //!
 //! Least-power choice: store `Vec<LineItem>` (keeping per-item domain types)
-//! refined by `len(1..=64)` and `distinct_by(LineItem::sku)` so callers get
-//! panic-free `.first()`, bounded `serde` streaming, and checked `try_push`.
+//! refined by `len(1..=64)` and `distinct_by(LineItem::sku, wire_key_preserving)`
+//! so callers get panic-free `.first()`, bounded `serde` streaming (under the
+//! explicit `wire_key_preserving` opt-in asserting that equal wire encodings
+//! always project equal SKUs), and checked `try_push`.
 
 use verin::DomainType;
 

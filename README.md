@@ -78,8 +78,10 @@ Reach for the smallest tool that expresses your invariant:
     / `printable_line` / `normal_relative_path`, with optional `borrowed = FooRef`,
     `no_proptest`, and `error_copy`.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
-    `#[verin::domain(len(1..=20), distinct_by(Item::sku))]`,
-    `#[verin::domain(len_entries(1..=16))]`.
+    `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
+    `#[verin::domain(len_entries(1..=16))]`. With `serde` enabled,
+    `distinct_by` requires the explicit `wire_key_preserving` opt-in asserting
+    that equal wire representations project equal keys.
 1. **Multi-field models:** `#[verin::model]` with inline `#[verin(...)]`
     constraints, `#[verin::check(Variant, "msg", Self::method)]` (or
     `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
@@ -91,14 +93,16 @@ Reach for the smallest tool that expresses your invariant:
     items) with carried `#[verifier::type_invariant]` bounds and zero `vstd` in
     plain Cargo builds.
 
-> **Serde DoS Cap Note:** Bounded string deserializers check borrowed byte
-> length before copying into a `String`, while bounded collection and model
-> deserializers materialize at most the permitted prefix (`<= MAX` items or
-> keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate field
-> before the enclosing domain `try_new` or cross-field model check runs.
-> For `rust_decimal` or `chrono` parse errors propagated as `Box<dyn Error>`,
-> enable the upstream `rust_decimal/std` or `chrono/core-error` feature as
-> needed.
+> **Serde DoS Cap & Precision Note:** Bounded string deserializers check
+> borrowed byte length before copying into a `String`, while bounded collection
+> and model deserializers materialize at most the permitted prefix (`<= MAX`
+> items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
+> field before the enclosing domain `try_new` or cross-field model check runs.
+> For exact JSON round-trips on singleton or 1-ULP-tight `f64` domains, enable
+> `serde_json`'s `float_roundtrip` feature in the downstream crate so
+> `serde_json` parses back the exact IEEE-754 bit pattern. For `rust_decimal`
+> or `chrono` parse errors propagated as `Box<dyn Error>`, enable the upstream
+> `rust_decimal/std` or `chrono/core-error` feature as needed.
 
 ## Cargo Features
 
