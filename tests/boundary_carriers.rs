@@ -464,3 +464,100 @@ fn all_boundary_strategies_satisfy_zero_rejection_and_shrink_invariants() {
         });
     }
 }
+
+#[cfg(feature = "proptest")]
+#[test]
+fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero() {
+    use proptest::arbitrary::any;
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    #[verin::domain(-170_141_183_460_469_231_731_687_303_715_884_105_728..=-170_141_183_460_469_231_731_687_303_715_884_105_728)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MinI128Only(i128);
+
+    #[verin::domain(-170_141_183_460_469_231_731_687_303_715_884_105_728..=170_141_183_460_469_231_731_687_303_715_884_105_727)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FullI128(i128);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitF32(f32);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitF64(f64);
+
+    let make_runner = || {
+        TestRunner::new_with_rng(
+            Config {
+                failure_persistence: None,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]),
+        )
+    };
+
+    // 1. i128::MIN singleton does not panic across nominal, refined, and direct helpers.
+    assert_zero_rejects_and_valid_shrinks(any::<MinI128Only>(), 32, |v| {
+        assert_eq!(*v.as_inner(), i128::MIN);
+    });
+    assert_zero_rejects_and_valid_shrinks(
+        any::<verin::Refined<i128, verin::Within<{ i128::MIN }, { i128::MIN }>>>(),
+        32,
+        |v| assert_eq!(*v.as_inner(), i128::MIN),
+    );
+
+    // 2. Full i128 range reliably reaches -1, 0, and 1.
+    let mut runner = make_runner();
+    let (mut saw_neg1, mut saw_zero, mut saw_pos1) = (false, false, false);
+    for _ in 0..512 {
+        let v = *any::<FullI128>().new_tree(&mut runner).unwrap().current().as_inner();
+        saw_neg1 |= v == -1;
+        saw_zero |= v == 0;
+        saw_pos1 |= v == 1;
+    }
+    assert!(saw_neg1 && saw_zero && saw_pos1);
+
+    // 3. Non-singleton f32/f64 intervals containing 0.0 reach both -0.0 and subnormals.
+    let (mut saw_f32_neg0, mut saw_f32_sub) = (false, false);
+    for _ in 0..512 {
+        let v = *any::<UnitF32>().new_tree(&mut runner).unwrap().current().as_inner();
+        saw_f32_neg0 |= v == 0.0 && v.is_sign_negative();
+        saw_f32_sub |= v.is_subnormal();
+    }
+    assert!(saw_f32_neg0 && saw_f32_sub);
+
+    let (mut saw_f64_neg0, mut saw_f64_sub) = (false, false);
+    for _ in 0..512 {
+        let v = *any::<UnitF64>().new_tree(&mut runner).unwrap().current().as_inner();
+        saw_f64_neg0 |= v == 0.0 && v.is_sign_negative();
+        saw_f64_sub |= v.is_subnormal();
+    }
+    assert!(saw_f64_neg0 && saw_f64_sub);
+
+    // 4. Decimal zero-only range reaches both +0 and -0.
+    #[cfg(feature = "decimal")]
+    {
+        use rust_decimal::Decimal;
+
+        #[verin::domain(0..=0, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct ZeroDec(Decimal);
+
+        let (mut saw_pos, mut saw_neg) = (false, false);
+        for _ in 0..128 {
+            let v = *any::<ZeroDec>().new_tree(&mut runner).unwrap().current().as_inner();
+            assert!(v.is_zero());
+            assert!(v.scale() <= 2);
+            if v.is_sign_negative() {
+                saw_neg = true;
+            } else {
+                saw_pos = true;
+            }
+        }
+        assert!(saw_pos && saw_neg);
+    }
+}

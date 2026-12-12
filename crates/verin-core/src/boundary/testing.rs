@@ -460,11 +460,22 @@ where
     if lo > hi {
         return rejecting_strategy("empty bounded integer interval");
     }
+    if lo == hi {
+        return proptest::strategy::Just(lo)
+            .prop_filter_map("admissible bounded integer", T::from_i128)
+            .boxed();
+    }
     let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
+    let mut edges = alloc::vec![lo, hi, mid, near_lo, near_hi];
+    for near_zero in [-1_i128, 0, 1] {
+        if (lo..=hi).contains(&near_zero) {
+            edges.push(near_zero);
+        }
+    }
     proptest::prop_oneof![
-        1 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+        1 => proptest::sample::select(edges),
         3 => lo..=hi,
     ]
     .prop_filter_map("admissible bounded integer", T::from_i128)
@@ -698,8 +709,14 @@ impl FloatSample for f32 {
             return proptest::strategy::Just(lo).boxed();
         }
         let mid = lo.midpoint(hi);
+        let mut edges = alloc::vec![lo, hi, mid];
+        for special in [0.0_f32, -0.0_f32, Self::from_bits(1), Self::from_bits(0x8000_0001)] {
+            if (lo..=hi).contains(&special) {
+                edges.push(special);
+            }
+        }
         proptest::prop_oneof![
-            2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+            2 => proptest::sample::select(edges),
             6 => lo..=hi,
         ]
         .boxed()
@@ -745,8 +762,16 @@ impl FloatSample for f64 {
             return proptest::strategy::Just(lo).boxed();
         }
         let mid = lo.midpoint(hi);
+        let mut edges = alloc::vec![lo, hi, mid];
+        for special in
+            [0.0_f64, -0.0_f64, Self::from_bits(1), Self::from_bits(0x8000_0000_0000_0001)]
+        {
+            if (lo..=hi).contains(&special) {
+                edges.push(special);
+            }
+        }
         proptest::prop_oneof![
-            2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
+            2 => proptest::sample::select(edges),
             6 => lo..=hi,
         ]
         .boxed()
@@ -858,15 +883,25 @@ fn decimal_range_raw_strategy(
             let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
             let near_lo = lo.saturating_add(1).min(hi);
             let near_hi = hi.saturating_sub(1).max(lo);
+            let mut edges = alloc::vec![lo, hi, mid, near_lo, near_hi];
+            if (lo..=hi).contains(&0) {
+                edges.push(0);
+            }
             let small_lo = lo.max(-1_000_000);
             let small_hi = hi.min(1_000_000);
             let small_strat = if small_lo <= small_hi { small_lo..=small_hi } else { lo..=hi };
-            proptest::prop_oneof![
-                2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
+            let mant_strat = proptest::prop_oneof![
+                2 => proptest::sample::select(edges),
                 3 => small_strat,
                 3 => lo..=hi,
-            ]
-            .prop_map(move |m| Decimal::from_i128_with_scale(m, s))
+            ];
+            (mant_strat, proptest::arbitrary::any::<bool>()).prop_map(move |(m, neg_zero)| {
+                let mut d = Decimal::from_i128_with_scale(m, s);
+                if m == 0 && neg_zero {
+                    d.set_sign_negative(true);
+                }
+                d
+            })
         })
         .boxed()
 }
@@ -3633,6 +3668,12 @@ mod tests {
                 })
                 .unwrap();
             TestRunner::new(cfg())
+                .run(&bounded_int_strategy::<i128>(i128::MIN, i128::MIN), |v| {
+                    assert_eq!(v, i128::MIN);
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
                 .run(&bounded_int_strategy::<i128>(i128::MIN, i128::MAX), |_v| Ok(()))
                 .unwrap();
             TestRunner::new(cfg())
@@ -3646,6 +3687,36 @@ mod tests {
                 )
                 .is_err()
             );
+            // Boundary pool probes near-zero (-1, 0, 1) and exact midpoint in wide intervals.
+            let mut wide_runner = TestRunner::new_with_rng(
+                Config { failure_persistence: None, ..Config::default() },
+                proptest::test_runner::TestRng::from_seed(
+                    proptest::test_runner::RngAlgorithm::ChaCha,
+                    &[7; 32],
+                ),
+            );
+            let asym_i64 = bounded_int_strategy::<i64>(-1_000_000_000, 100_000_000);
+            let (mut saw_neg1, mut saw_zero, mut saw_pos1) = (false, false, false);
+            for _ in 0..256 {
+                let v = proptest::strategy::ValueTree::current(
+                    &proptest::strategy::Strategy::new_tree(&asym_i64, &mut wide_runner).unwrap(),
+                );
+                saw_neg1 |= v == -1;
+                saw_zero |= v == 0;
+                saw_pos1 |= v == 1;
+            }
+            assert!(saw_neg1);
+            assert!(saw_zero);
+            assert!(saw_pos1);
+            let wide_pos = bounded_int_strategy::<i64>(0, 1_000_000_000);
+            let mut saw_mid = false;
+            for _ in 0..256 {
+                let v = proptest::strategy::ValueTree::current(
+                    &proptest::strategy::Strategy::new_tree(&wide_pos, &mut wide_runner).unwrap(),
+                );
+                saw_mid |= v == 500_000_000;
+            }
+            assert!(saw_mid);
         }
     }
 
@@ -3987,9 +4058,27 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            TestRunner::new(cfg())
+                .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1), |v| {
+                    assert!((0.0..=0.0).contains(v.as_inner()));
+                    Ok(())
+                })
+                .unwrap();
+            TestRunner::new(cfg())
+                .run(&float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3), |v| {
+                    assert!((0.6..=0.67).contains(v.as_inner()));
+                    Ok(())
+                })
+                .unwrap();
             let mut runner = TestRunner::new(cfg());
             let n = 1_i64 << 53;
-            for (a, b, c, d) in [(1, 0, 1, 1), (1, 1, 1, 0), (n + 1, 1, n, 1), (-n, 1, -n - 1, 1)] {
+            for (a, b, c, d) in [
+                (1, 0, 1, 1),
+                (1, 1, 1, 0),
+                (n + 1, 1, n, 1),
+                (-n, 1, -n - 1, 1),
+                (100_000_000_000_000_001, 200_000_000_000_000_000, 1, 2),
+            ] {
                 assert!(
                     proptest::strategy::Strategy::new_tree(
                         &float_range_strategy::<FloatRangeF64Dom>(a, b, c, d),
@@ -5900,12 +5989,59 @@ mod proptests {
                 let lo = a.min(b);
                 let hi = a.max(b);
                 let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
+                let mut runner = TestRunner::new(cfg.clone());
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &bounded_int_strategy::<i16>(hi + 1, hi),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
+                TestRunner::new(cfg.clone())
+                    .run(&bounded_int_strategy::<i128>(i128::MIN, i128::MIN), |v| {
+                        prop_assert_eq!(v, i128::MIN);
+                        Ok(())
+                    })
+                    .unwrap();
                 TestRunner::new(cfg)
                     .run(&bounded_int_strategy::<i16>(lo, hi), |v| {
                         prop_assert!((lo..=hi).contains(&i128::from(v)));
                         Ok(())
                     })
                     .unwrap();
+            }
+
+            #[test]
+            fn wide_bounds_probe_near_zero_and_midpoint(seed_byte in 0_u8..=7_u8) {
+                let mut runner = TestRunner::new_with_rng(
+                    Config { failure_persistence: None, ..Config::default() },
+                    proptest::test_runner::TestRng::from_seed(
+                        proptest::test_runner::RngAlgorithm::ChaCha,
+                        &[seed_byte; 32],
+                    ),
+                );
+                let asym_i64 = bounded_int_strategy::<i64>(-1_000_000_000, 100_000_000);
+                let (mut saw_neg1, mut saw_zero, mut saw_pos1) = (false, false, false);
+                for _ in 0..256 {
+                    let v = proptest::strategy::ValueTree::current(
+                        &proptest::strategy::Strategy::new_tree(&asym_i64, &mut runner).unwrap(),
+                    );
+                    saw_neg1 |= v == -1;
+                    saw_zero |= v == 0;
+                    saw_pos1 |= v == 1;
+                }
+                prop_assert!(saw_neg1);
+                prop_assert!(saw_zero);
+                prop_assert!(saw_pos1);
+                let wide_pos = bounded_int_strategy::<i64>(0, 1_000_000_000);
+                let mut saw_mid = false;
+                for _ in 0..256 {
+                    let v = proptest::strategy::ValueTree::current(
+                        &proptest::strategy::Strategy::new_tree(&wide_pos, &mut runner).unwrap(),
+                    );
+                    saw_mid |= v == 500_000_000;
+                }
+                prop_assert!(saw_mid);
             }
         }
     }
@@ -6254,10 +6390,34 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
+                TestRunner::new(cfg())
+                    .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1), |v| {
+                        prop_assert!((0.0..=0.0).contains(v.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
+                TestRunner::new(cfg())
+                    .run(&float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3), |v| {
+                        prop_assert!((0.6..=0.67).contains(v.as_inner()));
+                        Ok(())
+                    })
+                    .unwrap();
                 let mut runner = TestRunner::new(cfg());
                 prop_assert!(
                     proptest::strategy::Strategy::new_tree(
                         &float_range_strategy::<FloatRangeF64Dom>(1, 0, 1, 1),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &float_range_strategy::<FloatRangeF64Dom>(
+                            100_000_000_000_000_001,
+                            200_000_000_000_000_000,
+                            1,
+                            2,
+                        ),
                         &mut runner,
                     )
                     .is_err()

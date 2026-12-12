@@ -1067,7 +1067,18 @@ mod proptests {
             webhook in any::<PropWebhook>(),
             id in any::<PropUuidV7>(),
         ) {
-            assert_json_bidirectional(&price);
+            if price.as_inner().is_zero() && price.as_inner().is_sign_negative() {
+                // `rust_decimal` canonicalizes `-0` to `+0` on parse/deserialize; verify
+                // semantic equality and idempotent canonical round-trip on the decoded value.
+                let wire = serde_json::to_string(&price).expect("serialize -0 decimal");
+                let decoded: PropPrice = serde_json::from_str(&wire).expect("deserialize -0");
+                prop_assert_eq!(decoded, price);
+                assert_json_bidirectional(&decoded);
+                assert_display_from_str_bidirectional(&decoded);
+            } else {
+                assert_json_bidirectional(&price);
+                assert_display_from_str_bidirectional(&price);
+            }
             assert_json_bidirectional(&date_model);
             assert_display_from_str_bidirectional(&webhook);
             assert_json_bidirectional(&webhook);
