@@ -2,11 +2,14 @@
 
 Verus-verified, parse-don't-validate refinement types for Rust.
 
-`verin` narrows untrusted inputs once at a single audited construction boundary
-(`Refined::from_proven`, strictly `pub(in crate::kernel)`) and carries zero-cost
-`#[repr(transparent)]` domain invariants downstream — with exact zero-dead-error
-types, DoS-capped `serde`, OpenAPI `schemars` export, constructive `proptest`
-generators, and optional machine-checked Verus proofs.
+A `verin` domain constructor normalizes untrusted input when requested and
+checks the resulting value once at ingress. The kernel wraps a value in
+`#[repr(transparent)]` `Refined<T, P>` once its predicate has been established
+— only the kernel can call `Refined::from_proven` (`pub(in crate::kernel)`).
+Downstream code receives zero-cost domain types with exact, zero-dead-error
+enums for supported predicates and direct primitive spellings, DoS-capped
+`serde`, OpenAPI `schemars` export, constructive `proptest` generators, and
+optional machine-checked Verus proofs.
 
 ## Design Guarantees
 
@@ -40,17 +43,17 @@ pub struct DiscountRate(u8);
     normalize(trim, ascii_uppercase),
     chars(2..=3),
     each_char(ascii_uppercase | ascii_digit),
-    borrowed = FlightCodeRef
+    borrowed = CarrierCodeRef
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlightCode(String);
+pub struct CarrierCode(String);
 
 fn main() {
     let rate = DiscountRate::const_new::<20>();
     assert_eq!(*rate.as_inner(), 20);
     assert!(DiscountRate::try_new(101).is_err());
 
-    let code = FlightCode::try_from(" lh ").expect("valid flight code");
+    let code = CarrierCode::try_from(" lh ").expect("valid carrier code");
     assert_eq!(code.as_ref(), "LH");
     assert_eq!(code.as_domain_ref().as_str(), "LH");
 }
@@ -62,7 +65,11 @@ Reach for the smallest tool that expresses your invariant:
 
 1. **Numeric bounds & finite indices:** `#[verin::domain(1024..=65535)]`,
     `#[verin::domain(..=100)]`, `#[verin::domain(index_below(4))]`,
-    `widens_to(Target)`.
+    `widens_to(Target)`. Carrier-pinned ranges on direct primitive integer
+    spellings (`0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`)
+    auto-canonicalize into one-sided bounds with zero dead error arms; when
+    wrapping a type alias (such as `type Octet = u8`), write explicit one-sided
+    bounds (`..=100` or `1..`) so the proc-macro knows no dead arm is needed.
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /

@@ -69,8 +69,10 @@ verified functions with `verin`.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    from `DomainType::schema()` (with strict closed objects for models and
-    `format: "uri"` / `"uuid"` where applicable).
+    from `DomainType::schema()` (with strict closed objects for models,
+    `format: "uuid"` for RFC 9562 UUIDs, `format: "date"` for 4-digit RFC 3339
+    dates, and `minLength: 1` / `maxLength: 2048` / `pattern: "^https?://"` for
+    HTTP URLs where `url::Url` owns full URL parsing).
 - **Constructive property testing:** Enable `features = ["proptest"]`. All
     supported domain kinds and `#[verin::model]` structs derive constructive
     `Arbitrary` impls. Use `verin::testing::assert_boundaries::<MyDomain>()`

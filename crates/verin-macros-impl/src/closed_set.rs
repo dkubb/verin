@@ -13,11 +13,15 @@ use crate::verus_emit::{child_mod_vis, verus_ext_eq, verus_implies};
 
 /// Expand `#[verin::closed_set]` on a unit-variant enum.
 ///
+/// Each variant defaults to its Rust identifier name on the wire unless
+/// overridden with a single `#[verin(wire = "...")]` attribute.
+///
 /// # Errors
 ///
 /// Returns a [`syn::Error`] if attribute arguments are passed, the item is not
-/// a generic-free enum of unit variants, or `#[wire("...")]` tags are missing
-/// or duplicated.
+/// a generic-free enum of unit variants, a variant carries `#[cfg(...)]` or a
+/// malformed/duplicate `#[verin(wire = "...")]` clause, or two variants share
+/// the same wire name.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     if !attr.is_empty() {

@@ -24,16 +24,26 @@ as a `#[verifier::type_invariant]` under Verus.
 1. **Zero `#[coverage(off)]`, zero `unreachable` panic traps.**
     Every primitive predicate has an exact, minimal atomic error type with no
     unrelated variants. Composed domain types flatten only the reachable
-    failure modes into a flat domain error enum. Plain-`rustc` consumers never
-    list `unreachable` error arms and never carry unverified runtime panic
-    obligations.
+    failure modes into a flat domain error enum: ranges pinned to a known
+    primitive integer or `Duration` floor/ceiling auto-canonicalize into
+    one-sided `AtMost`/`AtLeast` predicates, and redundant trailing `non_empty`
+    clauses after an earlier non-empty guarantee are pruned. Because proc
+    macros inspect written type syntax rather than resolved aliases, use
+    explicit one-sided bounds (`..=100` or `1..`) on integer type aliases such
+    as `type Octet = u8`. Plain-`rustc` consumers never list `unreachable`
+    error arms and never carry unverified runtime panic obligations.
 1. **Strict separation of ingress normalization and pure invariants.**
     `Predicate<T>` (`fn check(&T) -> Result<(), Self::Error>`) is always pure,
     always idempotent (`carried == adm`), and order-independent under
     conjunction. `Normalize<T>` (`fn normalize(raw: T) -> T`) runs once at the
     ingress boundary before checking the carried predicate, adding its
     idempotent postcondition (e.g. `Trimmed`, `AsciiUpper`) to the carried
-    invariant. Invalid pipeline orders become unrepresentable, and constructive
+    invariant. `Schema::denotes` and the exported JSON Schema describe the
+    carried canonical representation (rejecting unnormalized ingress strings
+    and accepting canonical serialized outputs), while owned constructors and
+    `serde` normalize ingress once before checking. Borrowed views (`FooRef`)
+    validate the carried canonical predicate directly without allocating.
+    Invalid pipeline orders become unrepresentable, and constructive
     `proptest` generation works seamlessly even with `trim` + `chars(MIN..=MAX)`.
 1. **Heterogeneous conjunction without `ErrorLift` plumbing.**
     `And<A, B>` composes arbitrary error types directly via
@@ -99,14 +109,17 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       `#[diagnostic::on_unimplemented]` messages, invalid bounds, carrier
       mismatches, forbidden derives, and interior-mutability rejections
       (`Cell`/`RefCell`/`Mutex`/`Atomic*`).
-    - 3-way `Schema` differential oracle asserting
+    - 3-way `Schema` differential oracle asserting, for pure domains,
       `T::try_new(x).is_ok() == schema_denotes(T::schema(), x)` and
-      `== jsonschema.is_valid(schemars, x)`.
+      `== jsonschema.is_valid(schemars, x)`. For normalized domains, ingress is
+      checked against an independent normalizer, canonical values against the
+      carried predicate, serialized canonical outputs against the exported
+      schema, and bidirectional wire round trips separately.
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus `<= MAX_ERRORS` on
       `try_new_all_capped`.
-    - Kani CBMC bit-precise proofs (9 harnesses covering IEEE-754 floats,
-      `Duration`, and RFC 9562 UUIDs).
+    - Kani CBMC bit-precise proofs (16 harnesses covering IEEE-754 floats,
+      `Duration`, `Decimal`, `NaiveDate`, and RFC 9562 UUIDs).
     - Three downstream consumer fixtures: `tests/plain_consumer` (strict
       `clippy::restriction`, zero `vstd`, MSRV 1.85.0 checked),
       `tests/no_std_consumer` (`#![no_std]` + `alloc`, zero `vstd`), and
