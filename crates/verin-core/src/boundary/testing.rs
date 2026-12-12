@@ -25,11 +25,26 @@ use crate::kernel::{DomainType, Predicate, Refined, Value};
 use crate::primitive::{ClosedSet, DURATION_MAX_NANOS, Numeric, TotalMap};
 
 const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
+const MAX_COLLECTION_EXACT_UPPER: usize = 64;
 const MAX_STR_SAMPLE_SPAN: usize = 64;
 
-fn sample_collection_bounds(min_len: usize, max_len: usize) -> (usize, usize) {
-    let hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN)).max(min_len);
-    (min_len, hi)
+fn collection_len_strategy(min_len: usize, max_len: usize) -> Option<BoxedStrategy<usize>> {
+    if min_len > max_len {
+        return None;
+    }
+    let span_hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN));
+    let mid = min_len.midpoint(span_hi);
+    let mut edges = alloc::vec![min_len, span_hi, mid];
+    if max_len > span_hi && max_len <= MAX_COLLECTION_EXACT_UPPER {
+        edges.push(max_len);
+    }
+    Some(
+        proptest::prop_oneof![
+            2 => proptest::sample::select(edges),
+            6 => min_len..=span_hi,
+        ]
+        .boxed(),
+    )
 }
 
 fn nanos_to_duration(nanos: u128) -> Duration {
@@ -782,6 +797,9 @@ impl FloatSample for f32 {
             return rejecting_strategy("empty finite f32 interval");
         }
         if hi <= lo {
+            if lo.to_bits().trailing_zeros() >= 31 {
+                return proptest::sample::select(alloc::vec![0.0_f32, -0.0_f32]).boxed();
+            }
             return proptest::strategy::Just(lo).boxed();
         }
         let mid = lo.midpoint(hi);
@@ -826,6 +844,9 @@ impl FloatSample for f64 {
             return rejecting_strategy("empty finite f64 interval");
         }
         if hi <= lo {
+            if lo.to_bits().trailing_zeros() >= 63 {
+                return proptest::sample::select(alloc::vec![0.0_f64, -0.0_f64]).boxed();
+            }
             return proptest::strategy::Just(lo).boxed();
         }
         let mid = lo.midpoint(hi);
@@ -862,14 +883,16 @@ where
     D: DomainType + core::fmt::Debug + 'static,
     D::Raw: FloatSample,
 {
-    let min = crate::boundary::float::rational_to_f64_exact(
-        min_num,
-        core::num::NonZeroU64::new(min_den).unwrap_or(core::num::NonZeroU64::MIN),
-    );
-    let max = crate::boundary::float::rational_to_f64_exact(
-        max_num,
-        core::num::NonZeroU64::new(max_den).unwrap_or(core::num::NonZeroU64::MIN),
-    );
+    let (Some(min_d), Some(max_d)) =
+        (core::num::NonZeroU64::new(min_den), core::num::NonZeroU64::new(max_den))
+    else {
+        return rejecting_strategy("zero denominator in rational float interval");
+    };
+    if i128::from(min_num) * i128::from(max_den) > i128::from(max_num) * i128::from(min_den) {
+        return rejecting_strategy("inverted rational float interval");
+    }
+    let min = crate::boundary::float::rational_to_f64_exact(min_num, min_d);
+    let max = crate::boundary::float::rational_to_f64_exact(max_num, max_d);
     D::Raw::range_strategy(min, max)
         .prop_filter_map("admissible ranged float", |v| D::try_new(v).ok())
         .boxed()
@@ -1050,12 +1073,9 @@ pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
-    let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    let mid = lo.midpoint(hi);
-    let len_strat = proptest::prop_oneof![
-        2 => proptest::sample::select(alloc::vec![lo, hi, mid]),
-        6 => lo..=hi,
-    ];
+    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+        return rejecting_strategy("empty vec length interval");
+    };
     len_strat
         .prop_flat_map(|len| proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len))
         .boxed()
@@ -1085,39 +1105,90 @@ fn check_min_cardinality(actual: usize, min_len: usize) -> Result<(), Reason> {
     }
 }
 
-struct DistinctVecTree<T>(Vec<Box<dyn ValueTree<Value = T>>>);
+struct ShrinkWindow {
+    min: usize,
+    active: usize,
+    prev: Option<usize>,
+}
+
+impl ShrinkWindow {
+    const fn new(active: usize, min: usize) -> Self {
+        Self { min, active, prev: None }
+    }
+
+    const fn simplify(&mut self) -> bool {
+        if self.active > self.min {
+            self.prev = Some(self.active);
+            self.active -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    const fn complicate(&mut self) -> bool {
+        if let Some(prev) = self.prev.take() {
+            self.active = prev;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct DistinctVecTree<T> {
+    trees: Vec<Box<dyn ValueTree<Value = T>>>,
+    window: ShrinkWindow,
+}
+
+impl<T> DistinctVecTree<T> {
+    fn new(trees: Vec<Box<dyn ValueTree<Value = T>>>, min_len: usize) -> Self {
+        let window = ShrinkWindow::new(trees.len(), min_len);
+        Self { trees, window }
+    }
+}
 
 impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
     type Value = Vec<T>;
 
     fn current(&self) -> Self::Value {
-        self.0.iter().map(ValueTree::current).collect()
+        self.trees[..self.window.active].iter().map(ValueTree::current).collect()
     }
 
     fn simplify(&mut self) -> bool {
-        false
+        self.window.simplify()
     }
 
     fn complicate(&mut self) -> bool {
-        false
+        self.window.complicate()
     }
 }
 
-struct DistinctMapTree<K, V>(Vec<Box<dyn ValueTree<Value = (K, V)>>>);
+struct DistinctMapTree<K, V> {
+    trees: Vec<Box<dyn ValueTree<Value = (K, V)>>>,
+    window: ShrinkWindow,
+}
+
+impl<K, V> DistinctMapTree<K, V> {
+    fn new(trees: Vec<Box<dyn ValueTree<Value = (K, V)>>>, min_len: usize) -> Self {
+        let window = ShrinkWindow::new(trees.len(), min_len);
+        Self { trees, window }
+    }
+}
 
 impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTree<K, V> {
     type Value = BTreeMap<K, V>;
 
     fn current(&self) -> Self::Value {
-        self.0.iter().map(ValueTree::current).collect()
+        self.trees[..self.window.active].iter().map(ValueTree::current).collect()
     }
 
     fn simplify(&mut self) -> bool {
-        false
+        self.window.simplify()
     }
 
     fn complicate(&mut self) -> bool {
-        false
+        self.window.complicate()
     }
 }
 
@@ -1140,25 +1211,23 @@ impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
+            let budget = distinct_attempt_budget(target_len);
             let mut first_seen: BTreeMap<T, (usize, Box<dyn ValueTree<Value = T>>)> =
                 BTreeMap::new();
-            for (idx, tree) in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
-                .take(distinct_attempt_budget(target_len))
-                .filter_map(Result::ok)
-                .enumerate()
-            {
-                if first_seen.len() == target_len {
-                    break;
-                }
+            let mut attempts = 0_usize;
+            while first_seen.len() < target_len && attempts < budget {
+                let tree = self.elem_strat.new_tree(runner)?;
                 let val = tree.current();
-                first_seen.entry(val).or_insert((idx, tree));
+                first_seen.entry(val).or_insert((attempts, tree));
+                attempts += 1;
             }
             let mut ordered: Vec<(usize, Box<dyn ValueTree<Value = T>>)> =
                 first_seen.into_values().collect();
             ordered.sort_unstable_by_key(|(i, _)| *i);
             let trees: Vec<Box<dyn ValueTree<Value = T>>> =
                 ordered.into_iter().map(|(_, t)| t).collect();
-            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+            check_min_cardinality(trees.len(), self.min_len)
+                .map(|()| DistinctVecTree::new(trees, self.min_len))
         })
     }
 }
@@ -1189,22 +1258,21 @@ where
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
+            let budget = distinct_attempt_budget(target_len);
             let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::with_capacity(target_len);
-            for tree in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
-                .take(distinct_attempt_budget(target_len))
-                .filter_map(Result::ok)
-            {
-                if kept.len() == target_len {
-                    break;
-                }
+            let mut attempts = 0_usize;
+            while kept.len() < target_len && attempts < budget {
+                let tree = self.elem_strat.new_tree(runner)?;
                 let val = tree.current();
                 let key = (self.key_fn)(&val);
                 let is_fresh = !kept.iter().any(|(existing, _)| (self.key_fn)(existing) == key);
                 kept.extend(is_fresh.then_some((val, tree)));
+                attempts += 1;
             }
             let trees: Vec<Box<dyn ValueTree<Value = T>>> =
                 kept.into_iter().map(|(_, t)| t).collect();
-            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+            check_min_cardinality(trees.len(), self.min_len)
+                .map(|()| DistinctVecTree::new(trees, self.min_len))
         })
     }
 }
@@ -1232,19 +1300,18 @@ where
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
+            let budget = distinct_attempt_budget(target_len);
             let mut seen: BTreeMap<K, Box<dyn ValueTree<Value = (K, V)>>> = BTreeMap::new();
-            for tree in core::iter::repeat_with(|| self.entry_strat.new_tree(runner))
-                .take(distinct_attempt_budget(target_len))
-                .filter_map(Result::ok)
-            {
-                if seen.len() == target_len {
-                    break;
-                }
+            let mut attempts = 0_usize;
+            while seen.len() < target_len && attempts < budget {
+                let tree = self.entry_strat.new_tree(runner)?;
                 let (k, _) = tree.current();
                 seen.entry(k).or_insert(tree);
+                attempts += 1;
             }
             let trees: Vec<Box<dyn ValueTree<Value = (K, V)>>> = seen.into_values().collect();
-            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctMapTree(trees))
+            check_min_cardinality(trees.len(), self.min_len)
+                .map(|()| DistinctMapTree::new(trees, self.min_len))
         })
     }
 }
@@ -1260,14 +1327,12 @@ where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
-    let (lo, hi) = sample_collection_bounds(min_len, max_len);
-    DistinctVecStrategy {
-        len_strat: boundary_len_strategy(lo, hi),
-        elem_strat: proptest::arbitrary::any::<T>().boxed(),
-        min_len: lo,
-    }
-    .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
-    .boxed()
+    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+        return rejecting_strategy("empty distinct vec length interval");
+    };
+    DistinctVecStrategy { len_strat, elem_strat: proptest::arbitrary::any::<T>().boxed(), min_len }
+        .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for key-distinct `Vec<T>`
@@ -1286,11 +1351,13 @@ where
     K: Ord + ?Sized + 'static,
     F: Fn(&T) -> &K + Clone + 'static,
 {
-    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+        return rejecting_strategy("empty distinct-by vec length interval");
+    };
     DistinctByVecStrategy {
-        len_strat: boundary_len_strategy(lo, hi),
+        len_strat,
         elem_strat: proptest::arbitrary::any::<T>().boxed(),
-        min_len: lo,
+        min_len,
         key_fn,
         _key: core::marker::PhantomData,
     }
@@ -1305,11 +1372,13 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    let (lo, hi) = sample_collection_bounds(min_len, max_len);
+    let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+        return rejecting_strategy("empty map length interval");
+    };
     DistinctMapStrategy {
-        len_strat: boundary_len_strategy(lo, hi),
+        len_strat,
         entry_strat: (proptest::arbitrary::any::<K>(), proptest::arbitrary::any::<V>()).boxed(),
-        min_len: lo,
+        min_len,
     }
     .boxed()
 }
@@ -1527,21 +1596,20 @@ where
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
+            let budget = distinct_attempt_budget(target_len);
             let mut vals: Vec<T> = Vec::with_capacity(target_len);
             let mut trees: Vec<Box<dyn ValueTree<Value = T>>> = Vec::with_capacity(target_len);
-            for tree in core::iter::repeat_with(|| self.elem_strat.new_tree(runner))
-                .take(distinct_attempt_budget(target_len))
-                .filter_map(Result::ok)
-            {
-                if vals.len() == target_len {
-                    break;
-                }
+            let mut attempts = 0_usize;
+            while vals.len() < target_len && attempts < budget {
+                let tree = self.elem_strat.new_tree(runner)?;
                 vals.push(tree.current());
                 let fresh = (self.is_fresh)(&vals);
                 vals.truncate(vals.len() - usize::from(!fresh));
                 trees.extend(fresh.then_some(tree));
+                attempts += 1;
             }
-            check_min_cardinality(trees.len(), self.min_len).map(|()| DistinctVecTree(trees))
+            check_min_cardinality(trees.len(), self.min_len)
+                .map(|()| DistinctVecTree::new(trees, self.min_len))
         })
     }
 }
@@ -1556,11 +1624,13 @@ where
     let (min_len, max_len) = seq_bounds_from_schema(schema);
     match *schema {
         Schema::Seq { unique_items: true, .. } => {
-            let (lo, hi) = sample_collection_bounds(min_len, max_len);
+            let Some(len_strat) = collection_len_strategy(min_len, max_len) else {
+                return rejecting_strategy("empty distinct vec length interval");
+            };
             DistinctPredVecStrategy::<T> {
-                len_strat: boundary_len_strategy(lo, hi),
+                len_strat,
                 elem_strat: proptest::arbitrary::any::<T>().boxed(),
-                min_len: lo,
+                min_len,
                 is_fresh,
             }
             .boxed()
@@ -3501,6 +3571,18 @@ mod tests {
                             Ok(())
                         })
                         .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f32::range_strategy(0.0, 0.0), |v| {
+                            assert!(v.to_bits().trailing_zeros() >= 31);
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f32::range_strategy(-0.0, -0.0), |v| {
+                            assert!(v.to_bits().trailing_zeros() >= 31);
+                            Ok(())
+                        })
+                        .unwrap();
                     let mut runner = TestRunner::new(cfg());
                     assert!(
                         proptest::strategy::Strategy::new_tree(
@@ -3585,6 +3667,18 @@ mod tests {
                     TestRunner::new(cfg())
                         .run(&f64::range_strategy(2.5, 2.5), |v| {
                             assert_eq!(v.to_bits(), 2.5_f64.to_bits());
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f64::range_strategy(0.0, 0.0), |v| {
+                            assert!(v.to_bits().trailing_zeros() >= 63);
+                            Ok(())
+                        })
+                        .unwrap();
+                    TestRunner::new(cfg())
+                        .run(&f64::range_strategy(-0.0, -0.0), |v| {
+                            assert!(v.to_bits().trailing_zeros() >= 63);
                             Ok(())
                         })
                         .unwrap();
@@ -3694,6 +3788,17 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            let mut runner = TestRunner::new(cfg());
+            let n = 1_i64 << 53;
+            for (a, b, c, d) in [(1, 0, 1, 1), (1, 1, 1, 0), (n + 1, 1, n, 1), (-n, 1, -n - 1, 1)] {
+                assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &float_range_strategy::<FloatRangeF64Dom>(a, b, c, d),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
+            }
         }
     }
 
@@ -3889,6 +3994,20 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            TestRunner::new(Config { cases: 64, failure_persistence: None, ..Config::default() })
+                .run(&bounded_vec_strategy::<u8>(0, 17), |v| {
+                    assert!(v.len() <= 17);
+                    Ok(())
+                })
+                .unwrap();
+            let mut runner = TestRunner::new(cfg());
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &bounded_vec_strategy::<u8>(2, 1),
+                    &mut runner,
+                )
+                .is_err()
+            );
         }
     }
 
@@ -3931,9 +4050,69 @@ mod tests {
             let strat = vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4);
             assert!(alloc::format!("{strat:?}").contains("DistinctVecStrategy"));
             let mut runner = TestRunner::new(cfg.clone());
-            let mut tree = proptest::strategy::Strategy::new_tree(&strat, &mut runner).unwrap();
-            assert!(!proptest::strategy::ValueTree::simplify(&mut tree));
-            assert!(!proptest::strategy::ValueTree::complicate(&mut tree));
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &vec_distinct_domain_strategy::<DistinctVecDom, u16>(2, 1),
+                    &mut runner,
+                )
+                .is_err()
+            );
+            let mut fixed_tree = proptest::strategy::Strategy::new_tree(
+                &vec_distinct_domain_strategy::<DistinctVecDom, u16>(2, 2),
+                &mut runner,
+            )
+            .unwrap();
+            assert!(!proptest::strategy::ValueTree::simplify(&mut fixed_tree));
+            assert!(!proptest::strategy::ValueTree::complicate(&mut fixed_tree));
+            let mut shrink_tree = proptest::strategy::Strategy::new_tree(
+                &super::super::DistinctVecStrategy {
+                    len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                        3_usize,
+                    )),
+                    elem_strat: proptest::strategy::Strategy::boxed(
+                        proptest::arbitrary::any::<u16>(),
+                    ),
+                    min_len: 1,
+                },
+                &mut runner,
+            )
+            .unwrap();
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree).len(), 3);
+            assert!(proptest::strategy::ValueTree::simplify(&mut shrink_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree).len(), 2);
+            assert!(proptest::strategy::ValueTree::complicate(&mut shrink_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree).len(), 3);
+            assert!(!proptest::strategy::ValueTree::complicate(&mut shrink_tree));
+            while proptest::strategy::ValueTree::simplify(&mut shrink_tree) {}
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree).len(), 1);
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctVecStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            2_usize,
+                        )),
+                        elem_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            0_u16,
+                        )),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_ok()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctVecStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            1_usize,
+                        )),
+                        elem_strat: super::super::rejecting_strategy::<u16>("fail child"),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_err()
+            );
             TestRunner::new(cfg)
                 .run(&strat, |v| {
                     let slice = v.as_inner();
@@ -3987,6 +4166,46 @@ mod tests {
             let strat =
                 vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(1, 4, pair_key);
             assert!(alloc::format!("{strat:?}").contains("DistinctByVecStrategy"));
+            let mut runner = TestRunner::new(cfg.clone());
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 1, pair_key),
+                    &mut runner,
+                )
+                .is_err()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctByVecStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            2_usize,
+                        )),
+                        elem_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            (0_u16, 0_u8),
+                        )),
+                        min_len: 0,
+                        key_fn: pair_key,
+                        _key: core::marker::PhantomData,
+                    },
+                    &mut runner,
+                )
+                .is_ok()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctByVecStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            1_usize,
+                        )),
+                        elem_strat: super::super::rejecting_strategy::<(u16, u8)>("fail child"),
+                        min_len: 0,
+                        key_fn: pair_key,
+                        _key: core::marker::PhantomData,
+                    },
+                    &mut runner,
+                )
+                .is_err()
+            );
             TestRunner::new(cfg)
                 .run(&strat, |v| {
                     let slice = v.as_inner();
@@ -4020,6 +4239,60 @@ mod tests {
                 proptest::strategy::Strategy::new_tree(&strat_bool, &mut runner).unwrap();
             assert!(!proptest::strategy::ValueTree::simplify(&mut map_tree));
             assert!(!proptest::strategy::ValueTree::complicate(&mut map_tree));
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &bounded_map_strategy::<u8, u16>(2, 1),
+                    &mut runner,
+                )
+                .is_err()
+            );
+            let mut shrink_map = proptest::strategy::Strategy::new_tree(
+                &super::super::DistinctMapStrategy {
+                    len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                        3_usize,
+                    )),
+                    entry_strat: proptest::strategy::Strategy::boxed((
+                        proptest::arbitrary::any::<u16>(),
+                        proptest::arbitrary::any::<u8>(),
+                    )),
+                    min_len: 1,
+                },
+                &mut runner,
+            )
+            .unwrap();
+            assert!(proptest::strategy::ValueTree::simplify(&mut shrink_map));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 2);
+            assert!(proptest::strategy::ValueTree::complicate(&mut shrink_map));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 3);
+            assert!(!proptest::strategy::ValueTree::complicate(&mut shrink_map));
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            2_usize,
+                        )),
+                        entry_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            (0_u16, 0_u8),
+                        )),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_ok()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            1_usize,
+                        )),
+                        entry_strat: super::super::rejecting_strategy::<(u16, u8)>("fail entry"),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_err()
+            );
             TestRunner::new(cfg())
                 .run(&strat_bool, |m| {
                     assert_eq!(m.len(), 2);
@@ -4233,6 +4506,61 @@ mod tests {
                             Ok(())
                         })
                         .unwrap();
+                }
+
+                #[test]
+                fn rejects_inverted_schema_and_propagates_child_errors() {
+                    let mut runner = TestRunner::new(Config {
+                        cases: 16,
+                        failure_persistence: None,
+                        ..Config::default()
+                    });
+                    assert!(
+                        proptest::strategy::Strategy::new_tree(
+                            &super::super::super::super::raw_vec_schema_strategy::<u8>(
+                                &Schema::Seq {
+                                    min_items: 2,
+                                    max_items: Some(1),
+                                    unique_items: true,
+                                },
+                                |_| true,
+                            ),
+                            &mut runner,
+                        )
+                        .is_err()
+                    );
+                    assert!(
+                        proptest::strategy::Strategy::new_tree(
+                            &super::super::super::super::DistinctPredVecStrategy::<u8> {
+                                len_strat: proptest::strategy::Strategy::boxed(
+                                    proptest::strategy::Just(2_usize),
+                                ),
+                                elem_strat: proptest::strategy::Strategy::boxed(
+                                    proptest::strategy::Just(0_u8),
+                                ),
+                                min_len: 0,
+                                is_fresh: |items| items.len() <= 1,
+                            },
+                            &mut runner,
+                        )
+                        .is_ok()
+                    );
+                    assert!(
+                        proptest::strategy::Strategy::new_tree(
+                            &super::super::super::super::DistinctPredVecStrategy::<u8> {
+                                len_strat: proptest::strategy::Strategy::boxed(
+                                    proptest::strategy::Just(1_usize),
+                                ),
+                                elem_strat: super::super::super::super::rejecting_strategy::<u8>(
+                                    "fail pred child",
+                                ),
+                                min_len: 0,
+                                is_fresh: |_| true,
+                            },
+                            &mut runner,
+                        )
+                        .is_err()
+                    );
                 }
             }
         }
@@ -5374,7 +5702,7 @@ mod proptests {
                             .run(&f32::range_strategy(lo, lo), |v| {
                                 #[allow(clippy::cast_possible_truncation)]
                                 let expected = lo as f32;
-                                prop_assert_eq!(v.to_bits(), expected.to_bits());
+                                prop_assert!((v - expected).abs() <= 0.0);
                                 Ok(())
                             })
                             .unwrap();
@@ -5468,7 +5796,7 @@ mod proptests {
                             .unwrap();
                         TestRunner::new(cfg())
                             .run(&f64::range_strategy(lo, lo), |v| {
-                                prop_assert_eq!(v.to_bits(), lo.to_bits());
+                                prop_assert!((v - lo).abs() <= 0.0);
                                 Ok(())
                             })
                             .unwrap();
@@ -5577,6 +5905,21 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
+                let mut runner = TestRunner::new(cfg());
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &float_range_strategy::<FloatRangeF64Dom>(1, 0, 1, 1),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &float_range_strategy::<FloatRangeF64Dom>((1_i64 << 53) + 1, 1, 1_i64 << 53, 1),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -5770,13 +6113,21 @@ mod proptests {
             #[test]
             fn produces_vecs_within_bounds(lo in 0_usize..=3_usize, span in 0_usize..=4_usize) {
                 let hi = lo + span;
-                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
+                let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                TestRunner::new(cfg())
                     .run(&bounded_vec_strategy::<u8>(lo, hi), |v| {
                         prop_assert!((lo..=hi).contains(&v.len()));
                         Ok(())
                     })
                     .unwrap();
+                let mut runner = TestRunner::new(cfg());
+                prop_assert!(
+                    proptest::strategy::Strategy::new_tree(
+                        &bounded_vec_strategy::<u8>(lo + 1, lo),
+                        &mut runner,
+                    )
+                    .is_err()
+                );
             }
         }
     }
