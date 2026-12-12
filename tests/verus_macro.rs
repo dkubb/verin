@@ -485,7 +485,14 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
             UNIT_DROPS.with(Cell::get)
         }
 
-        #[allow(non_camel_case_types, unused_braces, unused_parens, let_underscore_drop)]
+        #[allow(
+            non_camel_case_types,
+            unused_braces,
+            unused_parens,
+            let_underscore_drop,
+            irrefutable_let_patterns,
+            clippy::never_loop
+        )]
         mod inner {
             use super::UNIT_DROPS;
             pub struct proof {}
@@ -497,6 +504,14 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
             pub fn reference() {
                 let _ = { proof {} };
             }
+            pub fn reference_if_let() {
+                if let _ = { proof {} } {}
+            }
+            pub fn reference_while_let() {
+                while let _ = { proof {} } {
+                    break;
+                }
+            }
             verin::verus! {
                 pub fn wrapped() {
                     let _ = { proof {} };
@@ -507,6 +522,28 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                 pub fn grouped() {
                     let _ = ({ proof {} });
                 }
+                pub fn if_let_wrapped() {
+                    if let _ = { proof {} } {}
+                }
+                pub fn if_let_parens() {
+                    if let _ = ({ proof {} }) {}
+                }
+                pub fn while_let_wrapped() {
+                    while let _ = { proof {} } {
+                        break;
+                    }
+                }
+                pub fn while_let_parens() {
+                    while let _ = ({ proof {} }) {
+                        break;
+                    }
+                }
+                pub fn guarded_match_pat(p: proof, c: bool) -> u8 {
+                    match p {
+                        proof {} if c => 1,
+                        _ => 0,
+                    }
+                }
                 pub fn typed() -> proof {
                     let p: proof = { proof {} };
                     p
@@ -515,15 +552,57 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
         }
 
         pub fn verify_all() {
-            for f in [inner::reference as fn(), inner::wrapped, inner::direct, inner::grouped] {
+            for f in [
+                inner::reference as fn(),
+                inner::reference_if_let,
+                inner::reference_while_let,
+                inner::wrapped,
+                inner::direct,
+                inner::grouped,
+                inner::if_let_wrapped,
+                inner::if_let_parens,
+                inner::while_let_wrapped,
+                inner::while_let_parens,
+            ] {
                 reset_drops();
                 f();
                 assert_eq!(get_drops(), 1);
             }
             reset_drops();
+            assert_eq!(inner::guarded_match_pat(inner::proof {}, true), 1);
+            assert_eq!(inner::guarded_match_pat(inner::proof {}, false), 0);
+            assert_eq!(get_drops(), 2);
+            reset_drops();
             let p = inner::typed();
             drop(p);
             assert_eq!(get_drops(), 1);
+        }
+    }
+
+    #[allow(clippy::match_bool, clippy::single_match)]
+    mod unit_match_arm_proofs {
+        verin::verus! {
+            pub fn empty_proof_in_match_arm(b: bool) -> u8 {
+                match b {
+                    true => {
+                        proof {}
+                    }
+                    false => {}
+                }
+                7
+            }
+
+            pub fn nonempty_proof_in_match_arm(b: bool) -> u8 {
+                match b {
+                    true => {
+                        proof {
+                            assert(true);
+                        }
+                    }
+                    false => {}
+                }
+                7
+            }
         }
     }
 
@@ -552,4 +631,8 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
     assert_eq!(no_proof_struct_in_scope::semicolon_before_val(), 9);
     assert_eq!(forwarded_mul(), 6);
     drop_proof_initializers::verify_all();
+    assert_eq!(unit_match_arm_proofs::empty_proof_in_match_arm(true), 7);
+    assert_eq!(unit_match_arm_proofs::empty_proof_in_match_arm(false), 7);
+    assert_eq!(unit_match_arm_proofs::nonempty_proof_in_match_arm(true), 7);
+    assert_eq!(unit_match_arm_proofs::nonempty_proof_in_match_arm(false), 7);
 }

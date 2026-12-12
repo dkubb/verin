@@ -111,8 +111,16 @@ fn is_unexpected_item_boundary(
     match tt {
         TokenTree::Punct(p) => p.as_char() == ';',
         TokenTree::Ident(id) => match id.to_string().as_str() {
-            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "use" | "extern" | "spec"
-            | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
+            "pub" | "struct" | "enum" | "union" | "trait" | "mod" | "type" | "use" | "extern"
+            | "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
+            "impl" => !matches!(
+                prev,
+                Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | '>' | '<' | ',')
+            ),
+            "const" => !matches!(
+                prev,
+                Some(TokenTree::Punct(p)) if matches!(p.as_char(), '*' | '<' | ',')
+            ),
             "static" => !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\''),
             "fn" => input.fork().parse::<syn::Ident>().is_ok(),
             _ => false,
@@ -222,15 +230,76 @@ fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
         )
 }
 
-fn is_verus_proof_block(
-    tokens: &[TokenTree],
-    i: usize,
-    in_brace_block: bool,
-    is_unit_tail: bool,
-) -> Option<usize> {
-    if !in_brace_block {
-        return None;
+#[derive(Clone, Copy)]
+enum BraceContext {
+    NonBlock,
+    Block { unit_tail: bool },
+    MatchArms { arms_unit_tail: bool },
+}
+
+fn is_fat_arrow_before(tokens: &[TokenTree], idx: usize) -> bool {
+    idx >= 2
+        && matches!(
+            (&tokens[idx - 2], &tokens[idx - 1]),
+            (TokenTree::Punct(eq), TokenTree::Punct(gt))
+                if eq.as_char() == '=' && gt.as_char() == '>'
+        )
+}
+
+fn brace_skeleton(tokens: &[TokenTree], start: usize, end: usize) -> TokenStream {
+    tokens[start..=end]
+        .iter()
+        .map(|tt| match tt {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn is_expr_brace_prefix(prev: Option<&TokenTree>) -> bool {
+    match prev {
+        Some(TokenTree::Punct(p)) => p.as_char() == '=',
+        Some(TokenTree::Ident(id)) => {
+            matches!(id.to_string().as_str(), "if" | "while" | "in" | "match")
+        }
+        _ => false,
     }
+}
+
+fn find_match_head(tokens: &[TokenTree], brace_idx: usize) -> Option<usize> {
+    let mut k = brace_idx;
+    while k > 0 {
+        if is_fat_arrow_before(tokens, k) {
+            return None;
+        }
+        match &tokens[k - 1] {
+            TokenTree::Punct(p) if matches!(p.as_char(), ';' | ',') => return None,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                let before = k.checked_sub(2).and_then(|idx| tokens.get(idx));
+                if is_expr_brace_prefix(before) {
+                    k -= 1;
+                } else {
+                    return None;
+                }
+            }
+            TokenTree::Ident(id) if id == "match" => {
+                if syn::parse2::<syn::ExprMatch>(brace_skeleton(tokens, k - 1, brace_idx)).is_ok() {
+                    return Some(k - 1);
+                }
+                k -= 1;
+            }
+            _ => k -= 1,
+        }
+    }
+    None
+}
+
+fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
+    let BraceContext::Block { unit_tail } = ctx else {
+        return None;
+    };
     let (TokenTree::Ident(id), Some(TokenTree::Group(group))) = (&tokens[i], tokens.get(i + 1))
     else {
         return None;
@@ -252,7 +321,7 @@ fn is_verus_proof_block(
     }
     if group.stream().is_empty() {
         return match tokens.get(i + 2) {
-            None => is_unit_tail.then_some(2),
+            None => unit_tail.then_some(2),
             Some(TokenTree::Punct(p)) if p.as_char() == ';' => Some(3),
             Some(TokenTree::Punct(p)) if p.as_char() == '#' => Some(2),
             Some(TokenTree::Punct(p))
@@ -295,7 +364,10 @@ fn find_stmt_head(tokens: &[TokenTree], brace_idx: usize) -> usize {
         match &tokens[k - 1] {
             TokenTree::Punct(p) if p.as_char() == ';' => break,
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                if matches!(tokens.get(k), Some(TokenTree::Ident(id)) if id == "else") {
+                let before = k.checked_sub(2).and_then(|idx| tokens.get(idx));
+                if matches!(tokens.get(k), Some(TokenTree::Ident(id)) if id == "else")
+                    || is_expr_brace_prefix(before)
+                {
                     k -= 1;
                 } else {
                     break;
@@ -336,33 +408,50 @@ fn token_after_if_chain(tokens: &[TokenTree], brace_idx: usize) -> Option<&Token
     tokens.get(j)
 }
 
-fn nested_brace_is_unit_tail(
-    tokens: &[TokenTree],
-    i: usize,
-    in_brace_block: bool,
-    enclosing_unit_tail: bool,
-) -> bool {
-    if !in_brace_block {
-        return false;
+fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> BraceContext {
+    if let BraceContext::MatchArms { arms_unit_tail } = ctx {
+        if is_fat_arrow_before(tokens, i) {
+            return BraceContext::Block { unit_tail: arms_unit_tail };
+        }
     }
+    if let Some(match_idx) = find_match_head(tokens, i) {
+        let arms_unit_tail = matches!(
+            ctx,
+            BraceContext::Block { unit_tail }
+                if match_idx == find_stmt_head(tokens, i)
+                    && is_unit_following_token(tokens.get(i + 1), unit_tail)
+        );
+        return BraceContext::MatchArms { arms_unit_tail };
+    }
+    let BraceContext::Block { unit_tail: enclosing_unit_tail } = ctx else {
+        return BraceContext::Block { unit_tail: false };
+    };
     let head = find_stmt_head(tokens, i);
     if head == i {
-        return is_unit_following_token(tokens.get(i + 1), enclosing_unit_tail);
+        return BraceContext::Block {
+            unit_tail: is_unit_following_token(tokens.get(i + 1), enclosing_unit_tail),
+        };
     }
-    match &tokens[head] {
-        TokenTree::Ident(id) if matches!(id.to_string().as_str(), "while" | "for" | "loop") => true,
+    let unit_tail = match &tokens[head] {
+        TokenTree::Ident(id) if id == "while" => {
+            syn::parse2::<syn::ExprWhile>(brace_skeleton(tokens, head, i)).is_ok()
+        }
+        TokenTree::Ident(id) if id == "for" => {
+            syn::parse2::<syn::ExprForLoop>(brace_skeleton(tokens, head, i)).is_ok()
+        }
+        TokenTree::Ident(id) if id == "loop" => {
+            syn::parse2::<syn::ExprLoop>(brace_skeleton(tokens, head, i)).is_ok()
+        }
         TokenTree::Ident(id) if id == "if" => {
-            is_unit_following_token(token_after_if_chain(tokens, i), enclosing_unit_tail)
+            syn::parse2::<syn::ExprIf>(brace_skeleton(tokens, head, i)).is_ok()
+                && is_unit_following_token(token_after_if_chain(tokens, i), enclosing_unit_tail)
         }
         _ => false,
-    }
+    };
+    BraceContext::Block { unit_tail }
 }
 
-fn strip_proof_blocks(
-    stream: TokenStream,
-    in_brace_block: bool,
-    is_unit_tail: bool,
-) -> TokenStream {
+fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -377,14 +466,14 @@ fn strip_proof_blocks(
             i += mac_len;
             continue;
         }
-        if let Some(proof_len) = is_verus_proof_block(&tokens, i, in_brace_block, is_unit_tail) {
+        if let Some(proof_len) = is_verus_proof_block(&tokens, i, ctx) {
             pop_trailing_outer_attrs(&mut out);
             i += proof_len;
             continue;
         }
         match &tokens[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
-                let inner = strip_proof_blocks(g.stream(), false, false);
+                let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
                 let delim = if crate::parse_util::none_group_needs_parens(&inner) {
                     Delimiter::Parenthesis
                 } else {
@@ -395,13 +484,13 @@ fn strip_proof_blocks(
                 out.push(TokenTree::Group(rebuilt));
             }
             TokenTree::Group(g) => {
-                let inner_is_brace = g.delimiter() == Delimiter::Brace;
-                let inner_unit_tail = inner_is_brace
-                    && nested_brace_is_unit_tail(&tokens, i, in_brace_block, is_unit_tail);
-                let mut rebuilt = Group::new(
-                    g.delimiter(),
-                    strip_proof_blocks(g.stream(), inner_is_brace, inner_unit_tail),
-                );
+                let inner_ctx = if g.delimiter() == Delimiter::Brace {
+                    classify_nested_brace(&tokens, i, ctx)
+                } else {
+                    BraceContext::NonBlock
+                };
+                let mut rebuilt =
+                    Group::new(g.delimiter(), strip_proof_blocks(g.stream(), inner_ctx));
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
             }
@@ -531,7 +620,8 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
     let where_tokens = parse_verus_where_clause(input);
     let body = consume_clauses_and_body(input)?;
 
-    let plain_body = strip_proof_blocks(body.stream(), true, is_unit_ret);
+    let plain_body =
+        strip_proof_blocks(body.stream(), BraceContext::Block { unit_tail: is_unit_ret });
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -1064,14 +1154,24 @@ mod tests {
                     .unwrap(),
                 "spec fn ghost_static() -> bool static X: u8 = 1;".parse().unwrap(),
                 "spec fn ghost_static_punct() -> bool + static X: u8 = 1;".parse().unwrap(),
+                "spec fn ghost_impl() -> bool impl S { fn saved() -> bool { true } }"
+                    .parse()
+                    .unwrap(),
+                "spec fn ghost_impl_punct() -> bool + impl S { fn saved() -> bool { true } }"
+                    .parse()
+                    .unwrap(),
+                "spec fn ghost_const() -> bool const X: u8 = 1;".parse().unwrap(),
+                "spec fn ghost_const_punct() -> bool + const X: u8 = 1;".parse().unwrap(),
+                "spec fn ghost_union() -> bool union U { x: u8 }".parse().unwrap(),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
             }
 
-            // Valid `fn(...)` type, `'static` lifetime, and `#[trigger]` inside ghost/exec
-            // clauses are NOT item boundaries; explicit `-> ()`, nested unit/value blocks,
-            // nonterminal `if`/`else` chains, loop labels, attributed proofs, and forwarded None
+            // Valid `fn(...)` type, `'static` lifetime, `impl Copy`, `*const u8`, and `#[trigger]`
+            // inside ghost/exec clauses are NOT item boundaries; explicit `-> ()`, nested
+            // unit/value blocks, `if let`/`while let`/`for`/`loop`/`match` scrutinee vs body
+            // blocks, guarded match patterns, loop labels, attributed proofs, and forwarded None
             // groups preserve exact Rust semantics.
             let add_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
                 proc_macro2::Delimiter::None,
@@ -1084,16 +1184,26 @@ mod tests {
             let rich = quote! {
                 spec fn ghost_with_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
                 spec fn ghost_static_ref(x: &'static u8) -> &'static u8 { x }
+                spec fn ghost_impl_ret(p: *const u8) -> impl Copy { p }
                 fn exec_with_trigger(f: fn(u8) -> u8) -> u8
                     requires true && (f as usize) != 0,
                     ensures forall|k: int| #[trigger] ghost_static_ref(k) == k,
                 { f(1) }
                 fn explicit_unit() -> () { proof {} }
-                fn nested_unit_branches(c: bool, d: bool) -> u8 {
+                fn nested_unit_branches(c: bool, d: bool, xs: [u8; 1]) -> u8 {
                     if c { proof {} } else if (d) { proof {} } else { proof {} }
                     #[allow(unused)]
                     if c { proof {} }
                     'lbl: while c { proof {} }
+                    for _ in xs { proof {} }
+                    loop { proof {} break; }
+                    match c {
+                        true => { proof {} },
+                        false => {},
+                    }
+                    match { proof {} } {
+                        _ => { proof {} }
+                    }
                     { proof {} };
                     { proof {} }
                     #[allow(unused)]
@@ -1103,10 +1213,28 @@ mod tests {
                     { proof {} } { let _ = 2; }
                     7
                 }
-                fn nested_value_initializers(c: bool, slot: &mut proof) -> proof {
+                fn nested_value_initializers(c: bool, p_in: proof, slot: &mut proof) -> proof {
+                    if let _ = { proof {} } { proof {} }
+                    while let _ = { proof {} } { break; }
+                    for _ in { proof {}; [0u8] } { proof {} }
                     let _ = { proof {} };
                     let _ = ({ proof {} });
                     let _ = if c { proof {} } else { proof {} };
+                    let _ = match p_in {
+                        proof {} if c => 1,
+                        _ if { proof { assert(true); }; c } => 2,
+                        _ => if c { 3 } else { 4 },
+                    };
+                    let _ = match c {
+                        true => match p_in {
+                            proof {} => 1,
+                        },
+                        false => 0,
+                    };
+                    let _ = match c {
+                        true => { proof {} },
+                        false => { proof {} },
+                    };
                     let p: proof = { proof {} };
                     *slot = { proof {} };
                     p
@@ -1139,6 +1267,13 @@ mod tests {
             assert!(plain.contains("fn explicit_unit () -> () { }"));
             assert!(plain.contains("if c { } else if (d) { } else { }"));
             assert!(plain.contains("'lbl : while c { }"));
+            assert!(plain.contains("for _ in xs { }"));
+            assert!(plain.contains("loop { break ; }"));
+            assert!(plain.contains("match c { true => { } , false => { } , }"));
+            assert!(plain.contains("match { proof { } } { _ => { } }"));
+            assert!(plain.contains("if let _ = { proof { } } { }"));
+            assert!(plain.contains("while let _ = { proof { } } { break ; }"));
+            assert!(plain.contains("proof { } if c => 1"));
             assert!(plain.contains("let _ = { proof { } } ;"));
             assert!(plain.contains("let _ = ({ proof { } }) ;"));
             assert!(plain.contains("let _ = if c { proof { } } else { proof { } } ;"));
@@ -1519,6 +1654,15 @@ mod proptests {
                     format!("spec fn {fn_name}() -> bool + static X: u8 = 1;")
                         .parse()
                         .unwrap(),
+                    format!("spec fn {fn_name}() -> bool impl S {{ fn saved() -> bool {{ true }} }}")
+                        .parse()
+                        .unwrap(),
+                    format!("spec fn {fn_name}() -> bool const X: u8 = 1;")
+                        .parse()
+                        .unwrap(),
+                    format!("spec fn {fn_name}() -> bool union U {{ x: u8 }}")
+                        .parse()
+                        .unwrap(),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());
@@ -1535,16 +1679,26 @@ mod proptests {
                 let extra = quote! {
                     spec fn ghost_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
                     spec fn ghost_static_ref(x: &'static u8) -> &'static u8 { x }
+                    spec fn ghost_impl_ret(p: *const u8) -> impl Copy { p }
                     fn exec_fn_ty(f: fn(u8) -> u8) -> u8
                         requires true,
                         ensures forall|k: int| #[trigger] ghost_static_ref(k) == k,
                     { f(1) }
                     fn explicit_unit() -> () { proof {} }
-                    fn nested_unit_branches(c: bool, d: bool) -> u8 {
+                    fn nested_unit_branches(c: bool, d: bool, xs: [u8; 1]) -> u8 {
                         if c { proof {} } else if (d) { proof {} } else { proof {} }
                         #[allow(unused)]
                         if c { proof {} }
                         'lbl: while c { proof {} }
+                        for _ in xs { proof {} }
+                        loop { proof {} break; }
+                        match c {
+                            true => { proof {} },
+                            false => {},
+                        }
+                        match { proof {} } {
+                            _ => { proof {} }
+                        }
                         { proof {} };
                         { proof {} }
                         #[allow(unused)]
@@ -1554,10 +1708,28 @@ mod proptests {
                         { proof {} } { let _ = 2; }
                         7
                     }
-                    fn nested_value_initializers(c: bool, slot: &mut proof) -> proof {
+                    fn nested_value_initializers(c: bool, p_in: proof, slot: &mut proof) -> proof {
+                        if let _ = { proof {} } { proof {} }
+                        while let _ = { proof {} } { break; }
+                        for _ in { proof {}; [0u8] } { proof {} }
                         let _ = { proof {} };
                         let _ = ({ proof {} });
                         let _ = if c { proof {} } else { proof {} };
+                        let _ = match p_in {
+                            proof {} if c => 1,
+                            _ if { proof { assert(true); }; c } => 2,
+                            _ => if c { 3 } else { 4 },
+                        };
+                        let _ = match c {
+                            true => match p_in {
+                                proof {} => 1,
+                            },
+                            false => 0,
+                        };
+                        let _ = match c {
+                            true => { proof {} },
+                            false => { proof {} },
+                        };
                         let p: proof = { proof {} };
                         *slot = { proof {} };
                         p
@@ -1592,6 +1764,10 @@ mod proptests {
                 let needle_unit = "fn explicit_unit () -> () { }";
                 let needle_branch = "if c { } else if (d) { } else { }";
                 let needle_loop = "'lbl : while c { }";
+                let needle_if_let = "if let _ = { proof { } } { }";
+                let needle_while_let = "while let _ = { proof { } } { break ; }";
+                let needle_match_unit = "match c { true => { } , false => { } , }";
+                let needle_match_guard = "proof { } if c => 1";
                 let needle_init = "let _ = { proof { } } ;";
                 let needle_assign = "* slot = { proof { } } ;";
                 let needle_quote = "'a + { proof { } } ;";
@@ -1599,6 +1775,10 @@ mod proptests {
                 prop_assert!(extra_plain.contains(needle_unit));
                 prop_assert!(extra_plain.contains(needle_branch));
                 prop_assert!(extra_plain.contains(needle_loop));
+                prop_assert!(extra_plain.contains(needle_if_let));
+                prop_assert!(extra_plain.contains(needle_while_let));
+                prop_assert!(extra_plain.contains(needle_match_unit));
+                prop_assert!(extra_plain.contains(needle_match_guard));
                 prop_assert!(extra_plain.contains(needle_init));
                 prop_assert!(extra_plain.contains(needle_assign));
                 prop_assert!(extra_plain.contains(needle_quote));
