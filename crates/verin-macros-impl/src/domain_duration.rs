@@ -384,14 +384,14 @@ pub fn expand_duration_domain(
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &::core::time::Duration {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying `Duration`.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> ::core::time::Duration {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -441,14 +441,14 @@ pub fn expand_duration_domain(
         impl ::core::convert::AsRef<::core::time::Duration> for #name {
             #[inline]
             fn as_ref(&self) -> &::core::time::Duration {
-                self.0.as_ref()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
         impl ::core::borrow::Borrow<::core::time::Duration> for #name {
             #[inline]
             fn borrow(&self) -> &::core::time::Duration {
-                self.0.borrow()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 

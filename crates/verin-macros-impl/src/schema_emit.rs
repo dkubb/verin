@@ -147,7 +147,7 @@ pub fn emit_vec_json_schema(
                 #min_items,
                 #max_expr,
                 #unique_items,
-                generator.subschema_for::<#elem_ty>(),
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(generator),
             )
         },
         false,
@@ -181,7 +181,7 @@ pub fn emit_map_json_schema(
             ::verin::__private::model_map_schemars(
                 #min_entries,
                 #max_entries,
-                generator.subschema_for::<#map_ty>(),
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#map_ty>(generator),
             )
         },
         false,
@@ -526,7 +526,7 @@ pub fn emit_model_arbitrary(
                 ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
                     #combined_strat,
                     "admissible model",
-                    |#combined_pat| Self::try_new(#(#idents),*).ok(),
+                    |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#idents),*)),
                 ),
             )
         },

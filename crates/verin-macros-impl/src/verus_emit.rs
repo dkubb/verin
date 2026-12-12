@@ -297,7 +297,7 @@ pub fn emit_numeric_verus(
                 proof {
                     use_type_invariant(&self);
                 }
-                <#single>::__verin_from_refined(self.0.weaken())
+                <#single>::__verin_from_refined(::verin::Refined::weaken(self.0))
             }
         },
         many => {
@@ -315,7 +315,7 @@ pub fn emit_numeric_verus(
                             proof {
                                 use_type_invariant(&self);
                             }
-                            <#target>::__verin_from_refined(self.0.weaken())
+                            <#target>::__verin_from_refined(::verin::Refined::weaken(self.0))
                         }
                     });
                 }
@@ -339,7 +339,7 @@ pub fn emit_numeric_verus(
                     proof {
                         use_type_invariant(self);
                     }
-                    self.0.get_from(array)
+                    ::verin::Refined::get_from(&self.0, array)
                 }
 
                 /// Verified panic-free in-place element update in `[T; N]`.
@@ -352,7 +352,7 @@ pub fn emit_numeric_verus(
                     proof {
                         use_type_invariant(self);
                     }
-                    self.0.set_in(array, value);
+                    ::verin::Refined::set_in(&self.0, array, value);
                 }
 
                 /// Verified checked addition preserving `0..N`.
@@ -372,7 +372,7 @@ pub fn emit_numeric_verus(
                     proof {
                         use_type_invariant(&self);
                     }
-                    match self.0.checked_add(rhs) {
+                    match ::verin::Refined::checked_add(self.0, rhs) {
                         Some(idx) => Some(Self(idx)),
                         None => None,
                     }
@@ -395,7 +395,7 @@ pub fn emit_numeric_verus(
                     proof {
                         use_type_invariant(&self);
                     }
-                    match self.0.checked_sub(rhs) {
+                    match ::verin::Refined::checked_sub(self.0, rhs) {
                         Some(idx) => Some(Self(idx)),
                         None => None,
                     }
@@ -415,7 +415,7 @@ pub fn emit_numeric_verus(
                 #[inline]
                 #[must_use]
                 #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
-                    T::from(self)
+                    <T as ::core::convert::From<Self>>::from(self)
                 }
             }
         } else {
@@ -428,7 +428,7 @@ pub fn emit_numeric_verus(
                 #[inline]
                 #[must_use]
                 #vis fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
-                    self.0.get_mut_from(array)
+                    ::verin::Refined::get_mut_from(&self.0, array)
                 }
             }
         } else {
@@ -574,7 +574,7 @@ pub fn emit_numeric_verus(
                             proof {
                                 use_type_invariant(self);
                             }
-                            self.0.as_inner()
+                            ::verin::Refined::as_inner(&self.0)
                         }
 
                         /// Consume this domain value and return the underlying carrier.
@@ -588,7 +588,7 @@ pub fn emit_numeric_verus(
                             proof {
                                 use_type_invariant(&self);
                             }
-                            self.0.into_inner()
+                            ::verin::Refined::into_inner(self.0)
                         }
 
                         #verus_widen
@@ -753,7 +753,7 @@ pub fn emit_model_verus(
             let variant = c.variant;
             quote! {
                 if !(#exec)(#(&#field_idents),*) {
-                    __verin_collector.push(#err_name::#variant);
+                    ::verin::ValidationCollector::push(&mut __verin_collector, #err_name::#variant);
                 }
             }
         })
@@ -762,7 +762,7 @@ pub fn emit_model_verus(
     let all_checks_body = match (field_exec_all.is_empty(), exec_checks_all.is_empty()) {
         (false, false) => quote! {
             #(#field_exec_all)*
-            if __verin_collector.is_empty() {
+            if ::verin::ValidationCollector::is_empty(&__verin_collector) {
                 #(#exec_checks_all)*
             }
         },
@@ -936,7 +936,7 @@ pub fn emit_model_verus(
                                 __verin_max_errors,
                             );
                             #all_checks_body
-                            match __verin_collector.into_report() {
+                            match ::verin::ValidationCollector::into_report(__verin_collector) {
                                 ::core::option::Option::Some(__verin_report) => ::core::result::Result::Err(__verin_report),
                                 ::core::option::Option::None => {
                                     ::core::result::Result::Ok(Self {
@@ -1267,7 +1267,7 @@ pub fn emit_str_verus(
                             proof {
                                 use_type_invariant(self);
                             }
-                            self.0.as_inner()
+                            ::verin::Refined::as_inner(&self.0)
                         }
 
                         /// Consume this domain value and return the underlying `String`.
@@ -1282,7 +1282,7 @@ pub fn emit_str_verus(
                             proof {
                                 use_type_invariant(&self);
                             }
-                            self.0.into_inner()
+                            ::verin::Refined::into_inner(self.0)
                         }
 
                         #as_domain_ref_method
@@ -1554,7 +1554,7 @@ pub fn emit_vec_verus(
                             proof {
                                 use_type_invariant(self);
                             }
-                            self.0.as_inner()
+                            ::verin::Refined::as_inner(&self.0)
                         }
 
                         /// Consume this domain value and return the underlying vector.
@@ -1568,7 +1568,7 @@ pub fn emit_vec_verus(
                             proof {
                                 use_type_invariant(&self);
                             }
-                            self.0.into_inner()
+                            ::verin::Refined::into_inner(self.0)
                         }
 
                         #non_empty_methods
@@ -1725,7 +1725,7 @@ pub fn emit_map_verus(
                             proof {
                                 use_type_invariant(self);
                             }
-                            self.0.as_inner()
+                            ::verin::Refined::as_inner(&self.0)
                         }
 
                         /// Consume this domain value and return the underlying map.
@@ -1739,7 +1739,7 @@ pub fn emit_map_verus(
                             proof {
                                 use_type_invariant(&self);
                             }
-                            self.0.into_inner()
+                            ::verin::Refined::into_inner(self.0)
                         }
                     }
                 }
@@ -2396,7 +2396,11 @@ mod tests {
             assert!(
                 multi_out.contains("__verin_out == (self . spec_start () , self . spec_end ())")
             );
-            assert!(multi_out.contains("if __verin_collector . is_empty ()"));
+            assert!(
+                multi_out.contains(
+                    "if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"
+                )
+            );
 
             let copy_out = emit_model_verus(
                 &vis,
@@ -2414,7 +2418,11 @@ mod tests {
             .to_string();
             assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
             assert!(copy_out.contains("derive (Copy , Clone)"));
-            assert!(!copy_out.contains("if __verin_collector . is_empty ()"));
+            assert!(
+                !copy_out.contains(
+                    "if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"
+                )
+            );
 
             let non_path_out = emit_model_verus(
                 &vis,
@@ -3421,7 +3429,7 @@ mod proptests {
                 prop_assert!(m_out.contains("derive (Debug)"));
                 prop_assert!(!m_out.contains("derive (Debug , Clone)"));
                 prop_assert!(m_out.contains(&expected_multi_parts));
-                prop_assert!(m_out.contains("if __verin_collector . is_empty ()"));
+                prop_assert!(m_out.contains("if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"));
 
                 let c_out = emit_model_verus(
                     &vis,
@@ -3439,7 +3447,7 @@ mod proptests {
                 .to_string();
                 prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
                 prop_assert!(c_out.contains("derive (Copy , Clone)"));
-                prop_assert!(!c_out.contains("if __verin_collector . is_empty ()"));
+                prop_assert!(!c_out.contains("if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"));
 
                 let n_out = emit_model_verus(
                     &vis,

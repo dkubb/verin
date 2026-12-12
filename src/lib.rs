@@ -116,6 +116,7 @@ pub use verin_core::{__verin_if_not_verus, __verin_if_verus};
 pub mod __private {
     extern crate alloc;
     pub use alloc::borrow::Cow;
+    pub use alloc::collections::BTreeMap;
     pub use alloc::string::String;
     pub use alloc::vec::Vec;
     #[cfg(feature = "verus")]
@@ -130,6 +131,8 @@ pub mod __private {
     pub use verin_core::boundary::serde::serde;
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::proptest;
+    #[cfg(feature = "url")]
+    pub use verin_core::boundary::url::Url;
     #[cfg(all(feature = "proptest", feature = "chrono"))]
     pub use verin_core::date_range_strategy;
     #[cfg(all(feature = "proptest", feature = "decimal"))]

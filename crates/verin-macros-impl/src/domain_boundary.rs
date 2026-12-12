@@ -349,14 +349,14 @@ fn emit_domain_standard_impls(
         impl ::core::convert::AsRef<#inner_ty> for #name {
             #[inline]
             fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
         impl ::core::borrow::Borrow<#inner_ty> for #name {
             #[inline]
             fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
@@ -427,8 +427,12 @@ fn expand_float_range(
         impl ::core::fmt::Display for #err_name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
-                    Self::IsNan => f.write_str("floating-point value must not be NaN"),
-                    Self::IsInfinite => f.write_str("floating-point value must be finite"),
+                    Self::IsNan => {
+                        ::core::fmt::Formatter::write_str(f, "floating-point value must not be NaN")
+                    }
+                    Self::IsInfinite => {
+                        ::core::fmt::Formatter::write_str(f, "floating-point value must be finite")
+                    }
                     Self::BelowMin { value } => {
                         ::core::write!(f, "value {value} is below the allowed minimum")
                     }
@@ -471,14 +475,14 @@ fn expand_float_range(
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying float.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -489,8 +493,11 @@ fn expand_float_range(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
-                Self::try_new(raw).map_err(::verin::ParseError::Domain)
+                let raw = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+                    ::verin::ParseError::Parse,
+                )?;
+                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
             }
         }
 
@@ -529,8 +536,12 @@ fn expand_float_finite(
         impl ::core::fmt::Display for #err_name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
-                    Self::IsNan => f.write_str("floating-point value must not be NaN"),
-                    Self::IsInfinite => f.write_str("floating-point value must be finite"),
+                    Self::IsNan => {
+                        ::core::fmt::Formatter::write_str(f, "floating-point value must not be NaN")
+                    }
+                    Self::IsInfinite => {
+                        ::core::fmt::Formatter::write_str(f, "floating-point value must be finite")
+                    }
                 }
             }
         }
@@ -561,14 +572,14 @@ fn expand_float_finite(
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying float.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -579,8 +590,11 @@ fn expand_float_finite(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
-                Self::try_new(raw).map_err(::verin::ParseError::Domain)
+                let raw = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+                    ::verin::ParseError::Parse,
+                )?;
+                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
             }
         }
 
@@ -767,14 +781,14 @@ fn expand_decimal(
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying decimal.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -785,8 +799,11 @@ fn expand_decimal(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
-                Self::try_new(raw).map_err(::verin::ParseError::Domain)
+                let raw = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+                    ::verin::ParseError::Parse,
+                )?;
+                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
             }
         }
 
@@ -849,10 +866,21 @@ fn expand_http_url(
                     Self::TooLong { actual } => {
                         ::core::write!(f, "URL byte length {actual} exceeds 2048-byte limit")
                     }
-                    Self::InvalidUrl => f.write_str("input is not a valid URL"),
-                    Self::UnsupportedScheme => f.write_str("URL scheme must be `http` or `https`"),
-                    Self::HasUserinfo => f.write_str("URL must not contain embedded credentials"),
-                    Self::HasFragment => f.write_str("URL must not contain a `#fragment`"),
+                    Self::InvalidUrl => {
+                        ::core::fmt::Formatter::write_str(f, "input is not a valid URL")
+                    }
+                    Self::UnsupportedScheme => ::core::fmt::Formatter::write_str(
+                        f,
+                        "URL scheme must be `http` or `https`",
+                    ),
+                    Self::HasUserinfo => ::core::fmt::Formatter::write_str(
+                        f,
+                        "URL must not contain embedded credentials",
+                    ),
+                    Self::HasFragment => ::core::fmt::Formatter::write_str(
+                        f,
+                        "URL must not contain a `#fragment`",
+                    ),
                 }
             }
         }
@@ -869,30 +897,37 @@ fn expand_http_url(
             /// scheme, userinfo, or fragment restrictions.
             #[inline]
             #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw)
-                    .map(Self)
-                    .map_err(#err_name::from_core)
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map(
+                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw),
+                        Self,
+                    ),
+                    #err_name::from_core,
+                )
             }
 
             /// Return the verified host string of this HTTP/HTTPS URL.
             #[inline]
             #[must_use]
             #vis fn host_str(&self) -> &str {
-                self.0.as_inner().host_str().unwrap_or("")
+                ::core::option::Option::unwrap_or(
+                    ::verin::__private::Url::host_str(::verin::Refined::as_inner(&self.0)),
+                    "",
+                )
             }
 
             /// Zero-cost shared borrow of the underlying URL.
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying URL.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -901,7 +936,7 @@ fn expand_http_url(
         impl ::core::convert::AsRef<str> for #name {
             #[inline]
             fn as_ref(&self) -> &str {
-                self.0.as_inner().as_str()
+                ::verin::__private::Url::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
 
@@ -910,7 +945,10 @@ fn expand_http_url(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                ::verin::parse_http_url(s).map(Self).map_err(#err_name::from_core)
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map(::verin::parse_http_url(s), Self),
+                    #err_name::from_core,
+                )
             }
         }
 
@@ -973,12 +1011,14 @@ fn expand_uuid_version(
         impl ::core::fmt::Display for #err_name {
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 match self {
-                    Self::InvalidFormat => {
-                        f.write_str("input is not a canonical 36-byte hyphenated UUID")
-                    }
-                    Self::InvalidVariant => {
-                        f.write_str("UUID variant must be RFC 4122 / RFC 9562")
-                    }
+                    Self::InvalidFormat => ::core::fmt::Formatter::write_str(
+                        f,
+                        "input is not a canonical 36-byte hyphenated UUID",
+                    ),
+                    Self::InvalidVariant => ::core::fmt::Formatter::write_str(
+                        f,
+                        "UUID variant must be RFC 4122 / RFC 9562",
+                    ),
                     Self::WrongVersion { expected, actual } => {
                         ::core::write!(f, "expected UUID version {expected}, found version {actual}")
                     }
@@ -999,23 +1039,27 @@ fn expand_uuid_version(
             /// (including nil/max) or a mismatched version nibble.
             #[inline]
             #vis fn try_new(raw: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw)
-                    .map(Self)
-                    .map_err(#err_name::from_core)
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map(
+                        ::verin::Refined::<#inner_ty, #pred_ty>::try_new(raw),
+                        Self,
+                    ),
+                    #err_name::from_core,
+                )
             }
 
             /// Zero-cost shared borrow of the underlying UUID.
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying UUID.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
 
@@ -1026,7 +1070,13 @@ fn expand_uuid_version(
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                ::verin::parse_uuid_version::<#version_u8>(s).map(Self).map_err(#err_name::from_core)
+                ::core::result::Result::map_err(
+                    ::core::result::Result::map(
+                        ::verin::parse_uuid_version::<#version_u8>(s),
+                        Self,
+                    ),
+                    #err_name::from_core,
+                )
             }
         }
 

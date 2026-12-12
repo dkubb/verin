@@ -122,28 +122,28 @@ pub fn expand_collection_domain(
                     #[inline]
                     #[must_use]
                     #vis fn len(&self) -> usize {
-                        self.0.as_inner().len()
+                        ::verin::__private::BTreeMap::len(::verin::Refined::as_inner(&self.0))
                     }
 
                     /// Returns `true` when the map contains no entries.
                     #[inline]
                     #[must_use]
                     #vis fn is_empty(&self) -> bool {
-                        self.0.as_inner().is_empty()
+                        ::verin::__private::BTreeMap::is_empty(::verin::Refined::as_inner(&self.0))
                     }
 
                     /// Zero-cost shared borrow of the underlying map.
                     #[inline]
                     #[must_use]
                     #vis const fn as_inner(&self) -> &#inner_ty {
-                        self.0.as_inner()
+                        ::verin::Refined::as_inner(&self.0)
                     }
 
                     /// Consume this domain value and return the underlying map.
                     #[inline]
                     #[must_use]
                     #vis fn into_inner(self) -> #inner_ty {
-                        self.0.into_inner()
+                        ::verin::Refined::into_inner(self.0)
                     }
                 }
             };
@@ -231,14 +231,14 @@ pub fn expand_collection_domain(
                 impl ::core::convert::AsRef<#inner_ty> for #name {
                     #[inline]
                     fn as_ref(&self) -> &#inner_ty {
-                        self.0.as_inner()
+                        ::verin::Refined::as_inner(&self.0)
                     }
                 }
 
                 impl ::core::borrow::Borrow<#inner_ty> for #name {
                     #[inline]
                     fn borrow(&self) -> &#inner_ty {
-                        self.0.as_inner()
+                        ::verin::Refined::as_inner(&self.0)
                     }
                 }
 
@@ -430,14 +430,14 @@ fn expand_vec_domain(
             #[inline]
             #[must_use]
             #vis fn first(&self) -> &#elem_ty {
-                self.0.first()
+                ::verin::Refined::first(&self.0)
             }
 
             /// Panic-free borrow of the last item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
             #vis fn last(&self) -> &#elem_ty {
-                self.0.last()
+                ::verin::Refined::last(&self.0)
             }
         }
     } else {
@@ -516,7 +516,7 @@ fn expand_vec_domain(
             /// `item` would violate any collection constraint.
             #[inline]
             #vis fn try_push(&mut self, item: #elem_ty) -> ::core::result::Result<(), #err_name> {
-                match self.0.try_push(item) {
+                match ::verin::Refined::try_push(&mut self.0, item) {
                     ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
                     ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
                 }
@@ -526,14 +526,14 @@ fn expand_vec_domain(
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying vector.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> #inner_ty {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
 
             #non_empty_methods
@@ -627,21 +627,21 @@ fn expand_vec_domain(
         impl ::core::convert::AsRef<[#elem_ty]> for #name {
             #[inline]
             fn as_ref(&self) -> &[#elem_ty] {
-                self.0.as_inner().as_slice()
+                ::verin::__private::Vec::as_slice(::verin::Refined::as_inner(&self.0))
             }
         }
 
         impl ::core::convert::AsRef<#inner_ty> for #name {
             #[inline]
             fn as_ref(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
         impl ::core::borrow::Borrow<#inner_ty> for #name {
             #[inline]
             fn borrow(&self) -> &#inner_ty {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 

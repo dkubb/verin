@@ -729,27 +729,27 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> &'a T {
-                        self.0.get_from(array)
+                        ::verin::Refined::get_from(&self.0, array)
                     }
 
                     /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
                     #[inline]
                     #[must_use]
                     #vis const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
-                        self.0.get_mut_from(array)
+                        ::verin::Refined::get_mut_from(&self.0, array)
                     }
 
                     /// Panic-free in-place element update in a fixed-size `[T; N]` array.
                     #[inline]
                     #vis fn set_in<T>(&self, array: &mut [T; #n], value: T) {
-                        self.0.set_in(array, value);
+                        ::verin::Refined::set_in(&self.0, array, value);
                     }
 
                     /// Checked addition preserving the `0..N` bound.
                     #[inline]
                     #[must_use]
                     #vis const fn checked_add(self, rhs: usize) -> ::core::option::Option<Self> {
-                        match self.0.checked_add(rhs) {
+                        match ::verin::Refined::checked_add(self.0, rhs) {
                             ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
                             ::core::option::Option::None => ::core::option::Option::None,
                         }
@@ -759,7 +759,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn checked_sub(self, rhs: usize) -> ::core::option::Option<Self> {
-                        match self.0.checked_sub(rhs) {
+                        match ::verin::Refined::checked_sub(self.0, rhs) {
                             ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
                             ::core::option::Option::None => ::core::option::Option::None,
                         }
@@ -783,7 +783,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 impl ::core::convert::From<#name> for #target {
                     #[inline]
                     fn from(value: #name) -> Self {
-                        <#target as ::verin::DomainType>::from_refined(value.0.weaken())
+                        <#target as ::verin::DomainType>::from_refined(::verin::Refined::weaken(value.0))
                     }
                 }
             }
@@ -902,14 +902,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 #[inline]
                 #[must_use]
                 #vis const fn as_inner(&self) -> &#inner_ty {
-                    self.0.as_inner()
+                    ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying carrier.
                 #[inline]
                 #[must_use]
                 #vis fn into_inner(self) -> #inner_ty {
-                    self.0.into_inner()
+                    ::verin::Refined::into_inner(self.0)
                 }
 
                 #widen_method
@@ -965,14 +965,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         impl ::core::convert::AsRef<#inner_ty> for #name {
             #[inline]
             fn as_ref(&self) -> &#inner_ty {
-                self.0.as_ref()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
         impl ::core::borrow::Borrow<#inner_ty> for #name {
             #[inline]
             fn borrow(&self) -> &#inner_ty {
-                self.0.borrow()
+                ::verin::Refined::as_inner(&self.0)
             }
         }
 
@@ -997,8 +997,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
             #[inline]
             fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-                let raw = s.parse::<#inner_ty>().map_err(::verin::ParseError::Parse)?;
-                Self::try_new(raw).map_err(::verin::ParseError::Domain)
+                let raw = ::core::result::Result::map_err(
+                    <#inner_ty as ::core::str::FromStr>::from_str(s),
+                    ::verin::ParseError::Parse,
+                )?;
+                ::core::result::Result::map_err(Self::try_new(raw), ::verin::ParseError::Domain)
             }
         }
 

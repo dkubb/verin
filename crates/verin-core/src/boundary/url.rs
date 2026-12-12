@@ -5,7 +5,8 @@
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 
-use url::Url;
+#[doc(hidden)]
+pub use url::Url;
 
 use crate::kernel::{Predicate, Refined, Value};
 use crate::primitive::bytes_eq;

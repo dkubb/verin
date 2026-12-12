@@ -515,7 +515,9 @@ fn field_schema_spec(
     let Some((constraint, pred)) = constrained else {
         return ModelSchemaField {
             ident,
-            schema_expr: quote! { generator.subschema_for::<#field_ty>() },
+            schema_expr: quote! {
+                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(generator)
+            },
             uses_generator: true,
         };
     };
@@ -542,9 +544,9 @@ fn field_schema_spec(
                     ::verin::__private::model_seq_schemars(
                         #min,
                         #max,
-                        generator.subschema_for::<
+                        ::verin::__private::schemars::SchemaGenerator::subschema_for::<
                             <#field_ty as ::verin::__private::SeqCarrier>::Elem,
-                        >(),
+                        >(generator),
                     )
                 },
                 uses_generator: true,
@@ -558,7 +560,9 @@ fn field_schema_spec(
                     ::verin::__private::model_map_schemars(
                         #min,
                         #max,
-                        generator.subschema_for::<#field_ty>(),
+                        ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(
+                            generator,
+                        ),
                     )
                 },
                 uses_generator: true,
@@ -609,8 +613,8 @@ fn verus_field_spec(
     let self_getter = quote! { self.#spec_getter() };
     let arg_ident = quote! { #ident };
 
-    let mk_from_check =
-        |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| ModelVerusField {
+    let mk_from_check = |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| {
+        ModelVerusField {
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
@@ -621,10 +625,11 @@ fn verus_field_spec(
             },
             exec_all: quote! {
                 if let ::core::result::Result::Err(__verin_err) = #check_expr {
-                    __verin_collector.push(#err_name::#variant(__verin_err));
+                    ::verin::ValidationCollector::push(&mut __verin_collector, #err_name::#variant(__verin_err));
                 }
             },
-        };
+        }
+    };
 
     let mk_len_bounds = |min: usize, max: usize| {
         let spec_fn = |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
@@ -644,7 +649,10 @@ fn verus_field_spec(
                 {
                     let __verin_actual = #ident.len();
                     if __verin_actual < #min || __verin_actual > #max {
-                        __verin_collector.push(#err_name::#variant(::verin::LenError { actual: __verin_actual }));
+                        ::verin::ValidationCollector::push(
+                            &mut __verin_collector,
+                            #err_name::#variant(::verin::LenError { actual: __verin_actual }),
+                        );
                     }
                 }
             },
@@ -916,7 +924,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             });
             all_checks.push(quote! {
                 if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<#ty>>::check(&#ident) {
-                    #collector_ident.push(#err_name::#variant(#err_local));
+                    ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant(#err_local));
                 }
             });
             Some(pred_ty)
@@ -976,7 +984,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #variant,
         });
         display_arms.push(quote! {
-            Self::#variant => f.write_str(#msg),
+            Self::#variant => ::core::fmt::Formatter::write_str(f, #msg),
         });
         match &check.mode {
             CheckMode::SelfRef(expr) => {
@@ -987,7 +995,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
                 inv_all_checks.push(quote! {
                     if !(#expr)(#candidate_ident) {
-                        #collector_ident.push(#err_name::#variant);
+                        ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
             }
@@ -999,7 +1007,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
                 inv_all_checks.push(quote! {
                     if !(#exec_expr)(#(&#field_idents),*) {
-                        #collector_ident.push(#err_name::#variant);
+                        ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
                 verus_checks.push(ModelVerusCheck {
@@ -1055,7 +1063,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! { #(#inv_all_checks)* }
     } else {
         quote! {
-            if #collector_ident.is_empty() {
+            if ::verin::ValidationCollector::is_empty(&#collector_ident) {
                 #(#inv_all_checks)*
             }
         }
@@ -1119,7 +1127,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let all_body = quote! {
             #(#all_checks)*
             #inv_all_block
-            match #collector_ident.into_report() {
+            match ::verin::ValidationCollector::into_report(#collector_ident) {
                 ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                 ::core::option::Option::None => {
                     ::core::result::Result::Ok(Self {
@@ -1201,7 +1209,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let all_body = if inv_all_checks.is_empty() {
             quote! {
                 #(#all_checks)*
-                match #collector_ident.into_report() {
+                match ::verin::ValidationCollector::into_report(#collector_ident) {
                     ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                     ::core::option::Option::None => {
                         ::core::result::Result::Ok(Self {
@@ -1221,7 +1229,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #needs_drop_expr,
                     |#candidate_ident| {
                         #(#inv_all_checks)*
-                        match #collector_ident.into_report() {
+                        match ::verin::ValidationCollector::into_report(#collector_ident) {
                             ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                             ::core::option::Option::None => ::core::result::Result::Ok(()),
                         }
@@ -1231,7 +1239,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         } else {
             quote! {
                 #(#all_checks)*
-                if let ::core::option::Option::Some(#report_local) = #collector_ident.into_report() {
+                if let ::core::option::Option::Some(#report_local) =
+                    ::verin::ValidationCollector::into_report(#collector_ident)
+                {
                     return ::core::result::Result::Err(#report_local);
                 }
                 let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
@@ -1243,7 +1253,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #needs_drop_expr,
                     |#candidate_ident| {
                         #(#inv_all_checks)*
-                        match #collector_ident.into_report() {
+                        match ::verin::ValidationCollector::into_report(#collector_ident) {
                             ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                             ::core::option::Option::None => ::core::result::Result::Ok(()),
                         }
@@ -1636,7 +1646,7 @@ mod tests {
                 "MIN_I128 == 0i128",
                 "MAX_I128 == 255i128",
                 "BadOrder ,",
-                "Self :: BadOrder => f . write_str (\"end before start\")",
+                "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (f , \"end before start\")",
                 ":: verin :: DateInRange < 738945i32 , 743023i32 >",
                 ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
                 ":: verin :: DateAtLeast < 739252i32 >",
@@ -1663,7 +1673,7 @@ mod tests {
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
                 "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }",
                 "if ! (Self :: valid) (__verin_candidate)",
-                "if let :: core :: option :: Option :: Some (__verin_report) = __verin_collector . into_report ()",
+                "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 "impl :: verin :: Value for Multi",
             ] {
                 assert!(multi.contains(expected), "missing `{expected}` in:\n{multi}");
@@ -2638,7 +2648,7 @@ mod proptests {
                     "MIN_I128 == 0i128",
                     "MAX_I128 == 255i128",
                     "BadOrder ,",
-                    "Self :: BadOrder => f . write_str (\"end before start\")",
+                    "Self :: BadOrder => :: core :: fmt :: Formatter :: write_str (f , \"end before start\")",
                     ":: verin :: DateInRange < 738945i32 , 743023i32 >",
                     ":: verin :: __private :: force_gate :: < :: verin :: __private :: DateRangeGate < 738945i32 , 743023i32 >> ()",
                     ":: verin :: DateAtLeast < 739252i32 >",
@@ -2661,7 +2671,7 @@ mod proptests {
                     "pub fn try_new_all",
                     "pub fn try_new_all_capped",
                     "if ! (Self :: valid) (__verin_candidate)",
-                    "if let :: core :: option :: Option :: Some (__verin_report) = __verin_collector . into_report ()",
+                    "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 ] {
                     prop_assert!(multi.contains(expected));
                 }

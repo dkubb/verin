@@ -408,7 +408,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #[inline]
                 #[must_use]
                 #vis const fn verus_as_bytes(&self) -> &'static [u8] {
-                    Self::as_str(*self).as_bytes()
+                    ::core::primitive::str::as_bytes(Self::as_str(*self))
                 }
 
                 /// Canonical wire-byte parser (dual-mode parity with Verus).
@@ -454,14 +454,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         impl ::core::convert::AsRef<str> for #name {
             #[inline]
             fn as_ref(&self) -> &str {
-                (*self).as_str()
+                Self::as_str(*self)
             }
         }
 
         impl ::core::fmt::Display for #name {
             #[inline]
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                f.write_str((*self).as_str())
+                ::core::fmt::Formatter::write_str(f, Self::as_str(*self))
             }
         }
 

@@ -444,7 +444,7 @@ fn compile_path_pred(
                 key: VariantKey::Builtin(BuiltinVariantKey::Empty),
                 def: quote! { /// Path was empty.
                 Empty, },
-                display: quote! { Self::Empty => f.write_str("path must not be empty"), },
+                display: quote! { Self::Empty => ::core::fmt::Formatter::write_str(f, "path must not be empty"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::ForbiddenByte),
@@ -461,25 +461,25 @@ fn compile_path_pred(
                 key: VariantKey::Builtin(BuiltinVariantKey::AbsoluteRoot),
                 def: quote! { /// Path began with an absolute root or drive prefix.
                 AbsoluteRoot, },
-                display: quote! { Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"), },
+                display: quote! { Self::AbsoluteRoot => ::core::fmt::Formatter::write_str(f, "path must be relative, not absolute"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::EmptySegment),
                 def: quote! { /// Path contained an empty segment.
                 EmptySegment, },
-                display: quote! { Self::EmptySegment => f.write_str("path must not contain empty segments"), },
+                display: quote! { Self::EmptySegment => ::core::fmt::Formatter::write_str(f, "path must not contain empty segments"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::CurrentSegment),
                 def: quote! { /// Path contained a `.` segment.
                 CurrentSegment, },
-                display: quote! { Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"), },
+                display: quote! { Self::CurrentSegment => ::core::fmt::Formatter::write_str(f, "normalized path must not contain `.` segments"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::ParentSegment),
                 def: quote! { /// Path contained a `..` traversal segment.
                 ParentSegment, },
-                display: quote! { Self::ParentSegment => f.write_str("path must not contain `..` parent segments"), },
+                display: quote! { Self::ParentSegment => ::core::fmt::Formatter::write_str(f, "path must not contain `..` parent segments"), },
             },
         ],
         map_arms: vec![
@@ -588,7 +588,7 @@ fn compile_single_pred(
                         Empty,
                     },
                     display: quote! {
-                        Self::Empty => f.write_str("string must not be empty"),
+                        Self::Empty => ::core::fmt::Formatter::write_str(f, "string must not be empty"),
                     },
                 }],
                 map_arms: vec![quote! {
@@ -926,11 +926,11 @@ pub fn expand_string_domain(
     let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred), |acc, pred| {
             let next = pred_schema_expr(pred);
-            quote!((#acc).intersect(&(#next)))
+            quote!(::verin::Schema::intersect(&(#acc), &(#next)))
         });
     let schema_expr = match &post_pred_ty {
         Some(post) => {
-            quote!((#base_schema_expr).intersect(&<#post as ::verin::StrSchemaOf>::str_schema()))
+            quote!(::verin::Schema::intersect(&(#base_schema_expr), &<#post as ::verin::StrSchemaOf>::str_schema()))
         }
         None => base_schema_expr,
     };
@@ -1033,7 +1033,7 @@ pub fn expand_string_domain(
                 #[inline]
                 #[must_use]
                 #vis const fn as_str(&self) -> &'a str {
-                    *self.0.as_inner()
+                    *::verin::Refined::as_inner(&self.0)
                 }
             }
 
@@ -1042,7 +1042,7 @@ pub fn expand_string_domain(
                 #[inline]
                 #[must_use]
                 #vis fn as_domain_ref(&self) -> #ref_name<'_> {
-                    #ref_name(self.0.as_str_refined())
+                    #ref_name(::verin::Refined::as_str_refined(&self.0))
                 }
             }
         };
@@ -1056,7 +1056,10 @@ pub fn expand_string_domain(
                 impl ::core::fmt::Display for #ref_err {
                     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                         match self {
-                            Self::NotNormalized => f.write_str("string is not in canonical normalized form"),
+                            Self::NotNormalized => ::core::fmt::Formatter::write_str(
+                                f,
+                                "string is not in canonical normalized form",
+                            ),
                             Self::Domain(inner) => ::core::fmt::Display::fmt(inner, f),
                         }
                     }
@@ -1083,21 +1086,21 @@ pub fn expand_string_domain(
             impl ::core::convert::AsRef<str> for #ref_name<'_> {
                 #[inline]
                 fn as_ref(&self) -> &str {
-                    self.as_str()
+                    Self::as_str(self)
                 }
             }
 
             impl ::core::borrow::Borrow<str> for #ref_name<'_> {
                 #[inline]
                 fn borrow(&self) -> &str {
-                    self.as_str()
+                    Self::as_str(self)
                 }
             }
 
             impl ::core::fmt::Display for #ref_name<'_> {
                 #[inline]
                 fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    f.write_str(self.as_str())
+                    ::core::fmt::Formatter::write_str(f, Self::as_str(self))
                 }
             }
 
@@ -1140,21 +1143,21 @@ pub fn expand_string_domain(
             #[inline]
             #[must_use]
             #vis fn as_str(&self) -> &str {
-                self.0.as_inner().as_str()
+                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
 
             /// Zero-cost shared borrow of the underlying `String`.
             #[inline]
             #[must_use]
             #vis const fn as_inner(&self) -> &::verin::__private::String {
-                self.0.as_inner()
+                ::verin::Refined::as_inner(&self.0)
             }
 
             /// Consume this domain value and return the underlying `String`.
             #[inline]
             #[must_use]
             #vis fn into_inner(self) -> ::verin::__private::String {
-                self.0.into_inner()
+                ::verin::Refined::into_inner(self.0)
             }
         }
     };
@@ -1266,21 +1269,24 @@ pub fn expand_string_domain(
         impl ::core::convert::AsRef<str> for #name {
             #[inline]
             fn as_ref(&self) -> &str {
-                self.0.as_inner().as_str()
+                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
 
         impl ::core::borrow::Borrow<str> for #name {
             #[inline]
             fn borrow(&self) -> &str {
-                self.0.as_inner().as_str()
+                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
             }
         }
 
         impl ::core::fmt::Display for #name {
             #[inline]
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                f.write_str(self.0.as_inner().as_str())
+                ::core::fmt::Formatter::write_str(
+                    f,
+                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
+                )
             }
         }
 
@@ -1298,7 +1304,9 @@ pub fn expand_string_domain(
 
             #[inline]
             fn try_from(raw: &str) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(::verin::__private::String::from(raw))
+                Self::try_new(
+                    <::verin::__private::String as ::core::convert::From<&str>>::from(raw),
+                )
             }
         }
 
@@ -1307,7 +1315,9 @@ pub fn expand_string_domain(
 
             #[inline]
             fn from_str(raw: &str) -> ::core::result::Result<Self, Self::Err> {
-                Self::try_new(::verin::__private::String::from(raw))
+                Self::try_new(
+                    <::verin::__private::String as ::core::convert::From<&str>>::from(raw),
+                )
             }
         }
 
@@ -1708,7 +1718,7 @@ mod tests {
             {
                 assert!(full.contains(":: verin :: __private :: StrCap :: Bytes (16usize)"));
                 assert!(!full.contains("tightest"));
-                assert!(full.contains("with_normalization_slack ()"));
+                assert!(full.contains("with_normalization_slack ("));
             }
             #[cfg(feature = "proptest")]
             assert!(
@@ -2805,7 +2815,7 @@ mod proptests {
                 {
                     prop_assert!(full.contains(&expected_full_cap));
                     prop_assert!(!full.contains("tightest"));
-                    prop_assert!(full.contains("with_normalization_slack ()"));
+                    prop_assert!(full.contains("with_normalization_slack ("));
                 }
                 #[cfg(feature = "proptest")]
                 prop_assert!(
