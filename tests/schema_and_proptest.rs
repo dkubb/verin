@@ -2766,7 +2766,7 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(validate(&tf_schema, &json!("abcd")));
     assert!(!validate(&tf_schema, &json!("abc")));
 
-    // 2. distinct_by and non-injective nullable distinct Vecs do not emit false `uniqueItems: true`.
+    // 2. distinct_by without `wire_key_preserving` stays in-memory and does not emit false `uniqueItems: true`.
     fn f64_sign(x: &f64) -> &bool {
         if x.is_sign_negative() { &true } else { &false }
     }
@@ -2777,15 +2777,6 @@ fn json_schema_soundness_and_precision_regressions() {
     let sd_val = SignDistinct::try_new(vec![0.0, -0.0]).unwrap();
     assert_eq!(sd_val.as_inner().len(), 2);
     assert!(validate(&sd_schema, &json!([0.0, -0.0])));
-    #[cfg(feature = "serde")]
-    {
-        let sd_json = serde_json::to_string(&sd_val).unwrap();
-        let sd_back: SignDistinct = serde_json::from_str(&sd_json).unwrap();
-        assert_eq!(sd_back.as_inner().len(), 2);
-        assert!(!sd_back.as_inner()[0].is_sign_negative());
-        assert!(sd_back.as_inner()[1].is_sign_negative());
-        assert!(validate(&sd_schema, &serde_json::to_value(&sd_val).unwrap()));
-    }
 
     // Without `serde`, non-injective distinct carriers still compile in-memory and
     // their JSON Schema omits `uniqueItems` so serialized duplicates stay valid.
@@ -2894,6 +2885,102 @@ fn json_schema_soundness_and_precision_regressions() {
         assert_eq!(serde_json::to_string(&slug_back).unwrap(), slug_json);
         assert!(serde_json::from_str::<UniqueSlugs>(r#"["a","a"]"#).is_err());
         assert!(validate(&schemars::schema_for!(UniqueSlugs), &json!(["a", "b"])));
+
+        // Wrapping an injective Vec in a length domain preserves `WireInjective` + `NonNullWire`.
+        #[verin::domain(len(1..=4), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct WrappedBytes(Vec<u8>);
+
+        #[verin::domain(len(0..=4), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UniqueWrappedBytes(Vec<WrappedBytes>);
+
+        #[verin::domain(len(0..=4), distinct, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UniqueOptWrappedBytes(Vec<Option<WrappedBytes>>);
+
+        let wb_val = UniqueWrappedBytes::try_new(vec![
+            WrappedBytes::try_new(vec![1, 2]).unwrap(),
+            WrappedBytes::try_new(vec![3]).unwrap(),
+        ])
+        .unwrap();
+        let wb_json = serde_json::to_string(&wb_val).unwrap();
+        assert_eq!(wb_json, "[[1,2],[3]]");
+        let wb_back: UniqueWrappedBytes = serde_json::from_str(&wb_json).unwrap();
+        assert_eq!(wb_back, wb_val);
+        assert_eq!(serde_json::to_string(&wb_back).unwrap(), wb_json);
+        assert!(serde_json::from_str::<UniqueWrappedBytes>("[[1],[1]]").is_err());
+
+        let owb_val = UniqueOptWrappedBytes::try_new(vec![
+            None,
+            Some(WrappedBytes::try_new(vec![7]).unwrap()),
+        ])
+        .unwrap();
+        let owb_json = serde_json::to_string(&owb_val).unwrap();
+        assert_eq!(owb_json, "[null,[7]]");
+        let owb_back: UniqueOptWrappedBytes = serde_json::from_str(&owb_json).unwrap();
+        assert_eq!(owb_back, owb_val);
+        assert_eq!(serde_json::to_string(&owb_back).unwrap(), owb_json);
+
+        // Explicit `wire_key_preserving` opts projected `distinct_by` into serde round-tripping.
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct KeyedRec {
+            #[verin(1..=10)]
+            id: u8,
+            #[verin(bytes(1..=16))]
+            label: String,
+        }
+        #[verin::domain(len(1..=4), distinct_by(KeyedRec::id, wire_key_preserving), no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct KeyedRecs(Vec<KeyedRec>);
+
+        let kr_val = KeyedRecs::try_new(vec![
+            KeyedRec::try_new(1, "a".to_owned()).unwrap(),
+            KeyedRec::try_new(2, "b".to_owned()).unwrap(),
+        ])
+        .unwrap();
+        let kr_json = serde_json::to_string(&kr_val).unwrap();
+        let kr_back: KeyedRecs = serde_json::from_str(&kr_json).unwrap();
+        assert_eq!(kr_back, kr_val);
+        assert_eq!(serde_json::to_string(&kr_back).unwrap(), kr_json);
+        assert!(
+            serde_json::from_str::<KeyedRecs>(r#"[{"id":1,"label":"a"},{"id":1,"label":"b"}]"#)
+                .is_err()
+        );
+
+        // All four supported string carriers serialize identically via `StrRule` + `SerializeRule`.
+        let owned_s =
+            verin::Refined::<String, verin::StrRule<verin::NonEmpty>>::try_new("hello".to_owned())
+                .unwrap();
+        let view_s = owned_s.as_str_refined();
+        let borrowed_s =
+            verin::Refined::<&str, verin::StrRule<verin::NonEmpty>>::try_new("hello").unwrap();
+        let boxed_s = verin::Refined::<Box<str>, verin::StrRule<verin::NonEmpty>>::try_new(
+            Box::from("hello"),
+        )
+        .unwrap();
+        let cow_s =
+            verin::Refined::<std::borrow::Cow<'_, str>, verin::StrRule<verin::NonEmpty>>::try_new(
+                std::borrow::Cow::Borrowed("hello"),
+            )
+            .unwrap();
+        for encoded in [
+            serde_json::to_string(&owned_s).unwrap(),
+            serde_json::to_string(&view_s).unwrap(),
+            serde_json::to_string(&borrowed_s).unwrap(),
+            serde_json::to_string(&boxed_s).unwrap(),
+            serde_json::to_string(&cow_s).unwrap(),
+        ] {
+            assert_eq!(encoded, r#""hello""#);
+        }
+
+        // Lossless IP/SocketAddrV4 carriers remain `NonNullWire` (while `SocketAddrV6`/`SocketAddr` are excluded).
+        fn assert_non_null_wire<T: verin::NonNullWire>() {}
+        assert_non_null_wire::<std::net::IpAddr>();
+        assert_non_null_wire::<std::net::Ipv4Addr>();
+        assert_non_null_wire::<std::net::Ipv6Addr>();
+        assert_non_null_wire::<std::net::SocketAddrV4>();
     }
 
     // Discrete ASCII lengths combined with normal_relative_path must not erase minLength 1.

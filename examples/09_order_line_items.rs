@@ -24,7 +24,7 @@ pub struct LineItem {
 }
 
 /// Non-empty order with 1..=64 line items and no duplicate SKUs.
-#[verin::domain(len(1..=64), distinct_by(LineItem::sku), no_proptest)]
+#[verin::domain(len(1..=64), distinct_by(LineItem::sku, wire_key_preserving), no_proptest)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct OrderLines(Vec<LineItem>);
 

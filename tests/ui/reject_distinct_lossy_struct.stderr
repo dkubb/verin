@@ -9,8 +9,8 @@ help: the trait `WireInjective` is not implemented for `TaggedScalar`
    |
  6 | struct TaggedScalar {
    | ^^^^^^^^^^^^^^^^^^^
-   = note: `Option<Option<T>>`, `Option<()>`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
-   = help: the following other types implement trait `WireInjective`:
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()
              (T0,)
@@ -37,8 +37,8 @@ help: the trait `WireInjective` is not implemented for `TaggedScalar`
    |
  6 | struct TaggedScalar {
    | ^^^^^^^^^^^^^^^^^^^
-   = note: `Option<Option<T>>`, `Option<()>`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
-   = help: the following other types implement trait `WireInjective`:
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()
              (T0,)

@@ -4,7 +4,7 @@ error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
 1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
   |
-  = help: the following other types implement trait `NonNullWire`:
+  = help: the following other types implement trait `NonNullWire<Marker>`:
             &T
             (T0,)
             (T0, T1)
@@ -27,7 +27,7 @@ error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
 1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
   |
-  = help: the following other types implement trait `NonNullWire`:
+  = help: the following other types implement trait `NonNullWire<Marker>`:
             &T
             (T0,)
             (T0, T1)

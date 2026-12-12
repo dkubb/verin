@@ -29,8 +29,14 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                 "reject_distinct_nested_option.rs"
                     | "reject_distinct_unit_option.rs"
                     | "reject_distinct_lossy_struct.rs"
+                    | "reject_distinct_by_without_wire_key_preserving.rs"
             );
             if requires_serde_feature && !cfg!(feature = "serde") {
+                return None;
+            }
+            let requires_decimal_serde_feature =
+                matches!(name, "reject_non_injective_wire_markers.rs");
+            if requires_decimal_serde_feature && !cfg!(feature = "decimal-serde") {
                 return None;
             }
             Some(path)

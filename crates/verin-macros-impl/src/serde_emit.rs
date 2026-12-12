@@ -22,6 +22,44 @@ pub(crate) fn emit_wire_injective(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `WireInjective` and `NonNullWire` delegating conditionally to the
+/// underlying carrier type (used by transparent collection domain wrappers so
+/// wrapping `Vec<u8>` preserves `WireInjective` while wrapping `Vec<Option<()>>`
+/// fails closed).
+#[cfg(feature = "serde")]
+pub(crate) fn emit_delegated_wire_injective(name: &Ident, inner_ty: &TokenStream) -> TokenStream {
+    let marker_ty = crate::hygienic_ident("__VerinWireMarker");
+    quote! {
+        impl<#marker_ty> ::verin::WireInjective<#marker_ty> for #name
+        where
+            #inner_ty: ::verin::WireInjective<#marker_ty>,
+        {}
+        impl<#marker_ty> ::verin::NonNullWire<#marker_ty> for #name
+        where
+            #inner_ty: ::verin::NonNullWire<#marker_ty>,
+        {}
+    }
+}
+
+#[cfg(not(feature = "serde"))]
+pub(crate) fn emit_delegated_wire_injective(_name: &Ident, _inner_ty: &TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit `impl verin::WireKeyPreserving<Elem> for Checker` when a
+/// `distinct_by(..., wire_key_preserving)` domain explicitly opts into `serde`.
+#[cfg(feature = "serde")]
+pub(crate) fn emit_wire_key_preserving(checker: &Ident, elem_ty: &Type) -> TokenStream {
+    quote! {
+        impl ::verin::WireKeyPreserving<#elem_ty> for #checker {}
+    }
+}
+
+#[cfg(not(feature = "serde"))]
+pub(crate) fn emit_wire_key_preserving(_checker: &Ident, _elem_ty: &Type) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit transparent `Serialize` + `Deserialize` delegating to `self.0`
 /// (`Refined<Inner, Pred>`) when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
@@ -141,11 +179,13 @@ pub fn emit_string_serde(
 
 /// Emit `Serialize` + `Deserialize` for a `Decimal` domain when `decimal-serde`
 /// is enabled.
+///
+/// Intentionally does **not** emit `WireInjective`: downstream
+/// `rust_decimal/serde-float` feature unification can switch `Decimal::serialize`
+/// from lossless string output to lossy `f64`.
 #[cfg(feature = "decimal-serde")]
 pub fn emit_decimal_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    let wire_impls = emit_wire_injective(name);
-    let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
-    quote! { #wire_impls #serde_impls }
+    emit_refined_serde(name, inner_ty, pred_ty)
 }
 
 #[cfg(not(feature = "decimal-serde"))]
@@ -622,6 +662,62 @@ pub fn emit_model_serde(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod emit_wire_injective {
+        use quote::format_ident;
+
+        use super::super::emit_wire_injective;
+
+        #[test]
+        fn emits_wire_injective_and_non_null_impls_according_to_feature() {
+            let name = format_ident!("OrderId");
+            let rendered = emit_wire_injective(&name).to_string();
+            #[cfg(feature = "serde")]
+            {
+                assert!(rendered.contains("WireInjective for OrderId"));
+                assert!(rendered.contains("NonNullWire for OrderId"));
+            }
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_delegated_wire_injective {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_delegated_wire_injective;
+
+        #[test]
+        fn emits_delegated_wire_injective_and_non_null_impls_according_to_feature() {
+            let name = format_ident!("Bytes");
+            let inner = quote!(Vec<u8>);
+            let rendered = emit_delegated_wire_injective(&name, &inner).to_string();
+            #[cfg(feature = "serde")]
+            {
+                assert!(rendered.contains("WireInjective < __VerinWireMarker > for Bytes where Vec < u8 > : :: verin :: WireInjective < __VerinWireMarker >"));
+                assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where Vec < u8 > : :: verin :: NonNullWire < __VerinWireMarker >"));
+            }
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
+    mod emit_wire_key_preserving {
+        use quote::format_ident;
+
+        use super::super::emit_wire_key_preserving;
+
+        #[test]
+        fn emits_wire_key_preserving_impl_according_to_feature() {
+            let checker = format_ident!("__VerinDistinctItems");
+            let elem_ty: syn::Type = syn::parse_quote!(LineItem);
+            let rendered = emit_wire_key_preserving(&checker, &elem_ty).to_string();
+            #[cfg(feature = "serde")]
+            assert!(rendered.contains("WireKeyPreserving < LineItem > for __VerinDistinctItems"));
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
+        }
+    }
+
     mod emit_refined_serde {
         use quote::{format_ident, quote};
 
@@ -683,6 +779,7 @@ mod tests {
             {
                 assert!(rendered.contains("Serialize for Price"));
                 assert!(rendered.contains("Deserialize < 'de > for Price"));
+                assert!(!rendered.contains("WireInjective"));
             }
             #[cfg(not(feature = "decimal-serde"))]
             assert_eq!(rendered, "");
@@ -797,6 +894,97 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod emit_wire_injective {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_wire_injective;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_wire_injective_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("Wire{suffix}");
+                let rendered = emit_wire_injective(&name).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected_wi = format!("WireInjective for {name}");
+                    let expected_nn = format!("NonNullWire for {name}");
+                    prop_assert!(rendered.contains(&expected_wi));
+                    prop_assert!(rendered.contains(&expected_nn));
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_delegated_wire_injective {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_delegated_wire_injective;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_delegated_wire_injective_for_any_name(suffix in 1u32..1000u32) {
+                let name = format_ident!("Wrap{suffix}");
+                let inner = quote!(Vec<u8>);
+                let rendered = emit_delegated_wire_injective(&name, &inner).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected_wi = format!("WireInjective < __VerinWireMarker > for {name} where Vec < u8 > : :: verin :: WireInjective < __VerinWireMarker >");
+                    let expected_nn = format!("NonNullWire < __VerinWireMarker > for {name} where Vec < u8 > : :: verin :: NonNullWire < __VerinWireMarker >");
+                    prop_assert!(rendered.contains(&expected_wi));
+                    prop_assert!(rendered.contains(&expected_nn));
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
+    mod emit_wire_key_preserving {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_wire_key_preserving;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_wire_key_preserving_for_any_checker_and_elem(suffix in 1u32..1000u32) {
+                let checker = format_ident!("__VerinDistinct{suffix}");
+                let elem_id = format_ident!("Elem{suffix}");
+                let elem_ty: syn::Type = syn::parse_quote!(#elem_id);
+                let rendered = emit_wire_key_preserving(&checker, &elem_ty).to_string();
+                #[cfg(feature = "serde")]
+                {
+                    let expected = format!("WireKeyPreserving < {elem_id} > for {checker}");
+                    prop_assert!(rendered.contains(&expected));
+                }
+                #[cfg(not(feature = "serde"))]
+                prop_assert!(rendered.is_empty());
+            }
+        }
+    }
+
     mod emit_refined_serde {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -883,6 +1071,7 @@ mod proptests {
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
+                    prop_assert!(!rendered.contains("WireInjective"));
                 }
                 #[cfg(not(feature = "decimal-serde"))]
                 prop_assert!(rendered.is_empty());

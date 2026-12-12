@@ -314,6 +314,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
             check_distinct_by(items, |x| x)
         }
     }
+    impl verin::WireKeyPreserving<u8> for SelfKey {}
 
     // Symmetric StrCap Chars / Bytes combinations:
     assert_eq!(StrCap::Chars(4).tightest(StrCap::Bytes(10)), StrCap::Bytes(10));

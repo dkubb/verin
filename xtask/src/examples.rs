@@ -33,7 +33,7 @@ impl ExampleEntry {
     }
 }
 
-#[verin::domain(len(1..=64), distinct_by(ExampleEntry::name), no_proptest)]
+#[verin::domain(len(1..=64), distinct_by(ExampleEntry::name, wire_key_preserving), no_proptest)]
 #[derive(Debug)]
 struct ExampleList(Vec<ExampleEntry>);
 

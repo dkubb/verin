@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Formatter};
 use core::marker::PhantomData;
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -33,7 +33,7 @@ use crate::primitive::{
     AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
     DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed,
     IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems,
-    NonEmpty, NormalRelativePath, Numeric, StrRule, Within,
+    NonEmpty, NormalRelativePath, Numeric, StrCarrier, StrRule, Within,
 };
 
 #[cfg(feature = "chrono-serde")]
@@ -1275,24 +1275,47 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
 /// [`Distinct`] collection never collapses distinct elements into duplicates.
 ///
 /// Implemented automatically for proved-injective built-in scalars, strings,
-/// `NonZero*`, `Duration`, `IpAddr`/`SocketAddr`, `Uuid`, `NaiveDate`,
-/// `Decimal`, `Url`, homogeneous arrays/tuples/collections of wire-injective
-/// types, `Option<T>` when `T: NonNullWire`, `#[verin::closed_set]` enums, and
-/// scalar/string/boundary `#[verin::domain]` wrappers.
+/// `NonZero*`, `Duration`, `IpAddr`/`Ipv4Addr`/`Ipv6Addr`/`SocketAddrV4`,
+/// `Uuid`, `NaiveDate`, `Url`, homogeneous arrays/tuples/collections of
+/// wire-injective types, `Option<T>` when `T: NonNullWire`,
+/// `#[verin::closed_set]` enums, scalar/string/url/uuid/duration
+/// `#[verin::domain]` wrappers, and collection `#[verin::domain]` wrappers
+/// whose carrier is wire-injective.
 ///
-/// Intentionally **not** implemented for `Option<Option<T>>`, `Option<()>`, or
-/// arbitrary user structs (for example structs with `#[serde(skip)]` fields).
+/// Intentionally **not** implemented for:
+/// - `Option<Option<T>>` and `Option<()>` (multiple values collapse to `null`),
+/// - `SocketAddrV6` / `SocketAddr` (human-readable serialization drops `flowinfo`),
+/// - `rust_decimal::Decimal` (downstream `rust_decimal/serde-float` feature
+///   unification can switch serialization to lossy `f64`),
+/// - arbitrary user structs (for example structs with `#[serde(skip)]` fields).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not guarantee wire-injective `serde` serialization (`verin::WireInjective`)",
     label = "distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates",
-    note = "`Option<Option<T>>`, `Option<()>`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly"
+    note = "`Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly"
 )]
-pub trait WireInjective {}
+pub trait WireInjective<Marker = ()> {}
 
 /// Marker trait for [`WireInjective`] types whose canonical `serde` wire
 /// representation is never `null`, allowing `Option<Self>` to remain
 /// [`WireInjective`] (`None` -> `null`, `Some(x)` -> non-null wire value).
-pub trait NonNullWire: WireInjective {}
+pub trait NonNullWire<Marker = ()>: WireInjective<Marker> {}
+
+/// Marker trait certifying that a [`DistinctChecker<T>`] projects a key whose
+/// equality relation is preserved across `T`'s `serde` wire round-trip.
+///
+/// Opaque Rust projections (`distinct_by(key_fn)`) can inspect allocator
+/// capacity (`Vec::capacity()`, `String::capacity()`), `#[serde(skip)]` fields,
+/// or lossy wire representations (`Option<()>`, `Option<Option<T>>`,
+/// non-finite floats). Keep uncertified `distinct_by` checks in memory, or opt
+/// into `serde` only when key distinctness is guaranteed to survive the wire
+/// format (via `distinct_by(key_fn, wire_key_preserving)` or a manual
+/// `WireKeyPreserving` implementation on a custom `DistinctChecker`).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not certify wire-preserved key distinctness (`verin::WireKeyPreserving<{T}>`)",
+    label = "projected distinctness (`distinct_by`) `serde` requires a projection whose key equality survives serialization",
+    note = "opaque projections can inspect `Vec::capacity()`, `String::capacity()`, or `#[serde(skip)]` fields; keep `distinct_by` in memory, pass `wire_key_preserving` inside `distinct_by(...)`, or use `distinct` on a `WireInjective` element type"
+)]
+pub trait WireKeyPreserving<T: Value>: DistinctChecker<T> {}
 
 macro_rules! impl_non_null_wire {
     ($($ty:ty),* $(,)?) => {
@@ -1336,16 +1359,11 @@ impl_non_null_wire!(
     IpAddr,
     Ipv4Addr,
     Ipv6Addr,
-    SocketAddr,
     SocketAddrV4,
-    SocketAddrV6,
 );
 
 #[cfg(feature = "chrono")]
 impl_non_null_wire!(chrono::NaiveDate);
-
-#[cfg(feature = "decimal")]
-impl_non_null_wire!(rust_decimal::Decimal);
 
 #[cfg(feature = "url")]
 impl_non_null_wire!(url::Url);
@@ -1413,7 +1431,7 @@ impl_non_null_wire_tuples!(
 /// [`Deserialize`].
 pub trait SerializeRule<T>: Predicate<T> {}
 
-impl<P: Predicate<str>> SerializeRule<String> for StrRule<P> {}
+impl<S: StrCarrier, P: Predicate<str>> SerializeRule<S> for StrRule<P> {}
 impl<T: Numeric, const MIN: i128, const MAX: i128> SerializeRule<T> for Within<MIN, MAX> {}
 impl<T: Numeric, const MIN: i128> SerializeRule<T> for AtLeast<MIN> {}
 impl<T: Numeric, const MAX: i128> SerializeRule<T> for AtMost<MAX> {}
@@ -1457,7 +1475,7 @@ impl SerializeRule<url::Url> for HttpUrl {}
 impl<const V: u8> SerializeRule<Uuid> for UuidVersion<V> {}
 impl<T: Value, const MIN: usize, const MAX: usize> SerializeRule<Vec<T>> for LenItems<MIN, MAX> {}
 impl<T: Value + Ord + WireInjective> SerializeRule<Vec<T>> for Distinct {}
-impl<T: Value, C: DistinctChecker<T>> SerializeRule<Vec<T>> for DistinctBy<C> {}
+impl<T: Value, C: WireKeyPreserving<T>> SerializeRule<Vec<T>> for DistinctBy<C> {}
 impl<K: Value + Ord, V: Value, const MIN: usize, const MAX: usize> SerializeRule<BTreeMap<K, V>>
     for LenEntries<MIN, MAX>
 {
@@ -1476,7 +1494,7 @@ impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de
     }
 }
 
-impl<'de, T: Value + Deserialize<'de>, C: DistinctChecker<T>> DeserializeRule<'de, Vec<T>>
+impl<'de, T: Value + Deserialize<'de>, C: WireKeyPreserving<T>> DeserializeRule<'de, Vec<T>>
     for DistinctBy<C>
 {
     const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
@@ -1638,6 +1656,7 @@ mod test_support {
             check_distinct_by(items, |x| x)
         }
     }
+    impl super::WireKeyPreserving<u8> for SelfKey {}
 
     pub struct OwnedStringDe(pub String);
 
@@ -3672,14 +3691,32 @@ mod tests {
 
     mod refined {
         pub mod serialize {
+            use alloc::borrow::Cow;
+            use alloc::boxed::Box;
+            use alloc::string::String;
+
             use super::super::super::test_support::serialize_to_string;
             use crate::kernel::Refined;
-            use crate::primitive::Within;
+            use crate::primitive::{NonEmpty, StrRule, Within};
 
             #[test]
             fn serializes_inner_value_transparently() {
                 let val = Refined::<u8, Within<1, 10>>::try_new(7).unwrap();
                 assert_eq!(serialize_to_string(&val), "7");
+
+                let owned =
+                    Refined::<String, StrRule<NonEmpty>>::try_new(String::from("hi")).unwrap();
+                let view = owned.as_str_refined();
+                let borrowed = Refined::<&str, StrRule<NonEmpty>>::try_new("hi").unwrap();
+                let boxed =
+                    Refined::<Box<str>, StrRule<NonEmpty>>::try_new(Box::from("hi")).unwrap();
+                let cow = Refined::<Cow<'_, str>, StrRule<NonEmpty>>::try_new(Cow::Borrowed("hi"))
+                    .unwrap();
+                assert_eq!(serialize_to_string(&owned), "\"hi\"");
+                assert_eq!(serialize_to_string(&view), "\"hi\"");
+                assert_eq!(serialize_to_string(&borrowed), "\"hi\"");
+                assert_eq!(serialize_to_string(&boxed), "\"hi\"");
+                assert_eq!(serialize_to_string(&cow), "\"hi\"");
             }
         }
 
@@ -5482,13 +5519,22 @@ mod proptests {
 
     mod refined {
         pub mod serialize {
+            use alloc::borrow::Cow;
+            use alloc::boxed::Box;
             use alloc::format;
+            use alloc::string::String;
 
             use proptest::prelude::*;
 
             use super::super::super::test_support::serialize_to_string;
+            use crate::composition::And;
             use crate::kernel::Refined;
-            use crate::primitive::Within;
+            use crate::primitive::{
+                AsciiAlphanumeric, EachChar, LenBytes, NonEmpty, StrRule, Within,
+            };
+
+            type SampleStr =
+                Refined<String, StrRule<And<LenBytes<1, 8>, EachChar<AsciiAlphanumeric>>>>;
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
@@ -5500,8 +5546,21 @@ mod proptests {
                 #[test]
                 fn serializes_identically_to_inner_carrier(
                     refined in any::<Refined<u8, Within<1, 10>>>(),
+                    sample in any::<SampleStr>(),
                 ) {
                     prop_assert_eq!(serialize_to_string(&refined), format!("{}", refined.as_inner()));
+
+                    let raw = sample.as_inner();
+                    let owned = Refined::<String, StrRule<NonEmpty>>::try_new(raw.clone()).unwrap();
+                    let view = owned.as_str_refined();
+                    let borrowed = Refined::<&str, StrRule<NonEmpty>>::try_new(raw.as_str()).unwrap();
+                    let boxed = Refined::<Box<str>, StrRule<NonEmpty>>::try_new(Box::from(raw.as_str())).unwrap();
+                    let cow = Refined::<Cow<'_, str>, StrRule<NonEmpty>>::try_new(Cow::Borrowed(raw.as_str())).unwrap();
+                    let expected = serialize_to_string(&owned);
+                    prop_assert_eq!(serialize_to_string(&view), expected.as_str());
+                    prop_assert_eq!(serialize_to_string(&borrowed), expected.as_str());
+                    prop_assert_eq!(serialize_to_string(&boxed), expected.as_str());
+                    prop_assert_eq!(serialize_to_string(&cow), expected.as_str());
                 }
             }
         }

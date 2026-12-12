@@ -208,19 +208,31 @@ impl Parse for DomainArgs {
                         let preserved = crate::preserve_expr_none_groups(
                             crate::peel_outer_none_groups(inner_tokens),
                         );
-                        let key_fn: syn::ExprPath = syn::parse::Parser::parse2(
-                            |inner: ParseStream<'_>| -> syn::Result<syn::ExprPath> {
-                                let path: syn::ExprPath = inner.parse()?;
-                                if !inner.is_empty() {
-                                    return Err(inner.error(
-                                        "unexpected extra tokens inside `distinct_by(...)`",
-                                    ));
-                                }
-                                Ok(path)
-                            },
-                            preserved,
-                        )?;
-                        vec_distinct = Some(VecDistinct::By(key_fn));
+                        let (key_fn, wire_key_preserving): (syn::ExprPath, bool) =
+                            syn::parse::Parser::parse2(
+                                |inner: ParseStream<'_>| -> syn::Result<(syn::ExprPath, bool)> {
+                                    let path: syn::ExprPath = inner.parse()?;
+                                    let mut wire_preserving = false;
+                                    if inner.parse::<Token![,]>().is_ok() {
+                                        let flag: Ident = inner.parse()?;
+                                        if flag != "wire_key_preserving" {
+                                            return Err(syn::Error::new(
+                                                flag.span(),
+                                                "unknown `distinct_by` option; expected `wire_key_preserving`",
+                                            ));
+                                        }
+                                        wire_preserving = true;
+                                    }
+                                    if !inner.is_empty() {
+                                        return Err(inner.error(
+                                            "unexpected extra tokens inside `distinct_by(...)`",
+                                        ));
+                                    }
+                                    Ok((path, wire_preserving))
+                                },
+                                preserved,
+                            )?;
+                        vec_distinct = Some(VecDistinct::By { key_fn, wire_key_preserving });
                     }
                     "max_scale" => {
                         if max_scale.is_some() {
@@ -1204,13 +1216,19 @@ mod test_support {
                         let d = match distinct {
                             None => "None",
                             Some(VecDistinct::Ord) => "Ord",
-                            Some(VecDistinct::By(_)) => "By",
+                            Some(VecDistinct::By { wire_key_preserving: false, .. }) => "By",
+                            Some(VecDistinct::By { wire_key_preserving: true, .. }) => "ByWire",
                         };
                         format!("VecLen({},{},{d})", len.min(), len.max())
                     }
                     CollectionKind::VecDistinctOnly(d) => match d {
                         VecDistinct::Ord => "VecDist(Ord)".to_owned(),
-                        VecDistinct::By(_) => "VecDist(By)".to_owned(),
+                        VecDistinct::By { wire_key_preserving: false, .. } => {
+                            "VecDist(By)".to_owned()
+                        }
+                        VecDistinct::By { wire_key_preserving: true, .. } => {
+                            "VecDist(ByWire)".to_owned()
+                        }
                     },
                     CollectionKind::Map { len_entries } => {
                         format!("Map({},{})", len_entries.min(), len_entries.max())
@@ -1308,11 +1326,19 @@ mod tests {
                     parse(quote!(len(1..=64), distinct_by(Item::id))),
                     "Col:VecLen(1,64,By):np=false"
                 );
+                assert_eq!(
+                    parse(quote!(len(1..=64), distinct_by(Item::id, wire_key_preserving))),
+                    "Col:VecLen(1,64,ByWire):np=false"
+                );
                 assert_eq!(parse(quote!(len(0..=10))), "Col:VecLen(0,10,None):np=false");
                 assert_eq!(parse(quote!(len(1..=5), distinct)), "Col:VecLen(1,5,Ord):np=false");
                 assert_eq!(parse(quote!(len(1..=4), no_proptest)), "Col:VecLen(1,4,None):np=true");
                 assert_eq!(parse(quote!(distinct)), "Col:VecDist(Ord):np=false");
                 assert_eq!(parse(quote!(distinct_by(Item::id))), "Col:VecDist(By):np=false");
+                assert_eq!(
+                    parse(quote!(distinct_by(Item::id, wire_key_preserving))),
+                    "Col:VecDist(ByWire):np=false"
+                );
                 assert_eq!(parse(quote!(len_entries(0..=8))), "Col:Map(0,8):np=false");
                 assert_eq!(parse(quote!(len_entries(1..=4), no_proptest)), "Col:Map(1,4):np=true");
 
@@ -1402,6 +1428,8 @@ mod tests {
                     (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
                     (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
                     (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
+                    (quote!(distinct_by(Item::id, bogus)), "unknown `distinct_by` option"),
+                    (quote!(distinct_by(Item::id, 123)), ""),
                     (quote!(distinct_by(123)), ""),
                     (quote!(max_scale = 29), "must be <= 28"),
                     (quote!(max_scale = 2, max_scale = 3), "duplicate `max_scale`"),
@@ -1933,6 +1961,10 @@ mod proptests {
                         parse(quote!(len(1..=64), distinct_by(Item::id))),
                         "Col:VecLen(1,64,By):np=false"
                     );
+                    prop_assert_eq!(
+                        parse(quote!(len(1..=64), distinct_by(Item::id, wire_key_preserving))),
+                        "Col:VecLen(1,64,ByWire):np=false"
+                    );
                     prop_assert_eq!(parse(quote!(len(0..=10))), "Col:VecLen(0,10,None):np=false");
                     prop_assert_eq!(
                         parse(quote!(len(1..=5), distinct)),
@@ -1946,6 +1978,10 @@ mod proptests {
                     prop_assert_eq!(
                         parse(quote!(distinct_by(Item::id))),
                         "Col:VecDist(By):np=false"
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(distinct_by(Item::id, wire_key_preserving))),
+                        "Col:VecDist(ByWire):np=false"
                     );
                     prop_assert_eq!(parse(quote!(len_entries(0..=8))), "Col:Map(0,8):np=false");
                     prop_assert_eq!(
@@ -2043,6 +2079,8 @@ mod proptests {
                         (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
                         (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
                         (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
+                        (quote!(distinct_by(Item::id, bogus)), "unknown `distinct_by` option"),
+                        (quote!(distinct_by(Item::id, 123)), ""),
                         (quote!(distinct_by(123)), ""),
                         (quote!(max_scale = 29), "must be <= 28"),
                         (quote!(max_scale = 2, max_scale = 3), "duplicate `max_scale`"),

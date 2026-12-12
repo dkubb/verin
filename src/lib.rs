@@ -60,7 +60,7 @@ pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
 pub use verin_core::{
     DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireInjective,
-    deserialize_normalized_str,
+    WireKeyPreserving, deserialize_normalized_str,
 };
 #[cfg(feature = "url")]
 pub use verin_core::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, parse_http_url};

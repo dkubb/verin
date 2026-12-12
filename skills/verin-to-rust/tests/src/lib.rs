@@ -79,7 +79,7 @@ pub mod verin_ref {
     }
 
     /// Bounded non-empty unique collection of 1..=8 line items.
-    #[verin::domain(len(1..=8), distinct_by(LineItem::sku), no_proptest)]
+    #[verin::domain(len(1..=8), distinct_by(LineItem::sku, wire_key_preserving), no_proptest)]
     #[derive(Debug, PartialEq, Eq)]
     pub struct OrderLines(Vec<LineItem>);
 

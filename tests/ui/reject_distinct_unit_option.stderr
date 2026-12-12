@@ -4,7 +4,7 @@ error[E0277]: the trait bound `(): NonNullWire` is not satisfied
 1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
   |
-  = help: the following other types implement trait `NonNullWire`:
+  = help: the following other types implement trait `NonNullWire<Marker>`:
             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
   = note: required for `Option<()>` to implement `WireInjective`
   = note: required for `Distinct` to implement `SerializeRule<Vec<Option<()>>>`
@@ -19,7 +19,7 @@ error[E0277]: the trait bound `(): NonNullWire` is not satisfied
 1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
   |
-  = help: the following other types implement trait `NonNullWire`:
+  = help: the following other types implement trait `NonNullWire<Marker>`:
             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
   = note: required for `Option<()>` to implement `WireInjective`
   = note: required for `Distinct` to implement `DeserializeRule<'_, Vec<Option<()>>>`

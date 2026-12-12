@@ -9,7 +9,9 @@ use crate::schema_emit::{
     VecDistinctMode, emit_map_arbitrary, emit_map_json_schema, emit_vec_arbitrary,
     emit_vec_json_schema,
 };
-use crate::serde_emit::emit_refined_serde;
+use crate::serde_emit::{
+    emit_delegated_wire_injective, emit_refined_serde, emit_wire_key_preserving,
+};
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
     is_verus_scalar_type,
@@ -29,7 +31,7 @@ pub enum CollectionKind {
 
 pub enum VecDistinct {
     Ord,
-    By(ExprPath),
+    By { key_fn: ExprPath, wire_key_preserving: bool },
 }
 
 pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
@@ -90,7 +92,10 @@ pub fn expand_collection_domain(
         CollectionKind::Map { len_entries } => {
             let (min, max) = (len_entries.min(), len_entries.max());
             let pred_ty = quote! { ::verin::LenEntries<#min, #max> };
-            let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+            let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
+            let wire_impls = emit_delegated_wire_injective(name, &resolved_inner_ty);
+            let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
+            let serde_impls = quote! { #wire_impls #refined_serde };
             let kv = extract_map_kv_types_opt(inner_ty);
             let key_ty: Type =
                 syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
@@ -318,8 +323,14 @@ fn build_distinct_tokens(
     });
     match distinct {
         VecDistinct::Ord => quote! { ::verin::Distinct },
-        VecDistinct::By(key_fn) => {
+        VecDistinct::By { key_fn, wire_key_preserving } => {
             let checker_ident = format_ident!("__VerinDistinct{}", crate::unraw_ident(name));
+            let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
+            let wire_key_impl = if *wire_key_preserving {
+                emit_wire_key_preserving(&checker_ident, elem_ty)
+            } else {
+                TokenStream::new()
+            };
             helper_items.push(quote! {
                 #[doc(hidden)]
                 #[derive(Debug, Clone, Copy)]
@@ -331,9 +342,11 @@ fn build_distinct_tokens(
                     fn check_distinct(
                         #items_var: &[#elem_ty],
                     ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                        ::verin::check_distinct_by(#items_var, #key_fn)
+                        ::verin::check_distinct_by(#items_var, #resolved_key_fn)
                     }
                 }
+
+                #wire_key_impl
             });
             quote! { ::verin::DistinctBy<#checker_ident> }
         }
@@ -472,7 +485,18 @@ fn expand_vec_domain(
         quote! {}
     };
 
-    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
+    let emit_serde = !matches!(
+        spec,
+        VecSpec::Len(_, _, Some(VecDistinct::By { wire_key_preserving: false, .. }))
+            | VecSpec::DistinctOnly(VecDistinct::By { wire_key_preserving: false, .. })
+    );
+    let serde_impls = if emit_serde {
+        let wire_impls = emit_delegated_wire_injective(name, &resolved_inner_ty);
+        let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
+        quote! { #wire_impls #refined_serde }
+    } else {
+        TokenStream::new()
+    };
     let (schema_min, schema_max, schema_unique) = match spec {
         VecSpec::Len(min, max, distinct) => {
             (min, Some(max), matches!(distinct, Some(VecDistinct::Ord)))
@@ -489,7 +513,7 @@ fn expand_vec_domain(
                 max,
                 match distinct {
                     Some(VecDistinct::Ord) => VecDistinctMode::DistinctOrd,
-                    Some(VecDistinct::By(key_fn)) => VecDistinctMode::DistinctBy(key_fn),
+                    Some(VecDistinct::By { key_fn, .. }) => VecDistinctMode::DistinctBy(key_fn),
                     None => VecDistinctMode::Unrestricted,
                 },
             ),
@@ -498,7 +522,7 @@ fn expand_vec_domain(
                 16,
                 match d {
                     VecDistinct::Ord => VecDistinctMode::DistinctOrd,
-                    VecDistinct::By(key_fn) => VecDistinctMode::DistinctBy(key_fn),
+                    VecDistinct::By { key_fn, .. } => VecDistinctMode::DistinctBy(key_fn),
                 },
             ),
         };
@@ -927,7 +951,10 @@ mod tests {
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen {
                         len: r(1, 64),
-                        distinct: Some(VecDistinct::By(key_fn.clone())),
+                        distinct: Some(VecDistinct::By {
+                            key_fn: key_fn.clone(),
+                            wire_key_preserving: false,
+                        }),
                     },
                     no_proptest: false,
                 },
@@ -935,6 +962,32 @@ mod tests {
             .to_string();
             assert!(len_distinct_by.contains("DistinctBy"));
             assert!(len_distinct_by.contains("check_distinct_by"));
+            assert!(!len_distinct_by.contains("WireKeyPreserving"));
+            assert!(!len_distinct_by.contains("Serialize for"));
+
+            let len_distinct_by_wire = expand_collection_domain(
+                &vis,
+                &name,
+                &attrs,
+                &qual_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        len: r(1, 64),
+                        distinct: Some(VecDistinct::By {
+                            key_fn: key_fn.clone(),
+                            wire_key_preserving: true,
+                        }),
+                    },
+                    no_proptest: false,
+                },
+            )
+            .to_string();
+            assert!(len_distinct_by_wire.contains("DistinctBy"));
+            #[cfg(feature = "serde")]
+            {
+                assert!(len_distinct_by_wire.contains("WireKeyPreserving"));
+                assert!(len_distinct_by_wire.contains("Serialize for"));
+            }
 
             let distinct_only_ord = expand_collection_domain(
                 &vis,
@@ -956,12 +1009,16 @@ mod tests {
                 &attrs,
                 &qual_vec_ty,
                 &CollectionDomainArgs {
-                    kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                    kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
+                        key_fn,
+                        wire_key_preserving: false,
+                    }),
                     no_proptest: false,
                 },
             )
             .to_string();
             assert!(distinct_only_by.contains("DistinctBy"));
+            assert!(!distinct_only_by.contains("WireKeyPreserving"));
 
             let vec_non_builtin = expand_collection_domain(
                 &vis,
@@ -1235,7 +1292,10 @@ mod proptests {
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen {
                             len: r(0, max),
-                            distinct: Some(VecDistinct::By(key_fn.clone())),
+                            distinct: Some(VecDistinct::By {
+                                key_fn: key_fn.clone(),
+                                wire_key_preserving: false,
+                            }),
                         },
                         no_proptest: false,
                     },
@@ -1243,6 +1303,31 @@ mod proptests {
                 .to_string();
                 prop_assert!(!v_by.contains("pub fn first"));
                 prop_assert!(v_by.contains("DistinctBy"));
+                prop_assert!(!v_by.contains("WireKeyPreserving"));
+
+                let v_by_wire = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &qual_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen {
+                            len: r(0, max),
+                            distinct: Some(VecDistinct::By {
+                                key_fn: key_fn.clone(),
+                                wire_key_preserving: true,
+                            }),
+                        },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(v_by_wire.contains("DistinctBy"));
+                #[cfg(feature = "serde")]
+                {
+                    prop_assert!(v_by_wire.contains("WireKeyPreserving"));
+                    prop_assert!(v_by_wire.contains("Serialize for"));
+                }
 
                 let d_ord = expand_collection_domain(
                     &vis,
@@ -1263,7 +1348,10 @@ mod proptests {
                     &[],
                     &qual_ty,
                     &CollectionDomainArgs {
-                        kind: CollectionKind::VecDistinctOnly(VecDistinct::By(key_fn)),
+                        kind: CollectionKind::VecDistinctOnly(VecDistinct::By {
+                            key_fn,
+                            wire_key_preserving: false,
+                        }),
                         no_proptest: false,
                     },
                 )

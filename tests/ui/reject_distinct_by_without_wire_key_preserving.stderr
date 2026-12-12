@@ -1,0 +1,29 @@
+error[E0277]: the trait bound `Pool: serde::Serialize` is not satisfied
+  --> tests/ui/reject_distinct_by_without_wire_key_preserving.rs:15:24
+   |
+15 |     assert_serialize::<Pool>();
+   |                        ^^^^ unsatisfied trait bound
+   |
+help: the trait `Serialize` is not implemented for `Pool`
+  --> tests/ui/reject_distinct_by_without_wire_key_preserving.rs:7:1
+   |
+ 7 | #[verin::domain(len(2..=2), distinct_by(full), no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `Pool` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `assert_serialize`
+  --> tests/ui/reject_distinct_by_without_wire_key_preserving.rs:11:24
+   |
+11 | fn assert_serialize<T: Serialize>() {}
+   |                        ^^^^^^^^^ required by this bound in `assert_serialize`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -110,7 +110,11 @@ impl RawFileSummary {
     }
 }
 
-#[verin::domain(len(1..=1024), distinct_by(RawFileSummary::filename), no_proptest)]
+#[verin::domain(
+    len(1..=1024),
+    distinct_by(RawFileSummary::filename, wire_key_preserving),
+    no_proptest
+)]
 #[derive(Debug)]
 struct InstrumentedFiles(Vec<RawFileSummary>);
 
