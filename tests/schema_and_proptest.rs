@@ -3817,3 +3817,167 @@ fn recursive_vec_boxed_key_escaped_refs_and_mixed_f32_schema_regressions() {
     let legacy_json = serde_json::to_value(verin::schema_to_schemars(&s1)).unwrap();
     assert!(jsonschema::validator_for(&legacy_json).unwrap().is_valid(&json!(0.5)));
 }
+
+#[cfg(feature = "serde")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn schemars_vs_serde_json_differential_oracle_for_s12_carriers_and_models() {
+    use core::num::{NonZero, NonZeroI8, NonZeroU8};
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    const MAX_SLOTS: usize = 4;
+    const MAX_LABEL: usize = 12;
+    const MAX_RATE: u8 = 100;
+
+    #[verin::domain(1..=MAX_RATE)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NzRate(NonZeroU8);
+
+    #[verin::domain(1024..=65_535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NzPort(NonZero<u16>);
+
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NzDelta(NonZeroI8);
+
+    #[verin::domain(..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct NzSignedCap(NonZero<i16>);
+
+    #[verin::domain(chars(1..=MAX_LABEL), each_char(ascii_alphanumeric | '-'))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct ConstLabel(String);
+
+    #[verin::domain(len(1..=MAX_SLOTS))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericItems<T>(Vec<T>);
+
+    #[verin::domain(len(0..=MAX_SLOTS), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericUnique<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=MAX_SLOTS))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericTable<K, V>(BTreeMap<K, V>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CompositeEnvelope {
+        rate: NzRate,
+        port: NzPort,
+        delta: NzDelta,
+        signed_cap: NzSignedCap,
+        label: ConstLabel,
+        items: GenericItems<NzRate>,
+        table: GenericTable<NzDelta, Tier>,
+    }
+
+    fn check_oracle<T>(cases: u32, max_local_rejects: u32, bad_wires: &[serde_json::Value])
+    where
+        T: Arbitrary
+            + serde::Serialize
+            + serde::de::DeserializeOwned
+            + schemars::JsonSchema
+            + PartialEq
+            + core::fmt::Debug
+            + 'static,
+    {
+        let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+        let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
+        let mut runner = TestRunner::new_with_rng(
+            Config { cases, max_local_rejects, failure_persistence: None, ..Config::default() },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]),
+        );
+        runner
+            .run(&any::<T>(), |sample| {
+                let wire = serde_json::to_value(&sample).unwrap();
+                prop_assert!(
+                    validator.is_valid(&wire),
+                    "schema rejected valid serialized value {wire} for schema {schema}"
+                );
+                let roundtrip: T = serde_json::from_value(wire).unwrap();
+                prop_assert_eq!(roundtrip, sample);
+                Ok(())
+            })
+            .unwrap();
+        for bad in bad_wires {
+            assert!(
+                serde_json::from_value::<T>(bad.clone()).is_err(),
+                "serde accepted invalid wire {bad}"
+            );
+            assert!(
+                !validator.is_valid(bad),
+                "schema accepted invalid wire {bad} for schema {schema}"
+            );
+        }
+    }
+
+    check_oracle::<NzRate>(64, 0, &[json!(0), json!(101), json!(-1), json!("50")]);
+    check_oracle::<NzPort>(64, 0, &[json!(0), json!(80), json!(65_536)]);
+    check_oracle::<NzDelta>(64, 0, &[json!(-6), json!(0), json!(6)]);
+    check_oracle::<NzSignedCap>(64, 0, &[json!(0), json!(11)]);
+    check_oracle::<ConstLabel>(64, 0, &[json!(""), json!("a".repeat(13)), json!("bad!")]);
+    check_oracle::<GenericItems<NzRate>>(
+        48,
+        0,
+        &[json!([]), json!([1, 2, 3, 4, 5]), json!([0]), json!([101])],
+    );
+    check_oracle::<GenericUnique<NonZeroI8>>(
+        32,
+        64,
+        &[json!([1, 1]), json!([0]), json!([-5, -4, -3, -2, -1])],
+    );
+    check_oracle::<GenericUnique<NzDelta>>(32, 64, &[json!([0]), json!([-5, -4, -3, -2, -1])]);
+    assert!(serde_json::from_value::<GenericUnique<NzDelta>>(json!([1, 1])).is_err());
+    check_oracle::<GenericTable<NzDelta, NzRate>>(
+        32,
+        64,
+        &[json!({"0": 50}), json!({"1": 0}), json!({"-5": 1, "-4": 2, "-3": 3, "-2": 4, "-1": 5})],
+    );
+    check_oracle::<CompositeEnvelope>(
+        32,
+        64,
+        &[
+            json!({
+                "rate": 0,
+                "port": 8080,
+                "delta": -1,
+                "signed_cap": 5,
+                "label": "ok",
+                "items": [10],
+                "table": {"-1": "pro"}
+            }),
+            json!({
+                "rate": 50,
+                "port": 8080,
+                "delta": 0,
+                "signed_cap": 5,
+                "label": "ok",
+                "items": [10],
+                "table": {"-1": "pro"}
+            }),
+            json!({
+                "rate": 50,
+                "port": 8080,
+                "delta": -1,
+                "signed_cap": 5,
+                "label": "ok",
+                "items": [10],
+                "table": {"0": "pro"}
+            }),
+            json!({
+                "rate": 50,
+                "port": 8080,
+                "delta": -1,
+                "signed_cap": 5,
+                "label": "ok",
+                "items": [10],
+                "table": {"-1": "pro"},
+                "extra_unknown": true
+            }),
+        ],
+    );
+}
