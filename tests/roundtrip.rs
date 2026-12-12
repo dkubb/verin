@@ -687,12 +687,186 @@ mod compact_seq_codec {
         de.end()?;
         Ok(value)
     }
+
+    pub(crate) struct HumanMapOnlySer<'a>(
+        pub(crate) &'a mut serde_json::Map<String, serde_json::Value>,
+    );
+    pub(crate) struct HumanMapState<'a>(
+        &'a mut serde_json::Map<String, serde_json::Value>,
+        Option<String>,
+    );
+    impl serde::ser::SerializeMap for HumanMapState<'_> {
+        type Ok = ();
+        type Error = serde_json::Error;
+
+        fn serialize_key<T: ?Sized + serde::Serialize>(
+            &mut self,
+            key: &T,
+        ) -> Result<(), Self::Error> {
+            let serde_json::Value::String(s) = serde_json::to_value(key)? else {
+                return Err(serde::ser::Error::custom("expected string key"));
+            };
+            self.1 = Some(s);
+            Ok(())
+        }
+
+        fn serialize_value<T: ?Sized + serde::Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            let key = self.1.take().ok_or_else(|| serde::ser::Error::custom("missing key"))?;
+            self.0.insert(key, serde_json::to_value(value)?);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<'a> Serializer for HumanMapOnlySer<'a> {
+        type Ok = ();
+        type Error = serde_json::Error;
+        type SerializeSeq = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTuple = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTupleStruct = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTupleVariant = serde::ser::Impossible<(), Self::Error>;
+        type SerializeMap = HumanMapState<'a>;
+        type SerializeStruct = serde::ser::Impossible<(), Self::Error>;
+        type SerializeStructVariant = serde::ser::Impossible<(), Self::Error>;
+
+        fn is_human_readable(&self) -> bool {
+            true
+        }
+
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Ok(HumanMapState(self.0, None))
+        }
+
+        fn serialize_bool(self, _: bool) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_i8(self, _: i8) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_i16(self, _: i16) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_i32(self, _: i32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_i64(self, _: i64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_u8(self, _: u8) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_u16(self, _: u16) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_u32(self, _: u32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_u64(self, _: u64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_f32(self, _: f32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_f64(self, _: f64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_char(self, _: char) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_str(self, _: &str) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_bytes(self, _: &[u8]) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_none(self) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_some<T: ?Sized + serde::Serialize>(self, _: &T) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_unit(self) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_unit_struct(self, _: &'static str) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_unit_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+            self,
+            _: &'static str,
+            _: &T,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: &T,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+        fn serialize_struct_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(serde::ser::Error::custom("expected map"))
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
 #[test]
 fn model_named_json_and_compact_sequence_bidirectional_round_trips() {
     use compact_seq_codec::{from_compact_seq, to_compact_seq};
+    use serde::Serialize;
 
     #[verin::model]
     #[verin::check(Ordered, "max must be >= min", |m: &Self| *m.max() >= *m.min())]
@@ -732,6 +906,19 @@ fn model_named_json_and_compact_sequence_bidirectional_round_trips() {
 
     // 3. Human-readable JSON strictly rejects sequence encoding for models.
     assert!(serde_json::from_str::<Window>(&seq_1).is_err());
+
+    // 4. Human-readable serializer (like `rmp_serde::Serializer::with_human_readable()`)
+    // emits an explicit map so human-readable compact formats round-trip with the
+    // object-only human-readable reader.
+    let mut map_out = serde_json::Map::new();
+    window.serialize(compact_seq_codec::HumanMapOnlySer(&mut map_out)).unwrap();
+    let map_wire = serde_json::to_string(&serde_json::Value::Object(map_out)).unwrap();
+    let decoded_from_map: Window = serde_json::from_str(&map_wire).unwrap();
+    assert_eq!(decoded_from_map, window);
+    assert_eq!(
+        serde_json::to_string(&decoded_from_map).unwrap(),
+        r#"{"min":10,"max":40,"tags":[1,2],"label":"alpha"}"#,
+    );
 }
 
 #[cfg(all(feature = "serde", feature = "proptest"))]

@@ -213,6 +213,20 @@ pub fn emit_model_serde(
     let field_names: Vec<String> = fields.iter().map(|f| crate::unraw_ident(f.ident)).collect();
     let local_idents: Vec<Ident> =
         (0..fields.len()).map(|idx| quote::format_ident!("__verin_field_{idx}")).collect();
+    let ser_map_fields: Vec<TokenStream> = fields
+        .iter()
+        .map(|f| {
+            let ident = f.ident;
+            let key = crate::unraw_ident(ident);
+            quote! {
+                ::verin::__private::serde::ser::SerializeMap::serialize_entry(
+                    &mut __verin_state,
+                    #key,
+                    &self.#ident,
+                )?;
+            }
+        })
+        .collect();
     let ser_fields: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -321,9 +335,17 @@ pub fn emit_model_serde(
                 &self,
                 serializer: S,
             ) -> ::core::result::Result<S::Ok, S::Error> {
-                let mut __verin_state = serializer.serialize_struct(#struct_name_str, #field_count)?;
-                #(#ser_fields)*
-                ::verin::__private::serde::ser::SerializeStruct::end(__verin_state)
+                if serializer.is_human_readable() {
+                    let mut __verin_state =
+                        serializer.serialize_map(::core::option::Option::Some(#field_count))?;
+                    #(#ser_map_fields)*
+                    ::verin::__private::serde::ser::SerializeMap::end(__verin_state)
+                } else {
+                    let mut __verin_state =
+                        serializer.serialize_struct(#struct_name_str, #field_count)?;
+                    #(#ser_fields)*
+                    ::verin::__private::serde::ser::SerializeStruct::end(__verin_state)
+                }
             }
         }
 
