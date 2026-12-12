@@ -1150,49 +1150,50 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         ),
         _ => (IntSignedness::Signed, TokenStream::new()),
     };
-    let const_new_method =
-        if let Some(prim) = crate::verus_emit::extract_nonzero_primitive(inner_ty) {
-            let prim_ident = format_ident!("{prim}");
-            quote! {
-                /// Compile-time checked constant constructor.
-                ///
-                /// Zero and out-of-range constants fail to compile with zero runtime overhead.
-                #[inline]
-                #[must_use]
-                #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
-                    Self(const {
-                        #[allow(clippy::panic)]
-                        let #raw_var: #inner_ty =
-                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
-                                ::core::option::Option::Some(#val_var) => #val_var,
-                                ::core::option::Option::None => ::core::panic!(#panic_msg),
-                            };
-                        #[allow(clippy::panic)]
-                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#raw_var) {
-                            ::core::result::Result::Ok(#val_var) => #val_var,
-                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                        }
-                    })
-                }
+    let const_new_method = if let Some(prim) =
+        crate::verus_emit::extract_nonzero_primitive(inner_ty)
+    {
+        let prim_ident = format_ident!("{prim}");
+        quote! {
+            /// Compile-time checked constant constructor.
+            ///
+            /// Zero and out-of-range constants fail to compile with zero runtime overhead.
+            #[inline]
+            #[must_use]
+            #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
+                Self(const {
+                    #[allow(clippy::panic)]
+                    let #raw_var: #inner_ty =
+                        match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
+                            ::core::option::Option::Some(#val_var) => #val_var,
+                            ::core::option::Option::None => ::core::panic!(#panic_msg),
+                        };
+                    #[allow(clippy::panic)]
+                    match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#val_var) => #val_var,
+                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                    }
+                })
             }
-        } else {
-            quote! {
-                /// Compile-time checked constant constructor.
-                ///
-                /// Invalid constants fail to compile with zero runtime overhead.
-                #[inline]
-                #[must_use]
-                #vis const fn const_new<const #const_param: #inner_ty>() -> Self {
-                    Self(const {
-                        #[allow(clippy::panic)]
-                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#const_param) {
-                            ::core::result::Result::Ok(#val_var) => #val_var,
-                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                        }
-                    })
-                }
+        }
+    } else {
+        quote! {
+            /// Compile-time checked constant constructor.
+            ///
+            /// Invalid constants fail to compile with zero runtime overhead.
+            #[inline]
+            #[must_use]
+            #vis const fn const_new<const #const_param: #inner_ty>() -> Self {
+                Self(const {
+                    #[allow(clippy::panic)]
+                    match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#const_param) {
+                        ::core::result::Result::Ok(#val_var) => #val_var,
+                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                    }
+                })
             }
-        };
+        }
+    };
     let verus_impls = emit_numeric_verus(
         vis,
         name,

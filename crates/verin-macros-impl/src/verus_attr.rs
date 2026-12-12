@@ -573,7 +573,8 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                         | "exists"
                         | "choose"
                         | "let"
-                ) || (state != ClauseState::ExpectExpr && is_verus_loop_clause(&s))
+                ) || (state != ClauseState::ExpectExpr
+                    && is_verus_loop_clause(&s))
                     || (s == "matches" && !next_is_bang(tokens, j));
                 state = if expects_expr { ClauseState::ExpectExpr } else { ClauseState::ExprEnd };
             }
@@ -657,14 +658,8 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>
     let expr_start = strip_iter_name.map_or(in_idx + 1, |idx| idx + 2);
     let end = parse_expr_prefix_end(tokens, expr_start)?;
     match tokens.get(end) {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-            strip_iter_name.map(|_| LoopRewrite {
-                strip_iter_name,
-                clause_start: None,
-                body_idx: end,
-                body: g,
-            })
-        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => strip_iter_name
+            .map(|_| LoopRewrite { strip_iter_name, clause_start: None, body_idx: end, body: g }),
         Some(TokenTree::Ident(id)) if is_verus_loop_clause(&id.to_string()) => {
             let (body_idx, body) = find_loop_body_brace(tokens, end)?;
             Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body })
@@ -2438,7 +2433,9 @@ mod tests {
             assert!(plain_part.contains("pub const extern \"C\" fn abi_const"));
             assert!(plain_part.contains("const _ : () = () ;"));
             assert!(!plain_part.contains("UNINTERP_CONST"));
-            assert!(plain_part.contains("pub struct TupleMacros (ghost ! (u8) , tracked ! (u16) ,) ;"));
+            assert!(
+                plain_part.contains("pub struct TupleMacros (ghost ! (u8) , tracked ! (u16) ,) ;")
+            );
             assert!(plain_part.contains("Pair (ghost ! (u8) , tracked ! (u16) ,) ,"));
             assert!(plain_part.contains("for _ in 0 .. 2 { n += 1 ; }"));
             assert!(plain_part.contains("* sink = 9 ; { n += 10 ; }"));
@@ -2451,7 +2448,10 @@ mod tests {
             assert!(verus_part.contains("super :: super :: CAP"));
             assert!(verus_part.contains("super :: super :: Payload"));
             assert!(verus_part.contains("# [cfg (false)] # [allow (missing_docs"));
-            assert!(verus_part.contains("# [cfg (false)] pub use __verin_verus_enum_Disabled :: Disabled ;"));
+            assert!(
+                verus_part
+                    .contains("# [cfg (false)] pub use __verin_verus_enum_Disabled :: Disabled ;")
+            );
 
             // Missing `;` or malformed ghost `const` errors cleanly.
             for bad_const in [

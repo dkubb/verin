@@ -22,6 +22,15 @@ pub(crate) fn emit_wire_injective(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+#[cfg(feature = "serde")]
+fn clean_impl_generics(generics: &syn::Generics) -> syn::Generics {
+    let mut clean = generics.clone();
+    for tp in clean.type_params_mut() {
+        tp.default = None;
+    }
+    clean
+}
+
 /// Emit `WireInjective` and `NonNullWire` delegating conditionally to
 /// `<Self as ::verin::DomainType>::Raw` (or `#inner_ty` for generic collection
 /// wrappers) so wrapping `Vec<u8>` preserves `WireInjective` while wrapping
@@ -51,7 +60,9 @@ pub(crate) fn emit_delegated_wire_injective(
             {}
         };
     }
-    let impl_params = &generics.params;
+    let mut wire_generics = clean_impl_generics(generics);
+    wire_generics.params.push(syn::parse_quote!(#marker_ty));
+    let (wire_impl_generics, _, _) = wire_generics.split_for_impl();
     let mut wire_extra = struct_extra_where.to_vec();
     wire_extra.push(quote! { #inner_ty: ::verin::WireInjective<#marker_ty> });
     let wire_where = crate::extend_where_clause(base_where, &wire_extra);
@@ -59,10 +70,10 @@ pub(crate) fn emit_delegated_wire_injective(
     non_null_extra.push(quote! { #inner_ty: ::verin::NonNullWire<#marker_ty> });
     let non_null_where = crate::extend_where_clause(base_where, &non_null_extra);
     quote! {
-        impl<#impl_params, #marker_ty> ::verin::WireInjective<#marker_ty> for #name #ty_generics
+        impl #wire_impl_generics ::verin::WireInjective<#marker_ty> for #name #ty_generics
         #wire_where
         {}
-        impl<#impl_params, #marker_ty> ::verin::NonNullWire<#marker_ty> for #name #ty_generics
+        impl #wire_impl_generics ::verin::NonNullWire<#marker_ty> for #name #ty_generics
         #non_null_where
         {}
     }
@@ -85,8 +96,10 @@ pub(crate) fn emit_wire_key_preserving(
     checker: &Ident,
     generics: &syn::Generics,
     elem_ty: &Type,
+    struct_extra_where: &[TokenStream],
 ) -> TokenStream {
-    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, base_where) = generics.split_for_impl();
+    let where_clause = crate::extend_where_clause(base_where, struct_extra_where);
     quote! {
         impl #impl_generics ::verin::WireKeyPreserving<#elem_ty> for #checker #where_clause {}
     }
@@ -97,6 +110,7 @@ pub(crate) fn emit_wire_key_preserving(
     _checker: &Ident,
     _generics: &syn::Generics,
     _elem_ty: &Type,
+    _struct_extra_where: &[TokenStream],
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -106,18 +120,20 @@ pub(crate) fn emit_wire_key_preserving(
 /// when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
 pub fn emit_refined_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    emit_refined_serde_with_generics(name, &syn::Generics::default(), inner_ty, pred_ty, &[])
+    emit_refined_serde_with_generics(name, &syn::Generics::default(), inner_ty, pred_ty, &[], None)
 }
 
 /// Emit transparent `Serialize` + `Deserialize` for a (possibly generic)
 /// `Refined<Inner, Pred>` newtype wrapper when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn emit_refined_serde_with_generics(
     name: &Ident,
     generics: &syn::Generics,
     inner_ty: &Type,
     pred_ty: &TokenStream,
     struct_extra_where: &[TokenStream],
+    require_elem_wire_injective: Option<&Type>,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -128,9 +144,19 @@ pub(crate) fn emit_refined_serde_with_generics(
     let deserializer = crate::fresh_hygienic_ident("__verin_deserializer", &reserved);
     let masks = crate::emit_local_masks(&[&serializer, &deserializer]);
     if generics.params.is_empty() {
+        let wire_elem_guard = require_elem_wire_injective.map(|elem_ty| {
+            let assert_fn = crate::fresh_hygienic_ident("__verin_assert_wire_elem", &reserved);
+            let assert_t = crate::fresh_hygienic_ident("__VerinWireElem", &reserved);
+            quote! {
+                #[allow(dead_code)]
+                const fn #assert_fn<#assert_t: ::verin::WireInjective + ?::core::marker::Sized>() {}
+                const _: () = #assert_fn::<#elem_ty>();
+            }
+        });
         return quote! {
             const _: () = {
                 #masks
+                #wire_elem_guard
 
                 impl ::verin::__private::serde::Serialize for #name {
                     #[inline]
@@ -162,13 +188,24 @@ pub(crate) fn emit_refined_serde_with_generics(
         };
     }
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
-    let impl_params = &generics.params;
+    let mut de_generics = clean_impl_generics(generics);
+    let mut de_params: syn::punctuated::Punctuated<syn::GenericParam, syn::Token![,]> =
+        syn::punctuated::Punctuated::new();
+    de_params.push(syn::parse_quote!('de));
+    for param in de_generics.params {
+        de_params.push(param);
+    }
+    de_generics.params = de_params;
+    let (de_impl_generics, _, _) = de_generics.split_for_impl();
     let mut ser_extra = struct_extra_where.to_vec();
     ser_extra.push(
         quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Serialize },
     );
     let ser_where = crate::extend_where_clause(base_where, &ser_extra);
     let mut de_extra = struct_extra_where.to_vec();
+    if let Some(elem_ty) = require_elem_wire_injective {
+        de_extra.push(quote! { #elem_ty: ::verin::WireInjective });
+    }
     de_extra.push(quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Deserialize<'de> });
     let de_where = crate::extend_where_clause(base_where, &de_extra);
     quote! {
@@ -187,7 +224,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                 }
             }
 
-            impl<'de, #impl_params> ::verin::__private::serde::Deserialize<'de> for #name #ty_generics
+            impl #de_impl_generics ::verin::__private::serde::Deserialize<'de> for #name #ty_generics
             #de_where
             {
                 #[inline]
@@ -218,6 +255,7 @@ pub(crate) fn emit_refined_serde_with_generics(
     _inner_ty: &Type,
     _pred_ty: &TokenStream,
     _struct_extra_where: &[TokenStream],
+    _require_elem_wire_injective: Option<&Type>,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -860,8 +898,8 @@ mod tests {
             let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let elem_ty: syn::Type = syn::parse_quote!(LineItem);
             let gen_elem: syn::Type = syn::parse_quote!(T);
-            let rendered = emit_wire_key_preserving(&checker, &no_gen, &elem_ty).to_string();
-            let generic = emit_wire_key_preserving(&checker, &gen_t, &gen_elem).to_string();
+            let rendered = emit_wire_key_preserving(&checker, &no_gen, &elem_ty, &[]).to_string();
+            let generic = emit_wire_key_preserving(&checker, &gen_t, &gen_elem, &[]).to_string();
             #[cfg(feature = "serde")]
             {
                 assert!(
@@ -893,19 +931,40 @@ mod tests {
             let gen_t: syn::Generics = syn::parse_quote!(<T>);
             let gen_ty: syn::Type = syn::parse_quote!(Vec<T>);
             let gen_pred = quote!(::verin::LenItems<0, 8>);
-            let generic = emit_refined_serde_with_generics(&name, &gen_t, &gen_ty, &gen_pred, &[])
-                .to_string();
+            let elem_u8: syn::Type = syn::parse_quote!(u8);
+            let gen_elem: syn::Type = syn::parse_quote!(T);
+            let generic = emit_refined_serde_with_generics(
+                &name,
+                &gen_t,
+                &gen_ty,
+                &gen_pred,
+                &[],
+                Some(&gen_elem),
+            )
+            .to_string();
+            let concrete_wire = emit_refined_serde_with_generics(
+                &name,
+                &syn::Generics::default(),
+                &ty,
+                &pred,
+                &[],
+                Some(&elem_u8),
+            )
+            .to_string();
             #[cfg(feature = "serde")]
             {
                 assert!(rendered.contains("Serialize for Percent"));
                 assert!(rendered.contains("Deserialize < 'de > for Percent"));
                 assert!(generic.contains("Serialize for Percent < T >"));
                 assert!(generic.contains("Deserialize < 'de > for Percent < T >"));
+                assert!(generic.contains("T : :: verin :: WireInjective"));
+                assert!(concrete_wire.contains("WireInjective"));
             }
             #[cfg(not(feature = "serde"))]
             {
                 assert_eq!(rendered, "");
                 assert_eq!(generic, "");
+                assert_eq!(concrete_wire, "");
             }
         }
     }
@@ -1166,8 +1225,10 @@ mod proptests {
                 let elem_id = format_ident!("Elem{suffix}");
                 let elem_ty: syn::Type = syn::parse_quote!(#elem_id);
                 let gen_elem: syn::Type = syn::parse_quote!(T);
-                let rendered = emit_wire_key_preserving(&checker, &no_gen, &elem_ty).to_string();
-                let generic = emit_wire_key_preserving(&checker, &gen_t, &gen_elem).to_string();
+                let rendered =
+                    emit_wire_key_preserving(&checker, &no_gen, &elem_ty, &[]).to_string();
+                let generic =
+                    emit_wire_key_preserving(&checker, &gen_t, &gen_elem, &[]).to_string();
                 #[cfg(feature = "serde")]
                 {
                     let expected = format!("WireKeyPreserving < {elem_id} > for {checker}");
@@ -1206,9 +1267,15 @@ mod proptests {
                 let gen_t: syn::Generics = syn::parse_quote!(<T>);
                 let gen_ty: syn::Type = syn::parse_quote!(Vec<T>);
                 let gen_pred = quote!(::verin::LenItems<0, 8>);
-                let generic =
-                    emit_refined_serde_with_generics(&name, &gen_t, &gen_ty, &gen_pred, &[])
-                        .to_string();
+                let generic = emit_refined_serde_with_generics(
+                    &name,
+                    &gen_t,
+                    &gen_ty,
+                    &gen_pred,
+                    &[],
+                    None,
+                )
+                .to_string();
                 #[cfg(feature = "serde")]
                 {
                     let expected = format!("Serialize for {name}");

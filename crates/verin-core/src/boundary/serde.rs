@@ -401,25 +401,29 @@ fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
-/// [`StrCap::Chars`]) **before** heap-allocating borrowed slices.
-///
-/// # Errors
-///
-/// Returns a `serde` error if the wire value is not a string or exceeds the
-/// configured byte/char cap.
-pub fn deserialize_capped_string<'de, D>(
+fn labeled_custom_err<E: de::Error>(label: Option<&'static str>, msg: &'static str) -> E {
+    match label {
+        Some(field) => E::custom(format_args!("field `{field}`: {msg}")),
+        None => E::custom(msg),
+    }
+}
+
+fn deserialize_capped_string_labeled<'de, D>(
     deserializer: D,
     policy: StrCap,
+    label: Option<&'static str>,
 ) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
-    struct CappedStringVisitor(StrCap);
+    struct CappedStringVisitor {
+        policy: StrCap,
+        label: Option<&'static str>,
+    }
 
     impl CappedStringVisitor {
         fn check_len<E: de::Error>(&self, s: &str) -> Result<(), E> {
-            check_str_cap(self.0, s).map_err(E::custom)
+            check_str_cap(self.policy, s).map_err(|msg| labeled_custom_err(self.label, msg))
         }
     }
 
@@ -441,23 +445,38 @@ where
         }
     }
 
-    deserializer.deserialize_string(CappedStringVisitor(policy))
+    deserializer.deserialize_string(CappedStringVisitor { policy, label })
 }
 
-/// Stream-deserialize a `Vec<T>`, aborting on item `max + 1` without decoding
-/// tail elements and capping speculative pre-allocation.
+/// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
+/// [`StrCap::Chars`]) **before** heap-allocating borrowed slices.
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if the wire value is not a sequence, contains an
-/// invalid item, or has more than `max` items.
-pub fn deserialize_capped_vec<'de, T, D>(deserializer: D, max: usize) -> Result<Vec<T>, D::Error>
+/// Returns a `serde` error if the wire value is not a string or exceeds the
+/// configured byte/char cap.
+pub fn deserialize_capped_string<'de, D>(
+    deserializer: D,
+    policy: StrCap,
+) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_capped_string_labeled(deserializer, policy, None)
+}
+
+fn deserialize_capped_vec_labeled<'de, T, D>(
+    deserializer: D,
+    max: usize,
+    label: Option<&'static str>,
+) -> Result<Vec<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
 {
     struct CappedVecVisitor<T> {
         max: usize,
+        label: Option<&'static str>,
         _marker: PhantomData<T>,
     }
 
@@ -478,25 +497,37 @@ where
                 }
             }
             if seq.next_element::<IgnoredAny>()?.is_some() {
-                return Err(de::Error::custom("sequence item count exceeds ingress cap"));
+                return Err(labeled_custom_err(
+                    self.label,
+                    "sequence item count exceeds ingress cap",
+                ));
             }
             Ok(out)
         }
     }
 
-    deserializer.deserialize_seq(CappedVecVisitor { max, _marker: PhantomData })
+    deserializer.deserialize_seq(CappedVecVisitor { max, label, _marker: PhantomData })
 }
 
-/// Stream-deserialize a `BTreeMap<K, V>`, aborting on entry `max + 1` without
-/// decoding tail entries and rejecting duplicate keys immediately.
+/// Stream-deserialize a `Vec<T>`, aborting on item `max + 1` without decoding
+/// tail elements and capping speculative pre-allocation.
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if the wire value is not a map, contains a duplicate
-/// key, or has more than `max` entries.
-pub fn deserialize_capped_map<'de, K, V, D>(
+/// Returns a `serde` error if the wire value is not a sequence, contains an
+/// invalid item, or has more than `max` items.
+pub fn deserialize_capped_vec<'de, T, D>(deserializer: D, max: usize) -> Result<Vec<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    deserialize_capped_vec_labeled(deserializer, max, None)
+}
+
+fn deserialize_capped_map_labeled<'de, K, V, D>(
     deserializer: D,
     max: usize,
+    label: Option<&'static str>,
 ) -> Result<BTreeMap<K, V>, D::Error>
 where
     K: Deserialize<'de> + Ord,
@@ -505,6 +536,7 @@ where
 {
     struct CappedMapVisitor<K, V> {
         max: usize,
+        label: Option<&'static str>,
         _marker: PhantomData<(K, V)>,
     }
 
@@ -523,7 +555,7 @@ where
                 match map.next_key::<K>()? {
                     Some(k) => match out.entry(k) {
                         Entry::Occupied(_) => {
-                            return Err(de::Error::custom("duplicate map key"));
+                            return Err(labeled_custom_err(self.label, "duplicate map key"));
                         }
                         Entry::Vacant(slot) => {
                             let v = map.next_value::<V>()?;
@@ -535,13 +567,32 @@ where
                 }
             }
             if map.next_key::<IgnoredAny>()?.is_some() {
-                return Err(de::Error::custom("map entry count exceeds ingress cap"));
+                return Err(labeled_custom_err(self.label, "map entry count exceeds ingress cap"));
             }
             Ok(out)
         }
     }
 
-    deserializer.deserialize_map(CappedMapVisitor { max, _marker: PhantomData })
+    deserializer.deserialize_map(CappedMapVisitor { max, label, _marker: PhantomData })
+}
+
+/// Stream-deserialize a `BTreeMap<K, V>`, aborting on entry `max + 1` without
+/// decoding tail entries and rejecting duplicate keys immediately.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is not a map, contains a duplicate
+/// key, or has more than `max` entries.
+pub fn deserialize_capped_map<'de, K, V, D>(
+    deserializer: D,
+    max: usize,
+) -> Result<BTreeMap<K, V>, D::Error>
+where
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    deserialize_capped_map_labeled(deserializer, max, None)
 }
 
 /// Explicit `DoS`-capped deserialization rule for a carried predicate.
@@ -558,6 +609,20 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     ///
     /// Returns a `serde` error if wire decoding fails or violates the cap.
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error>;
+
+    /// Deserialize `T` attaching an optional field label to ingress cap errors
+    /// while preserving native underlying `serde` syntax and EOF error categories.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde` error if wire decoding fails or violates the cap.
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        _label: Option<&'static str>,
+    ) -> Result<T, D::Error> {
+        Self::deserialize_raw(deserializer)
+    }
 }
 
 /// Sound compile-time length-set summary carried by [`StrCapPolicy`] so
@@ -1031,6 +1096,14 @@ impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
         deserialize_capped_string(deserializer, P::CAP_POLICY)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<String, D::Error> {
+        deserialize_capped_string_labeled(deserializer, P::CAP_POLICY, label)
+    }
 }
 
 /// Deserialize a normalized `Refined<String, StrRule<P>>` applying bounded
@@ -1269,6 +1342,14 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Vec<T>, D::Error> {
         deserialize_capped_vec(deserializer, MAX)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Vec<T>, D::Error> {
+        deserialize_capped_vec_labeled(deserializer, MAX, label)
     }
 }
 
@@ -1522,6 +1603,14 @@ impl<
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error> {
         deserialize_capped_map(deserializer, MAX)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<BTreeMap<K, V>, D::Error> {
+        deserialize_capped_map_labeled(deserializer, MAX, label)
+    }
 }
 
 #[inline]
@@ -1545,6 +1634,19 @@ where
             R::deserialize_raw,
         );
         decode(deserializer)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<T, D::Error> {
+        let decode: fn(D, Option<&'static str>) -> Result<T, D::Error> = choose_rule_fn(
+            L::CAP_POLICY.tightest(R::CAP_POLICY) == L::CAP_POLICY,
+            L::deserialize_raw_labeled,
+            R::deserialize_raw_labeled,
+        );
+        decode(deserializer, label)
     }
 }
 
@@ -1604,7 +1706,7 @@ where
 
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let raw = P::deserialize_raw(deserializer)?;
+        let raw = P::deserialize_raw_labeled(deserializer, self.label)?;
         match Refined::<T, P>::try_new(raw) {
             Ok(refined) => Ok(refined.into_inner()),
             Err(err) => match self.label {
@@ -5619,17 +5721,36 @@ mod proptests {
                 #[test]
                 fn labels_only_validation_failures(len in 0_usize..=6_usize) {
                     type Seed = RefinedFieldSeed<String, StrRule<LenBytes<1, 4>>>;
+                    type AndLeftSeed = RefinedFieldSeed<
+                        alloc::vec::Vec<u8>,
+                        crate::And<crate::primitive::LenItems<0, 2>, crate::primitive::Distinct>,
+                    >;
+                    type AndRightSeed = RefinedFieldSeed<
+                        alloc::vec::Vec<u8>,
+                        crate::And<crate::primitive::Distinct, crate::primitive::LenItems<0, 2>>,
+                    >;
                     let s = "a".repeat(len);
                     let res = Seed::with_label("code")
                         .deserialize(IntoDeserializer::<TestErr>::into_deserializer(s.as_str()));
                     if (1..=4).contains(&len) {
                         prop_assert_eq!(res.unwrap(), s);
-                    } else if len == 0 {
+                    } else {
                         let err = res.unwrap_err();
                         prop_assert!(err.0.contains("field `code`: "));
-                    } else {
-                        prop_assert!(res.is_err());
                     }
+                    let over = [1_u8, 2, 3];
+                    let err_l = AndLeftSeed::with_label("tags")
+                        .deserialize(serde::de::value::SeqDeserializer::<_, TestErr>::new(
+                            over.iter().copied(),
+                        ))
+                        .unwrap_err();
+                    prop_assert!(err_l.0.contains("field `tags`: "));
+                    let err_r = AndRightSeed::with_label("tags")
+                        .deserialize(serde::de::value::SeqDeserializer::<_, TestErr>::new(
+                            over.iter().copied(),
+                        ))
+                        .unwrap_err();
+                    prop_assert!(err_r.0.contains("field `tags`: "));
                 }
             }
         }

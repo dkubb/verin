@@ -171,7 +171,7 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
 /// `std::string::String`, `::alloc::string::String`, or `::std::string::String`
 /// with no generic arguments or qualified self.
 pub(crate) fn is_std_string_type(ty: &Type) -> bool {
-    let Type::Path(tp) = crate::peel_type_group(ty) else {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
         return false;
     };
     if tp.qself.is_some() {
@@ -179,8 +179,8 @@ pub(crate) fn is_std_string_type(ty: &Type) -> bool {
     }
     let seg = match tp.path.segments.len() {
         1 => &tp.path.segments[0],
-        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "alloc" | "std")
-            && tp.path.segments[1].ident == "string"
+        3 if matches!(crate::unraw_ident(&tp.path.segments[0].ident).as_str(), "alloc" | "std")
+            && crate::unraw_ident(&tp.path.segments[1].ident) == "string"
             && tp.path.segments[0].arguments.is_empty()
             && tp.path.segments[1].arguments.is_empty() =>
         {
@@ -188,7 +188,7 @@ pub(crate) fn is_std_string_type(ty: &Type) -> bool {
         }
         _ => return false,
     };
-    seg.ident == "String" && seg.arguments.is_empty()
+    crate::unraw_ident(&seg.ident) == "String" && seg.arguments.is_empty()
 }
 
 /// Returns `true` when `ty` is a Verus-known built-in type (`vstd` supplies
@@ -850,11 +850,11 @@ pub fn emit_numeric_verus(
 }
 
 fn derive_ends_with(path: &syn::Path, target: &str) -> bool {
-    path.segments.last().is_some_and(|seg| seg.ident == target)
+    path.segments.last().is_some_and(|seg| crate::unraw_ident(&seg.ident) == target)
 }
 
 fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
-    if !attr.path().is_ident("derive") {
+    if attr.path().segments.last().is_none_or(|seg| crate::unraw_ident(&seg.ident) != "derive") {
         return None;
     }
     attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
@@ -2306,13 +2306,17 @@ pub fn emit_vec_verus(
         }
     };
 
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
                 #(#verus_attrs)*
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
-                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+                #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
             }
 
             #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
@@ -2505,13 +2509,17 @@ pub fn emit_map_verus(
         quote! {}
     };
 
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
+
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
                 #(#verus_attrs)*
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
-                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>) #struct_where;
+                #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>) #struct_where;
             }
 
             #[allow(non_snake_case, unused_imports, unreachable_pub)]

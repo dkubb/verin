@@ -923,10 +923,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 "fields of `#[verin::model]` must be private to protect the construction boundary",
             ));
         }
-        if matches!(
-            crate::unraw_ident(ident).as_str(),
-            "try_new" | "try_new_all" | "try_new_all_capped" | "into_parts"
-        ) {
+        if crate::unraw_ident(ident) == "into_parts" {
             return Err(syn::Error::new(
                 ident.span(),
                 format!(
@@ -1179,17 +1176,21 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     }
 
     let is_composite = err_variants.is_empty();
-    if is_composite {
-        for f in &fields {
-            if crate::unraw_ident(&f.ident) == "new" {
-                let ident = &f.ident;
-                return Err(syn::Error::new(
-                    ident.span(),
-                    format!(
-                        "field `{ident}` collides with generated method `{ident}` on `#[verin::model]`"
-                    ),
-                ));
-            }
+    for f in &fields {
+        let raw_field = crate::unraw_ident(&f.ident);
+        let collides = if is_composite {
+            raw_field == "new"
+        } else {
+            matches!(raw_field.as_str(), "try_new" | "try_new_all" | "try_new_all_capped")
+        };
+        if collides {
+            let ident = &f.ident;
+            return Err(syn::Error::new(
+                ident.span(),
+                format!(
+                    "field `{ident}` collides with generated method `{ident}` on `#[verin::model]`"
+                ),
+            ));
         }
     }
 

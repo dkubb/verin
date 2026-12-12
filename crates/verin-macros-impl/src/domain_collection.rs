@@ -35,40 +35,44 @@ pub enum VecDistinct {
 }
 
 pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
-    let Type::Path(tp) = crate::peel_type_group(ty) else {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
         return None;
     };
     if tp.qself.is_some() {
         return None;
     }
     let PathArguments::AngleBracketed(ref args) =
-        tp.path.segments.last().filter(|seg| seg.ident == "Vec")?.arguments
+        tp.path.segments.last().filter(|seg| crate::unraw_ident(&seg.ident) == "Vec")?.arguments
     else {
         return None;
     };
     let mut iter = args.args.iter();
     match (iter.next(), iter.next()) {
-        (Some(GenericArgument::Type(elem)), None) => Some(crate::peel_type_group(elem)),
+        (Some(GenericArgument::Type(elem)), None) => Some(crate::peel_type_wrappers(elem)),
         _ => None,
     }
 }
 
 pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
-    let Type::Path(tp) = crate::peel_type_group(ty) else {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
         return None;
     };
     if tp.qself.is_some() {
         return None;
     }
-    let PathArguments::AngleBracketed(ref args) =
-        tp.path.segments.last().filter(|seg| seg.ident == "BTreeMap")?.arguments
+    let PathArguments::AngleBracketed(ref args) = tp
+        .path
+        .segments
+        .last()
+        .filter(|seg| crate::unraw_ident(&seg.ident) == "BTreeMap")?
+        .arguments
     else {
         return None;
     };
     let mut iter = args.args.iter();
     match (iter.next(), iter.next(), iter.next()) {
         (Some(GenericArgument::Type(k)), Some(GenericArgument::Type(v)), None) => {
-            Some((crate::peel_type_group(k), crate::peel_type_group(v)))
+            Some((crate::peel_type_wrappers(k), crate::peel_type_wrappers(v)))
         }
         _ => None,
     }
@@ -147,8 +151,14 @@ pub fn expand_collection_domain_with_emit(
             };
             let struct_where = crate::extend_where_clause(base_where, &struct_extra);
             let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
-            let refined_serde =
-                emit_refined_serde_with_generics(name, generics, inner_ty, &pred_ty, &struct_extra);
+            let refined_serde = emit_refined_serde_with_generics(
+                name,
+                generics,
+                inner_ty,
+                &pred_ty,
+                &struct_extra,
+                None,
+            );
             let serde_impls = emit.serde.apply(quote! { #wire_impls #refined_serde });
             let schema_impls = emit.schemars.apply(emit_map_json_schema(
                 name,
@@ -171,10 +181,13 @@ pub fn expand_collection_domain_with_emit(
                     &max_rt,
                 )
             };
+            let lt = &generics.lt_token;
+            let params = &generics.params;
+            let gt = &generics.gt_token;
             let plain_struct_and_impl = quote! {
                 #(#attrs)*
                 #[repr(transparent)]
-                #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+                #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
                 const _: () = {
                     #map_masks
@@ -377,6 +390,7 @@ fn build_distinct_tokens(
     vis: &Visibility,
     name: &Ident,
     generics: &syn::Generics,
+    struct_extra: &[TokenStream],
     elem_ty: &Type,
     distinct: &VecDistinct,
     emit: &crate::EmitControls,
@@ -409,9 +423,15 @@ fn build_distinct_tokens(
             crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
             let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
             let items_mask = crate::emit_local_masks(&[&items_var]);
-            let (impl_generics, _, where_clause) = generics.split_for_impl();
+            let (impl_generics, _, base_where) = generics.split_for_impl();
+            let where_clause = crate::extend_where_clause(base_where, struct_extra);
             let wire_key_impl = if *wire_key_preserving {
-                emit.serde.apply(emit_wire_key_preserving(&checker_ident, generics, elem_ty))
+                emit.serde.apply(emit_wire_key_preserving(
+                    &checker_ident,
+                    generics,
+                    elem_ty,
+                    struct_extra,
+                ))
             } else {
                 TokenStream::new()
             };
@@ -491,14 +511,21 @@ fn expand_vec_domain(
     let elem_ty = &resolved_elem_ty;
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
+    let raw_distinct = match spec {
+        VecSpec::Len(_, _, d) => d,
+        VecSpec::DistinctOnly(d) => Some(d),
+    };
+
     // A vector of length at most 1 can never contain duplicate elements, so
     // `distinct` / `distinct_by` is vacuously satisfied and omitting the
     // unreachable `Duplicate` check + error variant avoids dead match arms.
-    let spec = match spec {
+    // Declared codec gating (`wire_key_preserving`), `WireInjective`, and
+    // `distinct_by` projection type-checking remain derived from `raw_distinct`.
+    let (spec, collapsed_distinct) = match spec {
         VecSpec::Len(min, max, Some(_)) if max.lit_value().is_some_and(|m| m <= 1) => {
-            VecSpec::Len(min, max, None)
+            (VecSpec::Len(min, max, None), true)
         }
-        other => other,
+        other => (other, false),
     };
 
     let needs_ord = matches!(
@@ -518,6 +545,30 @@ fn expand_vec_domain(
     let mut helper_items = Vec::new();
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
+
+    if collapsed_distinct {
+        if let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
+            let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
+            let mut key_reserved = reserved.clone();
+            crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
+            let check_fn =
+                crate::fresh_hygienic_ident("__verin_check_distinct_by_proj", &key_reserved);
+            let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
+            let items_mask = crate::emit_local_masks(&[&items_var]);
+            helper_items.push(quote! {
+                const _: () = {
+                    #items_mask
+
+                    #[allow(dead_code)]
+                    fn #check_fn #impl_generics (#items_var: &[#elem_ty])
+                    #struct_where
+                    {
+                        let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
+                    }
+                };
+            });
+        }
+    }
 
     let (pred_ty, map_err_expr, is_non_empty) = match spec {
         VecSpec::Len(min, max, distinct) => {
@@ -546,6 +597,7 @@ fn expand_vec_domain(
                         vis,
                         name,
                         generics,
+                        &struct_extra,
                         elem_ty,
                         d,
                         emit,
@@ -588,6 +640,7 @@ fn expand_vec_domain(
                 vis,
                 name,
                 generics,
+                &struct_extra,
                 elem_ty,
                 d,
                 emit,
@@ -631,15 +684,20 @@ fn expand_vec_domain(
         quote! {}
     };
 
-    let emit_serde = !matches!(
-        spec,
-        VecSpec::Len(_, _, Some(VecDistinct::By { wire_key_preserving: false, .. }))
-            | VecSpec::DistinctOnly(VecDistinct::By { wire_key_preserving: false, .. })
-    );
+    let emit_serde =
+        !matches!(raw_distinct, Some(VecDistinct::By { wire_key_preserving: false, .. }));
+    let require_elem_wire_injective =
+        (collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord))).then_some(elem_ty);
     let serde_impls = if emit_serde {
         let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
-        let refined_serde =
-            emit_refined_serde_with_generics(name, generics, inner_ty, &pred_ty, &struct_extra);
+        let refined_serde = emit_refined_serde_with_generics(
+            name,
+            generics,
+            inner_ty,
+            &pred_ty,
+            &struct_extra,
+            require_elem_wire_injective,
+        );
         emit.serde.apply(quote! { #wire_impls #refined_serde })
     } else {
         TokenStream::new()
@@ -711,10 +769,13 @@ fn expand_vec_domain(
         VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
     });
 
+    let lt = &generics.lt_token;
+    let params = &generics.params;
+    let gt = &generics.gt_token;
     let plain_struct_and_impl = quote! {
         #(#attrs)*
         #[repr(transparent)]
-        #vis struct #name #impl_generics (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+        #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
         const _: () = {
             #vec_masks
@@ -996,7 +1057,7 @@ mod tests {
         }
     }
 
-    mod expand_collection_domain {
+    mod expand_collection_domain_with_emit {
         use quote::format_ident;
 
         use super::super::{
@@ -1097,6 +1158,27 @@ mod tests {
             )
             .to_string();
             assert!(map_alias.contains("LenEntries"));
+
+            let single_by = expand_collection_domain(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        len: r(0, 1),
+                        distinct: Some(VecDistinct::By {
+                            key_fn: syn::parse_quote!(Self::key),
+                            wire_key_preserving: false,
+                        }),
+                    },
+                    no_proptest: true,
+                },
+            )
+            .to_string();
+            assert!(single_by.contains("check_distinct_by"));
+            assert!(!single_by.contains("Serialize for Items"));
             #[cfg(feature = "schemars")]
             assert!(map_alias.contains("model_map_schemars"));
             #[cfg(feature = "proptest")]
@@ -1507,7 +1589,7 @@ mod proptests {
         }
     }
 
-    mod expand_collection_domain {
+    mod expand_collection_domain_with_emit {
         use proptest::prelude::*;
         use quote::format_ident;
 

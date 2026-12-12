@@ -66,7 +66,7 @@ pub use verin_core::{
 
 /// DoS-capped streaming `serde` deserialization helpers and wire-injectivity traits.
 #[cfg(feature = "serde")]
-pub mod serde {
+pub mod serde_caps {
     pub use verin_core::{
         CapPolicy, DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap,
         WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_string,

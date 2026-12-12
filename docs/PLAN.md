@@ -62,7 +62,7 @@ All open work is externalized here and worked strictly in order.
   re-exports, `const extern`/anonymous `const _`, `ghost!()`/`tracked!()` tuple
   type macros, loop clause expression/`0..invariant`/post-loop statement
   parsing).
-- [ ] **S14-2:** Composite and collection macro soundness fixes (derive
+- [x] **S14-2:** Composite and collection macro soundness fixes (derive
   composite reserved field names from constructor family, normalize
   `r#Clone`/`r#derive`, keep `distinct_by` projection type-checking and
   `WireInjective` at `max <= 1`, normalize raw/parenthesized `Vec`/`BTreeMap`

@@ -1831,4 +1831,69 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// Raw `#[r#derive(r#Clone)]` and raw/parenthesized collection & string spellings under Verus.
+    #[allow(unused_parens)]
+    pub mod raw_spellings {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        /// Non-`Copy` numeric domain with `#[r#derive(r#Clone)]`.
+        #[verin::domain(1..=10)]
+        #[r#derive(Debug, r#Clone, PartialEq, Eq)]
+        pub struct RawCloneNum(u8);
+
+        /// Composite model with `#[r#derive(r#Clone)]` and `try_new` field name.
+        #[verin::model]
+        #[r#derive(Debug, r#Clone, PartialEq, Eq)]
+        pub struct RawCloneComposite {
+            /// Field named `try_new` (allowed on composite models).
+            try_new: RawCloneNum,
+        }
+
+        /// Checked model with raw/parenthesized `String`, `Vec`, and `BTreeMap` spellings.
+        #[verin::model]
+        #[r#derive(Debug, r#Clone, PartialEq, Eq)]
+        pub struct RawSpellingModel {
+            /// Parenthesized `String` field.
+            #[verin(bytes(1..=8))]
+            label: (String),
+            /// Raw `r#Vec` field.
+            #[verin(len(0..=4))]
+            items: r#Vec<u8>,
+            /// Parenthesized `BTreeMap` field.
+            #[verin(len_entries(0..=4))]
+            table: (BTreeMap<u8, u8>),
+        }
+
+        /// Generic collection with default type parameter under Verus.
+        #[verin::domain(len(0..=4))]
+        #[r#derive(Debug, r#Clone, PartialEq, Eq)]
+        pub struct DefaultVerusVec<T = u8,>(Vec<T>);
+
+        /// Generic map with default type parameters under Verus.
+        #[verin::domain(len_entries(0..=4))]
+        #[r#derive(Debug, r#Clone, PartialEq, Eq)]
+        pub struct DefaultVerusMap<K = u8, V = K,>(BTreeMap<K, V>);
+
+        verin::verus! {
+            /// Proves `RawCloneNum::clone` preserves its carried invariant.
+            pub fn prove_raw_clone_num(x: &RawCloneNum) -> (out: u8)
+                ensures
+                    1 <= out && out <= 10,
+            {
+                let c = x.clone();
+                *c.as_inner()
+            }
+
+            /// Proves `RawSpellingModel` stays Verus-verified across raw/parenthesized types.
+            pub fn prove_raw_spelling_model(m: &RawSpellingModel) -> (out: usize)
+                ensures
+                    out <= 4,
+            {
+                m.items().len()
+            }
+        }
+    }
 }

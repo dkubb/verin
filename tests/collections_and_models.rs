@@ -1013,6 +1013,10 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct EmptyUnique(Vec<u8>);
 
+    const fn id_u8(v: &u8) -> &u8 {
+        v
+    }
+
     #[verin::domain(len(0..=1), distinct_by(id_u8), no_proptest)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct SingleUniqueBy(Vec<u8>);
@@ -1603,7 +1607,7 @@ fn public_capped_serde_helpers_enforce_bounds() {
     struct CustomCappedVec(Vec<u8>);
     impl<'de> Deserialize<'de> for CustomCappedVec {
         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            verin::serde::deserialize_capped_vec(d, 2).map(Self)
+            verin::serde_caps::deserialize_capped_vec(d, 2).map(Self)
         }
     }
 
@@ -1714,5 +1718,213 @@ fn named_const_bounds_work_for_collections_and_strings() {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+#[test]
+#[allow(
+    clippy::items_after_statements,
+    clippy::too_many_lines,
+    clippy::wildcard_imports,
+    unused_parens
+)]
+fn s14_2_composite_collection_and_serde_caps_soundness_regressions() {
+    use std::collections::BTreeMap;
+
+    // Glob import `use verin::*;` must not collide with `use serde::...`.
+    #[cfg(feature = "serde")]
+    {
+        use serde::{Deserialize, Serialize};
+        use verin::*;
+
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        struct ExternalSerdeControl(u8);
+
+        let raw = serde_json::to_string(&ExternalSerdeControl(7)).unwrap();
+        assert_eq!(serde_json::from_str::<ExternalSerdeControl>(&raw).unwrap().0, 7);
+        let _ = serde_caps::CapPolicy::Uncapped;
+    }
+
+    // Composite models only reserve `new` and `into_parts`, allowing `try_new*` fields.
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SmallNum(u8);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CompositeWithTryNewFields {
+        try_new: SmallNum,
+        try_new_all: SmallNum,
+        try_new_all_capped: SmallNum,
+    }
+
+    let a = SmallNum::const_new::<1>();
+    let b = SmallNum::const_new::<2>();
+    let c = SmallNum::const_new::<3>();
+    let comp = CompositeWithTryNewFields::new(a, b, c);
+    assert_eq!((*comp.try_new(), *comp.try_new_all(), *comp.try_new_all_capped()), (a, b, c));
+
+    // `distinct_by` at `max == 0` / `max == 1` without `wire_key_preserving`
+    // does NOT emit unwanted Serde impls (works on non-serde items and allows manual codecs).
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct NoSerdeItem(u8);
+    impl NoSerdeItem {
+        const fn key(&self) -> &u8 {
+            &self.0
+        }
+    }
+
+    #[verin::domain(len(0..=0), distinct_by(NoSerdeItem::key), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ZeroDistinctBy(Vec<NoSerdeItem>);
+
+    #[verin::domain(len(0..=1), distinct_by(NoSerdeItem::key), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct OneDistinctBy(Vec<NoSerdeItem>);
+
+    assert!(ZeroDistinctBy::try_new(vec![]).is_ok());
+    assert!(OneDistinctBy::try_new(vec![NoSerdeItem(1)]).is_ok());
+
+    // Raw & parenthesized Vec / BTreeMap / String spellings work uniformly.
+    #[verin::domain(len(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RawVec(r#Vec<u8>);
+
+    #[verin::domain(len(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ParenVec((Vec<u8>));
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RawMap(r#BTreeMap<u8, u8>);
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ParenMap((BTreeMap<u8, u8>));
+
+    assert_eq!(RawVec::try_new(vec![1]).unwrap().as_inner(), &[1]);
+    assert_eq!(ParenVec::try_new(vec![2]).unwrap().as_inner(), &[2]);
+    assert_eq!(RawMap::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
+    assert_eq!(ParenMap::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
+
+    // Generic collections preserve defaults, allow trailing commas, and infer `Value` on `distinct_by`.
+    #[verin::domain(len(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DefaultVec<T = u8>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DefaultMap<K = u8, V = K>(BTreeMap<K, V>);
+
+    #[verin::domain(len(0..=4), distinct_by(Self::key, wire_key_preserving), no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct KeyedGeneric<T: Ord>(Vec<T>);
+    impl<T: verin::Value + Ord> KeyedGeneric<T> {
+        const fn key(item: &T) -> &T {
+            item
+        }
+    }
+
+    let dv: DefaultVec = DefaultVec::try_new(vec![1, 2]).unwrap();
+    assert_eq!(dv.as_inner(), &[1, 2]);
+    let dm: DefaultMap = DefaultMap::try_new(BTreeMap::from([(1, 2)])).unwrap();
+    assert_eq!(dm.len(), 1);
+    let kg = KeyedGeneric::try_new(vec![1_u8, 2]).unwrap();
+    assert_eq!(kg.as_inner().len(), 2);
+    assert!(KeyedGeneric::try_new(vec![1_u8, 1]).is_err());
+
+    // Model cap errors and unconstrained/composite field errors attach field context.
+    #[cfg(feature = "serde")]
+    {
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct LabelledCaps {
+            #[verin(bytes(1..=2))]
+            first: String,
+            #[verin(bytes(1..=2))]
+            second: String,
+            #[verin(len(1..=2))]
+            items: Vec<u8>,
+            #[verin(len_entries(1..=2))]
+            meta: BTreeMap<String, u8>,
+        }
+
+        let first_cap = serde_json::from_str::<LabelledCaps>(
+            r#"{"first":"toolong","second":"ok","items":[1],"meta":{"a":1}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(first_cap.contains("field `first`"), "expected field `first`: {first_cap}");
+
+        let second_cap = serde_json::from_str::<LabelledCaps>(
+            r#"{"first":"ok","second":"toolong","items":[1],"meta":{"a":1}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(second_cap.contains("field `second`"), "expected field `second`: {second_cap}");
+
+        let vec_cap = serde_json::from_str::<LabelledCaps>(
+            r#"{"first":"ok","second":"ok","items":[1,2,3],"meta":{"a":1}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(vec_cap.contains("field `items`"), "expected field `items`: {vec_cap}");
+
+        let map_cap = serde_json::from_str::<LabelledCaps>(
+            r#"{"first":"ok","second":"ok","items":[1],"meta":{"a":1,"b":2,"c":3}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(map_cap.contains("field `meta`"), "expected field `meta`: {map_cap}");
+
+        let map_dup = serde_json::from_str::<LabelledCaps>(
+            r#"{"first":"ok","second":"ok","items":[1],"meta":{"a":1,"a":2}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(map_dup.contains("field `meta`"), "expected field `meta`: {map_dup}");
+        assert!(map_dup.contains("duplicate map key"), "expected duplicate diagnostic: {map_dup}");
+
+        #[cfg(feature = "schemars")]
+        {
+            let caps_schema = serde_json::to_value(schemars::schema_for!(LabelledCaps)).unwrap();
+            assert!(caps_schema["properties"]["first"].is_object());
+        }
+
+        let comp_err = serde_json::from_str::<CompositeWithTryNewFields>(
+            r#"{"try_new":1,"try_new_all":99,"try_new_all_capped":2}"#,
+        );
+        assert!(comp_err.is_err());
+
+        // Generic collections with defaults/trailing commas/distinct_by round-trip via Serde.
+        let vec_rt: DefaultVec = serde_json::from_str("[1,2]").unwrap();
+        assert_eq!(vec_rt, dv);
+        let map_rt: DefaultMap = serde_json::from_str(r#"{"1":2}"#).unwrap();
+        assert_eq!(map_rt, dm);
+        let kg_rt: KeyedGeneric<u8> = serde_json::from_str("[1,2]").unwrap();
+        assert_eq!(kg_rt, kg);
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let comp_schema =
+            serde_json::to_value(schemars::schema_for!(CompositeWithTryNewFields)).unwrap();
+        assert!(comp_schema["properties"]["try_new"].is_object());
+        let vec_schema = serde_json::to_value(schemars::schema_for!(DefaultVec)).unwrap();
+        assert_eq!(vec_schema["maxItems"], 3);
+        let map_schema = serde_json::to_value(schemars::schema_for!(DefaultMap)).unwrap();
+        assert_eq!(map_schema["maxProperties"], 3);
+        let kg_schema = serde_json::to_value(schemars::schema_for!(KeyedGeneric<u8>)).unwrap();
+        assert_eq!(kg_schema["maxItems"], 4);
+        assert_eq!(serde_json::to_value(schemars::schema_for!(RawVec)).unwrap()["maxItems"], 2);
+        assert_eq!(serde_json::to_value(schemars::schema_for!(ParenVec)).unwrap()["maxItems"], 2);
+        assert_eq!(
+            serde_json::to_value(schemars::schema_for!(RawMap)).unwrap()["maxProperties"],
+            2
+        );
+        assert_eq!(
+            serde_json::to_value(schemars::schema_for!(ParenMap)).unwrap()["maxProperties"],
+            2
+        );
     }
 }
