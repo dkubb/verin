@@ -166,40 +166,93 @@ pub fn peel_type_wrappers(mut ty: &syn::Type) -> &syn::Type {
     }
 }
 
-/// Canonical string key for a type after peeling transparent/parenthesized
-/// wrappers and stripping `r#` raw-identifier prefixes so equivalent spellings
-/// (`Wide`, `(Wide)`, `r#Wide`, forwarded `Wide`) compare equal.
+/// Canonical structural key for a type after peeling outer
+/// transparent/parenthesized wrappers and normalizing non-macro `r#`
+/// raw-identifier prefixes so equivalent spellings (`Wide`, `(Wide)`, `r#Wide`,
+/// forwarded `Wide`) compare equal, while preserving token boundaries,
+/// punctuation spacing (`=>` vs `= >`), literal vs identifier distinctions
+/// (`1u8` vs `1 u8`), and raw/none-group tokens inside macro arguments
+/// (`pick!(r#ab)` vs `pick!(ab)`).
 pub fn canonical_type_key(ty: &syn::Type) -> String {
-    fn write_tokens(tokens: TokenStream, out: &mut String) {
-        for tt in tokens {
-            match tt {
-                TokenTree::Group(g) => match g.delimiter() {
-                    Delimiter::None => write_tokens(g.stream(), out),
-                    Delimiter::Parenthesis => {
-                        out.push('(');
-                        write_tokens(g.stream(), out);
-                        out.push(')');
-                    }
-                    Delimiter::Bracket => {
-                        out.push('[');
-                        write_tokens(g.stream(), out);
-                        out.push(']');
-                    }
-                    Delimiter::Brace => {
-                        out.push('{');
-                        write_tokens(g.stream(), out);
-                        out.push('}');
-                    }
-                },
-                TokenTree::Ident(id) => out.push_str(&crate::unraw_ident(&id)),
-                other => out.push_str(&other.to_string()),
+    fn write_group(g: &Group, in_macro_args: bool, out: &mut String) {
+        match g.delimiter() {
+            Delimiter::None if !in_macro_args => write_tokens(g.stream(), false, out),
+            Delimiter::None => {
+                out.push_str("G:N{");
+                write_tokens(g.stream(), true, out);
+                out.push_str("}|");
             }
+            Delimiter::Parenthesis => {
+                out.push_str("G:(");
+                write_tokens(g.stream(), in_macro_args, out);
+                out.push_str(")|");
+            }
+            Delimiter::Bracket => {
+                out.push_str("G:[");
+                write_tokens(g.stream(), in_macro_args, out);
+                out.push_str("]|");
+            }
+            Delimiter::Brace => {
+                out.push_str("G:{");
+                write_tokens(g.stream(), in_macro_args, out);
+                out.push_str("}|");
+            }
+        }
+    }
+
+    fn write_tokens(tokens: TokenStream, in_macro_args: bool, out: &mut String) {
+        let items: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut i = 0;
+        while i < items.len() {
+            let prev = i.checked_sub(1).and_then(|p| items.get(p));
+            if !in_macro_args {
+                if let (
+                    Some(TokenTree::Ident(id)),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Group(g)),
+                ) = (items.get(i), items.get(i + 1), items.get(i + 2))
+                {
+                    if is_macro_invocation_head(prev, id, bang, g) {
+                        out.push_str("I:");
+                        out.push_str(&crate::unraw_ident(id));
+                        out.push_str("|M:|");
+                        write_group(g, true, out);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+            match &items[i] {
+                TokenTree::Group(g) => write_group(g, in_macro_args, out),
+                TokenTree::Ident(id) => {
+                    out.push_str("I:");
+                    if in_macro_args {
+                        out.push_str(&id.to_string());
+                    } else {
+                        out.push_str(&crate::unraw_ident(id));
+                    }
+                    out.push('|');
+                }
+                TokenTree::Punct(p) => {
+                    out.push_str("P:");
+                    out.push(p.as_char());
+                    out.push(':');
+                    out.push(if p.spacing() == proc_macro2::Spacing::Joint { 'j' } else { 'a' });
+                    out.push('|');
+                }
+                TokenTree::Literal(lit) => {
+                    out.push_str("L:");
+                    out.push_str(&lit.to_string());
+                    out.push('|');
+                }
+            }
+            i += 1;
         }
     }
 
     let peeled = peel_type_wrappers(ty);
     let mut out = String::new();
-    write_tokens(quote::quote!(#peeled), &mut out);
+    write_tokens(quote::quote!(#peeled), false, &mut out);
     out
 }
 
@@ -225,6 +278,32 @@ pub fn parse_cfg_attr_metas(tokens: TokenStream) -> Vec<syn::Meta> {
 /// callbacks cannot collide with or be shadowed by generated bindings.
 pub fn hygienic_ident(name: &str) -> syn::Ident {
     syn::Ident::new(name, Span::mixed_site())
+}
+
+/// Allocate a hygiene-isolated (`Span::mixed_site()`) identifier starting from
+/// `base` that avoids every name in `reserved`.
+pub(crate) fn fresh_hygienic_ident(
+    base: &str,
+    reserved: &std::collections::BTreeSet<String>,
+) -> syn::Ident {
+    let mut candidate = base.to_owned();
+    while reserved.contains(&candidate) {
+        candidate.push('_');
+    }
+    hygienic_ident(&candidate)
+}
+
+/// Emit dummy local `fn` declarations shadowing every identifier in `idents`
+/// inside a generated `const _: () = { ... };` block so caller `const` items
+/// with the same name can never turn generated parameters or `let` bindings
+/// into refutable constant patterns (`E0005`).
+pub(crate) fn emit_local_masks(idents: &[&syn::Ident]) -> TokenStream {
+    quote::quote! {
+        #(
+            #[allow(dead_code, non_snake_case)]
+            fn #idents() {}
+        )*
+    }
 }
 
 /// Replace outer `Self` keyword tokens inside `tokens` with `replacement` so
@@ -723,14 +802,82 @@ mod tests {
             let raw: syn::Type = syn::parse_quote!(r#Wide);
             let g = Group::new(Delimiter::None, quote!(Wide));
             let grouped: syn::Type = syn::parse2(TokenStream::from(TokenTree::Group(g))).unwrap();
-            assert_eq!(canonical_type_key(&plain), "Wide");
-            assert_eq!(canonical_type_key(&paren), "Wide");
-            assert_eq!(canonical_type_key(&raw), "Wide");
-            assert_eq!(canonical_type_key(&grouped), "Wide");
+            assert_eq!(canonical_type_key(&plain), "I:Wide|");
+            assert_eq!(canonical_type_key(&paren), "I:Wide|");
+            assert_eq!(canonical_type_key(&raw), "I:Wide|");
+            assert_eq!(canonical_type_key(&grouped), "I:Wide|");
 
             let inner_g = Group::new(Delimiter::None, quote!(r#type));
             let arr_ty: syn::Type = syn::parse2(quote!(([#inner_g; { 1 + 1 }], u8))).unwrap();
-            assert_eq!(canonical_type_key(&arr_ty), "([type;{1+1}],u8)");
+            assert_eq!(
+                canonical_type_key(&arr_ty),
+                "G:(G:[I:type|P:;:a|G:{L:1|P:+:a|L:1|}|]|P:,:a|I:u8|)|"
+            );
+
+            // Distinct widening targets that previously collapsed must stay distinct.
+            let const_cast: syn::Type = syn::parse_quote!(<Tag<{ true as usize }> as Choose>::Wide);
+            let const_ident: syn::Type = syn::parse_quote!(<Tag<{ trueasusize }> as Choose>::Wide);
+            assert_ne!(canonical_type_key(&const_cast), canonical_type_key(&const_ident));
+
+            let mac_two: syn::Type = syn::parse_quote!(pick!(a b));
+            let mac_one: syn::Type = syn::parse_quote!(pick!(ab));
+            assert_ne!(canonical_type_key(&mac_two), canonical_type_key(&mac_one));
+
+            let mac_inner_two: syn::Type = syn::parse_quote!(pick!([a b]));
+            let mac_inner_one: syn::Type = syn::parse_quote!(pick!([ab]));
+            assert_ne!(canonical_type_key(&mac_inner_two), canonical_type_key(&mac_inner_one));
+
+            let mac_joint: syn::Type = syn::parse_quote!(pick!(=>));
+            let mac_alone: syn::Type = syn::parse_quote!(pick!(= >));
+            assert_ne!(canonical_type_key(&mac_joint), canonical_type_key(&mac_alone));
+
+            let mac_raw: syn::Type = syn::parse_quote!(pick!(r#ab));
+            let mac_plain: syn::Type = syn::parse_quote!(pick!(ab));
+            assert_ne!(canonical_type_key(&mac_raw), canonical_type_key(&mac_plain));
+
+            let mac_suffixed: syn::Type = syn::parse_quote!(pick!(1u8));
+            let mac_split: syn::Type = syn::parse_quote!(pick!(1 u8));
+            assert_ne!(canonical_type_key(&mac_suffixed), canonical_type_key(&mac_split));
+
+            // Invisible None-group inside macro args stays distinct from unwrapped tokens,
+            // and non-macro `if !{ ... }` inside a const expression does not trigger macro mode.
+            let mac_none_g = Group::new(Delimiter::None, quote!(a));
+            let mac_grouped: syn::Type = syn::parse2(quote!(pick!(#mac_none_g))).unwrap();
+            let mac_unwrapped: syn::Type = syn::parse_quote!(pick!(a));
+            assert_ne!(canonical_type_key(&mac_grouped), canonical_type_key(&mac_unwrapped));
+
+            let const_not_block: syn::Type =
+                syn::parse_quote!([u8; { if !{ false } { 1 } else { 2 } }]);
+            assert!(canonical_type_key(&const_not_block).contains("P:!:a|G:{I:false|}|"));
+        }
+    }
+
+    mod fresh_hygienic_ident {
+        use std::collections::BTreeSet;
+
+        use super::super::fresh_hygienic_ident;
+
+        #[test]
+        fn appends_underscores_until_outside_reserved() {
+            let mut reserved = BTreeSet::new();
+            assert_eq!(fresh_hygienic_ident("__verin_x", &reserved).to_string(), "__verin_x");
+            reserved.insert("__verin_x".to_owned());
+            reserved.insert("__verin_x_".to_owned());
+            assert_eq!(fresh_hygienic_ident("__verin_x", &reserved).to_string(), "__verin_x__");
+        }
+    }
+
+    mod emit_local_masks {
+        use super::super::{emit_local_masks, hygienic_ident};
+
+        #[test]
+        fn emits_dead_code_allowed_fn_masks_for_each_ident() {
+            assert!(emit_local_masks(&[]).is_empty());
+            let a = hygienic_ident("__verin_a");
+            let b = hygienic_ident("__verin_b");
+            let rendered = emit_local_masks(&[&a, &b]).to_string();
+            assert!(rendered.contains("fn __verin_a () { }"));
+            assert!(rendered.contains("fn __verin_b () { }"));
         }
     }
 
@@ -1299,7 +1446,7 @@ mod proptests {
                 let g = Group::new(Delimiter::None, quote!(#id));
                 let grouped: syn::Type =
                     syn::parse2(TokenStream::from(TokenTree::Group(g))).unwrap();
-                let expected = id.to_string();
+                let expected = format!("I:{id}|");
                 prop_assert_eq!(canonical_type_key(&plain), expected.as_str());
                 prop_assert_eq!(canonical_type_key(&paren), expected.as_str());
                 prop_assert_eq!(canonical_type_key(&raw), expected.as_str());
@@ -1307,11 +1454,82 @@ mod proptests {
 
                 let inner_g = Group::new(Delimiter::None, quote!(#raw_id));
                 let composite: syn::Type =
-                    syn::parse2(quote!(([#inner_g; { 1 }], u8))).unwrap();
-                prop_assert_eq!(
-                    canonical_type_key(&composite),
-                    format!("([{expected};{{1}}],u8)")
-                );
+                    syn::parse2(quote!(([#inner_g; { if !{ false } { 1 } else { 2 } }], u8)))
+                        .unwrap();
+                let expected_comp = format!("G:[I:{id}|P:;:a|");
+                prop_assert!(canonical_type_key(&composite).contains(&expected_comp));
+
+                // Macro args preserve token boundaries, punct spacing, rawness, literals, and None groups.
+                let mac_raw: syn::Type = syn::parse_quote!(pick!(#raw_id));
+                let mac_plain: syn::Type = syn::parse_quote!(pick!(#id));
+                prop_assert_ne!(canonical_type_key(&mac_raw), canonical_type_key(&mac_plain));
+
+                let mac_none = Group::new(Delimiter::None, quote!(#id));
+                let mac_grouped: syn::Type = syn::parse2(quote!(pick!(#mac_none))).unwrap();
+                prop_assert_ne!(canonical_type_key(&mac_grouped), canonical_type_key(&mac_plain));
+
+                let mac_joint: syn::Type = syn::parse_quote!(pick!(=> #n));
+                let mac_alone: syn::Type = syn::parse_quote!(pick!(= > #n));
+                prop_assert_ne!(canonical_type_key(&mac_joint), canonical_type_key(&mac_alone));
+            }
+        }
+    }
+
+    mod fresh_hygienic_ident {
+        use std::collections::BTreeSet;
+
+        use proptest::prelude::*;
+
+        use super::super::fresh_hygienic_ident;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_returns_ident_absent_from_reserved(
+                n in 1_u32..200_u32,
+                collisions in 0_usize..4_usize,
+            ) {
+                let base = format!("__verin_p{n}");
+                let mut reserved = BTreeSet::new();
+                let mut cur = base.clone();
+                for _ in 0..collisions {
+                    reserved.insert(cur.clone());
+                    cur.push('_');
+                }
+                let allocated = fresh_hygienic_ident(&base, &reserved).to_string();
+                prop_assert!(!reserved.contains(&allocated));
+                prop_assert_eq!(allocated, cur);
+            }
+        }
+    }
+
+    mod emit_local_masks {
+        use proptest::prelude::*;
+
+        use super::super::{emit_local_masks, hygienic_ident};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_one_fn_mask_per_identifier(n in 1_u32..200_u32) {
+                prop_assert!(emit_local_masks(&[]).is_empty());
+                let a = hygienic_ident(&format!("__verin_a{n}"));
+                let b = hygienic_ident(&format!("__verin_b{n}"));
+                let rendered = emit_local_masks(&[&a, &b]).to_string();
+                let expected_a = format!("fn __verin_a{n} () {{ }}");
+                let expected_b = format!("fn __verin_b{n} () {{ }}");
+                prop_assert!(rendered.contains(&expected_a));
+                prop_assert!(rendered.contains(&expected_b));
             }
         }
     }

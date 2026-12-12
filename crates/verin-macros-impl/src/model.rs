@@ -876,10 +876,22 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let field_names_set: std::collections::BTreeSet<String> =
         all_field_idents.iter().map(crate::unraw_ident).collect();
     let mut verus_reserved = field_names_set.clone();
+    let mut plain_reserved = field_names_set.clone();
+    plain_reserved.insert(crate::unraw_ident(name));
+    for field in &named.named {
+        crate::verus_emit::collect_token_idents(field.ty.to_token_stream(), &mut plain_reserved);
+    }
     for check in &checks {
-        if let CheckMode::FieldsWithSpec { exec_expr, spec_expr } = &check.mode {
-            crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut verus_reserved);
-            crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
+        match &check.mode {
+            CheckMode::SelfRef(expr) | CheckMode::FieldsExecOnly(expr) => {
+                crate::verus_emit::collect_token_idents(expr.clone(), &mut plain_reserved);
+            }
+            CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
+                crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut verus_reserved);
+                crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
+                crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut plain_reserved);
+                crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut plain_reserved);
+            }
         }
     }
     let verus_spec_getters =
@@ -890,14 +902,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let verus_push_step_fn = fresh_local("__verin_push_step", &verus_reserved);
     let verus_err_ident = fresh_local("__verin_err", &verus_reserved);
     let verus_actual_ident = fresh_local("__verin_actual", &verus_reserved);
-    let collector_ident = crate::hygienic_ident("__verin_collector");
-    let candidate_ident = crate::hygienic_ident("__verin_candidate");
-    let max_errors_ident = crate::hygienic_ident("__verin_max_errors");
-    let err_local = crate::hygienic_ident("__verin_err");
-    let report_local = crate::hygienic_ident("__verin_report");
-    let gen_param = crate::hygienic_ident("__verin_generator");
-    let f_var = crate::hygienic_ident("__verin_fmt");
-    let inner_var = crate::hygienic_ident("__verin_inner");
+    let collector_ident = crate::fresh_hygienic_ident("__verin_collector", &plain_reserved);
+    let candidate_ident = crate::fresh_hygienic_ident("__verin_candidate", &plain_reserved);
+    let max_errors_ident = crate::fresh_hygienic_ident("__verin_max_errors", &plain_reserved);
+    let err_local = crate::fresh_hygienic_ident("__verin_err", &plain_reserved);
+    let report_local = crate::fresh_hygienic_ident("__verin_report", &plain_reserved);
+    let gen_param = crate::fresh_hygienic_ident("__verin_generator", &plain_reserved);
+    let f_var = crate::fresh_hygienic_ident("__verin_fmt", &plain_reserved);
+    let inner_var = crate::fresh_hygienic_ident("__verin_inner", &plain_reserved);
 
     for (idx, (ident, field)) in
         named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))).enumerate()
@@ -921,8 +933,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         let ty = crate::peel_type_group(&field.ty);
-        let resolved_ty = crate::replace_self_tokens(ty.to_token_stream(), name);
-        let arg_ident = crate::hygienic_ident(&format!("__verin_arg_{idx}"));
+        let preserved_ty = crate::preserve_expr_none_groups(ty.to_token_stream());
+        let resolved_ty = crate::replace_self_tokens(preserved_ty, name);
+        let arg_ident = crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &plain_reserved);
         let mut kept_attrs = Vec::new();
         let mut field_constraint: Option<FieldConstraint> = None;
 
@@ -942,7 +955,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             (true, false) => {
                                 let expected_min = range.min();
                                 gates.push(quote! {
-                                    const _: () = assert!(
+                                    const _: () = ::core::assert!(
                                         <#resolved_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
                                         "carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed"
                                     );
@@ -952,7 +965,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             (false, true) => {
                                 let expected_max = range.max();
                                 gates.push(quote! {
-                                    const _: () = assert!(
+                                    const _: () = ::core::assert!(
                                         <#resolved_ty as ::verin::Numeric>::MAX_I128 == #expected_max,
                                         "carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed"
                                     );
@@ -1215,6 +1228,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     };
 
+    let mut mask_idents: Vec<&Ident> = vec![
+        &collector_ident,
+        &candidate_ident,
+        &max_errors_ident,
+        &err_local,
+        &report_local,
+        &f_var,
+        &inner_var,
+    ];
+    mask_idents.extend(arg_idents.iter());
+    let model_masks = crate::emit_local_masks(&mask_idents);
+
     let (struct_and_core_impl, try_new_all_body) = if verus_eligible {
         let verus_impl = emit_model_verus(
             vis,
@@ -1252,33 +1277,37 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #seal_ident: #plain_seal_ty,
                 }
 
-                impl #name {
-                    /// Fail-fast constructor enforcing every field constraint and
-                    /// cross-field invariant before constructing `Self`.
-                    ///
-                    /// # Errors
-                    ///
-                    /// Returns the first field or invariant error encountered.
-                    #[inline]
-                    #[allow(clippy::too_many_arguments)]
-                    #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
-                        #(#fast_checks)*
-                        #(#inv_fast_checks)*
-                        ::core::result::Result::Ok(Self {
-                            #(#field_idents: #arg_idents,)*
-                            #seal_ident: #plain_seal_init,
-                        })
-                    }
+                const _: () = {
+                    #model_masks
 
-                    #(#getters)*
+                    impl #name {
+                        /// Fail-fast constructor enforcing every field constraint and
+                        /// cross-field invariant before constructing `Self`.
+                        ///
+                        /// # Errors
+                        ///
+                        /// Returns the first field or invariant error encountered.
+                        #[inline]
+                        #[allow(clippy::too_many_arguments)]
+                        #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                            #(#fast_checks)*
+                            #(#inv_fast_checks)*
+                            ::core::result::Result::Ok(Self {
+                                #(#field_idents: #arg_idents,)*
+                                #seal_ident: #plain_seal_init,
+                            })
+                        }
 
-                    /// Consume the model and return its validated fields in declaration order.
-                    #[inline]
-                    #[must_use]
-                    #vis fn into_parts(self) -> #into_parts_ret {
-                        #into_parts_body
+                        #(#getters)*
+
+                        /// Consume the model and return its validated fields in declaration order.
+                        #[inline]
+                        #[must_use]
+                        #vis fn into_parts(self) -> #into_parts_ret {
+                            #into_parts_body
+                        }
                     }
-                }
+                };
             }
 
             #verus_impl
@@ -1348,28 +1377,32 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #seal_ident: #seal_ty,
             }
 
-            impl #name {
-                /// Fail-fast constructor enforcing every field constraint and
-                /// cross-field invariant in declaration order.
-                ///
-                /// # Errors
-                ///
-                /// Returns the first field or invariant error encountered.
-                #[inline]
-                #[allow(clippy::too_many_arguments)]
-                #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
-                    #try_new_body
-                }
+            const _: () = {
+                #model_masks
 
-                #(#getters)*
+                impl #name {
+                    /// Fail-fast constructor enforcing every field constraint and
+                    /// cross-field invariant in declaration order.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns the first field or invariant error encountered.
+                    #[inline]
+                    #[allow(clippy::too_many_arguments)]
+                    #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                        #try_new_body
+                    }
 
-                /// Consume the model and return its validated fields in declaration order.
-                #[inline]
-                #[must_use]
-                #vis fn into_parts(self) -> #into_parts_ret {
-                    #into_parts_body
+                    #(#getters)*
+
+                    /// Consume the model and return its validated fields in declaration order.
+                    #[inline]
+                    #[must_use]
+                    #vis fn into_parts(self) -> #into_parts_ret {
+                        #into_parts_body
+                    }
                 }
-            }
+            };
         };
         let all_body = if !any_self_ref {
             quote! {
@@ -1431,38 +1464,42 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     };
 
     let try_new_all_block = quote! {
-        impl #name {
-            /// Bounded multi-error constructor collecting up to
-            /// [`verin::DEFAULT_MAX_REPORT_ERRORS`] failures for user-facing
-            /// validation responses.
-            ///
-            /// # Errors
-            ///
-            /// Returns a [`verin::ValidationReport`] listing failing fields or
-            /// violated cross-field invariants.
-            #[inline]
-            #[allow(clippy::too_many_arguments)]
-            #vis fn try_new_all(
-                #(#arg_idents: #field_tys),*
-            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#arg_idents),*)
-            }
+        const _: () = {
+            #model_masks
 
-            /// Bounded multi-error constructor with an explicit error cap.
-            ///
-            /// # Errors
-            ///
-            /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
-            #[inline]
-            #[allow(clippy::too_many_arguments)]
-            #vis fn try_new_all_capped(
-                #max_errors_ident: ::core::primitive::usize,
-                #(#arg_idents: #field_tys),*
-            ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
-                let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
-                #try_new_all_body
+            impl #name {
+                /// Bounded multi-error constructor collecting up to
+                /// [`verin::DEFAULT_MAX_REPORT_ERRORS`] failures for user-facing
+                /// validation responses.
+                ///
+                /// # Errors
+                ///
+                /// Returns a [`verin::ValidationReport`] listing failing fields or
+                /// violated cross-field invariants.
+                #[inline]
+                #[allow(clippy::too_many_arguments)]
+                #vis fn try_new_all(
+                    #(#arg_idents: #field_tys),*
+                ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
+                    Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#arg_idents),*)
+                }
+
+                /// Bounded multi-error constructor with an explicit error cap.
+                ///
+                /// # Errors
+                ///
+                /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
+                #[inline]
+                #[allow(clippy::too_many_arguments)]
+                #vis fn try_new_all_capped(
+                    #max_errors_ident: ::core::primitive::usize,
+                    #(#arg_idents: #field_tys),*
+                ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
+                    let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
+                    #try_new_all_body
+                }
             }
-        }
+        };
     };
     let try_new_all_impl = if verus_eligible {
         quote! { ::verin::__verin_if_not_verus! { #try_new_all_block } }
@@ -1470,9 +1507,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         try_new_all_block
     };
 
-    let assert_val_fn = crate::hygienic_ident("__verin_assert_value");
-    let assert_fields_fn = crate::hygienic_ident("__verin_assert_model_fields");
-    let assert_t_param = crate::hygienic_ident("__VerinValueT");
+    let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
+    let assert_fields_fn =
+        crate::fresh_hygienic_ident("__verin_assert_model_fields", &plain_reserved);
+    let assert_t_param = crate::fresh_hygienic_ident("__VerinValueT", &plain_reserved);
 
     let err_enum_def = quote! {
         /// Domain validation error returned when constructing this model.
@@ -1501,19 +1539,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #err_enum_item
 
-        impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                match self {
-                    #(#display_arms)*
+        const _: () = {
+            #model_masks
+
+            impl ::core::fmt::Display for #err_name {
+                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        #(#display_arms)*
+                    }
                 }
             }
-        }
 
-        impl ::core::error::Error for #err_name {}
+            impl ::core::error::Error for #err_name {}
+
+            impl ::verin::Value for #name {}
+        };
 
         #struct_and_core_impl
-
-        impl ::verin::Value for #name {}
 
         #try_new_all_impl
 

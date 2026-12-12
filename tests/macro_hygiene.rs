@@ -1907,3 +1907,420 @@ mod forwarded_ref_and_value_name_hygiene {
         assert!(IfNotRefChecked::try_new_all(1).is_err());
     }
 }
+
+/// Regressions for Codex Wave 17D-2:
+/// - Delegated wire marker alias (`type __VerinWireMarker = Option<u8>`) + wrapper literally named `__VerinWireMarker`
+/// - Caller `assert!` macro shadowing with non-shadowed integer alias (`type Octet = i16`)
+/// - Local `const __verin_raw` / `const __verin_arg_0` value-namespace constants
+/// - Generated Serde declaration collisions (`__VerinVisitor`, `__VerinKeySeed`, `__VerinAccess`,
+///   `__VerinDe`, `__VerinSer`, `__VERIN_FIELDS`, `const fn __verin_serializer`)
+/// - All 6 distinct `widens_to` target pairs (const expr, macro tokens, punct spacing, raw idents, suffixes)
+/// - Forwarded `$n:expr` (`1 + 1`) inside `[u8; $n * 2]` and nested array lengths on `#[verin::model]`
+mod wave_17d2_hygiene_regressions {
+    // 1. Delegated wire marker: lossless `__VerinWireMarker` alias and wrapper named `__VerinWireMarker`.
+    #[cfg(feature = "serde")]
+    mod delegated_marker_alias {
+        use std::collections::BTreeMap;
+
+        type __VerinWireMarker = Option<u8>;
+
+        #[verin::domain(len(1..=1), no_proptest)]
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct LosslessWrapped(Vec<__VerinWireMarker>);
+
+        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct LosslessPair(Vec<LosslessWrapped>);
+
+        #[verin::domain(len_entries(1..=1), no_proptest)]
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct LosslessMap(BTreeMap<u8, __VerinWireMarker>);
+
+        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct LosslessMapPair(Vec<LosslessMap>);
+
+        mod named_marker {
+            #[verin::domain(len(1..=2), no_proptest)]
+            #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+            pub struct __VerinWireMarker(Vec<u8>);
+        }
+
+        pub fn verify() {
+            fn req<T: verin::NonNullWire>() {}
+            req::<LosslessWrapped>();
+            req::<LosslessMap>();
+            req::<named_marker::__VerinWireMarker>();
+
+            let pair = LosslessPair::try_new(vec![
+                LosslessWrapped::try_new(vec![None]).unwrap(),
+                LosslessWrapped::try_new(vec![Some(1)]).unwrap(),
+            ])
+            .unwrap();
+            let text = serde_json::to_string(&pair).unwrap();
+            assert_eq!(text, "[[null],[1]]");
+            let back: LosslessPair = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, pair);
+
+            let m1 = LosslessMap::try_new(BTreeMap::from([(0, None)])).unwrap();
+            let m2 = LosslessMap::try_new(BTreeMap::from([(0, Some(1))])).unwrap();
+            let mpair = LosslessMapPair::try_new(vec![m1, m2]).unwrap();
+            let mtext = serde_json::to_string(&mpair).unwrap();
+            let mback: LosslessMapPair = serde_json::from_str(&mtext).unwrap();
+            assert_eq!(mback, mpair);
+
+            let w = named_marker::__VerinWireMarker::try_new(vec![7]).unwrap();
+            assert_eq!(w.as_inner(), &[7]);
+
+            #[cfg(feature = "schemars")]
+            {
+                drop(schemars::schema_for!(LosslessWrapped));
+                drop(schemars::schema_for!(LosslessPair));
+                drop(schemars::schema_for!(LosslessMap));
+                drop(schemars::schema_for!(LosslessMapPair));
+                drop(schemars::schema_for!(named_marker::__VerinWireMarker));
+            }
+        }
+    }
+
+    // 2. Caller `assert!` macro with non-shadowed alias retains both bounds.
+    mod shadowed_assert_control {
+        #[allow(unused_macros)]
+        macro_rules! assert {
+            ($($t:tt)*) => {
+                ()
+            };
+        }
+
+        type Octet = i16;
+
+        #[verin::domain(-128..=1, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct SafeSmall(Octet);
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct SafeEntry {
+            #[verin(-128..=1)]
+            n: Octet,
+        }
+
+        pub fn verify() {
+            ::core::assert!(SafeSmall::try_new(-129).is_err());
+            ::core::assert!(SafeSmall::try_new(-128).is_ok());
+            ::core::assert!(SafeSmall::try_new(1).is_ok());
+            ::core::assert!(SafeSmall::try_new(2).is_err());
+
+            ::core::assert!(SafeEntry::try_new(-129).is_err());
+            ::core::assert!(SafeEntry::try_new(-128).is_ok());
+            ::core::assert!(SafeEntry::try_new(1).is_ok());
+            ::core::assert!(SafeEntry::try_new(2).is_err());
+
+            #[cfg(feature = "schemars")]
+            {
+                drop(schemars::schema_for!(SafeEntry));
+            }
+        }
+    }
+
+    // 3. Local constants named `__verin_raw` and `__verin_arg_0` do not turn parameters into patterns.
+    mod local_const_pattern_hygiene {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_raw: u8 = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_arg_0: u8 = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_f: u8 = 0;
+
+        #[verin::domain(1..=10, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NumDomain(u8);
+
+        #[verin::domain(chars(1..=8), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct StrDomain(String);
+
+        #[verin::domain(len(1..=4), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct VecDomain(Vec<u8>);
+
+        #[verin::domain(len_entries(1..=4), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct MapDomain(BTreeMap<u8, u8>);
+
+        #[verin::domain(1ms..=10s, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct DurDomain(Duration);
+
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum FlagSet {
+            #[verin(wire = "on")]
+            On,
+            #[verin(wire = "off")]
+            Off,
+        }
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ArgModel {
+            #[verin(1..=10)]
+            x: u8,
+        }
+
+        pub fn verify() {
+            assert_eq!(*NumDomain::try_new(5).unwrap().as_inner(), 5);
+            assert_eq!(StrDomain::try_new("hi".to_owned()).unwrap().as_str(), "hi");
+            assert_eq!(VecDomain::try_new(vec![1]).unwrap().as_inner(), &[1]);
+            assert_eq!(MapDomain::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
+            assert_eq!(
+                *DurDomain::try_new(Duration::from_millis(5)).unwrap().as_inner(),
+                Duration::from_millis(5)
+            );
+            assert_eq!(FlagSet::parse("on").unwrap(), FlagSet::On);
+            assert_eq!(*ArgModel::try_new(3).unwrap().x(), 3);
+
+            #[cfg(feature = "schemars")]
+            {
+                drop(schemars::schema_for!(VecDomain));
+                drop(schemars::schema_for!(MapDomain));
+                drop(schemars::schema_for!(ArgModel));
+            }
+        }
+    }
+
+    // 4. Generated Serde declaration collisions: `__VerinVisitor`, `__VerinKeySeed`, `__VerinAccess`,
+    //    `__VerinDe`, `__VerinSer`, `__VERIN_FIELDS`, `const fn __verin_serializer`, and model named `__VerinVisitor`.
+    mod serde_name_capture {
+        type __VerinVisitor = u8;
+        type __VerinKeySeed = u8;
+        type __VerinAccess = u8;
+        type __VerinDe = u8;
+        type __VerinSer = u8;
+        const __VERIN_FIELDS: usize = 2;
+        const fn __verin_serializer() -> usize {
+            2
+        }
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct CollidingFieldAliases {
+            #[verin(1..=10)]
+            a: __VerinVisitor,
+            #[verin(1..=10)]
+            b: __VerinKeySeed,
+            #[verin(1..=10)]
+            c: __VerinAccess,
+            d: [u8; __VERIN_FIELDS],
+            e: [u8; __verin_serializer()],
+        }
+
+        #[verin::domain(len(1..=2), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct DeVec(Vec<__VerinDe>);
+
+        #[verin::domain(len(1..=2), no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct SerVec(Vec<__VerinSer>);
+
+        mod named_visitor {
+            #[verin::model(no_proptest)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct __VerinVisitor {
+                #[verin(1..=10)]
+                n: u8,
+            }
+        }
+
+        pub fn verify() {
+            let m = CollidingFieldAliases::try_new(1, 2, 3, [4, 5], [6, 7]).unwrap();
+            assert_eq!(*m.a(), 1);
+            assert_eq!(DeVec::try_new(vec![3]).unwrap().as_inner(), &[3]);
+            assert_eq!(SerVec::try_new(vec![4]).unwrap().as_inner(), &[4]);
+            let nv = named_visitor::__VerinVisitor::try_new(5).unwrap();
+            assert_eq!(*nv.n(), 5);
+
+            #[cfg(feature = "serde")]
+            {
+                let json = serde_json::to_string(&m).unwrap();
+                let back: CollidingFieldAliases = serde_json::from_str(&json).unwrap();
+                assert_eq!(back, m);
+
+                let vjson = serde_json::to_string(&nv).unwrap();
+                let vback: named_visitor::__VerinVisitor = serde_json::from_str(&vjson).unwrap();
+                assert_eq!(vback, nv);
+            }
+
+            #[cfg(feature = "schemars")]
+            {
+                drop(schemars::schema_for!(CollidingFieldAliases));
+                drop(schemars::schema_for!(DeVec));
+                drop(schemars::schema_for!(SerVec));
+                drop(schemars::schema_for!(named_visitor::__VerinVisitor));
+            }
+        }
+    }
+
+    // 5. All 6 distinct `widens_to` target pairs must not collide as duplicates.
+    mod distinct_widens_to_targets {
+        #[verin::domain(0..=10, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct WideA(u8);
+
+        #[verin::domain(0..=20, no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct WideB(u8);
+
+        #[allow(non_upper_case_globals)]
+        const trueasusize: usize = 0;
+        pub struct Tag<const N: usize>;
+        pub trait Choose {
+            type Wide;
+        }
+        impl Choose for Tag<1> {
+            type Wide = WideA;
+        }
+        impl Choose for Tag<0> {
+            type Wide = WideB;
+        }
+
+        macro_rules! pick_two {
+            (a b) => {
+                WideA
+            };
+            (ab) => {
+                WideB
+            };
+        }
+        macro_rules! pick_inner {
+            ([a b]) => {
+                WideA
+            };
+            ([ab]) => {
+                WideB
+            };
+        }
+        macro_rules! pick_punct {
+            (= >) => {
+                WideA
+            };
+            (=>) => {
+                WideB
+            };
+        }
+        macro_rules! pick_raw {
+            (r#ab) => {
+                WideA
+            };
+            (ab) => {
+                WideB
+            };
+        }
+        macro_rules! pick_suffix {
+            (1 u8) => {
+                WideA
+            };
+            (1u8) => {
+                WideB
+            };
+        }
+
+        #[verin::domain(
+            1..=5,
+            widens_to(<Tag<{ true as usize }> as Choose>::Wide, <Tag<{ trueasusize }> as Choose>::Wide),
+            no_proptest
+        )]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FiveConst(u8);
+
+        #[verin::domain(1..=5, widens_to(pick_two!(a b), pick_two!(ab)), no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FiveTwo(u8);
+
+        #[verin::domain(1..=5, widens_to(pick_inner!([a b]), pick_inner!([ab])), no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FiveInner(u8);
+
+        #[verin::domain(1..=5, widens_to(pick_punct!(= >), pick_punct!(=>)), no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FivePunct(u8);
+
+        #[verin::domain(1..=5, widens_to(pick_raw!(r#ab), pick_raw!(ab)), no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FiveRaw(u8);
+
+        #[verin::domain(1..=5, widens_to(pick_suffix!(1 u8), pick_suffix!(1u8)), no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FiveSuffix(u8);
+
+        pub fn verify() {
+            let a: WideA = FiveConst::try_new(2).unwrap().into();
+            let b: WideB = FiveConst::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+
+            let a: WideA = FiveTwo::try_new(2).unwrap().into();
+            let b: WideB = FiveTwo::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+
+            let a: WideA = FiveInner::try_new(2).unwrap().into();
+            let b: WideB = FiveInner::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+
+            let a: WideA = FivePunct::try_new(2).unwrap().into();
+            let b: WideB = FivePunct::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+
+            let a: WideA = FiveRaw::try_new(2).unwrap().into();
+            let b: WideB = FiveRaw::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+
+            let a: WideA = FiveSuffix::try_new(2).unwrap().into();
+            let b: WideB = FiveSuffix::try_new(4).unwrap().into();
+            assert_eq!((a.into_inner(), b.into_inner()), (2, 4));
+        }
+    }
+
+    // 6. Forwarded macro expression inside array length preserves operator precedence.
+    mod forwarded_array_len {
+        macro_rules! make_arr_model {
+            ($n:expr, $m:expr) => {
+                #[verin::model(no_proptest)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                pub struct ArrModel {
+                    #[verin(1..=2)]
+                    x: u8,
+                    a: [u8; $n * 2],
+                    nested: [[u8; $n * 2]; $m * 2],
+                }
+            };
+        }
+
+        make_arr_model!(1 + 1, 1 + 2);
+
+        pub fn verify() {
+            let m = ArrModel::try_new(1, [0; 4], [[1; 4]; 6]).unwrap();
+            assert_eq!(m.a().len(), 4);
+            assert_eq!(m.nested().len(), 6);
+            assert_eq!(m.nested()[0].len(), 4);
+
+            #[cfg(feature = "schemars")]
+            {
+                drop(schemars::schema_for!(ArrModel));
+            }
+        }
+    }
+
+    #[test]
+    fn wave_17d2_hygiene_and_precedence_regressions_hold() {
+        #[cfg(feature = "serde")]
+        delegated_marker_alias::verify();
+        shadowed_assert_control::verify();
+        local_const_pattern_hygiene::verify();
+        serde_name_capture::verify();
+        distinct_widens_to_targets::verify();
+        forwarded_array_len::verify();
+    }
+}

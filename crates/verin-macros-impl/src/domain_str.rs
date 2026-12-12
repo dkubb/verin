@@ -871,6 +871,21 @@ pub fn expand_string_domain(
     let refined_var = crate::hygienic_ident("__verin_refined");
     let err_var = crate::hygienic_ident("__verin_err");
     let inner_var = crate::hygienic_ident("__verin_inner");
+    let actual_mask = crate::hygienic_ident("__verin_actual");
+    let byte_offset_mask = crate::hygienic_ident("__verin_byte_offset");
+    let byte_mask = crate::hygienic_ident("__verin_byte");
+    let ch_mask = crate::hygienic_ident("__verin_ch");
+    let local_masks = crate::emit_local_masks(&[
+        &f_var,
+        &raw_var,
+        &refined_var,
+        &err_var,
+        &inner_var,
+        &actual_mask,
+        &byte_offset_mask,
+        &byte_mask,
+        &ch_mask,
+    ]);
     let fold_fn = crate::hygienic_ident("__verin_fold");
     let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
     let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
@@ -1163,41 +1178,45 @@ pub fn expand_string_domain(
             #[repr(transparent)]
             #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
 
-            impl<'a> #ref_name<'a> {
-                /// Validate a borrowed `&str` directly with zero heap allocation.
-                ///
-                /// # Errors
-                ///
-                /// Returns an error variant when `raw` violates the domain invariant.
-                #[inline]
-                #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, #ref_err_ty> {
-                    #fold_helper
-                    #ref_fold_helper
-                    ::core::result::Result::map_err(
-                        ::core::result::Result::map(
-                            ::verin::Refined::<&'a ::core::primitive::str, #rule_ty>::try_new(#raw_var),
-                            Self,
-                        ),
-                        #ref_map_fn,
-                    )
+            const _: () = {
+                #local_masks
+
+                impl<'a> #ref_name<'a> {
+                    /// Validate a borrowed `&str` directly with zero heap allocation.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns an error variant when `raw` violates the domain invariant.
+                    #[inline]
+                    #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, #ref_err_ty> {
+                        #fold_helper
+                        #ref_fold_helper
+                        ::core::result::Result::map_err(
+                            ::core::result::Result::map(
+                                ::verin::Refined::<&'a ::core::primitive::str, #rule_ty>::try_new(#raw_var),
+                                Self,
+                            ),
+                            #ref_map_fn,
+                        )
+                    }
+
+                    /// Borrow the validated string slice.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn as_str(&self) -> &'a ::core::primitive::str {
+                        *::verin::Refined::as_inner(&self.0)
+                    }
                 }
 
-                /// Borrow the validated string slice.
-                #[inline]
-                #[must_use]
-                #vis const fn as_str(&self) -> &'a ::core::primitive::str {
-                    *::verin::Refined::as_inner(&self.0)
+                impl #name {
+                    /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+                    #[inline]
+                    #[must_use]
+                    #vis fn as_domain_ref(&self) -> #ref_name<'_> {
+                        #ref_name(::verin::Refined::as_str_refined(&self.0))
+                    }
                 }
-            }
-
-            impl #name {
-                /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
-                #[inline]
-                #[must_use]
-                #vis fn as_domain_ref(&self) -> #ref_name<'_> {
-                    #ref_name(::verin::Refined::as_str_refined(&self.0))
-                }
-            }
+            };
         };
         let gated_borrowed = if verus_enabled {
             quote! { ::verin::__verin_if_not_verus! { #plain_borrowed_struct_and_impl } }
@@ -1232,40 +1251,45 @@ pub fn expand_string_domain(
         };
         quote! {
             #gated_borrowed
-            #ref_err_trait_impls
 
-            impl ::verin::Value for #ref_name<'_> {}
+            const _: () = {
+                #local_masks
 
-            impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
-                #[inline]
-                fn as_ref(&self) -> &::core::primitive::str {
-                    Self::as_str(self)
+                #ref_err_trait_impls
+
+                impl ::verin::Value for #ref_name<'_> {}
+
+                impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
+                    #[inline]
+                    fn as_ref(&self) -> &::core::primitive::str {
+                        Self::as_str(self)
+                    }
                 }
-            }
 
-            impl ::core::borrow::Borrow<::core::primitive::str> for #ref_name<'_> {
-                #[inline]
-                fn borrow(&self) -> &::core::primitive::str {
-                    Self::as_str(self)
+                impl ::core::borrow::Borrow<::core::primitive::str> for #ref_name<'_> {
+                    #[inline]
+                    fn borrow(&self) -> &::core::primitive::str {
+                        Self::as_str(self)
+                    }
                 }
-            }
 
-            impl ::core::fmt::Display for #ref_name<'_> {
-                #[inline]
-                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    ::core::fmt::Formatter::write_str(#f_var, Self::as_str(self))
+                impl ::core::fmt::Display for #ref_name<'_> {
+                    #[inline]
+                    fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        ::core::fmt::Formatter::write_str(#f_var, Self::as_str(self))
+                    }
                 }
-            }
 
-            #[allow(clippy::infallible_try_from)]
-            impl<'a> ::core::convert::TryFrom<&'a ::core::primitive::str> for #ref_name<'a> {
-                type Error = #ref_err_ty;
+                #[allow(clippy::infallible_try_from)]
+                impl<'a> ::core::convert::TryFrom<&'a ::core::primitive::str> for #ref_name<'a> {
+                    type Error = #ref_err_ty;
 
-                #[inline]
-                fn try_from(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(#raw_var)
+                    #[inline]
+                    fn try_from(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#raw_var)
+                    }
                 }
-            }
+            };
         }
     } else {
         quote! {}
@@ -1276,43 +1300,47 @@ pub fn expand_string_domain(
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<::verin::__private::String, #rule_ty>);
 
-        #[allow(clippy::same_name_method)]
-        impl #name {
-            /// Validate `raw` against the domain invariant and construct `Self`.
-            ///
-            /// # Errors
-            ///
-            /// Returns an error variant when `raw` violates the domain invariant.
-            #[inline]
-            #vis fn try_new(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
-                #fold_helper
-                ::core::result::Result::map_err(
-                    ::core::result::Result::map(#try_new_call, Self),
-                    #map_fn,
-                )
-            }
+        const _: () = {
+            #local_masks
 
-            /// Zero-cost shared `&str` borrow of the validated string.
-            #[inline]
-            #[must_use]
-            #vis fn as_str(&self) -> &::core::primitive::str {
-                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
-            }
+            #[allow(clippy::same_name_method)]
+            impl #name {
+                /// Validate `raw` against the domain invariant and construct `Self`.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error variant when `raw` violates the domain invariant.
+                #[inline]
+                #vis fn try_new(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
+                    #fold_helper
+                    ::core::result::Result::map_err(
+                        ::core::result::Result::map(#try_new_call, Self),
+                        #map_fn,
+                    )
+                }
 
-            /// Zero-cost shared borrow of the underlying `String`.
-            #[inline]
-            #[must_use]
-            #vis const fn as_inner(&self) -> &::verin::__private::String {
-                ::verin::Refined::as_inner(&self.0)
-            }
+                /// Zero-cost shared `&str` borrow of the validated string.
+                #[inline]
+                #[must_use]
+                #vis fn as_str(&self) -> &::core::primitive::str {
+                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                }
 
-            /// Consume this domain value and return the underlying `String`.
-            #[inline]
-            #[must_use]
-            #vis fn into_inner(self) -> ::verin::__private::String {
-                ::verin::Refined::into_inner(self.0)
+                /// Zero-cost shared borrow of the underlying `String`.
+                #[inline]
+                #[must_use]
+                #vis const fn as_inner(&self) -> &::verin::__private::String {
+                    ::verin::Refined::as_inner(&self.0)
+                }
+
+                /// Consume this domain value and return the underlying `String`.
+                #[inline]
+                #[must_use]
+                #vis fn into_inner(self) -> ::verin::__private::String {
+                    ::verin::Refined::into_inner(self.0)
+                }
             }
-        }
+        };
     };
 
     let (struct_and_impl, verus_block) =
@@ -1369,119 +1397,123 @@ pub fn expand_string_domain(
             #(#err_variants)*
         }
 
-        impl ::core::fmt::Display for #err_name {
-            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                match self {
-                    #(#display_arms)*
-                }
-            }
-        }
-
-        impl ::core::error::Error for #err_name {}
-
         #struct_and_impl
         #verus_block
 
-        impl ::verin::Value for #name {}
+        const _: () = {
+            #local_masks
 
-        impl ::verin::DomainType for #name {
-            type Raw = ::verin::__private::String;
-            type Predicate = #rule_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
+            impl ::core::fmt::Display for #err_name {
+                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        #(#display_arms)*
+                    }
+                }
             }
 
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
+            impl ::core::error::Error for #err_name {}
+
+            impl ::verin::Value for #name {}
+
+            impl ::verin::DomainType for #name {
+                type Raw = ::verin::__private::String;
+                type Predicate = #rule_ty;
+                type Error = #err_name;
+
+                #[inline]
+                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
+
+                #[inline]
+                fn as_inner(&self) -> &Self::Raw {
+                    Self::as_inner(self)
+                }
+
+                #[inline]
+                fn into_inner(self) -> Self::Raw {
+                    Self::into_inner(self)
+                }
+
+                #[inline]
+                fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                    &self.0
+                }
+
+                #[inline]
+                fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                    self.0
+                }
+
+                #[inline]
+                fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                    Self(#refined_var)
+                }
+
+                #[inline]
+                fn schema() -> ::verin::Schema {
+                    #schema_expr
+                }
+                #sample_hint_method
             }
 
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
+            impl ::core::convert::AsRef<::core::primitive::str> for #name {
+                #[inline]
+                fn as_ref(&self) -> &::core::primitive::str {
+                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                }
             }
 
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
+            impl ::core::borrow::Borrow<::core::primitive::str> for #name {
+                #[inline]
+                fn borrow(&self) -> &::core::primitive::str {
+                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                }
             }
 
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
+            impl ::core::fmt::Display for #name {
+                #[inline]
+                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Formatter::write_str(
+                        #f_var,
+                        ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
+                    )
+                }
             }
 
-            #[inline]
-            fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                Self(#refined_var)
+            #[allow(clippy::infallible_try_from)]
+            impl ::core::convert::TryFrom<::verin::__private::String> for #name {
+                type Error = #err_name;
+
+                #[inline]
+                fn try_from(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
             }
 
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                #schema_expr
+            #[allow(clippy::infallible_try_from)]
+            impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
+                type Error = #err_name;
+
+                #[inline]
+                fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(
+                        <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
+                    )
+                }
             }
-            #sample_hint_method
-        }
 
-        impl ::core::convert::AsRef<::core::primitive::str> for #name {
-            #[inline]
-            fn as_ref(&self) -> &::core::primitive::str {
-                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+            impl ::core::str::FromStr for #name {
+                type Err = #err_name;
+
+                #[inline]
+                fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                    Self::try_new(
+                        <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
+                    )
+                }
             }
-        }
-
-        impl ::core::borrow::Borrow<::core::primitive::str> for #name {
-            #[inline]
-            fn borrow(&self) -> &::core::primitive::str {
-                ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Formatter::write_str(
-                    #f_var,
-                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
-                )
-            }
-        }
-
-        #[allow(clippy::infallible_try_from)]
-        impl ::core::convert::TryFrom<::verin::__private::String> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
-            }
-        }
-
-        #[allow(clippy::infallible_try_from)]
-        impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(
-                    <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
-                )
-            }
-        }
-
-        impl ::core::str::FromStr for #name {
-            type Err = #err_name;
-
-            #[inline]
-            fn from_str(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
-                Self::try_new(
-                    <::verin::__private::String as ::core::convert::From<&::core::primitive::str>>::from(#raw_var),
-                )
-            }
-        }
+        };
 
         #borrowed_block
         #serde_impls

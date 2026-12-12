@@ -167,10 +167,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let ext_eq = verus_ext_eq();
     let view_spec_vis =
         if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
-    let raw_var = crate::hygienic_ident("__verin_raw");
-    let idx_var = crate::hygienic_ident("__verin_idx");
-    let val_var = crate::hygienic_ident("__verin_v");
-    let fmt_var = crate::hygienic_ident("__verin_f");
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let idx_var = crate::fresh_hygienic_ident("__verin_idx", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_v", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let local_masks = crate::emit_local_masks(&[&raw_var, &idx_var, &val_var, &fmt_var]);
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -377,172 +380,176 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         impl ::verin::Value for #name {}
 
-        #[allow(clippy::same_name_method)]
-        impl #name {
-            /// Canonical wire string for this variant.
-            #[inline]
-            #[must_use]
-            #vis const fn as_str(self) -> &'static ::core::primitive::str {
-                match self {
-                    #(Self::#idents => #wires,)*
-                }
-            }
+        const _: () = {
+            #local_masks
 
-            /// All variants in declaration order.
-            #[inline]
-            #[must_use]
-            #vis const fn members() -> &'static [Self] {
-                &[#(Self::#idents,)*]
-            }
-
-            /// Parse a canonical wire string into a member of `Self`.
-            ///
-            /// # Errors
-            ///
-            /// Returns [`::verin::ClosedSetError`] when `raw` does not match any variant.
-            #[inline]
-            #vis fn parse(
-                #raw_var: &::core::primitive::str,
-            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                match #raw_var {
-                    #(#wires => ::core::result::Result::Ok(Self::#idents),)*
-                    _ => ::core::result::Result::Err(::verin::ClosedSetError::new(#raw_var)),
-                }
-            }
-        }
-
-        ::verin::__verin_if_not_verus! {
+            #[allow(clippy::same_name_method)]
             impl #name {
-                /// Proof-carrying zero-based index in `0..COUNT`.
+                /// Canonical wire string for this variant.
                 #[inline]
                 #[must_use]
-                #vis const fn refined_index(
-                    self,
-                ) -> ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>> {
+                #vis const fn as_str(self) -> &'static ::core::primitive::str {
                     match self {
-                        #(Self::#idents => {
-                            const IDX: ::verin::Refined<
-                                ::core::primitive::usize,
-                                ::verin::IndexBelow<#count>,
-                            > = match ::verin::Refined::<
-                                ::core::primitive::usize,
-                                ::verin::IndexBelow<#count>,
-                            >::const_try_new(#indices) {
-                                ::core::result::Result::Ok(#val_var) => #val_var,
-                                ::core::result::Result::Err(_) => ::core::panic!("closed_set index < COUNT"),
-                            };
-                            IDX
-                        })*
+                        #(Self::#idents => #wires,)*
                     }
                 }
 
-                /// Zero-based variant index in `0..COUNT` (dual-mode parity with Verus).
+                /// All variants in declaration order.
                 #[inline]
                 #[must_use]
-                #vis const fn verus_index(&self) -> ::core::primitive::usize {
+                #vis const fn members() -> &'static [Self] {
+                    &[#(Self::#idents,)*]
+                }
+
+                /// Parse a canonical wire string into a member of `Self`.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`::verin::ClosedSetError`] when `raw` does not match any variant.
+                #[inline]
+                #vis fn parse(
+                    #raw_var: &::core::primitive::str,
+                ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                    match #raw_var {
+                        #(#wires => ::core::result::Result::Ok(Self::#idents),)*
+                        _ => ::core::result::Result::Err(::verin::ClosedSetError::new(#raw_var)),
+                    }
+                }
+            }
+
+            ::verin::__verin_if_not_verus! {
+                impl #name {
+                    /// Proof-carrying zero-based index in `0..COUNT`.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn refined_index(
+                        self,
+                    ) -> ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>> {
+                        match self {
+                            #(Self::#idents => {
+                                const IDX: ::verin::Refined<
+                                    ::core::primitive::usize,
+                                    ::verin::IndexBelow<#count>,
+                                > = match ::verin::Refined::<
+                                    ::core::primitive::usize,
+                                    ::verin::IndexBelow<#count>,
+                                >::const_try_new(#indices) {
+                                    ::core::result::Result::Ok(#val_var) => #val_var,
+                                    ::core::result::Result::Err(_) => ::core::panic!("closed_set index < COUNT"),
+                                };
+                                IDX
+                            })*
+                        }
+                    }
+
+                    /// Zero-based variant index in `0..COUNT` (dual-mode parity with Verus).
+                    #[inline]
+                    #[must_use]
+                    #vis const fn verus_index(&self) -> ::core::primitive::usize {
+                        match self {
+                            #(Self::#idents => #indices,)*
+                        }
+                    }
+
+                    /// Checked lookup from zero-based index to variant (dual-mode parity with Verus).
+                    #[inline]
+                    #[must_use]
+                    #vis const fn verus_from_index(
+                        #idx_var: ::core::primitive::usize,
+                    ) -> ::core::option::Option<Self> {
+                        match #idx_var {
+                            #(#indices => ::core::option::Option::Some(Self::#idents),)*
+                            _ => ::core::option::Option::None,
+                        }
+                    }
+
+                    /// Canonical wire bytes for this variant (dual-mode parity with Verus).
+                    #[inline]
+                    #[must_use]
+                    #vis const fn verus_as_bytes(&self) -> &'static [::core::primitive::u8] {
+                        ::core::primitive::str::as_bytes(Self::as_str(*self))
+                    }
+
+                    /// Canonical wire-byte parser (dual-mode parity with Verus).
+                    #[inline]
+                    #[must_use]
+                    #vis fn verus_parse_bytes(
+                        #raw_var: &[::core::primitive::u8],
+                    ) -> ::core::option::Option<Self> {
+                        #(
+                            if ::verin::bytes_eq(#raw_var, #wire_byte_lits) {
+                                return ::core::option::Option::Some(Self::#idents);
+                            }
+                        )*
+                        ::core::option::Option::None
+                    }
+                }
+            }
+
+            impl ::verin::ClosedSet for #name {
+                const COUNT: ::core::primitive::usize = #count;
+
+                #[inline]
+                fn index(self) -> ::core::primitive::usize {
                     match self {
                         #(Self::#idents => #indices,)*
                     }
                 }
 
-                /// Checked lookup from zero-based index to variant (dual-mode parity with Verus).
                 #[inline]
-                #[must_use]
-                #vis const fn verus_from_index(
-                    #idx_var: ::core::primitive::usize,
-                ) -> ::core::option::Option<Self> {
-                    match #idx_var {
-                        #(#indices => ::core::option::Option::Some(Self::#idents),)*
-                        _ => ::core::option::Option::None,
-                    }
+                fn as_str(self) -> &'static ::core::primitive::str {
+                    Self::as_str(self)
                 }
 
-                /// Canonical wire bytes for this variant (dual-mode parity with Verus).
                 #[inline]
-                #[must_use]
-                #vis const fn verus_as_bytes(&self) -> &'static [::core::primitive::u8] {
-                    ::core::primitive::str::as_bytes(Self::as_str(*self))
+                fn members() -> &'static [Self] {
+                    Self::members()
                 }
 
-                /// Canonical wire-byte parser (dual-mode parity with Verus).
                 #[inline]
-                #[must_use]
-                #vis fn verus_parse_bytes(
-                    #raw_var: &[::core::primitive::u8],
-                ) -> ::core::option::Option<Self> {
-                    #(
-                        if ::verin::bytes_eq(#raw_var, #wire_byte_lits) {
-                            return ::core::option::Option::Some(Self::#idents);
-                        }
-                    )*
-                    ::core::option::Option::None
-                }
-            }
-        }
-
-        impl ::verin::ClosedSet for #name {
-            const COUNT: ::core::primitive::usize = #count;
-
-            #[inline]
-            fn index(self) -> ::core::primitive::usize {
-                match self {
-                    #(Self::#idents => #indices,)*
+                fn parse(
+                    #raw_var: &::core::primitive::str,
+                ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                    Self::parse(#raw_var)
                 }
             }
 
-            #[inline]
-            fn as_str(self) -> &'static ::core::primitive::str {
-                Self::as_str(self)
+            impl ::core::convert::AsRef<::core::primitive::str> for #name {
+                #[inline]
+                fn as_ref(&self) -> &::core::primitive::str {
+                    Self::as_str(*self)
+                }
             }
 
-            #[inline]
-            fn members() -> &'static [Self] {
-                Self::members()
+            impl ::core::fmt::Display for #name {
+                #[inline]
+                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Formatter::write_str(#fmt_var, Self::as_str(*self))
+                }
             }
 
-            #[inline]
-            fn parse(
-                #raw_var: &::core::primitive::str,
-            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(#raw_var)
+            impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
+                type Error = ::verin::ClosedSetError<Self>;
+
+                #[inline]
+                fn try_from(
+                    #raw_var: &::core::primitive::str,
+                ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                    Self::parse(#raw_var)
+                }
             }
-        }
 
-        impl ::core::convert::AsRef<::core::primitive::str> for #name {
-            #[inline]
-            fn as_ref(&self) -> &::core::primitive::str {
-                Self::as_str(*self)
+            impl ::core::str::FromStr for #name {
+                type Err = ::verin::ClosedSetError<Self>;
+
+                #[inline]
+                fn from_str(
+                    #raw_var: &::core::primitive::str,
+                ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
+                    Self::parse(#raw_var)
+                }
             }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Formatter::write_str(#fmt_var, Self::as_str(*self))
-            }
-        }
-
-        impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
-            type Error = ::verin::ClosedSetError<Self>;
-
-            #[inline]
-            fn try_from(
-                #raw_var: &::core::primitive::str,
-            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(#raw_var)
-            }
-        }
-
-        impl ::core::str::FromStr for #name {
-            type Err = ::verin::ClosedSetError<Self>;
-
-            #[inline]
-            fn from_str(
-                #raw_var: &::core::primitive::str,
-            ) -> ::core::result::Result<Self, ::verin::ClosedSetError<Self>> {
-                Self::parse(#raw_var)
-            }
-        }
+        };
 
         #serde_impls
         #schema_impls

@@ -1,0 +1,35 @@
+error[E0080]: evaluation panicked: carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:18:1
+   |
+18 | #[verin::domain(-128..=1, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:21:1
+   |
+21 | #[verin::domain(-1..=127, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: unsigned integer carrier expected; shadowed signed type alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:24:1
+   |
+24 | #[verin::domain(0..=1, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:24:1
+   |
+24 | #[verin::domain(0..=1, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:27:1
+   |
+27 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed
+  --> tests/ui/reject_shadowed_assert_canonical_guard.rs:33:1
+   |
+33 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

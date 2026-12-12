@@ -54,6 +54,7 @@ impl Parse for DomainArgs {
         let mut num_constraint: Option<NumericConstraint> = None;
         let mut dur_constraint: Option<DurationConstraint> = None;
         let mut widens_to: Vec<Type> = Vec::new();
+        let mut widens_to_keys = std::collections::BTreeSet::<String>::new();
         let mut str_norms = Vec::new();
         let mut str_preds = Vec::new();
         let mut borrowed: Option<Ident> = None;
@@ -113,13 +114,11 @@ impl Parse for DomainArgs {
                         for target in targets {
                             let normalized = crate::peel_type_wrappers(&target).clone();
                             let key = crate::canonical_type_key(&normalized);
-                            if widens_to
-                                .iter()
-                                .any(|existing| crate::canonical_type_key(existing) == key)
-                            {
+                            if !widens_to_keys.insert(key) {
+                                let display = quote!(#normalized).to_string();
                                 return Err(syn::Error::new(
                                     target.span(),
-                                    format!("duplicate `widens_to` target `{key}`"),
+                                    format!("duplicate `widens_to` target `{display}`"),
                                 ));
                             }
                             widens_to.push(normalized);
@@ -604,7 +603,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             (
                 NumericConstraint::AtMost(range.max()),
                 quote! {
-                    const _: () = assert!(
+                    const _: () = ::core::assert!(
                         <#inner_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
                         "carrier minimum does not match canonicalized lower bound; shadowed primitive alias is not allowed"
                     );
@@ -618,7 +617,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             (
                 NumericConstraint::AtLeast(range.min()),
                 quote! {
-                    const _: () = assert!(
+                    const _: () = ::core::assert!(
                         <#inner_ty as ::verin::Numeric>::MAX_I128 == #expected_max,
                         "carrier maximum does not match canonicalized upper bound; shadowed primitive alias is not allowed"
                     );
@@ -628,15 +627,31 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         other => (other, TokenStream::new()),
     };
 
-    let raw_var = crate::hygienic_ident("__verin_raw");
-    let refined_var = crate::hygienic_ident("__verin_refined");
-    let val_var = crate::hygienic_ident("__verin_val");
-    let fmt_var = crate::hygienic_ident("__verin_f");
-    let arr_var = crate::hygienic_ident("__verin_array");
-    let rhs_var = crate::hygienic_ident("__verin_rhs");
-    let idx_var = crate::hygienic_ident("__verin_idx");
-    let str_var = crate::hygienic_ident("__verin_s");
-    let elem_ty_param = crate::hygienic_ident("__VerinT");
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
+    for target in &widens_to {
+        crate::verus_emit::collect_token_idents(quote!(#target), &mut reserved);
+    }
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let arr_var = crate::fresh_hygienic_ident("__verin_array", &reserved);
+    let rhs_var = crate::fresh_hygienic_ident("__verin_rhs", &reserved);
+    let idx_var = crate::fresh_hygienic_ident("__verin_idx", &reserved);
+    let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
+    let elem_ty_param = crate::fresh_hygienic_ident("__VerinT", &reserved);
+    let local_masks = crate::emit_local_masks(&[
+        &raw_var,
+        &refined_var,
+        &val_var,
+        &fmt_var,
+        &arr_var,
+        &rhs_var,
+        &idx_var,
+        &str_var,
+    ]);
 
     let (pred_ty, gate_ty, err_def, try_new_map, verus_try_new_map, extra_methods) =
         match constraint {
@@ -662,20 +677,24 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                             },
                         }
 
-                        impl ::core::fmt::Display for #err_name {
-                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                match self {
-                                    Self::BelowMin { value: #val_var } => {
-                                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
-                                    }
-                                    Self::AboveMax { value: #val_var } => {
-                                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                        const _: () = {
+                            #local_masks
+
+                            impl ::core::fmt::Display for #err_name {
+                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                    match self {
+                                        Self::BelowMin { value: #val_var } => {
+                                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                                        }
+                                        Self::AboveMax { value: #val_var } => {
+                                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        impl ::core::error::Error for #err_name {}
+                            impl ::core::error::Error for #err_name {}
+                        };
                     },
                     quote! {
                         match ::verin::Refined::<#inner_ty, ::verin::Within<#min, #max>>::const_try_new(#raw_var) {
@@ -717,17 +736,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         },
                     }
 
-                    impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                            match self {
-                                Self::BelowMin { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::BelowMin { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    impl ::core::error::Error for #err_name {}
+                        impl ::core::error::Error for #err_name {}
+                    };
                 },
                 quote! {
                     match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#min>>::const_try_new(#raw_var) {
@@ -762,17 +785,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         },
                     }
 
-                    impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                            match self {
-                                Self::AboveMax { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::AboveMax { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    impl ::core::error::Error for #err_name {}
+                        impl ::core::error::Error for #err_name {}
+                    };
                 },
                 quote! {
                     match ::verin::Refined::<#inner_ty, ::verin::AtMost<#max>>::const_try_new(#raw_var) {
@@ -809,17 +836,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                             },
                         }
 
-                        impl ::core::fmt::Display for #err_name {
-                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                match self {
-                                    Self::OutOfRange { value: #val_var } => {
-                                        ::core::write!(#fmt_var, "index {} is out of range", #val_var)
+                        const _: () = {
+                            #local_masks
+
+                            impl ::core::fmt::Display for #err_name {
+                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                    match self {
+                                        Self::OutOfRange { value: #val_var } => {
+                                            ::core::write!(#fmt_var, "index {} is out of range", #val_var)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        impl ::core::error::Error for #err_name {}
+                            impl ::core::error::Error for #err_name {}
+                        };
                     },
                     quote! {
                         match ::verin::Refined::<::core::primitive::usize, ::verin::IndexBelow<#n>>::const_try_new(#raw_var) {
@@ -990,7 +1021,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         (
             IntSignedness::Unsigned,
             quote! {
-                const _: () = assert!(
+                const _: () = ::core::assert!(
                     <#inner_ty as ::verin::Numeric>::MIN_I128 == 0,
                     "unsigned integer carrier expected; shadowed signed type alias is not allowed"
                 );
@@ -1026,143 +1057,151 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #err_def
 
         ::verin::__verin_if_not_verus! {
-            #[allow(clippy::same_name_method)]
-            impl #name {
-                /// Validate `raw` against the domain invariant and construct `Self`.
-                ///
-                /// # Errors
-                ///
-                /// Returns an error variant when `raw` violates the domain invariant.
-                #[inline]
-                #vis const fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                    #try_new_map
-                }
+            const _: () = {
+                #local_masks
 
-                /// Compile-time checked constant constructor.
-                ///
-                /// Invalid constants fail to compile with zero runtime overhead.
-                #[inline]
-                #[must_use]
-                #vis const fn const_new<const N: #inner_ty>() -> Self {
-                    Self(const {
-                        #[allow(clippy::panic)]
-                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
-                            ::core::result::Result::Ok(#val_var) => #val_var,
-                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                        }
-                    })
-                }
+                #[allow(clippy::same_name_method)]
+                impl #name {
+                    /// Validate `raw` against the domain invariant and construct `Self`.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns an error variant when `raw` violates the domain invariant.
+                    #[inline]
+                    #vis const fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                        #try_new_map
+                    }
 
-                /// Zero-cost shared borrow of the underlying value.
-                #[inline]
-                #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
-                    ::verin::Refined::as_inner(&self.0)
-                }
+                    /// Compile-time checked constant constructor.
+                    ///
+                    /// Invalid constants fail to compile with zero runtime overhead.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn const_new<const N: #inner_ty>() -> Self {
+                        Self(const {
+                            #[allow(clippy::panic)]
+                            match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
+                                ::core::result::Result::Ok(#val_var) => #val_var,
+                                ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                            }
+                        })
+                    }
 
-                /// Consume this domain value and return the underlying carrier.
-                #[inline]
-                #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
-                    ::verin::Refined::into_inner(self.0)
-                }
+                    /// Zero-cost shared borrow of the underlying value.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn as_inner(&self) -> &#inner_ty {
+                        ::verin::Refined::as_inner(&self.0)
+                    }
 
-                #widen_method
-                #extra_methods
-            }
+                    /// Consume this domain value and return the underlying carrier.
+                    #[inline]
+                    #[must_use]
+                    #vis fn into_inner(self) -> #inner_ty {
+                        ::verin::Refined::into_inner(self.0)
+                    }
+
+                    #widen_method
+                    #extra_methods
+                }
+            };
         }
 
         #verus_impls
 
-        impl ::verin::Value for #name {}
+        const _: () = {
+            #local_masks
 
-        impl ::verin::DomainType for #name {
-            type Raw = #inner_ty;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
+            impl ::verin::Value for #name {}
 
-            #[inline]
-            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
+            impl ::verin::DomainType for #name {
+                type Raw = #inner_ty;
+                type Predicate = #pred_ty;
+                type Error = #err_name;
+
+                #[inline]
+                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
+
+                #[inline]
+                fn as_inner(&self) -> &Self::Raw {
+                    Self::as_inner(self)
+                }
+
+                #[inline]
+                fn into_inner(self) -> Self::Raw {
+                    Self::into_inner(self)
+                }
+
+                #[inline]
+                fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                    &self.0
+                }
+
+                #[inline]
+                fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                    self.0
+                }
+
+                #[inline]
+                fn from_refined(
+                    #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                ) -> Self {
+                    Self(#refined_var)
+                }
+
+                #[inline]
+                fn schema() -> ::verin::Schema {
+                    <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+                }
             }
 
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
+            impl ::core::convert::AsRef<#inner_ty> for #name {
+                #[inline]
+                fn as_ref(&self) -> &#inner_ty {
+                    ::verin::Refined::as_inner(&self.0)
+                }
             }
 
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
+            impl ::core::borrow::Borrow<#inner_ty> for #name {
+                #[inline]
+                fn borrow(&self) -> &#inner_ty {
+                    ::verin::Refined::as_inner(&self.0)
+                }
             }
 
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
+            impl ::core::fmt::Display for #name {
+                #[inline]
+                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Display::fmt(&self.0, #fmt_var)
+                }
             }
 
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
+            impl ::core::convert::TryFrom<#inner_ty> for #name {
+                type Error = #err_name;
+
+                #[inline]
+                fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
             }
 
-            #[inline]
-            fn from_refined(
-                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
-            ) -> Self {
-                Self(#refined_var)
+            impl ::core::str::FromStr for #name {
+                type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+
+                #[inline]
+                fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                    let #raw_var = ::core::result::Result::map_err(
+                        <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
+                        ::verin::ParseError::Parse,
+                    )?;
+                    ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
+                }
             }
 
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<#inner_ty> for #name {
-            #[inline]
-            fn as_ref(&self) -> &#inner_ty {
-                ::verin::Refined::as_inner(&self.0)
-            }
-        }
-
-        impl ::core::borrow::Borrow<#inner_ty> for #name {
-            #[inline]
-            fn borrow(&self) -> &#inner_ty {
-                ::verin::Refined::as_inner(&self.0)
-            }
-        }
-
-        impl ::core::fmt::Display for #name {
-            #[inline]
-            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Display::fmt(&self.0, #fmt_var)
-            }
-        }
-
-        impl ::core::convert::TryFrom<#inner_ty> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
-            }
-        }
-
-        impl ::core::str::FromStr for #name {
-            type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
-
-            #[inline]
-            fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
-                let #raw_var = ::core::result::Result::map_err(
-                    <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
-                    ::verin::ParseError::Parse,
-                )?;
-                ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
-            }
-        }
-
-        #(#widen_impls)*
+            #(#widen_impls)*
+        };
         #widen_seal_items
         #serde_impls
         #schema_impls

@@ -1,0 +1,35 @@
+error[E0277]: the trait bound `(): NonNullWire` is not satisfied
+  --> tests/ui/reject_distinct_aliased_wire_marker.rs:20:24
+   |
+20 |     require_non_null::<WrappedVec>();
+   |                        ^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
+   = note: required for `Option<()>` to implement `WireInjective`
+   = note: required for `Vec<Option<()>>` to implement `NonNullWire`
+   = note: 1 redundant requirement hidden
+   = note: required for `WrappedVec` to implement `NonNullWire`
+note: required by a bound in `require_non_null`
+  --> tests/ui/reject_distinct_aliased_wire_marker.rs:17:24
+   |
+17 | fn require_non_null<T: verin::NonNullWire>() {}
+   |                        ^^^^^^^^^^^^^^^^^^ required by this bound in `require_non_null`
+
+error[E0277]: the trait bound `(): NonNullWire` is not satisfied
+  --> tests/ui/reject_distinct_aliased_wire_marker.rs:21:24
+   |
+21 |     require_non_null::<WrappedMap>();
+   |                        ^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
+   = note: required for `Option<()>` to implement `WireInjective`
+   = note: required for `BTreeMap<u8, Option<()>>` to implement `NonNullWire`
+   = note: 1 redundant requirement hidden
+   = note: required for `WrappedMap` to implement `NonNullWire`
+note: required by a bound in `require_non_null`
+  --> tests/ui/reject_distinct_aliased_wire_marker.rs:17:24
+   |
+17 | fn require_non_null<T: verin::NonNullWire>() {}
+   |                        ^^^^^^^^^^^^^^^^^^ required by this bound in `require_non_null`

@@ -22,27 +22,30 @@ pub(crate) fn emit_wire_injective(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
-/// Emit `WireInjective` and `NonNullWire` delegating conditionally to the
-/// underlying carrier type (used by transparent collection domain wrappers so
-/// wrapping `Vec<u8>` preserves `WireInjective` while wrapping `Vec<Option<()>>`
-/// fails closed).
+/// Emit `WireInjective` and `NonNullWire` delegating conditionally to
+/// `<Self as ::verin::DomainType>::Raw` (used by transparent collection domain
+/// wrappers so wrapping `Vec<u8>` preserves `WireInjective` while wrapping
+/// `Vec<Option<()>>` fails closed even if a caller names a local type alias
+/// `__VerinWireMarker`).
 #[cfg(feature = "serde")]
-pub(crate) fn emit_delegated_wire_injective(name: &Ident, inner_ty: &TokenStream) -> TokenStream {
-    let marker_ty = crate::hygienic_ident("__VerinWireMarker");
+pub(crate) fn emit_delegated_wire_injective(name: &Ident) -> TokenStream {
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    let marker_ty = crate::fresh_hygienic_ident("__VerinWireMarker", &reserved);
     quote! {
         impl<#marker_ty> ::verin::WireInjective<#marker_ty> for #name
         where
-            #inner_ty: ::verin::WireInjective<#marker_ty>,
+            <Self as ::verin::DomainType>::Raw: ::verin::WireInjective<#marker_ty>,
         {}
         impl<#marker_ty> ::verin::NonNullWire<#marker_ty> for #name
         where
-            #inner_ty: ::verin::NonNullWire<#marker_ty>,
+            <Self as ::verin::DomainType>::Raw: ::verin::NonNullWire<#marker_ty>,
         {}
     }
 }
 
 #[cfg(not(feature = "serde"))]
-pub(crate) fn emit_delegated_wire_injective(_name: &Ident, _inner_ty: &TokenStream) -> TokenStream {
+pub(crate) fn emit_delegated_wire_injective(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
@@ -61,19 +64,20 @@ pub(crate) fn emit_wire_key_preserving(_checker: &Ident, _elem_ty: &Type) -> Tok
 }
 
 /// Emit transparent `Serialize` + `Deserialize` delegating to `self.0`
-/// (`Refined<Inner, Pred>`) when the `serde` feature is enabled.
+/// (`Refined<<Self as DomainType>::Raw, <Self as DomainType>::Predicate>`)
+/// when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
-pub fn emit_refined_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    let ser_ty = crate::hygienic_ident("__VerinSer");
-    let de_ty = crate::hygienic_ident("__VerinDe");
-    let serializer = crate::hygienic_ident("__verin_serializer");
-    let deserializer = crate::hygienic_ident("__verin_deserializer");
+pub fn emit_refined_serde(name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    let ser_ty = crate::fresh_hygienic_ident("__VerinSer", &reserved);
+    let de_ty = crate::fresh_hygienic_ident("__VerinDe", &reserved);
+    let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
+    let deserializer = crate::fresh_hygienic_ident("__verin_deserializer", &reserved);
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer]);
     quote! {
         const _: () = {
-            #[allow(dead_code)]
-            fn #serializer() {}
-            #[allow(dead_code)]
-            fn #deserializer() {}
+            #masks
 
             impl ::verin::__private::serde::Serialize for #name {
                 #[inline]
@@ -91,7 +95,10 @@ pub fn emit_refined_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) 
                     #deserializer: #de_ty,
                 ) -> ::core::result::Result<Self, #de_ty::Error> {
                     ::core::result::Result::map(
-                        <::verin::Refined<#inner_ty, #pred_ty> as ::verin::__private::serde::Deserialize<'de>>::deserialize(
+                        <::verin::Refined<
+                            <Self as ::verin::DomainType>::Raw,
+                            <Self as ::verin::DomainType>::Predicate
+                        > as ::verin::__private::serde::Deserialize<'de>>::deserialize(
                             #deserializer,
                         ),
                         Self,
@@ -348,30 +355,40 @@ pub fn emit_model_serde(
     #[cfg(feature = "chrono-serde")]
     let _ = has_date_fields;
 
-    let ser_ty = crate::hygienic_ident("__VerinSer");
-    let de_ty = crate::hygienic_ident("__VerinDe");
-    let key_de_ty = crate::hygienic_ident("__VerinKeyDe");
-    let acc_ty = crate::hygienic_ident("__VerinAccess");
-    let key_seed = crate::hygienic_ident("__VerinKeySeed");
-    let visitor = crate::hygienic_ident("__VerinVisitor");
-    let fields_const = crate::hygienic_ident("__VERIN_FIELDS");
-    let serializer = crate::hygienic_ident("__verin_serializer");
-    let deserializer = crate::hygienic_ident("__verin_deserializer");
-    let state = crate::hygienic_ident("__verin_state");
-    let map = crate::hygienic_ident("__verin_map");
-    let seq = crate::hygienic_ident("__verin_seq");
-    let key_var = crate::hygienic_ident("__verin_key");
-    let val_var = crate::hygienic_ident("__verin_val");
-    let err_var = crate::hygienic_ident("__verin_err");
-    let other_var = crate::hygienic_ident("__verin_other");
-    let fmt_var = crate::hygienic_ident("__verin_f");
-    let hr_var = crate::hygienic_ident("__verin_human_readable");
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    for f in fields {
+        reserved.insert(crate::unraw_ident(f.ident));
+        crate::verus_emit::collect_token_idents(f.ty.clone(), &mut reserved);
+        if let Some(pred_ty) = &f.pred_ty {
+            crate::verus_emit::collect_token_idents(pred_ty.clone(), &mut reserved);
+        }
+    }
+
+    let ser_ty = crate::fresh_hygienic_ident("__VerinSer", &reserved);
+    let de_ty = crate::fresh_hygienic_ident("__VerinDe", &reserved);
+    let key_de_ty = crate::fresh_hygienic_ident("__VerinKeyDe", &reserved);
+    let acc_ty = crate::fresh_hygienic_ident("__VerinAccess", &reserved);
+    let key_seed = crate::fresh_hygienic_ident("__VerinKeySeed", &reserved);
+    let visitor = crate::fresh_hygienic_ident("__VerinVisitor", &reserved);
+    let fields_const = crate::fresh_hygienic_ident("__VERIN_FIELDS", &reserved);
+    let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
+    let deserializer = crate::fresh_hygienic_ident("__verin_deserializer", &reserved);
+    let state = crate::fresh_hygienic_ident("__verin_state", &reserved);
+    let map = crate::fresh_hygienic_ident("__verin_map", &reserved);
+    let seq = crate::fresh_hygienic_ident("__verin_seq", &reserved);
+    let key_var = crate::fresh_hygienic_ident("__verin_key", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
+    let other_var = crate::fresh_hygienic_ident("__verin_other", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let hr_var = crate::fresh_hygienic_ident("__verin_human_readable", &reserved);
 
     let struct_name_str = crate::unraw_ident(name);
     let field_count = fields.len();
     let field_names: Vec<String> = fields.iter().map(|f| crate::unraw_ident(f.ident)).collect();
     let local_idents: Vec<Ident> = (0..fields.len())
-        .map(|idx| crate::hygienic_ident(&format!("__verin_field_{idx}")))
+        .map(|idx| crate::fresh_hygienic_ident(&format!("__verin_field_{idx}"), &reserved))
         .collect();
     let ser_map_fields: Vec<TokenStream> = fields
         .iter()
@@ -682,22 +699,27 @@ mod tests {
     }
 
     mod emit_delegated_wire_injective {
-        use quote::{format_ident, quote};
+        use quote::format_ident;
 
         use super::super::emit_delegated_wire_injective;
 
         #[test]
         fn emits_delegated_wire_injective_and_non_null_impls_according_to_feature() {
             let name = format_ident!("Bytes");
-            let inner = quote!(Vec<u8>);
-            let rendered = emit_delegated_wire_injective(&name, &inner).to_string();
+            let rendered = emit_delegated_wire_injective(&name).to_string();
+            let colliding = format_ident!("__VerinWireMarker");
+            let colliding_rendered = emit_delegated_wire_injective(&colliding).to_string();
             #[cfg(feature = "serde")]
             {
-                assert!(rendered.contains("WireInjective < __VerinWireMarker > for Bytes where Vec < u8 > : :: verin :: WireInjective < __VerinWireMarker >"));
-                assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where Vec < u8 > : :: verin :: NonNullWire < __VerinWireMarker >"));
+                assert!(rendered.contains("WireInjective < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >"));
+                assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >"));
+                assert!(colliding_rendered.contains("impl < __VerinWireMarker_ > :: verin :: WireInjective < __VerinWireMarker_ > for __VerinWireMarker"));
             }
             #[cfg(not(feature = "serde"))]
-            assert_eq!(rendered, "");
+            {
+                assert_eq!(rendered, "");
+                assert_eq!(colliding_rendered, "");
+            }
         }
     }
 
@@ -819,9 +841,7 @@ mod tests {
             #[cfg(feature = "uuid-serde")]
             {
                 assert!(rendered.contains("Serialize for OrderId"));
-                assert!(
-                    rendered.contains("Refined < uuid :: Uuid , :: verin :: UuidVersion < 7u8 > >")
-                );
+                assert!(rendered.contains("Refined < < Self as :: verin :: DomainType > :: Raw , < Self as :: verin :: DomainType > :: Predicate >"));
             }
             #[cfg(not(feature = "uuid-serde"))]
             assert_eq!(rendered, "");
@@ -926,7 +946,7 @@ mod proptests {
 
     mod emit_delegated_wire_injective {
         use proptest::prelude::*;
-        use quote::{format_ident, quote};
+        use quote::format_ident;
 
         use super::super::emit_delegated_wire_injective;
 
@@ -940,17 +960,22 @@ mod proptests {
             #[test]
             fn emits_delegated_wire_injective_for_any_name(suffix in 1u32..1000u32) {
                 let name = format_ident!("Wrap{suffix}");
-                let inner = quote!(Vec<u8>);
-                let rendered = emit_delegated_wire_injective(&name, &inner).to_string();
+                let rendered = emit_delegated_wire_injective(&name).to_string();
+                let colliding = format_ident!("__VerinWireMarker");
+                let colliding_rendered = emit_delegated_wire_injective(&colliding).to_string();
                 #[cfg(feature = "serde")]
                 {
-                    let expected_wi = format!("WireInjective < __VerinWireMarker > for {name} where Vec < u8 > : :: verin :: WireInjective < __VerinWireMarker >");
-                    let expected_nn = format!("NonNullWire < __VerinWireMarker > for {name} where Vec < u8 > : :: verin :: NonNullWire < __VerinWireMarker >");
+                    let expected_wi = format!("WireInjective < __VerinWireMarker > for {name} where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >");
+                    let expected_nn = format!("NonNullWire < __VerinWireMarker > for {name} where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >");
                     prop_assert!(rendered.contains(&expected_wi));
                     prop_assert!(rendered.contains(&expected_nn));
+                    prop_assert!(colliding_rendered.contains("__VerinWireMarker_"));
                 }
                 #[cfg(not(feature = "serde"))]
-                prop_assert!(rendered.is_empty());
+                {
+                    prop_assert!(rendered.is_empty());
+                    prop_assert!(colliding_rendered.is_empty());
+                }
             }
         }
     }
@@ -1130,7 +1155,7 @@ mod proptests {
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
-                    prop_assert!(rendered.contains("Refined < uuid :: Uuid"));
+                    prop_assert!(rendered.contains("Refined < < Self as :: verin :: DomainType > :: Raw , < Self as :: verin :: DomainType > :: Predicate >"));
                 }
                 #[cfg(not(feature = "uuid-serde"))]
                 prop_assert!(rendered.is_empty());

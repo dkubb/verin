@@ -30,6 +30,7 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                     | "reject_distinct_unit_option.rs"
                     | "reject_distinct_lossy_struct.rs"
                     | "reject_distinct_by_without_wire_key_preserving.rs"
+                    | "reject_distinct_aliased_wire_marker.rs"
             );
             if requires_serde_feature && !cfg!(feature = "serde") {
                 return None;

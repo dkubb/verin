@@ -126,10 +126,13 @@ pub fn expand_duration_domain(
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
-    let raw_var = crate::hygienic_ident("__verin_raw");
-    let refined_var = crate::hygienic_ident("__verin_refined");
-    let val_var = crate::hygienic_ident("__verin_val");
-    let fmt_var = crate::hygienic_ident("__verin_f");
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let local_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &fmt_var]);
 
     // Auto-canonicalize ranges pinned to `Duration::ZERO` or `Duration::MAX`
     // into one-sided `AtMost` / `AtLeast` so no unreachable `BelowMin` or
@@ -174,20 +177,24 @@ pub fn expand_duration_domain(
                         },
                     }
 
-                    impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                            match self {
-                                Self::BelowMin { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
-                                }
-                                Self::AboveMax { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::BelowMin { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
+                                    }
+                                    Self::AboveMax { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    impl ::core::error::Error for #err_name {}
+                        impl ::core::error::Error for #err_name {}
+                    };
                 },
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationInRange<#min, #max>>::const_try_new(#raw_var) {
@@ -219,17 +226,21 @@ pub fn expand_duration_domain(
                         },
                     }
 
-                    impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                            match self {
-                                Self::BelowMin { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::BelowMin { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "duration {:?} is below the allowed minimum", #val_var)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    impl ::core::error::Error for #err_name {}
+                        impl ::core::error::Error for #err_name {}
+                    };
                 },
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtLeast<#min>>::const_try_new(#raw_var) {
@@ -258,17 +269,21 @@ pub fn expand_duration_domain(
                         },
                     }
 
-                    impl ::core::fmt::Display for #err_name {
-                        fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                            match self {
-                                Self::AboveMax { value: #val_var } => {
-                                    ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::AboveMax { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "duration {:?} exceeds the allowed maximum", #val_var)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    impl ::core::error::Error for #err_name {}
+                        impl ::core::error::Error for #err_name {}
+                    };
                 },
                 quote! {
                     match ::verin::Refined::<::core::time::Duration, ::verin::DurationAtMost<#max>>::const_try_new(#raw_var) {
@@ -318,155 +333,159 @@ pub fn expand_duration_domain(
 
         #err_def
 
-        #[allow(clippy::same_name_method)]
-        impl #name {
-            /// Validate `raw` against the duration invariant and construct `Self`.
-            ///
-            /// # Errors
-            ///
-            /// Returns an error variant when `raw` violates the duration bounds.
-            #[inline]
-            #vis const fn try_new(
-                #raw_var: ::core::time::Duration,
-            ) -> ::core::result::Result<Self, #err_name> {
-                #try_new_map
+        const _: () = {
+            #local_masks
+
+            #[allow(clippy::same_name_method)]
+            impl #name {
+                /// Validate `raw` against the duration invariant and construct `Self`.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error variant when `raw` violates the duration bounds.
+                #[inline]
+                #vis const fn try_new(
+                    #raw_var: ::core::time::Duration,
+                ) -> ::core::result::Result<Self, #err_name> {
+                    #try_new_map
+                }
+
+                /// Compile-time checked constructor from whole seconds.
+                ///
+                /// Invalid constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
+                    Self(const {
+                        #[allow(clippy::panic)]
+                        match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                            ::core::time::Duration::from_secs(SECS),
+                        ) {
+                            ::core::result::Result::Ok(#val_var) => #val_var,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
+                    })
+                }
+
+                /// Compile-time checked constructor from milliseconds.
+                ///
+                /// Invalid constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
+                    Self(const {
+                        #[allow(clippy::panic)]
+                        match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                            ::core::time::Duration::from_millis(MS),
+                        ) {
+                            ::core::result::Result::Ok(#val_var) => #val_var,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
+                    })
+                }
+
+                /// Compile-time checked constructor from nanoseconds.
+                ///
+                /// Invalid constants fail to compile with zero runtime overhead.
+                #[inline]
+                #[must_use]
+                #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
+                    Self(const {
+                        #[allow(clippy::panic)]
+                        match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                            ::core::time::Duration::from_nanos(NANOS),
+                        ) {
+                            ::core::result::Result::Ok(#val_var) => #val_var,
+                            ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                        }
+                    })
+                }
+
+                /// Zero-cost shared borrow of the underlying `Duration`.
+                #[inline]
+                #[must_use]
+                #vis const fn as_inner(&self) -> &::core::time::Duration {
+                    ::verin::Refined::as_inner(&self.0)
+                }
+
+                /// Consume this domain value and return the underlying `Duration`.
+                #[inline]
+                #[must_use]
+                #vis fn into_inner(self) -> ::core::time::Duration {
+                    ::verin::Refined::into_inner(self.0)
+                }
             }
 
-            /// Compile-time checked constructor from whole seconds.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
-                Self(const {
-                    #[allow(clippy::panic)]
-                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
-                        ::core::time::Duration::from_secs(SECS),
-                    ) {
-                        ::core::result::Result::Ok(#val_var) => #val_var,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                    }
-                })
+            impl ::verin::Value for #name {}
+
+            impl ::verin::DomainType for #name {
+                type Raw = ::core::time::Duration;
+                type Predicate = #pred_ty;
+                type Error = #err_name;
+
+                #[inline]
+                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
+
+                #[inline]
+                fn as_inner(&self) -> &Self::Raw {
+                    Self::as_inner(self)
+                }
+
+                #[inline]
+                fn into_inner(self) -> Self::Raw {
+                    Self::into_inner(self)
+                }
+
+                #[inline]
+                fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                    &self.0
+                }
+
+                #[inline]
+                fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                    self.0
+                }
+
+                #[inline]
+                fn from_refined(
+                    #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                ) -> Self {
+                    Self(#refined_var)
+                }
+
+                #[inline]
+                fn schema() -> ::verin::Schema {
+                    <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+                }
             }
 
-            /// Compile-time checked constructor from milliseconds.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
-                Self(const {
-                    #[allow(clippy::panic)]
-                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
-                        ::core::time::Duration::from_millis(MS),
-                    ) {
-                        ::core::result::Result::Ok(#val_var) => #val_var,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                    }
-                })
+            impl ::core::convert::AsRef<::core::time::Duration> for #name {
+                #[inline]
+                fn as_ref(&self) -> &::core::time::Duration {
+                    ::verin::Refined::as_inner(&self.0)
+                }
             }
 
-            /// Compile-time checked constructor from nanoseconds.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
-                Self(const {
-                    #[allow(clippy::panic)]
-                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
-                        ::core::time::Duration::from_nanos(NANOS),
-                    ) {
-                        ::core::result::Result::Ok(#val_var) => #val_var,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                    }
-                })
+            impl ::core::borrow::Borrow<::core::time::Duration> for #name {
+                #[inline]
+                fn borrow(&self) -> &::core::time::Duration {
+                    ::verin::Refined::as_inner(&self.0)
+                }
             }
 
-            /// Zero-cost shared borrow of the underlying `Duration`.
-            #[inline]
-            #[must_use]
-            #vis const fn as_inner(&self) -> &::core::time::Duration {
-                ::verin::Refined::as_inner(&self.0)
+            impl ::core::convert::TryFrom<::core::time::Duration> for #name {
+                type Error = #err_name;
+
+                #[inline]
+                fn try_from(
+                    #raw_var: ::core::time::Duration,
+                ) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#raw_var)
+                }
             }
-
-            /// Consume this domain value and return the underlying `Duration`.
-            #[inline]
-            #[must_use]
-            #vis fn into_inner(self) -> ::core::time::Duration {
-                ::verin::Refined::into_inner(self.0)
-            }
-        }
-
-        impl ::verin::Value for #name {}
-
-        impl ::verin::DomainType for #name {
-            type Raw = ::core::time::Duration;
-            type Predicate = #pred_ty;
-            type Error = #err_name;
-
-            #[inline]
-            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
-            }
-
-            #[inline]
-            fn as_inner(&self) -> &Self::Raw {
-                Self::as_inner(self)
-            }
-
-            #[inline]
-            fn into_inner(self) -> Self::Raw {
-                Self::into_inner(self)
-            }
-
-            #[inline]
-            fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                &self.0
-            }
-
-            #[inline]
-            fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                self.0
-            }
-
-            #[inline]
-            fn from_refined(
-                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
-            ) -> Self {
-                Self(#refined_var)
-            }
-
-            #[inline]
-            fn schema() -> ::verin::Schema {
-                <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-            }
-        }
-
-        impl ::core::convert::AsRef<::core::time::Duration> for #name {
-            #[inline]
-            fn as_ref(&self) -> &::core::time::Duration {
-                ::verin::Refined::as_inner(&self.0)
-            }
-        }
-
-        impl ::core::borrow::Borrow<::core::time::Duration> for #name {
-            #[inline]
-            fn borrow(&self) -> &::core::time::Duration {
-                ::verin::Refined::as_inner(&self.0)
-            }
-        }
-
-        impl ::core::convert::TryFrom<::core::time::Duration> for #name {
-            type Error = #err_name;
-
-            #[inline]
-            fn try_from(
-                #raw_var: ::core::time::Duration,
-            ) -> ::core::result::Result<Self, Self::Error> {
-                Self::try_new(#raw_var)
-            }
-        }
+        };
 
         #serde_impls
         #schema_impls
