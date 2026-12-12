@@ -2791,6 +2791,35 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(UnitOptDistinct::try_new(vec![None, Some(())]).is_ok());
     assert!(validate(&uod_schema, &json!([null, null])));
 
+    // Transparent scalar struct with skipped tag: distinct in Rust Ord, equal in JSON (`[7, 7]`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    #[cfg_attr(feature = "serde", serde(transparent))]
+    struct TaggedScalar {
+        n: u8,
+        #[cfg_attr(feature = "serde", serde(skip))]
+        tag: u8,
+    }
+    impl schemars::JsonSchema for TaggedScalar {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("TaggedScalar")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TaggedDistinct(Vec<TaggedScalar>);
+    let td_val =
+        TaggedDistinct::try_new(vec![TaggedScalar { n: 7, tag: 0 }, TaggedScalar { n: 7, tag: 1 }])
+            .unwrap();
+    let tagged_schema = schemars::schema_for!(TaggedDistinct);
+    assert!(validate(&tagged_schema, &json!([7, 7])));
+    #[cfg(feature = "serde")]
+    assert!(validate(&tagged_schema, &serde_json::to_value(&td_val).unwrap()));
+    assert_eq!(td_val.as_inner().len(), 2);
+
     // Discrete ASCII lengths combined with normal_relative_path must not erase minLength 1.
     #[verin::domain(normal_relative_path, bytes(0 | 2), each_char(ascii_lowercase))]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2973,6 +3002,34 @@ fn json_schema_soundness_and_precision_regressions() {
         children: BTreeMap<RecursiveKeyNode, u8>,
     }
 
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct NestedRecursiveKeyNode {
+        #[verin(len_entries(0..=2))]
+        children: BTreeMap<u8, BTreeMap<NestedRecursiveKeyNode, u8>>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct UnconstrainedRecursiveMapNode {
+        #[verin(1..=10)]
+        id: u8,
+        children: BTreeMap<UnconstrainedRecursiveMapNode, u8>,
+    }
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ResultKeyMap(BTreeMap<Result<u8, u8>, u8>);
+
+    // Caller constants named like internal map schema vars must not collide with macro output.
+    #[allow(non_upper_case_globals, dead_code)]
+    const __verin_key_schema: u8 = 1;
+    #[allow(non_upper_case_globals, dead_code)]
+    const __verin_val_schema: u8 = 2;
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConstShadowSafeMap(BTreeMap<u8, u8>);
+
     #[verin::model]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct KeyedModel {
@@ -3010,9 +3067,23 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(validate(&dkm_schema, &json!({})));
     assert!(!validate(&dkm_schema, &json!({"5": 1})));
 
-    // Recursive map key terminates cleanly without stack overflow.
+    // Direct, nested, and unconstrained recursive map keys terminate cleanly without stack overflow.
     let rec_schema = schemars::schema_for!(RecursiveKeyNode);
     assert!(validate(&rec_schema, &json!({"children": {}})));
+    assert!(!validate(&rec_schema, &json!({"children": {"k": 1}})));
+
+    let nested_rec_schema = schemars::schema_for!(NestedRecursiveKeyNode);
+    assert!(validate(&nested_rec_schema, &json!({"children": {"1": {}}})));
+
+    let uncon_rec_schema = schemars::schema_for!(UnconstrainedRecursiveMapNode);
+    assert!(validate(&uncon_rec_schema, &json!({"id": 1, "children": {}})));
+
+    let res_key_schema = schemars::schema_for!(ResultKeyMap);
+    assert!(validate(&res_key_schema, &json!({})));
+    assert!(!validate(&res_key_schema, &json!({"Ok": 1})));
+
+    let shadow_map_schema = schemars::schema_for!(ConstShadowSafeMap);
+    assert!(validate(&shadow_map_schema, &json!({"0": 1})));
 
     let km_schema = schemars::schema_for!(KeyedModel);
     assert!(validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"2": 1}})));

@@ -1775,10 +1775,10 @@ mod forwarded_ref_and_value_name_hygiene {
         ($e:expr) => {
             #[verin::model(no_proptest)]
             #[verin::check(
-                                                    TooHigh,
-                                                    "exceeds bound",
-                                                    exec = |v: &u8| *v <= $e.bound()
-                                                )]
+                                                                TooHigh,
+                                                                "exceeds bound",
+                                                                exec = |v: &u8| *v <= $e.bound()
+                                                            )]
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             struct RefChecked {
                 val: u8,

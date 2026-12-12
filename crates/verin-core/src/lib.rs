@@ -92,8 +92,8 @@ pub use boundary::schemars::uuid_version_schemars;
 pub use boundary::schemars::{
     date_field_schemars, decimal_domain_schemars, domain_seq_schemars, duration_domain_schemars,
     extended_date_field_schemars, float_domain_schemars, http_url_schemars, model_map_schemars,
-    model_object_schemars, model_seq_schemars, schema_to_schemars, singleton_date_field_schemars,
-    str_discrete_lens_schemars, type_schema_id,
+    model_map_schemars_for, model_object_schemars, model_schema_guarded, model_seq_schemars,
+    schema_to_schemars, singleton_date_field_schemars, str_discrete_lens_schemars, type_schema_id,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{

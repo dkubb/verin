@@ -1513,11 +1513,14 @@ impl Arbitrary for Schema {
                     raw.intersect(&raw)
                 },
             );
-        let closed_set = proptest::collection::vec(
-            proptest::sample::select(alloc::vec!["a", "b", "c", "free", "pro", "enterprise"]),
-            1..=4,
+        let closed_set = (
+            proptest::collection::vec(
+                proptest::sample::select(alloc::vec!["a", "b", "c", "free", "pro", "enterprise"]),
+                1..=4,
+            ),
+            proptest::arbitrary::any::<bool>(),
         )
-        .prop_map(|variants| Self::ClosedSet { variants, opaque: false });
+            .prop_map(|(variants, opaque)| Self::ClosedSet { variants, opaque });
         let seq = (
             0_usize..=16_usize,
             proptest::option::of(0_usize..=16_usize),
