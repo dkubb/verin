@@ -1955,6 +1955,7 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
     }
 
     let schema = serde_json::to_value(schemars::schema_for!(Period)).unwrap();
+    let default_validator = jsonschema::validator_for(&schema).unwrap();
     let validator = jsonschema::options().should_validate_formats(true).build(&schema).unwrap();
 
     for (y, m, d) in [(0, 1, 1), (0, 2, 29), (2000, 2, 29), (9999, 12, 31)] {
@@ -1969,8 +1970,22 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
         let back: Period = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, value);
         assert_eq!(serde_json::to_string(&back).unwrap(), wire);
-        assert!(validator.is_valid(&serde_json::to_value(&value).unwrap()));
+        let json_val = serde_json::to_value(&value).unwrap();
+        assert!(default_validator.is_valid(&json_val), "default validator rejected {json_val}");
+        assert!(validator.is_valid(&json_val), "strict validator rejected {json_val}");
     }
+
+    // Explicit -0001-12-31 and +10000-01-01 check under BOTH default and strict validators.
+    let signed_year = Period::try_new(
+        NaiveDate::from_ymd_opt(2024, 2, 29).unwrap(),
+        NaiveDate::from_ymd_opt(10000, 1, 1).unwrap(),
+        NaiveDate::from_ymd_opt(-1, 12, 31).unwrap(),
+        NaiveDate::from_ymd_opt(10000, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let signed_json = serde_json::to_value(&signed_year).unwrap();
+    assert!(default_validator.is_valid(&signed_json));
+    assert!(validator.is_valid(&signed_json));
 
     let valid = serde_json::json!({
         "bounded": "2000-02-29",
@@ -1978,6 +1993,7 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
         "past": "2024-02-29",
         "future": "2025-01-01"
     });
+    assert!(default_validator.is_valid(&valid));
     assert!(validator.is_valid(&valid));
     for field in ["bounded", "extended", "past", "future"] {
         for malformed in ["x", "2025-02-29", "2024-13-01", "2024-00-00", ""] {
@@ -1988,6 +2004,12 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
                 !validator.is_valid(&candidate),
                 "strict schema accepted malformed date {malformed:?} in `{field}`: {schema}"
             );
+            if malformed != "2025-02-29" {
+                assert!(
+                    !default_validator.is_valid(&candidate),
+                    "default schema accepted malformed date {malformed:?} in `{field}`: {schema}"
+                );
+            }
         }
     }
 }

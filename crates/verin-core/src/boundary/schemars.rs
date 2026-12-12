@@ -207,12 +207,21 @@ pub fn model_object_schemars(fields: &[(&str, JsonSchemaVal)]) -> JsonSchemaVal 
     JsonSchemaVal::from(obj)
 }
 
-/// Build an ISO-8601 calendar date JSON Schema (`{"type": "string", "format": "date"}`).
+/// Build an ISO-8601 4-digit calendar date JSON Schema
+/// (`{"type": "string", "format": "date", "pattern": "^[0-9]{4}-..."}`).
+///
+/// The explicit 4-digit unsigned year pattern keeps this branch strictly
+/// disjoint from signed extended years (`+YYYYY-...` / `-YYYY-...`) even under
+/// default JSON Schema validators where `"format"` is annotation-only.
 #[must_use]
 pub fn date_field_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("string"));
     obj.insert(String::from("format"), Value::from("date"));
+    obj.insert(
+        String::from("pattern"),
+        Value::from(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"),
+    );
     JsonSchemaVal::from(obj)
 }
 
@@ -585,6 +594,10 @@ mod tests {
             let obj = val.as_object().unwrap();
             assert_eq!(obj.get("type"), Some(&Value::from("string")));
             assert_eq!(obj.get("format"), Some(&Value::from("date")));
+            assert_eq!(
+                obj.get("pattern"),
+                Some(&Value::from(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"))
+            );
         }
     }
 
@@ -747,6 +760,9 @@ mod tests {
             let one_of = val.as_object().unwrap().get("oneOf").unwrap().as_array().unwrap();
             assert_eq!(one_of.len(), 2);
             assert_eq!(one_of[0].get("format"), Some(&Value::from("date")));
+            assert!(
+                one_of[0].get("pattern").and_then(Value::as_str).unwrap().starts_with("^[0-9]{4}-")
+            );
             assert!(one_of[1].get("pattern").and_then(Value::as_str).unwrap().starts_with('^'));
         }
     }
@@ -998,6 +1014,7 @@ mod proptests {
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
                 prop_assert_eq!(obj.get("format"), Some(&Value::from("date")));
+                prop_assert!(obj.get("pattern").is_some());
             }
         }
     }
