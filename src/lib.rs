@@ -122,6 +122,8 @@ pub mod __private {
     pub use verin_core::__verus_internal;
     #[cfg(feature = "uuid")]
     pub use verin_core::UuidVersionGate;
+    #[cfg(feature = "proptest")]
+    pub use verin_core::algebra::schema::StrSampleHint;
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]

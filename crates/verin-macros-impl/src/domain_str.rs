@@ -1178,6 +1178,17 @@ pub fn expand_string_domain(
             (plain_struct_and_impl, TokenStream::new())
         };
 
+    let sample_hint_method = if cfg!(feature = "proptest") && !has_custom {
+        quote! {
+            #[inline]
+            fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
+                <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |v| v };
     let carrier_check = quote! {
         #[allow(clippy::implicit_return)]
@@ -1249,6 +1260,7 @@ pub fn expand_string_domain(
             fn schema() -> ::verin::Schema {
                 #schema_expr
             }
+            #sample_hint_method
         }
 
         impl ::core::convert::AsRef<str> for #name {

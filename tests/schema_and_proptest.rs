@@ -2373,3 +2373,326 @@ fn public_empty_interval_and_float_decimal_samplers_reject_without_substituting(
         assert_eq!(*zero.as_inner(), Decimal::ZERO);
     }
 }
+
+#[cfg(feature = "proptest")]
+fn sample_str_set<S>(strat: S, cases: u32) -> std::collections::BTreeSet<String>
+where
+    S: proptest::strategy::Strategy,
+    S::Value: core::fmt::Debug + AsRef<str>,
+{
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+    let mut runner = TestRunner::new(Config {
+        cases,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        rng_seed: RngSeed::Fixed(7),
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let mut out = std::collections::BTreeSet::new();
+    for _ in 0..cases {
+        let mut tree = strat.new_tree(&mut runner).unwrap();
+        out.insert(tree.current().as_ref().to_owned());
+        for _ in 0..4 {
+            if !tree.simplify() {
+                break;
+            }
+            drop(tree.current());
+        }
+    }
+    out
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn exact_dp_utf8_trim_and_path_samplers_cover_all_inhabited_witnesses() {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+    use verin::Refined;
+    use verin::testing::{normal_relative_path_strategy, str_domain_strategy_trimmed};
+
+    #[verin::domain(normalize(trim), chars(3), bytes(4..=9), each_char('a' | '\u{3000}'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThinEdges(String);
+
+    #[verin::domain(
+        normalize(trim),
+        normal_relative_path,
+        chars(3),
+        bytes(4..=9),
+        each_char('a' | '\u{3000}')
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThinPath(String);
+
+    #[verin::domain(normalize(trim), chars(2), each_char(' ' | '🦀'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct WideEdges(String);
+
+    #[verin::domain(normal_relative_path, chars(2), each_char('/' | '猫'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Cats(String);
+
+    #[verin::domain(normal_relative_path, chars(3), each_char('/' | '🦀'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CrabPath(String);
+
+    #[verin::domain(normal_relative_path, chars(7), each_char('/' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SevenSlash(String);
+
+    #[verin::domain(normal_relative_path, chars(2), each_char('.' | ':' | 'a'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PunctPath(String);
+
+    #[verin::domain(normalize(trim), normal_relative_path, chars(3), each_char(' ' | 'a'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SpacePath(String);
+
+    #[verin::domain(
+        normalize(trim),
+        normal_relative_path,
+        chars(3),
+        bytes(10),
+        each_char('\u{00a0}' | '🦀')
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CrabNbspPath(String);
+
+    #[verin::domain(normalize(trim_ascii), chars(1), each_char(' ' | '\u{000b}'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AsciiVertical(String);
+
+    #[verin::domain(normalize(trim_ascii), chars(1), each_char(' ' | '\u{00a0}'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AsciiNbsp(String);
+
+    #[verin::domain(
+        normalize(trim),
+        chars(2),
+        each_char('a' | ' ' | '\t' | '\n' | '\r' | '\u{00a0}' | '\u{3000}')
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Padded(String);
+
+    assert_eq!(sample_str_set(any::<ThinEdges>(), 32), BTreeSet::from(["a\u{3000}a".to_owned()]));
+    assert_eq!(sample_str_set(any::<ThinPath>(), 32), BTreeSet::from(["a\u{3000}a".to_owned()]));
+    assert_eq!(sample_str_set(any::<WideEdges>(), 32), BTreeSet::from(["🦀🦀".to_owned()]));
+    assert_eq!(sample_str_set(any::<Cats>(), 32), BTreeSet::from(["猫猫".to_owned()]));
+    assert_eq!(
+        sample_str_set(any::<CrabPath>(), 64),
+        BTreeSet::from(["🦀/🦀".to_owned(), "🦀🦀🦀".to_owned()])
+    );
+    assert!(sample_str_set(any::<SevenSlash>(), 64).len() >= 4);
+    assert_eq!(
+        sample_str_set(any::<PunctPath>(), 256),
+        BTreeSet::from([
+            ".:".to_owned(),
+            ".a".to_owned(),
+            ":.".to_owned(),
+            "::".to_owned(),
+            ":a".to_owned(),
+            "a.".to_owned(),
+            "aa".to_owned(),
+        ])
+    );
+    assert_eq!(
+        sample_str_set(any::<SpacePath>(), 64),
+        BTreeSet::from(["a a".to_owned(), "aaa".to_owned()])
+    );
+    assert_eq!(
+        sample_str_set(normal_relative_path_strategy::<CrabNbspPath>(), 32),
+        BTreeSet::from(["🦀\u{00a0}🦀".to_owned()])
+    );
+    assert_eq!(
+        sample_str_set(str_domain_strategy_trimmed::<CrabNbspPath>(), 32),
+        BTreeSet::from(["🦀\u{00a0}🦀".to_owned()])
+    );
+    assert_eq!(sample_str_set(any::<AsciiVertical>(), 32), BTreeSet::from(["\u{000b}".to_owned()]));
+    assert_eq!(sample_str_set(any::<AsciiNbsp>(), 32), BTreeSet::from(["\u{00a0}".to_owned()]));
+    assert_zero_rejects_and_valid_shrinks(
+        any::<Refined<String, <Padded as DomainType>::Predicate>>(),
+        128,
+        |r| assert_eq!(r.as_inner(), "aa"),
+    );
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn public_string_and_path_samplers_cover_literals_slash_positions_and_upper_bounds() {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+    use verin::testing::{
+        normal_relative_path_strategy, str_domain_strategy, str_domain_strategy_trimmed,
+    };
+
+    #[verin::domain(chars(1), bytes(2 | 3), each_char('x' | 'λ' | '猫'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MultiLit(String);
+
+    #[verin::domain(normalize(trim), chars(1), bytes(2 | 3), each_char('x' | 'λ' | '猫'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedMultiLit(String);
+
+    #[verin::domain(normal_relative_path, chars(4), each_char('a' | '/'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Slash4(String);
+
+    #[verin::domain(normal_relative_path, chars(5), each_char('a' | '/'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Slash5(String);
+
+    #[verin::domain(normal_relative_path, chars(3), each_char('a' | 'é' | '/'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MixedSlash3(String);
+
+    #[verin::domain(chars(1..=66), each_char('a'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Len66(String);
+
+    #[verin::domain(bytes(65 | 130), each_char('a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Discrete130(String);
+
+    assert_eq!(
+        sample_str_set(str_domain_strategy::<MultiLit>(), 64),
+        BTreeSet::from(["λ".to_owned(), "猫".to_owned()])
+    );
+    assert_eq!(
+        sample_str_set(str_domain_strategy_trimmed::<TrimmedMultiLit>(), 64),
+        BTreeSet::from(["λ".to_owned(), "猫".to_owned()])
+    );
+    assert_eq!(
+        sample_str_set(normal_relative_path_strategy::<Slash4>(), 128),
+        BTreeSet::from(["a/aa".to_owned(), "aa/a".to_owned(), "aaaa".to_owned()])
+    );
+    assert_eq!(
+        sample_str_set(any::<Slash5>(), 256),
+        BTreeSet::from([
+            "a/a/a".to_owned(),
+            "a/aaa".to_owned(),
+            "aa/aa".to_owned(),
+            "aaa/a".to_owned(),
+            "aaaaa".to_owned(),
+        ])
+    );
+    let mixed = sample_str_set(any::<MixedSlash3>(), 256);
+    for expected in ["a/a", "a/é", "é/a", "é/é"] {
+        assert!(mixed.contains(expected), "missing {expected} in {mixed:?}");
+    }
+    assert!(sample_str_set(any::<Len66>(), 256).iter().any(|s| s.len() == 66));
+    assert!(sample_str_set(any::<Discrete130>(), 128).iter().any(|s| s.len() == 130));
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn with_lens_preserves_canonical_lengths_and_empty_plans_spend_zero_local_rejects() {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+    use verin::testing::{
+        FloatSample, bounded_int_strategy, bounded_str_strategy,
+        normal_relative_path_strategy_with_lens, str_domain_strategy_with_lens,
+    };
+
+    fn assert_direct_empty<T: core::fmt::Debug>(
+        name: &str,
+        res: Result<T, proptest::test_runner::Reason>,
+    ) {
+        let err = res.expect_err(name);
+        assert_ne!(
+            err.message(),
+            "Too many local rejects",
+            "{name} should fail directly instead of exhausting local rejects"
+        );
+    }
+
+    #[verin::domain(normalize(trim), each_char(' ' | 'a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedText(String);
+
+    #[verin::domain(normalize(trim_ascii), each_char(' ' | 'a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AsciiTrimmedText(String);
+
+    #[verin::domain(normalize(trim), normal_relative_path, each_char(' ' | 'a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimmedPath(String);
+
+    #[verin::domain(normalize(trim_ascii), normal_relative_path, each_char(' ' | 'a' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AsciiTrimmedPath(String);
+
+    #[verin::domain(normalize(trim), each_char(' ' | 'é'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SpaceOrE(String);
+
+    #[verin::domain(normalize(trim), each_char(' '))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AllSpaces(String);
+
+    #[verin::domain(normalize(trim), chars(2), each_char('a' | '\u{00a0}'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NbspOrA(String);
+
+    assert_zero_rejects_and_valid_shrinks(
+        str_domain_strategy_with_lens::<TrimmedText>(&[2]),
+        64,
+        |v| {
+            assert_eq!(v.as_inner().len(), 2);
+        },
+    );
+    assert_zero_rejects_and_valid_shrinks(
+        str_domain_strategy_with_lens::<AsciiTrimmedText>(&[2]),
+        64,
+        |v| assert_eq!(v.as_inner().len(), 2),
+    );
+    assert_zero_rejects_and_valid_shrinks(
+        normal_relative_path_strategy_with_lens::<TrimmedPath>(&[2]),
+        64,
+        |v| assert_eq!(v.as_inner().len(), 2),
+    );
+    assert_zero_rejects_and_valid_shrinks(
+        normal_relative_path_strategy_with_lens::<AsciiTrimmedPath>(&[2]),
+        64,
+        |v| assert_eq!(v.as_inner().len(), 2),
+    );
+
+    // Impossible canonical lengths and known-empty plans return Err directly with 0 local rejects.
+    let mut runner = TestRunner::new(Config {
+        max_local_rejects: 65_536,
+        max_global_rejects: 0,
+        rng_seed: RngSeed::Fixed(11),
+        failure_persistence: None,
+        ..Config::default()
+    });
+    assert_direct_empty(
+        "SpaceOrE &[3]",
+        str_domain_strategy_with_lens::<SpaceOrE>(&[3]).new_tree(&mut runner).map(|t| t.current()),
+    );
+    assert_direct_empty(
+        "AllSpaces &[1, 2]",
+        str_domain_strategy_with_lens::<AllSpaces>(&[1, 2])
+            .new_tree(&mut runner)
+            .map(|t| t.current()),
+    );
+    assert_direct_empty(
+        "NbspOrA &[3]",
+        str_domain_strategy_with_lens::<NbspOrA>(&[3]).new_tree(&mut runner).map(|t| t.current()),
+    );
+    assert_direct_empty(
+        "empty int",
+        bounded_int_strategy::<u8>(5, 3).new_tree(&mut runner).map(|t| t.current()),
+    );
+    assert_direct_empty(
+        "empty ascii str",
+        bounded_str_strategy(2, Some(2), 1, Some(1)).new_tree(&mut runner).map(|t| t.current()),
+    );
+    assert_direct_empty(
+        "empty f64",
+        f64::range_strategy(2.0, 1.0).new_tree(&mut runner).map(|t| t.current()),
+    );
+}

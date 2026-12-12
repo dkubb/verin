@@ -1192,10 +1192,26 @@ impl Schema {
     }
 }
 
+/// Endpoint trimming policy carried in [`StrSampleHint`] so constructive
+/// generators match `Trim` (Unicode whitespace) versus `TrimAscii` (ASCII
+/// whitespace) exactly.
+#[cfg(any(test, feature = "proptest"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StrTrimMode {
+    /// Endpoints may include whitespace.
+    #[default]
+    None,
+    /// Endpoints must not be Unicode whitespace (`char::is_whitespace`).
+    Unicode,
+    /// Endpoints must not be ASCII whitespace (`char::is_ascii_whitespace`).
+    Ascii,
+}
+
 /// Constructive sampling hints complementing [`Schema::Str`] for
 /// [`crate::boundary::testing::RefinedSample`] so `NormalRelativePath`,
-/// `LenBytesEither`, and non-ASCII `CharLiteral` predicates sample with zero
-/// rejections.
+/// `LenBytesEither`, non-ASCII `CharLiteral`, and trim postcondition predicates
+/// sample with zero rejections.
 #[cfg(any(test, feature = "proptest"))]
 #[doc(hidden)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1206,6 +1222,8 @@ pub struct StrSampleHint {
     pub discrete_byte_lens: Option<Vec<usize>>,
     /// Exact non-ASCII literal characters allowed when constrained by [`CharLiteral`].
     pub non_ascii_literals: Option<Vec<char>>,
+    /// Endpoint trimming requirement carried by [`IsTrimmed`] or [`IsAsciiTrimmed`].
+    pub trim_mode: StrTrimMode,
 }
 
 #[cfg(any(test, feature = "proptest"))]
@@ -1248,11 +1266,21 @@ fn intersect_char_opt(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<
 }
 
 #[cfg(any(test, feature = "proptest"))]
+const fn combine_trim_mode(a: StrTrimMode, b: StrTrimMode) -> StrTrimMode {
+    match (a, b) {
+        (StrTrimMode::Unicode, _) | (_, StrTrimMode::Unicode) => StrTrimMode::Unicode,
+        (StrTrimMode::Ascii, _) | (_, StrTrimMode::Ascii) => StrTrimMode::Ascii,
+        (StrTrimMode::None, StrTrimMode::None) => StrTrimMode::None,
+    }
+}
+
+#[cfg(any(test, feature = "proptest"))]
 fn intersect_str_sample_hints(a: StrSampleHint, b: StrSampleHint) -> StrSampleHint {
     StrSampleHint {
         is_normal_relative_path: a.is_normal_relative_path || b.is_normal_relative_path,
         discrete_byte_lens: intersect_usize_opt(a.discrete_byte_lens, b.discrete_byte_lens),
         non_ascii_literals: intersect_char_opt(a.non_ascii_literals, b.non_ascii_literals),
+        trim_mode: combine_trim_mode(a.trim_mode, b.trim_mode),
     }
 }
 
@@ -1391,6 +1419,7 @@ impl<const A: usize, const B: usize> StrSchemaOf for LenBytesEither<A, B> {
             is_normal_relative_path: false,
             discrete_byte_lens: Some(alloc::vec![A, B]),
             non_ascii_literals: None,
+            trim_mode: StrTrimMode::None,
         }
     }
 }
@@ -1426,6 +1455,7 @@ impl<C: CharSetOf> StrSchemaOf for EachChar<C> {
             is_normal_relative_path: false,
             discrete_byte_lens: None,
             non_ascii_literals: C::__non_ascii_literals(),
+            trim_mode: StrTrimMode::None,
         }
     }
 }
@@ -1448,6 +1478,7 @@ impl StrSchemaOf for NormalRelativePath {
             is_normal_relative_path: true,
             discrete_byte_lens: None,
             non_ascii_literals: None,
+            trim_mode: StrTrimMode::None,
         }
     }
 }
@@ -1463,6 +1494,16 @@ impl StrSchemaOf for IsTrimmed {
             opaque: true,
         }
     }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint {
+            is_normal_relative_path: false,
+            discrete_byte_lens: None,
+            non_ascii_literals: None,
+            trim_mode: StrTrimMode::Unicode,
+        }
+    }
 }
 
 impl StrSchemaOf for IsAsciiTrimmed {
@@ -1474,6 +1515,16 @@ impl StrSchemaOf for IsAsciiTrimmed {
             max_bytes: None,
             charset: CharSet::ANY,
             opaque: true,
+        }
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __str_sample_hint() -> StrSampleHint {
+        StrSampleHint {
+            is_normal_relative_path: false,
+            discrete_byte_lens: None,
+            non_ascii_literals: None,
+            trim_mode: StrTrimMode::Ascii,
         }
     }
 }
@@ -3445,6 +3496,28 @@ mod tests {
             assert!(merged.is_normal_relative_path);
             assert_eq!(merged.discrete_byte_lens, Some(vec![8, 16]));
             assert_eq!(merged.non_ascii_literals, None);
+            assert_eq!(merged.trim_mode, super::super::StrTrimMode::None);
+
+            let uni_trim = <crate::primitive::IsTrimmed as StrSchemaOf>::__str_sample_hint();
+            let asc_trim = <crate::primitive::IsAsciiTrimmed as StrSchemaOf>::__str_sample_hint();
+            assert_eq!(uni_trim.trim_mode, super::super::StrTrimMode::Unicode);
+            assert_eq!(asc_trim.trim_mode, super::super::StrTrimMode::Ascii);
+            assert_eq!(
+                intersect_str_sample_hints(uni_trim.clone(), asc_trim.clone()).trim_mode,
+                super::super::StrTrimMode::Unicode
+            );
+            assert_eq!(
+                intersect_str_sample_hints(asc_trim.clone(), uni_trim).trim_mode,
+                super::super::StrTrimMode::Unicode
+            );
+            assert_eq!(
+                intersect_str_sample_hints(StrSampleHint::default(), asc_trim.clone()).trim_mode,
+                super::super::StrTrimMode::Ascii
+            );
+            assert_eq!(
+                intersect_str_sample_hints(asc_trim, StrSampleHint::default()).trim_mode,
+                super::super::StrTrimMode::Ascii
+            );
 
             assert_eq!(<AsciiLowercase as CharSetOf>::__non_ascii_literals(), None);
             assert_eq!(<CharLiteral<'é'> as CharSetOf>::__non_ascii_literals(), Some(vec!['é']));
@@ -3469,6 +3542,7 @@ mod tests {
                     is_normal_relative_path: true,
                     discrete_byte_lens: Some(vec![4, 8]),
                     non_ascii_literals: None,
+                    trim_mode: super::super::StrTrimMode::None,
                 }
             );
         }
@@ -5514,18 +5588,47 @@ mod proptests {
                     proptest::prop_assert_eq!(ic, Some(expected));
                 }
 
+                let t1 = if p1 {
+                    super::super::StrTrimMode::Unicode
+                } else {
+                    super::super::StrTrimMode::Ascii
+                };
+                let t2 = if p2 {
+                    super::super::StrTrimMode::Ascii
+                } else {
+                    super::super::StrTrimMode::None
+                };
                 let h1 = StrSampleHint {
                     is_normal_relative_path: p1,
                     discrete_byte_lens: a_lens,
                     non_ascii_literals: a_chars,
+                    trim_mode: t1,
                 };
                 let h2 = StrSampleHint {
                     is_normal_relative_path: p2,
                     discrete_byte_lens: b_lens,
                     non_ascii_literals: b_chars,
+                    trim_mode: t2,
                 };
                 let merged = intersect_str_sample_hints(h1.clone(), h2);
                 proptest::prop_assert_eq!(merged.is_normal_relative_path, p1 || p2);
+                proptest::prop_assert_eq!(
+                    merged.trim_mode,
+                    if p1 {
+                        super::super::StrTrimMode::Unicode
+                    } else {
+                        super::super::StrTrimMode::Ascii
+                    }
+                );
+                proptest::prop_assert_eq!(
+                    <crate::primitive::IsTrimmed as StrSchemaOf>::__str_sample_hint().trim_mode,
+                    super::super::StrTrimMode::Unicode
+                );
+                proptest::prop_assert_eq!(
+                    <crate::primitive::IsAsciiTrimmed as StrSchemaOf>::__str_sample_hint()
+                        .trim_mode,
+                    super::super::StrTrimMode::Ascii
+                );
                 proptest::prop_assert_eq!(h1.clone(), h1);
                 proptest::prop_assert_eq!(<AsciiLowercase as CharSetOf>::__non_ascii_literals(), None);
                 proptest::prop_assert_eq!(

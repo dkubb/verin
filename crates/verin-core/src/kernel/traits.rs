@@ -158,6 +158,14 @@ pub trait DomainType: Sized + Value {
     /// carried invariant.
     #[must_use]
     fn schema() -> crate::algebra::Schema;
+
+    /// Constructive string sampling hints for `proptest` helpers.
+    #[cfg(any(test, feature = "proptest"))]
+    #[doc(hidden)]
+    #[must_use]
+    fn __str_sample_hint() -> crate::algebra::schema::StrSampleHint {
+        crate::algebra::schema::StrSampleHint::default()
+    }
 }
 
 #[cfg(test)]
