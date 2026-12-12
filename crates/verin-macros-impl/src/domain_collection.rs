@@ -33,7 +33,7 @@ pub enum VecDistinct {
 }
 
 pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
-    let Type::Path(tp) = ty else {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
         return None;
     };
     if tp.qself.is_some() {
@@ -46,13 +46,13 @@ pub(crate) fn extract_vec_elem_type_opt(ty: &Type) -> Option<&Type> {
     };
     let mut iter = args.args.iter();
     match (iter.next(), iter.next()) {
-        (Some(GenericArgument::Type(elem)), None) => Some(elem),
+        (Some(GenericArgument::Type(elem)), None) => Some(crate::peel_type_group(elem)),
         _ => None,
     }
 }
 
 pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
-    let Type::Path(tp) = ty else {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
         return None;
     };
     if tp.qself.is_some() {
@@ -65,7 +65,9 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
     };
     let mut iter = args.args.iter();
     match (iter.next(), iter.next(), iter.next()) {
-        (Some(GenericArgument::Type(k)), Some(GenericArgument::Type(v)), None) => Some((k, v)),
+        (Some(GenericArgument::Type(k)), Some(GenericArgument::Type(v)), None) => {
+            Some((crate::peel_type_group(k), crate::peel_type_group(v)))
+        }
         _ => None,
     }
 }

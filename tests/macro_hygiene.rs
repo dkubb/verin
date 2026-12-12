@@ -627,3 +627,221 @@ mod infallible_custom_predicate {
         assert!(NormCombinedRef::try_new("").is_err());
     }
 }
+
+/// Forwarded `macro_rules!` fragments (`$x:literal`, `$t:ty`, `$p:path`, double
+/// forwarding) must parse and classify identically to direct tokens.
+mod forwarded_macro_fragments {
+    use std::collections::BTreeMap;
+
+    macro_rules! def_forwarded_int {
+        ($name:ident, $ty:ty, $lo:literal, $hi:literal) => {
+            #[verin::domain(-$lo..=$hi)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $name($ty);
+        };
+    }
+
+    macro_rules! def_forwarded_float {
+        ($name:ident, $ty:ty, $lo:literal, $hi:literal) => {
+            #[verin::domain($lo..=$hi)]
+            #[derive(Debug, Clone, Copy, PartialEq)]
+            pub struct $name($ty);
+        };
+    }
+
+    macro_rules! def_forwarded_dur {
+        ($name:ident, $lo:literal, $hi:literal) => {
+            #[verin::domain($lo..=$hi)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $name(core::time::Duration);
+        };
+    }
+
+    macro_rules! def_forwarded_str {
+        ($name:ident, $min:literal, $max:literal, $pred:path) => {
+            #[verin::domain(chars($min..=$max), bytes($min..=$max), predicate($pred))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct $name(String);
+        };
+    }
+
+    macro_rules! double_forward_str {
+        ($name:ident, $min:literal, $max:literal, $pred:path) => {
+            def_forwarded_str!($name, $min, $max, $pred);
+        };
+    }
+
+    macro_rules! def_forwarded_collections_and_model {
+        ($vec_name:ident, $map_name:ident, $set_name:ident, $mod_name:ident, $lo:literal, $hi:literal, $wire:literal, $msg:literal) => {
+            #[verin::domain(len($lo..=$hi))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct $vec_name(Vec<u8>);
+
+            #[verin::domain(len_entries($lo..=$hi))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct $map_name(BTreeMap<u8, u8>);
+
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+            pub enum $set_name {
+                #[verin(wire = $wire)]
+                Primary,
+            }
+
+            #[verin::model]
+            #[verin::check(Bad, $msg, Self::ok)]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct $mod_name {
+                #[verin(bytes($lo..=$hi))]
+                label: String,
+                #[verin(len($lo..=$hi))]
+                nums: Vec<u8>,
+                #[verin($lo..=$hi)]
+                n: u8,
+            }
+
+            impl $mod_name {
+                fn ok(&self) -> bool {
+                    self.n >= 1
+                }
+            }
+        };
+    }
+
+    def_forwarded_int!(FwdSigned, i8, 5, 10);
+    def_forwarded_float!(FwdFloat, f64, 0, 1.5);
+    def_forwarded_dur!(FwdDur, 10ms, 5s);
+    double_forward_str!(FwdStr, 1, 8, verin::NonEmpty);
+    def_forwarded_collections_and_model!(
+        FwdVec,
+        FwdMap,
+        FwdSet,
+        FwdModel,
+        1,
+        4,
+        "primary",
+        "n must be >= 1"
+    );
+
+    #[test]
+    fn forwarded_fragments_expand_and_validate_identically() {
+        assert_eq!(*FwdSigned::try_new(-5).unwrap().as_inner(), -5);
+        assert!(FwdSigned::try_new(-6).is_err());
+        // Must select float handling (not Decimal!) when $ty:ty is f64 and $lo is integer 0.
+        assert_eq!(*FwdFloat::try_new(0.5).unwrap().as_inner(), 0.5);
+        assert!(FwdFloat::try_new(f64::NAN).is_err());
+        assert_eq!(FwdDur::const_from_millis::<20>().as_inner().as_millis(), 20);
+        assert_eq!(FwdStr::try_new("abc".to_owned()).unwrap().as_str(), "abc");
+        assert!(FwdStr::try_new(String::new()).is_err());
+        assert_eq!(FwdVec::try_new(vec![1, 2]).unwrap().as_inner(), &[1, 2]);
+        assert_eq!(FwdMap::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
+        assert_eq!(FwdSet::parse("primary").unwrap(), FwdSet::Primary);
+        let m = FwdModel::try_new("hi".to_owned(), vec![1], 2).unwrap();
+        assert_eq!(m.label(), "hi");
+    }
+}
+
+/// Scalar and `Duration` domains with user `Drop` impls must compile cleanly
+/// without E0493 inside generated `const_new` / `const_from_*` constructors.
+mod scalar_drop_const_new {
+    #[verin::domain(1..=10)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DropU8(u8);
+    impl Drop for DropU8 {
+        fn drop(&mut self) {}
+    }
+
+    #[verin::domain(0..)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DropI64(i64);
+    impl Drop for DropI64 {
+        fn drop(&mut self) {}
+    }
+
+    #[verin::domain(..=10)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DropUsize(usize);
+    impl Drop for DropUsize {
+        fn drop(&mut self) {}
+    }
+
+    #[verin::domain(10ms..=5s)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DropDur(core::time::Duration);
+    impl Drop for DropDur {
+        fn drop(&mut self) {}
+    }
+
+    #[test]
+    fn drop_scalars_and_durations_support_const_constructors() {
+        const A: DropU8 = DropU8::const_new::<5>();
+        const B: DropI64 = DropI64::const_new::<42>();
+        const C: DropUsize = DropUsize::const_new::<2>();
+        const D: DropDur = DropDur::const_from_millis::<50>();
+        const E: DropDur = DropDur::const_from_secs::<1>();
+        const F: DropDur = DropDur::const_from_nanos::<20_000_000>();
+        assert_eq!(*A.as_inner(), 5);
+        assert_eq!(*B.as_inner(), 42);
+        assert_eq!(*C.as_inner(), 2);
+        assert_eq!(D.as_inner().as_millis(), 50);
+        assert_eq!(E.as_inner().as_secs(), 1);
+        assert_eq!(F.as_inner().as_millis(), 20);
+    }
+}
+
+/// Recursive, generic-recursive, aliased, boxed-slice, `Self`-referencing, and
+/// mutually recursive owned types must derive `verin::Value` without E0275.
+mod recursive_derive_value {
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct Node {
+        val: u8,
+        next: Option<Box<Node>>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub enum Expr {
+        Lit(u8),
+        List(Vec<Expr>),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct Tree<T> {
+        val: T,
+        children: Vec<Tree<T>>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct MutA {
+        b: Option<Box<MutB>>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct MutB {
+        a: Option<Box<MutA>>,
+    }
+
+    pub type NodeLink = Option<Box<AliasNode>>;
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct AliasNode {
+        next: NodeLink,
+        kids: Box<[AliasNode]>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct SelfNode {
+        next: Option<Box<Self>>,
+    }
+
+    fn require_value<T: verin::Value>(_: &T) {}
+
+    #[test]
+    fn recursive_and_mutually_recursive_types_implement_value() {
+        require_value(&Node { val: 1, next: None });
+        require_value(&Expr::List(vec![Expr::Lit(1)]));
+        require_value(&Tree { val: 7_u8, children: vec![] });
+        require_value(&MutA { b: Some(Box::new(MutB { a: None })) });
+        require_value(&AliasNode { next: None, kids: Box::new([]) });
+        require_value(&SelfNode { next: None });
+    }
+}

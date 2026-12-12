@@ -43,7 +43,7 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
 /// Extract the final primitive identifier from `T`, `core::primitive::T`,
 /// `std::primitive::T`, `::core::primitive::T`, or `::std::primitive::T`.
 pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
-    let Type::Path(tp) = ty else {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
         return None;
     };
     if tp.qself.is_some() {
@@ -101,7 +101,7 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
 /// `std::string::String`, `::alloc::string::String`, or `::std::string::String`
 /// with no generic arguments or qualified self.
 pub(crate) fn is_std_string_type(ty: &Type) -> bool {
-    let Type::Path(tp) = ty else {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
         return false;
     };
     if tp.qself.is_some() {
@@ -480,8 +480,8 @@ pub fn emit_numeric_verus(
                     #bounds_on_n,
             {
                 #const_gate_stmt
-                match Self::try_new(N) {
-                    ::core::result::Result::Ok(value) => value,
+                match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
+                    ::core::result::Result::Ok(refined) => Self(refined),
                     ::core::result::Result::Err(_) => {
                         proof {
                             assert(false);
@@ -2076,6 +2076,7 @@ mod tests {
             .to_string();
             assert!(within_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(within_out.contains("pub fn widen"));
+            assert!(!within_out.contains("pub fn widen < T"));
             assert!(within_out.contains("derive (Debug)"));
             assert!(!within_out.contains("derive (Debug , Clone)"));
             assert!(within_out.contains("doc = \"doc comment\""));
@@ -2097,6 +2098,7 @@ mod tests {
             )
             .to_string();
             assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(at_least_out.contains("pub fn widen < T"));
             assert!(at_least_out.contains("pub fn widen_to_wide_a"));
             assert!(at_least_out.contains("pub fn widen_to_wide_b"));
             assert!(!at_least_out.contains("derive ("));
@@ -2115,6 +2117,7 @@ mod tests {
             )
             .to_string();
             assert!(!at_most_unsigned_out.contains("impl :: core :: clone :: Clone for Rate"));
+            assert!(!at_most_unsigned_out.contains("pub fn widen < T"));
             assert!(at_most_unsigned_out.contains("derive (Copy , Clone)"));
             assert!(at_most_unsigned_out.contains("0 <="));
 
@@ -2248,6 +2251,7 @@ mod tests {
             )
             .to_string();
             assert!(crate_out.contains("pub (crate) const fn get_from"));
+            assert!(crate_out.contains("pub (crate) fn get_mut_from"));
             assert!(crate_out.contains("pub (crate) fn set_in"));
             assert!(crate_out.contains("pub (crate) const fn checked_add"));
             assert!(crate_out.contains("pub (crate) const fn checked_sub"));
@@ -3184,6 +3188,7 @@ mod proptests {
                 .to_string();
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 prop_assert!(w.contains("pub fn widen"));
+                prop_assert!(!w.contains("pub fn widen < T"));
                 prop_assert!(w.contains(&expected_clone));
                 prop_assert!(w.contains("derive (Debug)"));
                 prop_assert!(!w.contains("derive (Debug , Clone)"));
@@ -3255,6 +3260,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(al.contains(&expected_clone));
+                prop_assert!(al.contains("pub fn widen < T"));
                 prop_assert!(al.contains("pub fn widen_to_wide_a"));
                 prop_assert!(al.contains("pub fn widen_to_wide_b"));
                 prop_assert!(!al.contains("derive ("));
@@ -3273,6 +3279,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!am_u.contains(&expected_clone));
+                prop_assert!(!am_u.contains("pub fn widen < T"));
                 prop_assert!(am_u.contains("derive (Copy , Clone)"));
                 prop_assert!(am_u.contains("0 <="));
 
@@ -3313,6 +3320,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(idx.contains("pub const fn get_from"));
+                prop_assert!(idx.contains("pub fn get_mut_from"));
                 prop_assert!(idx.contains("pub const fn checked_add"));
                 prop_assert!(idx.contains("pub const fn checked_sub"));
                 prop_assert!(idx.contains("out matches Some (res) ==> ("));

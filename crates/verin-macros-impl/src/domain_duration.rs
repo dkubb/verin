@@ -294,10 +294,14 @@ pub fn expand_duration_domain(
         emit_duration_arbitrary(name, arb_min, arb_max)
     };
 
-    let identity_closure = quote::quote_spanned! { inner_ty.span() => |#val_var| #val_var };
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_val| __verin_val };
     let carrier_check = quote! {
-        #[allow(clippy::implicit_return)]
-        const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
+        const _: () = {
+            #[allow(dead_code)]
+            fn __verin_val() {}
+            #[allow(clippy::implicit_return)]
+            const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
+        };
     };
 
     quote! {
@@ -330,13 +334,15 @@ pub fn expand_duration_domain(
             #[inline]
             #[must_use]
             #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
-                const {
+                Self(const {
                     #[allow(clippy::panic)]
-                    match Self::try_new(::core::time::Duration::from_secs(SECS)) {
+                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                        ::core::time::Duration::from_secs(SECS),
+                    ) {
                         ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
-                }
+                })
             }
 
             /// Compile-time checked constructor from milliseconds.
@@ -345,13 +351,15 @@ pub fn expand_duration_domain(
             #[inline]
             #[must_use]
             #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
-                const {
+                Self(const {
                     #[allow(clippy::panic)]
-                    match Self::try_new(::core::time::Duration::from_millis(MS)) {
+                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                        ::core::time::Duration::from_millis(MS),
+                    ) {
                         ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
-                }
+                })
             }
 
             /// Compile-time checked constructor from nanoseconds.
@@ -360,13 +368,15 @@ pub fn expand_duration_domain(
             #[inline]
             #[must_use]
             #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
-                const {
+                Self(const {
                     #[allow(clippy::panic)]
-                    match Self::try_new(::core::time::Duration::from_nanos(NANOS)) {
+                    match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
+                        ::core::time::Duration::from_nanos(NANOS),
+                    ) {
                         ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
-                }
+                })
             }
 
             /// Zero-cost shared borrow of the underlying `Duration`.

@@ -281,7 +281,7 @@ pub fn parse_custom_predicate(input: ParseStream<'_>) -> syn::Result<StrPredSpec
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside `predicate(...)`"));
     }
-    let variant_ident = match &ty {
+    let variant_ident = match crate::peel_type_group(&ty) {
         Type::Path(tp) => tp.path.segments.last().map(|seg| seg.ident.clone()),
         _ => None,
     };
@@ -857,7 +857,6 @@ pub fn expand_string_domain(
     let refined_var = crate::hygienic_ident("__verin_refined");
     let err_var = crate::hygienic_ident("__verin_err");
     let inner_var = crate::hygienic_ident("__verin_inner");
-    let v_var = crate::hygienic_ident("__verin_v");
     let fold_fn = crate::hygienic_ident("__verin_fold");
     let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
     let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
@@ -1307,10 +1306,14 @@ pub fn expand_string_domain(
         TokenStream::new()
     };
 
-    let identity_closure = quote::quote_spanned! { inner_ty.span() => |#v_var| #v_var };
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
-        #[allow(clippy::implicit_return)]
-        const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
+        const _: () = {
+            #[allow(dead_code)]
+            fn __verin_v() {}
+            #[allow(clippy::implicit_return)]
+            const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
+        };
     };
 
     quote! {

@@ -490,7 +490,7 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
 /// domain constraint specification is invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let args: DomainArgs = syn::parse2(attr)?;
+    let args: DomainArgs = syn::parse2(crate::strip_none_groups(attr))?;
     let item_struct: ItemStruct = syn::parse2(item)?;
 
     if !item_struct.generics.params.is_empty() {
@@ -539,7 +539,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let vis = &item_struct.vis;
     let name = &item_struct.ident;
     let attrs = &item_struct.attrs;
-    let inner_ty = &field.ty;
+    let inner_ty = crate::peel_type_group(&field.ty);
 
     let (raw_constraint, widens_to, no_proptest) = match args.kind {
         DomainKind::String(str_args) => {
@@ -990,13 +990,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 #[inline]
                 #[must_use]
                 #vis const fn const_new<const N: #inner_ty>() -> Self {
-                    const {
+                    Self(const {
                         #[allow(clippy::panic)]
-                        match Self::try_new(N) {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
                             ::core::result::Result::Ok(#val_var) => #val_var,
                             ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                         }
-                    }
+                    })
                 }
 
                 /// Zero-cost shared borrow of the underlying value.

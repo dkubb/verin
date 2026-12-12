@@ -758,7 +758,8 @@ struct ModelField {
 /// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let no_proptest = parse_model_attr(attr)?;
+    let stripped_attr = crate::strip_none_groups(attr.clone());
+    let no_proptest = parse_model_attr(&stripped_attr)?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -780,7 +781,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut checks = Vec::new();
     for attr in &item_struct.attrs {
         if is_verin_check_attr(attr) {
-            checks.push(attr.parse_args::<CheckSpec>()?);
+            let spec: CheckSpec = crate::parse_attr_args(attr)?;
+            checks.push(spec);
         } else {
             reject_forbidden_model_derive(attr)?;
             struct_attrs.push(attr.clone());
@@ -838,7 +840,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ));
         }
 
-        let ty = &field.ty;
+        let ty = crate::peel_type_group(&field.ty);
         let resolved_ty = crate::replace_self_tokens(ty.to_token_stream(), name);
         let arg_ident = crate::hygienic_ident(&format!("__verin_arg_{idx}"));
         let mut kept_attrs = Vec::new();
@@ -852,7 +854,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         "duplicate `#[verin(...)]` constraint on field",
                     ));
                 }
-                field_constraint = Some(match attr.parse_args::<FieldConstraint>()? {
+                let parsed_constraint: FieldConstraint = crate::parse_attr_args(attr)?;
+                field_constraint = Some(match parsed_constraint {
                     FieldConstraint::NumWithin(range) => {
                         let (known_min, known_max) = crate::domain::known_int_bounds(ty);
                         match (known_min == Some(range.min()), known_max == Some(range.max())) {
@@ -1941,6 +1944,56 @@ mod tests {
             .to_string();
             assert!(hygiene_model.contains("__verin_model_seal_ :"));
             assert!(hygiene_model.contains("Option < Box < HygieneModel > >"));
+            let fwd_msg = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!("must hold"),
+            ));
+            let fwd_hi = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(10),
+            ));
+            let fwd_model = expand(
+                &quote!(),
+                quote!(
+                    #[verin::check(Bad, #fwd_msg, Self::ok)]
+                    pub struct FwdModel {
+                        #[verin(1..=#fwd_hi)]
+                        n: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(fwd_model.contains("Within < 1i128 , 10i128 >"));
+            assert!(fwd_model.contains("\"must hold\""));
+            let fwd_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(unknown_rule),
+            ));
+            assert!(
+                expand(
+                    &quote!(),
+                    quote!(
+                        #[verin::check(Bad, #fwd_msg)]
+                        pub struct BadFwdCheck {
+                            n: u8,
+                        }
+                    ),
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(),
+                    quote!(
+                        pub struct BadFwdField {
+                            #[verin(#fwd_bad)]
+                            n: u8,
+                        }
+                    ),
+                )
+                .is_err()
+            );
             for colliding in ["try_new", "try_new_all", "try_new_all_capped", "into_parts"] {
                 let fld = quote::format_ident!("{colliding}");
                 assert!(
@@ -2977,6 +3030,52 @@ mod proptests {
                 let expected_self_rewritten = format!("Option < Box < {name} > >");
                 prop_assert!(ok_hygiene.contains("__verin_model_seal_ :"));
                 prop_assert!(ok_hygiene.contains(&expected_self_rewritten));
+                let fwd_msg = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!("must hold"),
+                ));
+                let fwd_hi = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(10),
+                ));
+                let fwd_model = expand(
+                    &quote!(),
+                    quote!(
+                        #[verin::check(Bad, #fwd_msg, Self::ok)]
+                        pub struct #name {
+                            #[verin(1..=#fwd_hi)]
+                            n: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(fwd_model.contains("Within < 1i128 , 10i128 >"));
+                prop_assert!(fwd_model.contains("\"must hold\""));
+                let fwd_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(unknown_rule),
+                ));
+                let bad_fwd_check = expand(
+                    &quote!(),
+                    quote!(
+                        #[verin::check(Bad, #fwd_msg)]
+                        pub struct #name {
+                            n: u8,
+                        }
+                    ),
+                );
+                let bad_fwd_field = expand(
+                    &quote!(),
+                    quote!(
+                        pub struct #name {
+                            #[verin(#fwd_bad)]
+                            n: u8,
+                        }
+                    ),
+                );
+                prop_assert!(bad_fwd_check.is_err());
+                prop_assert!(bad_fwd_field.is_err());
                 for colliding in ["try_new", "try_new_all", "try_new_all_capped", "into_parts"] {
                     let fld = format_ident!("{colliding}");
                     let res = expand(

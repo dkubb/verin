@@ -1,8 +1,54 @@
 //! Shared literal-suffix, `where`-clause, and conditional-attribute validators
 //! used across `#[verin::domain]`, `#[verin::model]`, and `#[verin::closed_set]`.
 
-use proc_macro2::{Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
+
+/// Parse attribute arguments after flattening transparent `Delimiter::None`
+/// groups while preserving the original attribute delimiter span for
+/// end-of-stream diagnostics.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if `attr` is not a parenthesized/bracketed/braced
+/// attribute list or its arguments fail to parse as `T`.
+pub fn parse_attr_args<T: syn::parse::Parse>(attr: &syn::Attribute) -> syn::Result<T> {
+    let mut cloned = attr.clone();
+    if let syn::Meta::List(ref mut list) = cloned.meta {
+        list.tokens = strip_none_groups(list.tokens.clone());
+    }
+    cloned.parse_args()
+}
+
+/// Flatten transparent `Delimiter::None` groups introduced when `macro_rules!`
+/// forwards `$x:literal`, `$t:ty`, or `$p:path` fragments into Verin attribute
+/// arguments while preserving explicit `(...)`, `[...]`, and `{...}` delimiters.
+pub fn strip_none_groups(tokens: TokenStream) -> TokenStream {
+    let mut out = TokenStream::new();
+    for tt in tokens {
+        match tt {
+            TokenTree::Group(group) if group.delimiter() == Delimiter::None => {
+                out.extend(strip_none_groups(group.stream()));
+            }
+            TokenTree::Group(group) => {
+                let mut rebuilt = Group::new(group.delimiter(), strip_none_groups(group.stream()));
+                rebuilt.set_span(group.span());
+                out.extend(core::iter::once(TokenTree::Group(rebuilt)));
+            }
+            other => out.extend(core::iter::once(other)),
+        }
+    }
+    out
+}
+
+/// Unwrap transparent `syn::Type::Group` layers produced by forwarded
+/// `macro_rules!` `$t:ty` fragments before classifying carrier types.
+pub fn peel_type_group(mut ty: &syn::Type) -> &syn::Type {
+    while let syn::Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
+}
 
 /// Create a hygiene-isolated (`Span::mixed_site()`) identifier for internal
 /// macro parameters, locals, and helper items so caller constants, types, and
@@ -163,6 +209,76 @@ mod tests {
         fn preserves_identifier_spelling() {
             assert_eq!(hygienic_ident("__verin_raw").to_string(), "__verin_raw");
             assert_eq!(hygienic_ident("__verin_f").to_string(), "__verin_f");
+        }
+    }
+
+    mod parse_attr_args {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use quote::quote;
+
+        use super::super::parse_attr_args;
+
+        #[test]
+        fn parses_plain_and_none_grouped_args_and_rejects_non_list() {
+            let plain: syn::Attribute = syn::parse_quote!(#[verin(42)]);
+            let parsed: syn::LitInt = parse_attr_args(&plain).unwrap();
+            assert_eq!(parsed.base10_digits(), "42");
+
+            let g = Group::new(Delimiter::None, quote!(99));
+            let mut list = plain.meta.require_list().unwrap().clone();
+            list.tokens = TokenStream::from(TokenTree::Group(g));
+            let mut grouped = plain;
+            grouped.meta = syn::Meta::List(list);
+            let parsed_grouped: syn::LitInt = parse_attr_args(&grouped).unwrap();
+            assert_eq!(parsed_grouped.base10_digits(), "99");
+
+            let bare: syn::Attribute = syn::parse_quote!(#[verin]);
+            assert!(parse_attr_args::<syn::LitInt>(&bare).is_err());
+        }
+    }
+
+    mod strip_none_groups {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use quote::quote;
+
+        use super::super::strip_none_groups;
+
+        #[test]
+        fn flattens_nested_none_groups_and_preserves_explicit_delimiters() {
+            let inner = Group::new(Delimiter::None, quote!(42));
+            let outer = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(inner)));
+            let paren =
+                Group::new(Delimiter::Parenthesis, TokenStream::from(TokenTree::Group(outer)));
+            let input: TokenStream =
+                [TokenTree::Ident(quote::format_ident!("chars")), TokenTree::Group(paren)]
+                    .into_iter()
+                    .collect();
+            let stripped = strip_none_groups(input);
+            assert_eq!(stripped.to_string(), "chars (42)");
+            let dbg = format!("{stripped:?}");
+            assert!(dbg.contains("Parenthesis"));
+            assert!(!dbg.contains("None"));
+        }
+    }
+
+    mod peel_type_group {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use quote::quote;
+
+        use super::super::peel_type_group;
+
+        #[test]
+        fn peels_zero_one_and_nested_type_groups() {
+            let plain: syn::Type = syn::parse_quote!(f64);
+            assert!(matches!(peel_type_group(&plain), syn::Type::Path(_)));
+
+            let g1 = Group::new(Delimiter::None, quote!(f64));
+            let g2 = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(g1)));
+            let wrapped: syn::Type = syn::parse2(TokenStream::from(TokenTree::Group(g2))).unwrap();
+            assert!(matches!(wrapped, syn::Type::Group(_)));
+            let peeled = peel_type_group(&wrapped);
+            assert!(matches!(peeled, syn::Type::Path(_)));
+            assert_eq!(quote!(#peeled).to_string(), "f64");
         }
     }
 
@@ -351,6 +467,106 @@ mod proptests {
                 prop_assert_eq!(rec, expected_rec);
                 prop_assert_eq!(arr, expected_arr);
                 prop_assert_eq!(plain, "u16");
+            }
+        }
+    }
+
+    mod parse_attr_args {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::quote;
+
+        use super::super::parse_attr_args;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parses_wrapped_and_plain_literals_and_rejects_non_list(n in 0_u32..500_u32) {
+                let plain: syn::Attribute = syn::parse_quote!(#[verin(#n)]);
+                let parsed: syn::LitInt = parse_attr_args(&plain).unwrap();
+                prop_assert_eq!(parsed.base10_parse::<u32>().unwrap(), n);
+
+                let g = Group::new(Delimiter::None, quote!(#n));
+                let mut list = plain.meta.require_list().unwrap().clone();
+                list.tokens = TokenStream::from(TokenTree::Group(g));
+                let mut grouped = plain;
+                grouped.meta = syn::Meta::List(list);
+                let parsed_grouped: syn::LitInt = parse_attr_args(&grouped).unwrap();
+                prop_assert_eq!(parsed_grouped.base10_parse::<u32>().unwrap(), n);
+
+                let bare: syn::Attribute = syn::parse_quote!(#[verin]);
+                prop_assert!(parse_attr_args::<syn::LitInt>(&bare).is_err());
+            }
+        }
+    }
+
+    mod strip_none_groups {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::quote;
+
+        use super::super::strip_none_groups;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn removes_all_none_groups_inside_parentheses_for_any_int(n in 0_u32..500_u32) {
+                let inner = Group::new(Delimiter::None, quote!(#n));
+                let outer = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(inner)));
+                let paren =
+                    Group::new(Delimiter::Parenthesis, TokenStream::from(TokenTree::Group(outer)));
+                let input: TokenStream = [
+                    TokenTree::Ident(quote::format_ident!("bytes")),
+                    TokenTree::Group(paren),
+                ]
+                .into_iter()
+                .collect();
+                let stripped = strip_none_groups(input);
+                let expected = format!("bytes ({n}u32)");
+                prop_assert_eq!(stripped.to_string(), expected);
+                let dbg = format!("{stripped:?}");
+                prop_assert!(dbg.contains("Parenthesis"));
+                prop_assert!(!dbg.contains("None"));
+            }
+        }
+    }
+
+    mod peel_type_group {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::peel_type_group;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn peels_arbitrary_nesting_depth_to_inner_type(depth in 0_usize..4_usize, n in 1_u32..200_u32) {
+                let id = format_ident!("T{n}");
+                let mut ts = quote!(#id);
+                for _ in 0..depth {
+                    let g = Group::new(Delimiter::None, ts);
+                    ts = TokenStream::from(TokenTree::Group(g));
+                }
+                let ty: syn::Type = syn::parse2(ts).unwrap();
+                let peeled = peel_type_group(&ty);
+                prop_assert!(matches!(peeled, syn::Type::Path(_)));
+                prop_assert_eq!(quote!(#peeled).to_string(), id.to_string());
             }
         }
     }
