@@ -419,6 +419,14 @@ fn expand_vec_domain(
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
 
+    // A vector of length at most 1 can never contain duplicate elements, so
+    // `distinct` / `distinct_by` is vacuously satisfied and omitting the
+    // unreachable `Duplicate` check + error variant avoids dead match arms.
+    let spec = match spec {
+        VecSpec::Len(min, max, Some(_)) if max <= 1 => VecSpec::Len(min, max, None),
+        other => other,
+    };
+
     let (pred_ty, map_err_expr, is_non_empty) = match spec {
         VecSpec::Len(min, max, distinct) => {
             gates.push(quote! {
@@ -989,6 +997,25 @@ mod tests {
             assert!(len_distinct_ord.contains("pub fn first"));
             assert!(len_distinct_ord.contains("pub fn last"));
 
+            for cap in [0_usize, 1_usize] {
+                let trivial_distinct = expand_collection_domain(
+                    &vis,
+                    &name,
+                    &attrs,
+                    &vec_ty,
+                    &CollectionDomainArgs {
+                        kind: CollectionKind::VecLen {
+                            len: r(0, cap),
+                            distinct: Some(VecDistinct::Ord),
+                        },
+                        no_proptest: false,
+                    },
+                )
+                .to_string();
+                assert!(!trivial_distinct.contains("Duplicate"));
+                assert!(!trivial_distinct.contains("Distinct"));
+            }
+
             let len_distinct_by = expand_collection_domain(
                 &vis,
                 &name,
@@ -1348,8 +1375,13 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!v_by.contains("pub fn first"));
-                prop_assert!(v_by.contains("DistinctBy"));
-                prop_assert!(!v_by.contains("WireKeyPreserving"));
+                if max <= 1 {
+                    prop_assert!(!v_by.contains("DistinctBy"));
+                    prop_assert!(!v_by.contains("Duplicate"));
+                } else {
+                    prop_assert!(v_by.contains("DistinctBy"));
+                    prop_assert!(!v_by.contains("WireKeyPreserving"));
+                }
 
                 let v_by_wire = expand_collection_domain(
                     &vis,
@@ -1368,11 +1400,16 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(v_by_wire.contains("DistinctBy"));
-                #[cfg(feature = "serde")]
-                {
-                    prop_assert!(v_by_wire.contains("WireKeyPreserving"));
-                    prop_assert!(v_by_wire.contains("Serialize for"));
+                if max <= 1 {
+                    prop_assert!(!v_by_wire.contains("DistinctBy"));
+                    prop_assert!(!v_by_wire.contains("Duplicate"));
+                } else {
+                    prop_assert!(v_by_wire.contains("DistinctBy"));
+                    #[cfg(feature = "serde")]
+                    {
+                        prop_assert!(v_by_wire.contains("WireKeyPreserving"));
+                        prop_assert!(v_by_wire.contains("Serialize for"));
+                    }
                 }
 
                 let d_ord = expand_collection_domain(
@@ -1413,7 +1450,10 @@ mod proptests {
                     (qual_ty, CollectionKind::VecLen { len: range, distinct: None }),
                     (
                         str_vec_ty.clone(),
-                        CollectionKind::VecLen { len: range, distinct: Some(VecDistinct::Ord) },
+                        CollectionKind::VecLen {
+                            len: r(min, max.max(2)),
+                            distinct: Some(VecDistinct::Ord),
+                        },
                     ),
                     (str_vec_ty, CollectionKind::VecDistinctOnly(VecDistinct::Ord)),
                 ] {

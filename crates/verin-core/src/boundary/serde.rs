@@ -516,18 +516,21 @@ where
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            use alloc::collections::btree_map::Entry;
             let mut out = BTreeMap::new();
             let mut seen = 0usize;
             while seen < self.max {
                 match map.next_key::<K>()? {
-                    Some(k) => {
-                        if out.contains_key(&k) {
+                    Some(k) => match out.entry(k) {
+                        Entry::Occupied(_) => {
                             return Err(de::Error::custom("duplicate map key"));
                         }
-                        let v = map.next_value::<V>()?;
-                        drop(out.insert(k, v));
-                        seen += 1;
-                    }
+                        Entry::Vacant(slot) => {
+                            let v = map.next_value::<V>()?;
+                            slot.insert(v);
+                            seen += 1;
+                        }
+                    },
                     None => return Ok(out),
                 }
             }

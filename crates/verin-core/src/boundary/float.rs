@@ -933,6 +933,11 @@ mod tests {
             let tiny = rational_to_f64_exact(1, nz(u64::MAX));
             assert!(tiny.is_normal());
             assert!(tiny > 0.0);
+            // Full-width denominator rounding (shift < 0 / large den_scaled):
+            // 5 / (3 * 2^62) and -5 / (3 * 2^62) must round to nearest-even bit-identically.
+            let big_den = nz(13_835_058_055_282_163_712);
+            assert_eq!(rational_to_f64_exact(5, big_den).to_bits(), 0x3c1a_aaaa_aaaa_aaab);
+            assert_eq!(rational_to_f64_exact(-5, big_den).to_bits(), 0xbc1a_aaaa_aaaa_aaab);
         }
     }
 
@@ -977,6 +982,24 @@ mod tests {
             // Exact uninhabited singleton 0.1..=0.1 produces lo > hi.
             let (empty_lo, empty_hi) = f32_inward_bounds(0.1, 0.1);
             assert!(empty_lo > empty_hi);
+
+            // Adjacent f64 endpoints around representable f32 values must step strictly inward.
+            for x in [0.0_f32, 0.25_f32, 1.0_f32, -0.25_f32, -1.0_f32, f32::from_bits(1)] {
+                let xf = core::primitive::f64::from(x);
+                let (lo_up, hi_up) =
+                    f32_inward_bounds(xf.next_up(), core::primitive::f64::from(x.next_up()));
+                assert_eq!(lo_up.to_bits(), x.next_up().to_bits());
+                assert_eq!(hi_up.to_bits(), x.next_up().to_bits());
+                let (lo_dn, hi_dn) =
+                    f32_inward_bounds(core::primitive::f64::from(x.next_down()), xf.next_down());
+                assert_eq!(lo_dn.to_bits(), x.next_down().to_bits());
+                assert_eq!(hi_dn.to_bits(), x.next_down().to_bits());
+                let (empty_a, empty_b) = f32_inward_bounds(
+                    xf.next_up(),
+                    core::primitive::f64::from(x.next_up()).next_down(),
+                );
+                assert!(empty_a > empty_b);
+            }
 
             // Infinite, NaN, inverted, and out-of-f32-range inputs always yield finite bounds.
             assert_eq!(f32_inward_bounds(0.0, core::primitive::f64::INFINITY), (0.0_f32, f32::MAX));
@@ -1347,6 +1370,28 @@ mod proptests {
                         prop_assert_eq!(rational_to_f64_exact(-full_num, den).to_bits(), (-val).to_bits());
                     }
                 }
+
+                // Deterministically exercise full-width den rounding, ties-to-even, and carry out of 53 bits:
+                let big_den = NonZeroU64::new(13_835_058_055_282_163_712).unwrap();
+                prop_assert_eq!(rational_to_f64_exact(5, big_den).to_bits(), 0x3c1a_aaaa_aaaa_aaab);
+                prop_assert_eq!(rational_to_f64_exact(-5, big_den).to_bits(), 0xbc1a_aaaa_aaaa_aaab);
+                let two_53 = 1_i64 << 53;
+                prop_assert_eq!(
+                    rational_to_f64_exact(two_53 + 1, NonZeroU64::new(2).unwrap()).to_bits(),
+                    4_503_599_627_370_496.0_f64.to_bits()
+                );
+                prop_assert_eq!(
+                    rational_to_f64_exact(two_53 + 3, NonZeroU64::new(2).unwrap()).to_bits(),
+                    4_503_599_627_370_498.0_f64.to_bits()
+                );
+                prop_assert_eq!(
+                    rational_to_f64_exact((1_i64 << 54) - 1, NonZeroU64::new(1).unwrap()).to_bits(),
+                    18_014_398_509_481_984.0_f64.to_bits()
+                );
+                prop_assert_eq!(
+                    rational_to_f64_exact(i64::MIN, NonZeroU64::new(1).unwrap()).to_bits(),
+                    (-9_223_372_036_854_775_808.0_f64).to_bits()
+                );
             }
         }
     }
@@ -1373,6 +1418,20 @@ mod proptests {
                 let (lo, hi) = f32_inward_bounds(min, max);
                 let probe_f64 = core::primitive::f64::from(probe);
                 prop_assert_eq!(probe >= lo && probe <= hi, probe_f64 >= min && probe_f64 <= max);
+
+                // Adjacent f64 steps around `probe` must step strictly inward to next_up / next_down.
+                let (adj_lo, adj_hi) = f32_inward_bounds(
+                    probe_f64.next_up(),
+                    core::primitive::f64::from(probe.next_up()),
+                );
+                prop_assert_eq!(adj_lo.to_bits(), probe.next_up().to_bits());
+                prop_assert_eq!(adj_hi.to_bits(), probe.next_up().to_bits());
+                let (dn_lo, dn_hi) = f32_inward_bounds(
+                    core::primitive::f64::from(probe.next_down()),
+                    probe_f64.next_down(),
+                );
+                prop_assert_eq!(dn_lo.to_bits(), probe.next_down().to_bits());
+                prop_assert_eq!(dn_hi.to_bits(), probe.next_down().to_bits());
 
                 let (sub_lo, _) = f32_inward_bounds(1e-46, 1.0);
                 prop_assert_eq!(sub_lo.to_bits(), 1);

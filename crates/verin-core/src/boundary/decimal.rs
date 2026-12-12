@@ -1014,7 +1014,7 @@ mod proptests {
         use proptest::prelude::*;
         use rust_decimal::Decimal;
 
-        use crate::boundary::decimal::{DecimalScale, decimal_le, decimal_range_has_scale_witness};
+        use crate::boundary::decimal::{DecimalScale, decimal_range_has_scale_witness};
         use crate::kernel::Refined;
         use crate::primitive::numeric::AtMost;
 
@@ -1052,7 +1052,7 @@ mod proptests {
                     max_scale,
                     allowed_scale,
                 );
-                let expected = if decimal_le(i128::from(min_m), min_scale, i128::from(max_m), max_scale) {
+                let expected = if d_min <= d_max {
                     // Brute-force check over all grid points k / 10^allowed in [-50_000, 50_000]:
                     let mut found = false;
                     let scale_factor = 10_i64.pow(allowed_raw);
@@ -1070,6 +1070,44 @@ mod proptests {
                     false
                 };
                 prop_assert_eq!(got, expected);
+
+                // High-magnitude 96-bit grid boundary checks (max_q / min_q clamping):
+                let max96 = i128::try_from(crate::boundary::decimal::DECIMAL_MAX_MANTISSA).unwrap();
+                prop_assert!(decimal_range_has_scale_witness(
+                    max96,
+                    scale(0),
+                    max96,
+                    scale(0),
+                    scale(0),
+                ));
+                prop_assert!(decimal_range_has_scale_witness(
+                    max96,
+                    scale(0),
+                    max96,
+                    scale(0),
+                    scale(1),
+                ));
+                prop_assert!(!decimal_range_has_scale_witness(
+                    max96,
+                    scale(1),
+                    max96,
+                    scale(1),
+                    scale(0),
+                ));
+                prop_assert!(decimal_range_has_scale_witness(
+                    -max96,
+                    scale(0),
+                    -max96,
+                    scale(0),
+                    scale(1),
+                ));
+                prop_assert!(!decimal_range_has_scale_witness(
+                    -max96,
+                    scale(1),
+                    -max96,
+                    scale(1),
+                    scale(0),
+                ));
 
                 // Deterministically hit all branches every case:
                 prop_assert!(!decimal_range_has_scale_witness(2, scale(0), 1, scale(0), scale(2)));

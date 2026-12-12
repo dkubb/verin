@@ -1009,6 +1009,18 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct SingleUniqueU16(Vec<u16>);
 
+    #[verin::domain(len(0..=0), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EmptyUnique(Vec<u8>);
+
+    #[verin::domain(len(0..=1), distinct_by(id_u8), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SingleUniqueBy(Vec<u8>);
+
+    #[verin::domain(len(0..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairUnique(Vec<u8>);
+
     #[verin::domain(len(0..=2), distinct)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct BoolSet(Vec<bool>);
@@ -1028,6 +1040,20 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
         }
         .expect("expected shrunk TestError::Fail")
     }
+
+    // Exhaustive matches prove `EmptyUniqueError`, `SingleUniqueU16Error`, and
+    // `SingleUniqueByError` contain ONLY `Len` (zero unreachable `Duplicate`).
+    match EmptyUnique::try_new(vec![1]).unwrap_err() {
+        EmptyUniqueError::Len { actual } => assert_eq!(actual, 1),
+    }
+    match SingleUniqueU16::try_new(vec![1, 1]).unwrap_err() {
+        SingleUniqueU16Error::Len { actual } => assert_eq!(actual, 2),
+    }
+    match SingleUniqueBy::try_new(vec![1, 1]).unwrap_err() {
+        SingleUniqueByError::Len { actual } => assert_eq!(actual, 2),
+    }
+    assert_eq!(PairUnique::try_new(vec![1, 1]), Err(PairUniqueError::Duplicate { index: 1 }));
+    assert_eq!(PairUnique::try_new(vec![1, 1, 1]), Err(PairUniqueError::Len { actual: 3 }));
 
     let runner = || {
         TestRunner::new_with_rng(

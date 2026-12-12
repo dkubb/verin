@@ -879,35 +879,7 @@ pub fn emit_model_verus(
             },
         };
 
-    let try_new_field_err_ensures: Vec<TokenStream> = field_checks
-        .iter()
-        .enumerate()
-        .map(|(idx, f)| {
-            let prior = &field_inv_on_args[..idx];
-            let this_inv = &field_inv_on_args[idx];
-            let variant = &f.variant;
-            quote! {
-                ((#(#prior &&)* true) && !(#this_inv)) #imp (
-                    #out_ident matches ::core::result::Result::Err(#err_name::#variant(_))
-                ),
-            }
-        })
-        .collect();
-    let try_new_check_err_ensures: Vec<TokenStream> = checks
-        .iter()
-        .enumerate()
-        .map(|(idx, c)| {
-            let prior = &check_inv_on_args[..idx];
-            let this_inv = &check_inv_on_args[idx];
-            let variant = c.variant;
-            quote! {
-                ((#(#field_inv_on_args &&)* true) && (#(#prior &&)* true) && !(#this_inv)) #imp (
-                    #out_ident matches ::core::result::Result::Err(#err_name::#variant)
-                ),
-            }
-        })
-        .collect();
-
+    let err_item_ident = crate::fresh_hygienic_ident("__verin_err", &reserved);
     let field_exec_fast: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_fast).collect();
     let field_exec_all: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_all).collect();
 
@@ -1125,9 +1097,12 @@ pub fn emit_model_verus(
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                #out_ident matches ::core::result::Result::Err(_) #imp !(#(#inv_on_args &&)* true),
-                                #(#try_new_field_err_ensures)*
-                                #(#try_new_check_err_ensures)*
+                                #out_ident matches ::core::result::Result::Err(#err_item_ident) #imp (
+                                    !(#(#inv_on_args &&)* true)
+                                    && self::#expected_tags_fn(#(#arg_idents),*).len() > 0
+                                    && self::#err_tag_fn(#err_item_ident)
+                                        == self::#expected_tags_fn(#(#arg_idents),*)[0]
+                                ),
                         {
                             #(#field_exec_fast)*
                             #(#exec_checks)*
@@ -2811,10 +2786,12 @@ mod tests {
             assert!(single_out.contains(
                 "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
             ));
-            assert!(
-                single_out
-                    .contains("__verin_out matches :: core :: result :: Result :: Err (_) ==> ! (")
-            );
+            assert!(single_out.contains(
+                "__verin_out matches :: core :: result :: Result :: Err (__verin_err) ==> (! ("
+            ));
+            assert!(single_out.contains(
+                "self :: __verin_spec_err_tag (__verin_err) == self :: __verin_spec_expected_err_tags"
+            ));
             assert!(single_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
             assert!(single_out.contains("spec_is_truncated"));
             assert!(single_out.contains("SpanError :: Empty"));
@@ -4019,11 +3996,12 @@ mod proptests {
                         "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
                     )
                 );
-                prop_assert!(
-                    s_out.contains(
-                        "__verin_out matches :: core :: result :: Result :: Err (_) ==> ! ("
-                    )
-                );
+                prop_assert!(s_out.contains(
+                    "__verin_out matches :: core :: result :: Result :: Err (__verin_err) ==> (! ("
+                ));
+                prop_assert!(s_out.contains(
+                    "self :: __verin_spec_err_tag (__verin_err) == self :: __verin_spec_expected_err_tags"
+                ));
                 let unexpected_err_impl = format!("impl {err_name}");
                 prop_assert!(!s_out.contains(&unexpected_err_impl));
                 prop_assert!(s_out.contains("spec fn __verin_spec_err_tag"));
