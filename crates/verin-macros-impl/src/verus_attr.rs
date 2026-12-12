@@ -103,19 +103,17 @@ fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
     quote!(#where_tok #predicates)
 }
 
-fn is_unexpected_item_boundary(tt: &TokenTree, input: ParseStream<'_>) -> bool {
+fn is_unexpected_item_boundary(
+    prev: Option<&TokenTree>,
+    tt: &TokenTree,
+    input: ParseStream<'_>,
+) -> bool {
     match tt {
-        TokenTree::Punct(p) => {
-            p.as_char() == ';'
-                || (p.as_char() == '#'
-                    && input
-                        .fork()
-                        .parse::<Group>()
-                        .is_ok_and(|g| g.delimiter() == Delimiter::Bracket))
-        }
+        TokenTree::Punct(p) => p.as_char() == ';',
         TokenTree::Ident(id) => match id.to_string().as_str() {
-            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "static" | "use" | "extern"
-            | "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
+            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "use" | "extern" | "spec"
+            | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
+            "static" => !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\''),
             "fn" => input.fork().parse::<syn::Ident>().is_ok(),
             _ => false,
         },
@@ -124,18 +122,20 @@ fn is_unexpected_item_boundary(tt: &TokenTree, input: ParseStream<'_>) -> bool {
 }
 
 fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
+    let mut prev: Option<TokenTree> = None;
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if is_unexpected_item_boundary(&tt, input) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
             ));
         }
-        if let TokenTree::Group(body) = tt {
+        if let TokenTree::Group(ref body) = tt {
             if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
                 return Ok(());
             }
         }
+        prev = Some(tt);
     }
     Err(syn::Error::new(
         Span::call_site(),
@@ -157,18 +157,20 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
             "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
         ));
     }
+    let mut prev: Option<TokenTree> = None;
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if is_unexpected_item_boundary(&tt, input) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on exec functions before any `;` or subsequent item",
             ));
         }
-        if let TokenTree::Group(body) = tt {
+        if let TokenTree::Group(ref body) = tt {
             if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
-                return Ok(body);
+                return Ok(body.clone());
             }
         }
+        prev = Some(tt);
     }
     Err(syn::Error::new(
         Span::call_site(),
@@ -198,10 +200,11 @@ fn opaque_macro_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
     if bang.as_char() != '!' {
         return None;
     }
+    let prev = i.checked_sub(1).and_then(|p| tokens.get(p));
     match (tokens.get(i + 2), tokens.get(i + 3)) {
         (Some(TokenTree::Ident(_)), Some(TokenTree::Group(_))) if id == "macro_rules" => Some(4),
         (Some(TokenTree::Group(g)), _)
-            if crate::parse_util::is_macro_invocation_head(id, bang, g) =>
+            if crate::parse_util::is_macro_invocation_head(prev, id, bang, g) =>
         {
             Some(3)
         }
@@ -276,16 +279,82 @@ fn pop_trailing_outer_attrs(out: &mut Vec<TokenTree>) {
     }
 }
 
-fn nested_brace_is_unit_tail(tokens: &[TokenTree], i: usize, enclosing_unit_tail: bool) -> bool {
-    match tokens.get(i + 1) {
+fn is_unit_following_token(next: Option<&TokenTree>, enclosing_unit_tail: bool) -> bool {
+    match next {
         None => enclosing_unit_tail,
         Some(TokenTree::Punct(p)) => p.as_char() == ';' || p.as_char() == '#',
-        Some(TokenTree::Ident(id)) => {
-            let s = id.to_string();
-            if s == "else" { enclosing_unit_tail } else { s != "as" }
-        }
+        Some(TokenTree::Ident(id)) => id != "as",
         Some(TokenTree::Literal(_)) => true,
         Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
+    }
+}
+
+fn find_stmt_head(tokens: &[TokenTree], brace_idx: usize) -> usize {
+    let mut k = brace_idx;
+    while k > 0 {
+        match &tokens[k - 1] {
+            TokenTree::Punct(p) if p.as_char() == ';' => break,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                if matches!(tokens.get(k), Some(TokenTree::Ident(id)) if id == "else") {
+                    k -= 1;
+                } else {
+                    break;
+                }
+            }
+            _ => k -= 1,
+        }
+    }
+    while k < brace_idx {
+        if let Some(attr_len) = opaque_attr_len(tokens, k) {
+            k += attr_len;
+            continue;
+        }
+        if matches!(
+            (tokens.get(k), tokens.get(k + 1), tokens.get(k + 2)),
+            (Some(TokenTree::Punct(q)), Some(TokenTree::Ident(_)), Some(TokenTree::Punct(c)))
+                if q.as_char() == '\'' && c.as_char() == ':'
+        ) {
+            k += 3;
+            continue;
+        }
+        break;
+    }
+    k
+}
+
+fn token_after_if_chain(tokens: &[TokenTree], brace_idx: usize) -> Option<&TokenTree> {
+    let mut j = brace_idx + 1;
+    while matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "else") {
+        j += 1;
+        while let Some(tt) = tokens.get(j) {
+            j += 1;
+            if matches!(tt, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace) {
+                break;
+            }
+        }
+    }
+    tokens.get(j)
+}
+
+fn nested_brace_is_unit_tail(
+    tokens: &[TokenTree],
+    i: usize,
+    in_brace_block: bool,
+    enclosing_unit_tail: bool,
+) -> bool {
+    if !in_brace_block {
+        return false;
+    }
+    let head = find_stmt_head(tokens, i);
+    if head == i {
+        return is_unit_following_token(tokens.get(i + 1), enclosing_unit_tail);
+    }
+    match &tokens[head] {
+        TokenTree::Ident(id) if matches!(id.to_string().as_str(), "while" | "for" | "loop") => true,
+        TokenTree::Ident(id) if id == "if" => {
+            is_unit_following_token(token_after_if_chain(tokens, i), enclosing_unit_tail)
+        }
+        _ => false,
     }
 }
 
@@ -327,8 +396,8 @@ fn strip_proof_blocks(
             }
             TokenTree::Group(g) => {
                 let inner_is_brace = g.delimiter() == Delimiter::Brace;
-                let inner_unit_tail =
-                    inner_is_brace && nested_brace_is_unit_tail(&tokens, i, is_unit_tail);
+                let inner_unit_tail = inner_is_brace
+                    && nested_brace_is_unit_tail(&tokens, i, in_brace_block, is_unit_tail);
                 let mut rebuilt = Group::new(
                     g.delimiter(),
                     strip_proof_blocks(g.stream(), inner_is_brace, inner_unit_tail),
@@ -948,6 +1017,7 @@ mod tests {
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn rejects_empty_unsupported_and_incomplete_items() {
             for bad in [
                 quote!(),
@@ -992,13 +1062,17 @@ mod tests {
                 "fn exec_attr(x: u8) requires x > 0 #[allow(unused)] fn kept() -> bool { true }"
                     .parse()
                     .unwrap(),
+                "spec fn ghost_static() -> bool static X: u8 = 1;".parse().unwrap(),
+                "spec fn ghost_static_punct() -> bool + static X: u8 = 1;".parse().unwrap(),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
             }
 
-            // Valid `fn(...)` type inside ghost/exec clause is NOT an item boundary;
-            // explicit `-> ()`, nested unit blocks, attributed proofs, and forwarded None groups work.
+            // Valid `fn(...)` type, `'static` lifetime, and `#[trigger]` inside ghost/exec
+            // clauses are NOT item boundaries; explicit `-> ()`, nested unit/value blocks,
+            // nonterminal `if`/`else` chains, loop labels, attributed proofs, and forwarded None
+            // groups preserve exact Rust semantics.
             let add_none = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
                 proc_macro2::Delimiter::None,
                 quote!(1 + 2),
@@ -1009,10 +1083,17 @@ mod tests {
             ));
             let rich = quote! {
                 spec fn ghost_with_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
-                fn exec_with_fn_ty(f: fn(u8) -> u8) -> u8 requires true && (f as usize) != 0 { f(1) }
+                spec fn ghost_static_ref(x: &'static u8) -> &'static u8 { x }
+                fn exec_with_trigger(f: fn(u8) -> u8) -> u8
+                    requires true && (f as usize) != 0,
+                    ensures forall|k: int| #[trigger] ghost_static_ref(k) == k,
+                { f(1) }
                 fn explicit_unit() -> () { proof {} }
-                fn nested_unit_branches(c: bool) {
-                    if c { proof {} } else { proof {} }
+                fn nested_unit_branches(c: bool, d: bool) -> u8 {
+                    if c { proof {} } else if (d) { proof {} } else { proof {} }
+                    #[allow(unused)]
+                    if c { proof {} }
+                    'lbl: while c { proof {} }
                     { proof {} };
                     { proof {} }
                     #[allow(unused)]
@@ -1020,6 +1101,15 @@ mod tests {
                     { proof {} } 1;
                     { proof {} } let _ = 1;
                     { proof {} } { let _ = 2; }
+                    7
+                }
+                fn nested_value_initializers(c: bool, slot: &mut proof) -> proof {
+                    let _ = { proof {} };
+                    let _ = ({ proof {} });
+                    let _ = if c { proof {} } else { proof {} };
+                    let p: proof = { proof {} };
+                    *slot = { proof {} };
+                    p
                 }
                 fn attr_proof_erased() -> u8 {
                     #![allow(unused)]
@@ -1030,9 +1120,11 @@ mod tests {
                     n += 1;
                     n
                 }
-                fn non_attr_before_proof() {
+                fn non_attr_before_proof(c: bool) {
                     # {}
                     proof {};
+                    'a + { proof {} };
+                    if c { proof {} } else
                 }
                 fn nested_non_unit(c: bool) -> proof {
                     let _ = { proof {} } as u8;
@@ -1045,7 +1137,14 @@ mod tests {
             let out = expand(&rich).unwrap().to_string();
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("fn explicit_unit () -> () { }"));
-            assert!(plain.contains("if c { } else { }"));
+            assert!(plain.contains("if c { } else if (d) { } else { }"));
+            assert!(plain.contains("'lbl : while c { }"));
+            assert!(plain.contains("let _ = { proof { } } ;"));
+            assert!(plain.contains("let _ = ({ proof { } }) ;"));
+            assert!(plain.contains("let _ = if c { proof { } } else { proof { } } ;"));
+            assert!(plain.contains("let p : proof = { proof { } } ;"));
+            assert!(plain.contains("* slot = { proof { } } ;"));
+            assert!(plain.contains("'a + { proof { } } ;"));
             assert!(!plain.contains("cfg (any ())"));
             assert!(plain.contains("(1 + 2) * 2 + x"));
             assert!(plain.contains("let _ = { proof { } } as u8 ;"));
@@ -1414,6 +1513,12 @@ mod proptests {
                     format!("fn {fn_name}(x: u8) requires x > 0 fn kept() -> bool {{ true }}")
                         .parse()
                         .unwrap(),
+                    format!("spec fn {fn_name}() -> bool static X: u8 = 1;")
+                        .parse()
+                        .unwrap(),
+                    format!("spec fn {fn_name}() -> bool + static X: u8 = 1;")
+                        .parse()
+                        .unwrap(),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());
@@ -1429,10 +1534,17 @@ mod proptests {
                 ));
                 let extra = quote! {
                     spec fn ghost_fn_ty(f: fn(u8) -> u8) -> fn(u8) -> u8 { f }
-                    fn exec_fn_ty(f: fn(u8) -> u8) -> u8 requires true { f(1) }
+                    spec fn ghost_static_ref(x: &'static u8) -> &'static u8 { x }
+                    fn exec_fn_ty(f: fn(u8) -> u8) -> u8
+                        requires true,
+                        ensures forall|k: int| #[trigger] ghost_static_ref(k) == k,
+                    { f(1) }
                     fn explicit_unit() -> () { proof {} }
-                    fn nested_unit_branches(c: bool) {
-                        if c { proof {} } else { proof {} }
+                    fn nested_unit_branches(c: bool, d: bool) -> u8 {
+                        if c { proof {} } else if (d) { proof {} } else { proof {} }
+                        #[allow(unused)]
+                        if c { proof {} }
+                        'lbl: while c { proof {} }
                         { proof {} };
                         { proof {} }
                         #[allow(unused)]
@@ -1440,6 +1552,15 @@ mod proptests {
                         { proof {} } 1;
                         { proof {} } let _ = 1;
                         { proof {} } { let _ = 2; }
+                        7
+                    }
+                    fn nested_value_initializers(c: bool, slot: &mut proof) -> proof {
+                        let _ = { proof {} };
+                        let _ = ({ proof {} });
+                        let _ = if c { proof {} } else { proof {} };
+                        let p: proof = { proof {} };
+                        *slot = { proof {} };
+                        p
                     }
                     fn attr_proof_erased() -> u8 {
                         #![allow(unused)]
@@ -1450,9 +1571,11 @@ mod proptests {
                         n += 1;
                         n
                     }
-                    fn non_attr_before_proof() {
+                    fn non_attr_before_proof(c: bool) {
                         # {}
                         proof {};
+                        'a + { proof {} };
+                        if c { proof {} } else
                     }
                     fn nested_non_unit(c: bool) -> proof {
                         let _ = { proof {} } as u8;
@@ -1467,10 +1590,18 @@ mod proptests {
                     extra_out.split_once(":: verin :: __verin_if_verus !").unwrap();
                 let expected_fwd = format!("({bound}u64 + 1) * 2 + x");
                 let needle_unit = "fn explicit_unit () -> () { }";
-                let needle_branch = "if c { } else { }";
+                let needle_branch = "if c { } else if (d) { } else { }";
+                let needle_loop = "'lbl : while c { }";
+                let needle_init = "let _ = { proof { } } ;";
+                let needle_assign = "* slot = { proof { } } ;";
+                let needle_quote = "'a + { proof { } } ;";
                 let needle_cast = "let _ = { proof { } } as u8 ;";
                 prop_assert!(extra_plain.contains(needle_unit));
                 prop_assert!(extra_plain.contains(needle_branch));
+                prop_assert!(extra_plain.contains(needle_loop));
+                prop_assert!(extra_plain.contains(needle_init));
+                prop_assert!(extra_plain.contains(needle_assign));
+                prop_assert!(extra_plain.contains(needle_quote));
                 prop_assert!(!extra_plain.contains("cfg (any ())"));
                 prop_assert!(extra_plain.contains(&expected_fwd));
                 prop_assert!(extra_plain.contains(needle_cast));

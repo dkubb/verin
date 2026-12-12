@@ -1353,6 +1353,7 @@ mod forwarded_expr_preservation {
     def_capped_models!(1 + 1);
 
     #[test]
+    #[allow(clippy::if_not_else, clippy::never_loop, unused_parens)]
     fn forwarded_expressions_keep_macro_opacity_and_operator_precedence() {
         // Direct invocation matches rule #1 -> `9`, whereas forwarded `$limit`
         // must remain opaque and evaluate via rule #2 -> `2`.
@@ -1381,6 +1382,65 @@ mod forwarded_expr_preservation {
         b[2] = 1;
         b[9] = 9;
         assert!(SelectDistinctVec::try_new(vec![a, b]).is_err());
+
+        // Grouped negation `!(Self::FLAG)`, labeled break `'done !(Self::FLAG)`, and
+        // nested tuple structs `struct Local([u8; Self::K]);` resolve `Self` accurately.
+        #[verin::model(no_proptest)]
+        #[derive(Debug)]
+        struct NegPacket {
+            #[verin(1..=10)]
+            n: u8,
+            bytes: [u8; if !(Self::FLAG) { 1 } else { 2 }],
+        }
+        impl NegPacket {
+            const FLAG: bool = false;
+        }
+        assert!(NegPacket::try_new(1, [7]).is_ok());
+
+        fn first_of_two(a: &[u8; 2]) -> &u8 {
+            &a[0]
+        }
+        #[verin::domain(distinct_by(first_of_two), no_proptest)]
+        #[derive(Debug, PartialEq)]
+        struct NegArr(Vec<[u8; if !(Self::FLAG) { 2 } else { 1 }]>);
+        impl NegArr {
+            const FLAG: bool = false;
+        }
+        assert!(NegArr::try_new(vec![[1, 2]]).is_ok());
+        assert!(NegArr::try_new(vec![[1, 2], [1, 3]]).is_err());
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug)]
+        struct LabelPacket {
+            #[verin(1..=10)]
+            n: u8,
+            bytes: [u8; if 'done: loop {
+                break 'done !(Self::FLAG);
+            } {
+                1
+            } else {
+                2
+            }],
+        }
+        impl LabelPacket {
+            const FLAG: bool = false;
+        }
+        assert!(LabelPacket::try_new(1, [7]).is_ok());
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug)]
+        struct LocalTuplePacket {
+            #[verin(1..=10)]
+            n: u8,
+            bytes: [u8; {
+                struct Local([u8; Self::K]);
+                impl Local {
+                    const K: usize = 2;
+                }
+                core::mem::size_of::<Local>()
+            }],
+        }
+        assert!(LocalTuplePacket::try_new(1, [7, 8]).is_ok());
     }
 }
 

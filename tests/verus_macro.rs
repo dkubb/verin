@@ -371,7 +371,12 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
 }
 
 #[test]
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    clippy::needless_else,
+    clippy::if_same_then_else,
+    clippy::too_many_lines
+)]
 fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs() {
     struct proof {}
 
@@ -445,6 +450,80 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                 n += 1;
                 n
             }
+            pub fn nonterminal_if_else_proof_branches(c: bool) -> u8 {
+                if c {
+                    proof {}
+                } else {
+                    proof {}
+                }
+                7
+            }
+            spec fn ghost_static_lifetime(x: &'static u8) -> &'static u8 {
+                x
+            }
+            spec fn id_spec(x: int) -> int {
+                x
+            }
+            pub fn trigger_in_ensures() -> (v: u32)
+                ensures forall|x: int| #[trigger] id_spec(x) == x,
+            {
+                1
+            }
+        }
+    }
+
+    mod drop_proof_initializers {
+        use core::cell::Cell;
+
+        thread_local! {
+            static UNIT_DROPS: Cell<usize> = const { Cell::new(0) };
+        }
+        pub fn reset_drops() {
+            UNIT_DROPS.with(|c| c.set(0));
+        }
+        pub fn get_drops() -> usize {
+            UNIT_DROPS.with(Cell::get)
+        }
+
+        #[allow(non_camel_case_types, unused_braces, unused_parens, let_underscore_drop)]
+        mod inner {
+            use super::UNIT_DROPS;
+            pub struct proof {}
+            impl Drop for proof {
+                fn drop(&mut self) {
+                    UNIT_DROPS.with(|c| c.set(c.get() + 1));
+                }
+            }
+            pub fn reference() {
+                let _ = { proof {} };
+            }
+            verin::verus! {
+                pub fn wrapped() {
+                    let _ = { proof {} };
+                }
+                pub fn direct() {
+                    let _ = proof {};
+                }
+                pub fn grouped() {
+                    let _ = ({ proof {} });
+                }
+                pub fn typed() -> proof {
+                    let p: proof = { proof {} };
+                    p
+                }
+            }
+        }
+
+        pub fn verify_all() {
+            for f in [inner::reference as fn(), inner::wrapped, inner::direct, inner::grouped] {
+                reset_drops();
+                f();
+                assert_eq!(get_drops(), 1);
+            }
+            reset_drops();
+            let p = inner::typed();
+            drop(p);
+            assert_eq!(get_drops(), 1);
         }
     }
 
@@ -466,7 +545,11 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
     no_proof_struct_in_scope::semicolon_unit_proof();
     no_proof_struct_in_scope::explicit_unit_ret();
     no_proof_struct_in_scope::nested_if_unit_proof(true);
+    assert_eq!(no_proof_struct_in_scope::nonterminal_if_else_proof_branches(true), 7);
+    assert_eq!(no_proof_struct_in_scope::nonterminal_if_else_proof_branches(false), 7);
+    assert_eq!(no_proof_struct_in_scope::trigger_in_ensures(), 1);
     assert_eq!(no_proof_struct_in_scope::attributed_proof_does_not_skip_next(), 1);
     assert_eq!(no_proof_struct_in_scope::semicolon_before_val(), 9);
     assert_eq!(forwarded_mul(), 6);
+    drop_proof_initializers::verify_all();
 }

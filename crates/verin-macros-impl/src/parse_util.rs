@@ -42,11 +42,14 @@ pub fn drain_tokens(input: syn::parse::ParseStream<'_>) -> TokenStream {
 }
 
 pub(crate) fn is_macro_invocation_head(
+    prev: Option<&TokenTree>,
     id: &syn::Ident,
     bang: &proc_macro2::Punct,
     group: &Group,
 ) -> bool {
-    bang.as_char() == '!'
+    let preceded_by_quote = matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\'');
+    !preceded_by_quote
+        && bang.as_char() == '!'
         && group.delimiter() != Delimiter::None
         && !matches!(
             id.to_string().as_str(),
@@ -108,10 +111,11 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
     while i < items.len() {
+        let prev = i.checked_sub(1).and_then(|p| items.get(p));
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2)),
             (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
-                if is_macro_invocation_head(id, bang, g)
+                if is_macro_invocation_head(prev, id, bang, g)
         ) {
             out.extend_from_slice(&items[i..i + 3]);
             i += 3;
@@ -234,10 +238,11 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
     let mut i = 0;
     let mut pending_self_rebind = false;
     while i < items.len() {
+        let prev = i.checked_sub(1).and_then(|p| items.get(p));
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2)),
-            (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
-                if bang.as_char() == '!'
+            (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+                if is_macro_invocation_head(prev, id, bang, g)
         ) {
             out.extend_from_slice(&items[i..i + 3]);
             i += 3;
@@ -245,7 +250,10 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
         }
         match &items[i] {
             TokenTree::Ident(id)
-                if matches!(id.to_string().as_str(), "impl" | "trait" | "struct" | "enum") =>
+                if matches!(
+                    id.to_string().as_str(),
+                    "impl" | "trait" | "struct" | "enum" | "union"
+                ) =>
             {
                 pending_self_rebind = true;
                 out.push(items[i].clone());
@@ -258,7 +266,10 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
                 pending_self_rebind = false;
                 out.push(TokenTree::Group(g.clone()));
             }
-            TokenTree::Ident(id) if id == "Self" => {
+            TokenTree::Group(g) if pending_self_rebind => {
+                out.push(TokenTree::Group(g.clone()));
+            }
+            TokenTree::Ident(id) if id == "Self" && !pending_self_rebind => {
                 let mut rep = replacement.clone();
                 rep.set_span(id.span());
                 out.push(TokenTree::Ident(rep));
@@ -693,6 +704,61 @@ mod tests {
         }
     }
 
+    mod is_macro_invocation_head {
+        use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
+        use quote::format_ident;
+
+        use super::super::is_macro_invocation_head;
+
+        #[test]
+        fn classifies_macro_heads_keywords_labels_and_delimiters() {
+            let bang = Punct::new('!', Spacing::Alone);
+            let plus = Punct::new('+', Spacing::Alone);
+            let quote_tt = TokenTree::Punct(Punct::new('\'', Spacing::Joint));
+            let plus_tt = TokenTree::Punct(plus.clone());
+            let paren = Group::new(Delimiter::Parenthesis, TokenStream::new());
+            let none = Group::new(Delimiter::None, TokenStream::new());
+
+            assert!(is_macro_invocation_head(None, &format_ident!("my_mac"), &bang, &paren));
+            assert!(is_macro_invocation_head(
+                Some(&plus_tt),
+                &format_ident!("my_mac"),
+                &bang,
+                &paren,
+            ));
+            assert!(!is_macro_invocation_head(None, &format_ident!("my_mac"), &plus, &paren));
+            assert!(!is_macro_invocation_head(None, &format_ident!("my_mac"), &bang, &none));
+            assert!(!is_macro_invocation_head(None, &format_ident!("if"), &bang, &paren));
+            assert!(!is_macro_invocation_head(None, &format_ident!("break"), &bang, &paren));
+            assert!(!is_macro_invocation_head(
+                Some(&quote_tt),
+                &format_ident!("done"),
+                &bang,
+                &paren,
+            ));
+        }
+    }
+
+    mod none_group_needs_parens {
+        use quote::quote;
+
+        use super::super::none_group_needs_parens;
+
+        #[test]
+        fn parenthesizes_compound_expressions_and_keeps_atoms_and_non_exprs() {
+            assert!(none_group_needs_parens(&quote!(1 + 2)));
+            assert!(none_group_needs_parens(&quote!(&x)));
+            assert!(!none_group_needs_parens(&quote!(x)));
+            assert!(!none_group_needs_parens(&quote!(42)));
+            assert!(!none_group_needs_parens(&quote!((1 + 2))));
+            assert!(!none_group_needs_parens(&quote!((1, 2))));
+            assert!(!none_group_needs_parens(&quote!([1, 2])));
+            assert!(!none_group_needs_parens(&quote!({ 1 })));
+            assert!(!none_group_needs_parens(&quote!(foo!(1))));
+            assert!(!none_group_needs_parens(&quote!(pub struct)));
+        }
+    }
+
     mod replace_self_tokens {
         use quote::{format_ident, quote};
 
@@ -710,6 +776,27 @@ mod tests {
                 "[u8 ; Node :: SIZE]"
             );
             assert_eq!(
+                replace_self_tokens(quote!([u8; if !(Self::FLAG) { 1 } else { 2 }]), &node)
+                    .to_string(),
+                "[u8 ; if ! (Node :: FLAG) { 1 } else { 2 }]"
+            );
+            assert_eq!(
+                replace_self_tokens(
+                    quote!(
+                        [u8; if 'done: loop {
+                            break 'done !(Self::FLAG);
+                        } {
+                            1
+                        } else {
+                            2
+                        }]
+                    ),
+                    &node,
+                )
+                .to_string(),
+                "[u8 ; if 'done : loop { break 'done ! (Node :: FLAG) ; } { 1 } else { 2 }]"
+            );
+            assert_eq!(
                 replace_self_tokens(quote!([u8; stringify!(Self).len()]), &node).to_string(),
                 "[u8 ; stringify ! (Self) . len ()]"
             );
@@ -721,7 +808,13 @@ mod tests {
                 replace_self_tokens(
                     quote!(
                         [u8; {
-                            struct TupleLocal(Self);
+                            struct TupleLocal([u8; Self::K]);
+                            trait LocalTrait
+                            where
+                                Self: Sized,
+                            {
+                                fn f(&self) -> Self;
+                            }
                             struct Local;
                             let _ = { Self::C };
                             impl<T> Local<T> {
@@ -736,7 +829,13 @@ mod tests {
                 .to_string(),
                 quote!(
                     [u8; {
-                        struct TupleLocal(Node);
+                        struct TupleLocal([u8; Self::K]);
+                        trait LocalTrait
+                        where
+                            Self: Sized,
+                        {
+                            fn f(&self) -> Self;
+                        }
                         struct Local;
                         let _ = { Node::C };
                         impl<T> Local<T> {
@@ -897,6 +996,75 @@ mod proptests {
         }
     }
 
+    mod is_macro_invocation_head {
+        use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::is_macro_invocation_head;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn rejects_keywords_labels_non_bangs_and_none_groups(
+                suffix in 1_u32..500_u32,
+                kw_idx in 0_usize..4_usize,
+            ) {
+                const KWS: [&str; 4] = ["if", "while", "break", "return"];
+                let mac = format_ident!("mac_{suffix}");
+                let kw = format_ident!("{}", KWS[kw_idx]);
+                let bang = Punct::new('!', Spacing::Alone);
+                let plus = Punct::new('+', Spacing::Alone);
+                let quote_tt = TokenTree::Punct(Punct::new('\'', Spacing::Joint));
+                let plus_tt = TokenTree::Punct(plus.clone());
+                let paren = Group::new(Delimiter::Parenthesis, TokenStream::new());
+                let none = Group::new(Delimiter::None, TokenStream::new());
+
+                prop_assert!(is_macro_invocation_head(None, &mac, &bang, &paren));
+                prop_assert!(is_macro_invocation_head(Some(&plus_tt), &mac, &bang, &paren));
+                prop_assert!(!is_macro_invocation_head(None, &mac, &plus, &paren));
+                prop_assert!(!is_macro_invocation_head(None, &mac, &bang, &none));
+                prop_assert!(!is_macro_invocation_head(None, &kw, &bang, &paren));
+                prop_assert!(!is_macro_invocation_head(Some(&quote_tt), &mac, &bang, &paren));
+            }
+        }
+    }
+
+    mod none_group_needs_parens {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::none_group_needs_parens;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn distinguishes_compound_expressions_from_atoms(a in 0_u32..100_u32, b in 0_u32..100_u32) {
+                let id = format_ident!("v_{a}");
+                prop_assert!(none_group_needs_parens(&quote!(#a + #b)));
+                prop_assert!(!none_group_needs_parens(&quote!(#id)));
+                prop_assert!(!none_group_needs_parens(&quote!(#a)));
+                prop_assert!(!none_group_needs_parens(&quote!((#a + #b))));
+                prop_assert!(!none_group_needs_parens(&quote!((#a, #b))));
+                prop_assert!(!none_group_needs_parens(&quote!([#a, #b])));
+                let blk = quote!({ #a });
+                prop_assert!(!none_group_needs_parens(&blk));
+                prop_assert!(!none_group_needs_parens(&quote!(foo!(#a))));
+                prop_assert!(!none_group_needs_parens(&quote!(pub struct)));
+            }
+        }
+    }
+
     mod replace_self_tokens {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -915,20 +1083,36 @@ mod proptests {
                 let name = format_ident!("Rec{n}");
                 let rec = replace_self_tokens(quote!(Option<Box<Self>>), &name).to_string();
                 let arr = replace_self_tokens(quote!([u8; Self::SIZE]), &name).to_string();
+                let neg = replace_self_tokens(
+                    quote!([u8; if !(Self::FLAG) { 1 } else { 2 }]),
+                    &name,
+                )
+                .to_string();
+                let lbl = replace_self_tokens(
+                    quote!([u8; if 'done: loop { break 'done !(Self::FLAG); } { 1 } else { 2 }]),
+                    &name,
+                )
+                .to_string();
                 let mac = replace_self_tokens(quote!([u8; stringify!(Self).len()]), &name).to_string();
                 let nested = replace_self_tokens(
-                    quote!([u8; { struct TupleLocal(Self); struct Local; let _ = { Self::C }; impl<T> Local<T> { const S: usize = Self::A; } Self::B }]),
+                    quote!([u8; { struct TupleLocal([u8; Self::K]); trait LocalTrait where Self: Sized { fn f(&self) -> Self; } struct Local; let _ = { Self::C }; impl<T> Local<T> { const S: usize = Self::A; } Self::B }]),
                     &name,
                 )
                 .to_string();
                 let plain = replace_self_tokens(quote!(u16), &name).to_string();
                 let expected_rec = format!("Option < Box < {name} >>");
                 let expected_arr = format!("[u8 ; {name} :: SIZE]");
+                let expected_neg = format!("[u8 ; if ! ({name} :: FLAG) {{ 1 }} else {{ 2 }}]");
+                let expected_lbl = format!(
+                    "[u8 ; if 'done : loop {{ break 'done ! ({name} :: FLAG) ; }} {{ 1 }} else {{ 2 }}]"
+                );
                 let expected_nested = format!(
-                    "[u8 ; {{ struct TupleLocal ({name}) ; struct Local ; let _ = {{ {name} :: C }} ; impl < T > Local < T > {{ const S : usize = Self :: A ; }} {name} :: B }}]"
+                    "[u8 ; {{ struct TupleLocal ([u8 ; Self :: K]) ; trait LocalTrait where Self : Sized {{ fn f (& self) -> Self ; }} struct Local ; let _ = {{ {name} :: C }} ; impl < T > Local < T > {{ const S : usize = Self :: A ; }} {name} :: B }}]"
                 );
                 prop_assert_eq!(rec, expected_rec);
                 prop_assert_eq!(arr, expected_arr);
+                prop_assert_eq!(neg, expected_neg);
+                prop_assert_eq!(lbl, expected_lbl);
                 prop_assert_eq!(mac, "[u8 ; stringify ! (Self) . len ()]");
                 prop_assert_eq!(nested, expected_nested);
                 prop_assert_eq!(plain, "u16");
