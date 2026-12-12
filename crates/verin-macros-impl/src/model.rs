@@ -640,11 +640,14 @@ fn is_verus_string_type(ty: &Type) -> bool {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn verus_field_spec(
     ident: &Ident,
+    verus_arg_ident: &Ident,
+    spec_getter: &Ident,
     field_ty: &Type,
     variant: &Ident,
     err_name: &Ident,
     collector_ident: &Ident,
     tags_ident: &Ident,
+    push_step_fn: &Ident,
     tag_idx: usize,
     err_ident: &Ident,
     actual_ident: &Ident,
@@ -656,10 +659,9 @@ fn verus_field_spec(
         AtMost(i128),
     }
 
-    let spec_getter = format_ident!("spec_{}", crate::unraw_ident(ident));
     let self_field = quote! { self.#ident };
     let self_getter = quote! { self.#spec_getter() };
-    let arg_ident = quote! { #ident };
+    let arg_ident = quote! { #verus_arg_ident };
 
     let mk_from_check =
         |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| ModelVerusField {
@@ -674,7 +676,7 @@ fn verus_field_spec(
             },
             exec_all: quote! {
                 if let ::core::result::Result::Err(#err_ident) = #check_expr {
-                    #tags_ident = Self::__verin_push_step(
+                    #tags_ident = self::#push_step_fn(
                         &mut #collector_ident,
                         #err_name::#variant(#err_ident),
                         #tags_ident,
@@ -703,7 +705,7 @@ fn verus_field_spec(
                 {
                     let #actual_ident = #len_expr;
                     if #actual_ident < #min || #actual_ident > #max {
-                        #tags_ident = Self::__verin_push_step(
+                        #tags_ident = self::#push_step_fn(
                             &mut #collector_ident,
                             #err_name::#variant(::verin::LenError { actual: #actual_ident }),
                             #tags_ident,
@@ -728,15 +730,15 @@ fn verus_field_spec(
         return Some(match bound {
             IntBound::Within(min, max) => mk_from_check(
                 &|expr| quote! { (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int) },
-                quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(#ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(#verus_arg_ident) },
             ),
             IntBound::AtLeast(min) => mk_from_check(
                 &|expr| quote! { (#min as int) <= (#expr as int) },
-                quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#verus_arg_ident) },
             ),
             IntBound::AtMost(max) => mk_from_check(
                 &|expr| quote! { (#expr as int) <= (#max as int) },
-                quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(#ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(#verus_arg_ident) },
             ),
         });
     }
@@ -761,7 +763,7 @@ fn verus_field_spec(
                 &|expr| {
                     quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds((#expr)@) }
                 },
-                quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::verus_check_str(::verin::__private::String::as_str(&#ident)) },
+                quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::verus_check_str(::verin::__private::String::as_str(&#verus_arg_ident)) },
             ))
         }
         FieldConstraint::LenItems(range)
@@ -770,7 +772,7 @@ fn verus_field_spec(
             Some(mk_len_bounds(
                 range.min(),
                 range.max(),
-                quote! { ::verin::__private::Vec::len(&#ident) },
+                quote! { ::verin::__private::Vec::len(&#verus_arg_ident) },
             ))
         }
         FieldConstraint::LenEntries(range)
@@ -780,7 +782,7 @@ fn verus_field_spec(
             Some(mk_len_bounds(
                 range.min(),
                 range.max(),
-                quote! { ::verin::__private::BTreeMap::len(&#ident) },
+                quote! { ::verin::__private::BTreeMap::len(&#verus_arg_ident) },
             ))
         }
         _ => None,
@@ -872,11 +874,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let field_names_set: std::collections::BTreeSet<String> =
         named.named.iter().filter_map(|f| f.ident.as_ref().map(crate::unraw_ident)).collect();
+    let mut verus_reserved = field_names_set.clone();
+    for check in &checks {
+        if let CheckMode::FieldsWithSpec { exec_expr, spec_expr } = &check.mode {
+            crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut verus_reserved);
+            crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
+        }
+    }
     let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
-    let verus_collector_ident = fresh_local("__verin_collector", &field_names_set);
-    let verus_tags_ident = fresh_local("__verin_tags", &field_names_set);
-    let verus_err_ident = fresh_local("__verin_err", &field_names_set);
-    let verus_actual_ident = fresh_local("__verin_actual", &field_names_set);
+    let verus_collector_ident = fresh_local("__verin_collector", &verus_reserved);
+    let verus_tags_ident = fresh_local("__verin_tags", &verus_reserved);
+    let verus_push_step_fn = fresh_local("__verin_push_step", &verus_reserved);
+    let verus_err_ident = fresh_local("__verin_err", &verus_reserved);
+    let verus_actual_ident = fresh_local("__verin_actual", &verus_reserved);
     let collector_ident = crate::hygienic_ident("__verin_collector");
     let candidate_ident = crate::hygienic_ident("__verin_candidate");
     let max_errors_ident = crate::hygienic_ident("__verin_max_errors");
@@ -998,13 +1008,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     format!("duplicate error variant `{variant}` synthesized in `#[verin::model]`"),
                 ));
             }
+            let verus_arg_ident = fresh_local(&format!("__verin_arg_{idx}"), &verus_reserved);
+            let verus_spec_getter =
+                fresh_local(&format!("spec_{}", crate::unraw_ident(ident)), &field_names_set);
             if let Some(vf) = verus_field_spec(
                 ident,
+                &verus_arg_ident,
+                &verus_spec_getter,
                 ty,
                 &variant,
                 &err_name,
                 &verus_collector_ident,
                 &verus_tags_ident,
+                &verus_push_step_fn,
                 verus_field_checks.len(),
                 &verus_err_ident,
                 &verus_actual_ident,
@@ -2039,7 +2055,7 @@ mod tests {
             .to_string();
             assert!(verus_one.contains("__verin_if_not_verus !"));
             assert!(verus_one.contains("CheckedModelSeal"));
-            assert!(verus_one.contains("if ! (Self :: check_ok) (& value)"));
+            assert!(verus_one.contains("if ! (Self :: check_ok) (& __verin_arg_0)"));
             assert!(verus_one.contains("Self :: spec_ok"));
             assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
 
@@ -2059,7 +2075,9 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(verus_two.contains("__verin_if_not_verus !"));
-            assert!(verus_two.contains("if ! (Self :: check_span) (& start , & end)"));
+            assert!(
+                verus_two.contains("if ! (Self :: check_span) (& __verin_arg_0 , & __verin_arg_1)")
+            );
             assert!(verus_two.contains("Self :: spec_span"));
             assert!(verus_two.contains("const_try_new"));
             assert!(verus_two.contains(
@@ -3222,7 +3240,7 @@ mod proptests {
                 let verus_one_into_parts = "pub fn into_parts (self) -> usize { self . value }";
                 prop_assert!(ok_verus_one.contains("__verin_if_not_verus !"));
                 prop_assert!(ok_verus_one.contains("CheckedModelSeal"));
-                prop_assert!(ok_verus_one.contains("if ! (Self :: check_ok) (& value)"));
+                prop_assert!(ok_verus_one.contains("if ! (Self :: check_ok) (& __verin_arg_0)"));
                 prop_assert!(ok_verus_one.contains("Self :: spec_ok"));
                 prop_assert!(ok_verus_one.contains(verus_one_into_parts));
 
@@ -3244,7 +3262,9 @@ mod proptests {
                 let verus_two_into_parts =
                     "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }";
                 prop_assert!(ok_verus_two.contains("__verin_if_not_verus !"));
-                prop_assert!(ok_verus_two.contains("if ! (Self :: check_ok) (& start , & end)"));
+                prop_assert!(
+                    ok_verus_two.contains("if ! (Self :: check_ok) (& __verin_arg_0 , & __verin_arg_1)")
+                );
                 prop_assert!(ok_verus_two.contains("Self :: spec_ok"));
                 prop_assert!(ok_verus_two.contains("const_try_new"));
                 prop_assert!(ok_verus_two.contains(verus_two_into_parts));

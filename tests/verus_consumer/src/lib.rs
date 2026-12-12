@@ -1039,6 +1039,44 @@ mod verus_hygiene_regression {
         __verin_collector: u8,
         #[verin(1..=10)]
         __verin_out: u8,
+        #[verin(1..=10)]
+        err_tag: u8,
+        #[verin(1..=10)]
+        expected_err_tags: u8,
+        #[verin(1..=10)]
+        __verin_matches: u8,
+        #[verin(1..=10)]
+        __verin_push_step: u8,
+        #[verin(1..=10)]
+        verin_type_invariant: u8,
+    }
+
+    verin::verus! {
+        pub(super) open spec fn spec_check(v: u8) -> bool {
+            v % 2 == 0
+        }
+
+        fn check(v: &u8) -> (out: bool)
+            ensures
+                out == spec_check(*v),
+        {
+            *v % 2 == 0
+        }
+    }
+
+    #[verin::model]
+    #[verin::check(Odd, "must be even", exec = check, spec = spec_check)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CallbackHygieneModel {
+        #[verin(1..=10)]
+        check: u8,
+    }
+
+    #[verin::model]
+    #[verin::check(Bad, "bad", exec = check, spec = spec_check)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CallbackNameCollisionModel {
+        check: u8,
     }
 }
 

@@ -672,6 +672,21 @@ pub struct ModelVerusField {
     pub exec_all: TokenStream,
 }
 
+pub(crate) fn collect_token_idents(
+    tokens: TokenStream,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    for tt in tokens {
+        match tt {
+            proc_macro2::TokenTree::Ident(id) => {
+                out.insert(crate::unraw_ident(&id));
+            }
+            proc_macro2::TokenTree::Group(g) => collect_token_idents(g.stream(), out),
+            _ => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_model_verus(
     vis: &Visibility,
@@ -691,10 +706,22 @@ pub fn emit_model_verus(
     let verus_mod = format_ident!("__verin_verus_model_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
-    let spec_getters: Vec<Ident> =
-        field_idents.iter().map(|id| format_ident!("spec_{}", crate::unraw_ident(id))).collect();
-    let reserved: std::collections::BTreeSet<String> =
+    let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
+    let mut reserved = field_names.clone();
+    for c in checks {
+        collect_token_idents(c.exec_expr.clone(), &mut reserved);
+        collect_token_idents(c.spec_expr.clone(), &mut reserved);
+    }
+    let spec_getters: Vec<Ident> = field_idents
+        .iter()
+        .map(|id| {
+            crate::model::fresh_local(&format!("spec_{}", crate::unraw_ident(id)), &field_names)
+        })
+        .collect();
+    let arg_idents: Vec<Ident> = (0..field_idents.len())
+        .map(|idx| crate::model::fresh_local(&format!("__verin_arg_{idx}"), &reserved))
+        .collect();
     let collector_ident = crate::model::fresh_local("__verin_collector", &reserved);
     let max_errors_ident = crate::model::fresh_local("__verin_max_errors", &reserved);
     let out_ident = crate::model::fresh_local("__verin_out", &reserved);
@@ -703,6 +730,9 @@ pub fn emit_model_verus(
     let report_ident = crate::model::fresh_local("__verin_report", &reserved);
     let tags_ident = crate::model::fresh_local("__verin_tags", &reserved);
     let k_ident = crate::model::fresh_local("__verin_k", &reserved);
+    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &field_names);
+    let matches_fn = crate::model::fresh_local("__verin_matches", &reserved);
+    let push_step_fn = crate::model::fresh_local("__verin_push_step", &reserved);
 
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
     let spec_vis = if emit_verified_clone {
@@ -745,8 +775,8 @@ pub fn emit_model_verus(
     let check_inv_on_args: Vec<TokenStream> = checks
         .iter()
         .map(|c| {
-            let spec = c.spec_expr;
-            quote! { (#spec)(#(#field_idents),*) }
+            let spec = crate::replace_self_tokens(c.spec_expr.clone(), name);
+            quote! { (#spec)(#(#arg_idents),*) }
         })
         .collect();
     let mut inv_on_args = field_inv_on_args.clone();
@@ -845,7 +875,7 @@ pub fn emit_model_verus(
             let exec = c.exec_expr;
             let variant = c.variant;
             quote! {
-                if !(#exec)(#(&#field_idents),*) {
+                if !(#exec)(#(&#arg_idents),*) {
                     return ::core::result::Result::Err(#err_name::#variant);
                 }
             }
@@ -858,8 +888,8 @@ pub fn emit_model_verus(
             let exec = c.exec_expr;
             let variant = c.variant;
             quote! {
-                if !(#exec)(#(&#field_idents),*) {
-                    #tags_ident = Self::__verin_push_step(
+                if !(#exec)(#(&#arg_idents),*) {
+                    #tags_ident = self::#push_step_fn(
                         &mut #collector_ident,
                         #err_name::#variant,
                         #tags_ident,
@@ -974,11 +1004,7 @@ pub fn emit_model_verus(
                         #(#err_variants)*
                     }
 
-                    #verified_clone_impl
-
-                    impl #name {
-                        #(#spec_getter_fns)*
-
+                    impl #err_name {
                         /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
                         #mvis open spec fn spec_err_tag(err: #err_name) -> int {
                             match err {
@@ -987,70 +1013,76 @@ pub fn emit_model_verus(
                         }
 
                         /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
-                        #mvis open spec fn spec_expected_err_tags(#(#field_idents: #field_tys),*) -> Seq<int> {
+                        #mvis open spec fn spec_expected_err_tags(#(#arg_idents: #field_tys),*) -> Seq<int> {
                             #spec_expected_tags_body
                         }
+                    }
 
-                        #[verifier::opaque]
-                        spec fn __verin_matches(
-                            c: Seq<#err_name>,
-                            trunc: bool,
-                            limit: int,
-                            tags: Seq<int>,
-                        ) -> bool {
-                            c.len() == (if tags.len() <= limit { tags.len() as int } else { limit })
-                            && trunc == (tags.len() > limit)
-                            && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < c.len() #imp (
-                                Self::spec_err_tag(#[trigger] c[#k_ident]) == tags[#k_ident]
-                            ))
-                        }
+                    #[verifier::opaque]
+                    spec fn #matches_fn(
+                        c: Seq<#err_name>,
+                        trunc: bool,
+                        limit: int,
+                        tags: Seq<int>,
+                    ) -> bool {
+                        c.len() == (if tags.len() <= limit { tags.len() as int } else { limit })
+                        && trunc == (tags.len() > limit)
+                        && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < c.len() #imp (
+                            #err_name::spec_err_tag(#[trigger] c[#k_ident]) == tags[#k_ident]
+                        ))
+                    }
 
-                        #[inline]
-                        fn __verin_push_step(
-                            collector: &mut ::verin::ValidationCollector<#err_name>,
-                            err: #err_name,
-                            tags: Ghost<Seq<int>>,
-                            tag: Ghost<int>,
-                        ) -> (out: Ghost<Seq<int>>)
-                            requires
-                                old(collector).spec_wf(),
-                                Self::spec_err_tag(err) == tag@,
-                                Self::__verin_matches(
-                                    old(collector)@,
-                                    old(collector).spec_truncated(),
-                                    old(collector).spec_limit(),
-                                    tags@,
-                                ),
-                            ensures
-                                final(collector).spec_wf(),
-                                final(collector).spec_limit() == old(collector).spec_limit(),
-                                out@ == tags@.push(tag@),
-                                Self::__verin_matches(
-                                    final(collector)@,
-                                    final(collector).spec_truncated(),
-                                    final(collector).spec_limit(),
-                                    out@,
-                                ),
-                        {
-                            ::verin::ValidationCollector::push(collector, err);
-                            proof {
-                                reveal(#name::__verin_matches);
-                            }
-                            Ghost(tags@.push(tag@))
+                    #[inline]
+                    fn #push_step_fn(
+                        collector: &mut ::verin::ValidationCollector<#err_name>,
+                        err: #err_name,
+                        tags: Ghost<Seq<int>>,
+                        tag: Ghost<int>,
+                    ) -> (out: Ghost<Seq<int>>)
+                        requires
+                            old(collector).spec_wf(),
+                            #err_name::spec_err_tag(err) == tag@,
+                            self::#matches_fn(
+                                old(collector)@,
+                                old(collector).spec_truncated(),
+                                old(collector).spec_limit(),
+                                tags@,
+                            ),
+                        ensures
+                            final(collector).spec_wf(),
+                            final(collector).spec_limit() == old(collector).spec_limit(),
+                            out@ == tags@.push(tag@),
+                            self::#matches_fn(
+                                final(collector)@,
+                                final(collector).spec_truncated(),
+                                final(collector).spec_limit(),
+                                out@,
+                            ),
+                    {
+                        ::verin::ValidationCollector::push(collector, err);
+                        proof {
+                            reveal(#matches_fn);
                         }
+                        Ghost(tags@.push(tag@))
+                    }
+
+                    #verified_clone_impl
+
+                    impl #name {
+                        #(#spec_getter_fns)*
 
                         #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
+                        spec fn #type_inv_ident(self) -> bool {
                             #(#inv_on_self_fields &&)* true
                         }
 
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
-                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
+                        #mvis fn try_new(#(#arg_idents: #field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
-                                    #(#res_ident.#spec_getters() == #field_idents &&)*
+                                    #(#res_ident.#spec_getters() == #arg_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
@@ -1061,7 +1093,7 @@ pub fn emit_model_verus(
                             #(#field_exec_fast)*
                             #(#exec_checks)*
                             ::core::result::Result::Ok(Self {
-                                #(#field_idents,)*
+                                #(#field_idents: #arg_idents,)*
                                 #seal_ident: ::verin::__private::ModelSeal::new(),
                             })
                         }
@@ -1070,11 +1102,11 @@ pub fn emit_model_verus(
                         /// field constraints or cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
                         #[inline]
                         #mvis fn try_new_all(
-                            #(#field_idents: #field_tys),*
+                            #(#arg_idents: #field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
-                                    #(#res_ident.#spec_getters() == #field_idents &&)*
+                                    #(#res_ident.#spec_getters() == #arg_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
@@ -1082,28 +1114,28 @@ pub fn emit_model_verus(
                                     #err_rep_ident@.len() >= 1
                                     && #err_rep_ident@.len() <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                     && #err_rep_ident@.len() == (
-                                        if Self::spec_expected_err_tags(#(#field_idents),*).len()
+                                        if #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
                                             <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                         {
-                                            Self::spec_expected_err_tags(#(#field_idents),*).len() as int
+                                            #err_name::spec_expected_err_tags(#(#arg_idents),*).len() as int
                                         } else {
                                             ::verin::DEFAULT_MAX_REPORT_ERRORS as int
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        Self::spec_expected_err_tags(#(#field_idents),*).len()
+                                        #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
                                             > (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                     )
                                     && !(#(#inv_on_args &&)* true)
                                     && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        Self::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
-                                            == Self::spec_expected_err_tags(#(#field_idents),*)[#k_ident]
+                                        #err_name::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
+                                            == #err_name::spec_expected_err_tags(#(#arg_idents),*)[#k_ident]
                                     ))
                                 ),
                         {
                             Self::try_new_all_capped(
                                 ::verin::DEFAULT_MAX_REPORT_ERRORS,
-                                #(#field_idents),*
+                                #(#arg_idents),*
                             )
                         }
 
@@ -1111,11 +1143,11 @@ pub fn emit_model_verus(
                         #[inline]
                         #mvis fn try_new_all_capped(
                             #max_errors_ident: usize,
-                            #(#field_idents: #field_tys),*
+                            #(#arg_idents: #field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
-                                    #(#res_ident.#spec_getters() == #field_idents &&)*
+                                    #(#res_ident.#spec_getters() == #arg_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
@@ -1123,10 +1155,10 @@ pub fn emit_model_verus(
                                     #err_rep_ident@.len() >= 1
                                     && #err_rep_ident@.len() <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                     && #err_rep_ident@.len() == (
-                                        if Self::spec_expected_err_tags(#(#field_idents),*).len()
+                                        if #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
                                             <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                         {
-                                            Self::spec_expected_err_tags(#(#field_idents),*).len() as int
+                                            #err_name::spec_expected_err_tags(#(#arg_idents),*).len() as int
                                         } else if #max_errors_ident >= 1 {
                                             #max_errors_ident as int
                                         } else {
@@ -1134,13 +1166,13 @@ pub fn emit_model_verus(
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        Self::spec_expected_err_tags(#(#field_idents),*).len()
+                                        #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
                                             > (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                     )
                                     && !(#(#inv_on_args &&)* true)
                                     && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        Self::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
-                                            == Self::spec_expected_err_tags(#(#field_idents),*)[#k_ident]
+                                        #err_name::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
+                                            == #err_name::spec_expected_err_tags(#(#arg_idents),*)[#k_ident]
                                     ))
                                 ),
                         {
@@ -1149,24 +1181,24 @@ pub fn emit_model_verus(
                             );
                             let mut #tags_ident: Ghost<Seq<int>> = Ghost(Seq::empty());
                             proof {
-                                assert(Self::__verin_matches(
+                                assert(self::#matches_fn(
                                     #collector_ident@,
                                     #collector_ident.spec_truncated(),
                                     #collector_ident.spec_limit(),
                                     #tags_ident@,
                                 )) by {
-                                    reveal(#name::__verin_matches);
+                                    reveal(#matches_fn);
                                 }
                             }
                             #all_checks_body
                             proof {
-                                reveal(#name::__verin_matches);
+                                reveal(#matches_fn);
                             }
                             match ::verin::ValidationCollector::into_report(#collector_ident) {
                                 ::core::option::Option::Some(#report_ident) => ::core::result::Result::Err(#report_ident),
                                 ::core::option::Option::None => {
                                     ::core::result::Result::Ok(Self {
-                                        #(#field_idents,)*
+                                        #(#field_idents: #arg_idents,)*
                                         #seal_ident: ::verin::__private::ModelSeal::new(),
                                     })
                                 }
@@ -2829,6 +2861,38 @@ mod tests {
             )
             .to_string();
             assert!(colliding_out.contains("let mut __verin_collector_ ="));
+            assert!(colliding_out.contains("impl SpanError"));
+            assert!(!colliding_out.contains("Self :: __verin_push_step"));
+            assert!(colliding_out.contains("self :: __verin_push_step"));
+
+            // Field named `check` with `exec = check` uses fresh parameter `__verin_arg_0`,
+            // and callback tokens like `__verin_arg_0` inside groups force parameter freshening.
+            let cb_field = format_ident!("check");
+            let cb_clean = [quote!(check: usize)];
+            let cb_exec = quote!((|v: &usize| __verin_arg_0(v)));
+            let cb_spec = quote!((spec_check));
+            let cb_checks =
+                [ModelVerusCheck { variant: &variant, exec_expr: &cb_exec, spec_expr: &cb_spec }];
+            let cb_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &cb_clean,
+                std::slice::from_ref(&cb_field),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &[],
+                &cb_checks,
+                &quote!(usize),
+                &quote!(self.check),
+            )
+            .to_string();
+            assert!(cb_out.contains("fn try_new (__verin_arg_0_ : usize)"));
+            assert!(cb_out.contains("(& __verin_arg_0_)"));
+            assert!(cb_out.contains("(__verin_arg_0_)"));
+            assert!(!cb_out.contains("(& check)"));
         }
     }
 
@@ -3728,8 +3792,8 @@ mod proptests {
                 let name = format_ident!("Model{suffix}");
                 let err_name = format_ident!("Model{suffix}Error");
                 let variant = format_ident!("Bad{suffix}");
-                let exec_expr = quote!(Self::check_ok);
-                let spec_expr = quote!(Self::spec_ok);
+                let exec_expr = quote!((Self::__verin_arg_0));
+                let spec_expr = quote!((Self::spec_ok));
                 let checks = [ModelVerusCheck {
                     variant: &variant,
                     exec_expr: &exec_expr,
@@ -3801,8 +3865,12 @@ mod proptests {
                         "__verin_out matches :: core :: result :: Result :: Err (_) ==> ! ("
                     )
                 );
+                let expected_err_impl = format!("impl {err_name}");
+                prop_assert!(s_out.contains(&expected_err_impl));
+                prop_assert!(s_out.contains("self :: __verin_push_step"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
+                prop_assert!(s_out.contains("fn try_new (__verin_arg_0_ : usize)"));
 
                 let m_out = emit_model_verus(
                     &vis,
