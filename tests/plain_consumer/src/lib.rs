@@ -181,7 +181,7 @@ impl InternalPair {
     exec = Self::check_changed,
     spec = Self::spec_changed
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BytePatch {
     /// Original bytes.
     original: Vec<u8>,

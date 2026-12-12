@@ -351,7 +351,7 @@ fn snake_to_pascal(ident: &Ident) -> syn::Result<Ident> {
     })
 }
 
-fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<String>) -> Ident {
+pub(crate) fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<String>) -> Ident {
     let mut name = String::from(base);
     while reserved.contains(&name) {
         name.push('_');
@@ -637,12 +637,17 @@ fn is_verus_string_type(ty: &Type) -> bool {
     crate::verus_emit::is_std_string_type(ty)
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn verus_field_spec(
     ident: &Ident,
     field_ty: &Type,
     variant: &Ident,
     err_name: &Ident,
+    collector_ident: &Ident,
+    tags_ident: &Ident,
+    tag_idx: usize,
+    err_ident: &Ident,
+    actual_ident: &Ident,
     constraint: &FieldConstraint,
 ) -> Option<ModelVerusField> {
     enum IntBound {
@@ -656,45 +661,53 @@ fn verus_field_spec(
     let self_getter = quote! { self.#spec_getter() };
     let arg_ident = quote! { #ident };
 
-    let mk_from_check = |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| {
-        ModelVerusField {
+    let mk_from_check =
+        |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| ModelVerusField {
+            variant: variant.clone(),
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
-                if let ::core::result::Result::Err(__verin_err) = #check_expr {
-                    return ::core::result::Result::Err(#err_name::#variant(__verin_err));
+                if let ::core::result::Result::Err(#err_ident) = #check_expr {
+                    return ::core::result::Result::Err(#err_name::#variant(#err_ident));
                 }
             },
             exec_all: quote! {
-                if let ::core::result::Result::Err(__verin_err) = #check_expr {
-                    ::verin::ValidationCollector::push(&mut __verin_collector, #err_name::#variant(__verin_err));
+                if let ::core::result::Result::Err(#err_ident) = #check_expr {
+                    #tags_ident = Self::__verin_push_step(
+                        &mut #collector_ident,
+                        #err_name::#variant(#err_ident),
+                        #tags_ident,
+                        Ghost(#tag_idx as int),
+                    );
                 }
             },
-        }
-    };
+        };
 
     let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream| {
         let spec_fn = |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
         ModelVerusField {
+            variant: variant.clone(),
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
                 {
-                    let __verin_actual = #len_expr;
-                    if __verin_actual < #min || __verin_actual > #max {
-                        return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual: __verin_actual }));
+                    let #actual_ident = #len_expr;
+                    if #actual_ident < #min || #actual_ident > #max {
+                        return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual: #actual_ident }));
                     }
                 }
             },
             exec_all: quote! {
                 {
-                    let __verin_actual = #len_expr;
-                    if __verin_actual < #min || __verin_actual > #max {
-                        ::verin::ValidationCollector::push(
-                            &mut __verin_collector,
-                            #err_name::#variant(::verin::LenError { actual: __verin_actual }),
+                    let #actual_ident = #len_expr;
+                    if #actual_ident < #min || #actual_ident > #max {
+                        #tags_ident = Self::__verin_push_step(
+                            &mut #collector_ident,
+                            #err_name::#variant(::verin::LenError { actual: #actual_ident }),
+                            #tags_ident,
+                            Ghost(#tag_idx as int),
                         );
                     }
                 }
@@ -860,6 +873,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let field_names_set: std::collections::BTreeSet<String> =
         named.named.iter().filter_map(|f| f.ident.as_ref().map(crate::unraw_ident)).collect();
     let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
+    let verus_collector_ident = fresh_local("__verin_collector", &field_names_set);
+    let verus_tags_ident = fresh_local("__verin_tags", &field_names_set);
+    let verus_err_ident = fresh_local("__verin_err", &field_names_set);
+    let verus_actual_ident = fresh_local("__verin_actual", &field_names_set);
     let collector_ident = crate::hygienic_ident("__verin_collector");
     let candidate_ident = crate::hygienic_ident("__verin_candidate");
     let max_errors_ident = crate::hygienic_ident("__verin_max_errors");
@@ -981,7 +998,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     format!("duplicate error variant `{variant}` synthesized in `#[verin::model]`"),
                 ));
             }
-            if let Some(vf) = verus_field_spec(ident, ty, &variant, &err_name, constraint) {
+            if let Some(vf) = verus_field_spec(
+                ident,
+                ty,
+                &variant,
+                &err_name,
+                &verus_collector_ident,
+                &verus_tags_ident,
+                verus_field_checks.len(),
+                &verus_err_ident,
+                &verus_actual_ident,
+                constraint,
+            ) {
                 verus_field_checks.push(vf);
             } else {
                 all_fields_verus_eligible = false;
@@ -1179,11 +1207,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             &raw_field_tys,
             &seal_ident,
             &err_name,
+            &err_variants,
             &verus_field_checks,
             &verus_checks,
             &into_parts_ret,
             &into_parts_body,
         );
+        let (plain_seal_ty, plain_seal_init) = if any_verus_spec {
+            (
+                quote! { ::verin::__private::CheckedModelSeal<(#(#field_tys,)*)> },
+                quote! { ::verin::__private::CheckedModelSeal::new() },
+            )
+        } else {
+            (
+                quote! { ::verin::__private::ModelSeal },
+                quote! { ::verin::__private::ModelSeal::new() },
+            )
+        };
         let core = quote! {
             ::verin::__verin_if_not_verus! {
                 #(#struct_attrs)*
@@ -1191,7 +1231,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #(#clean_fields,)*
                     /// Private construction seal preventing derive bypasses.
                     #[doc(hidden)]
-                    #seal_ident: ::verin::__private::ModelSeal,
+                    #seal_ident: #plain_seal_ty,
                 }
 
                 impl #name {
@@ -1208,7 +1248,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         #(#inv_fast_checks)*
                         ::core::result::Result::Ok(Self {
                             #(#field_idents: #arg_idents,)*
-                            #seal_ident: ::verin::__private::ModelSeal::new(),
+                            #seal_ident: #plain_seal_init,
                         })
                     }
 
@@ -1233,7 +1273,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 ::core::option::Option::None => {
                     ::core::result::Result::Ok(Self {
                         #(#field_idents: #arg_idents,)*
-                        #seal_ident: ::verin::__private::ModelSeal::new(),
+                        #seal_ident: #plain_seal_init,
                     })
                 }
             }
@@ -1416,6 +1456,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let assert_fields_fn = crate::hygienic_ident("__verin_assert_model_fields");
     let assert_t_param = crate::hygienic_ident("__VerinValueT");
 
+    let err_enum_def = quote! {
+        /// Domain validation error returned when constructing this model.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            #(#err_variants)*
+        }
+    };
+    let err_enum_item = if verus_eligible {
+        quote! { ::verin::__verin_if_not_verus! { #err_enum_def } }
+    } else {
+        err_enum_def
+    };
+
     Ok(quote! {
         #(#gates)*
 
@@ -1427,12 +1481,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             let _ = #assert_fields_fn;
         };
 
-        /// Domain validation error returned when constructing this model.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[allow(clippy::exhaustive_enums)]
-        #vis enum #err_name {
-            #(#err_variants)*
-        }
+        #err_enum_item
 
         impl ::core::fmt::Display for #err_name {
             fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
@@ -1989,6 +2038,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(verus_one.contains("__verin_if_not_verus !"));
+            assert!(verus_one.contains("CheckedModelSeal"));
             assert!(verus_one.contains("if ! (Self :: check_ok) (& value)"));
             assert!(verus_one.contains("Self :: spec_ok"));
             assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
@@ -3171,6 +3221,7 @@ mod proptests {
                 .to_string();
                 let verus_one_into_parts = "pub fn into_parts (self) -> usize { self . value }";
                 prop_assert!(ok_verus_one.contains("__verin_if_not_verus !"));
+                prop_assert!(ok_verus_one.contains("CheckedModelSeal"));
                 prop_assert!(ok_verus_one.contains("if ! (Self :: check_ok) (& value)"));
                 prop_assert!(ok_verus_one.contains("Self :: spec_ok"));
                 prop_assert!(ok_verus_one.contains(verus_one_into_parts));

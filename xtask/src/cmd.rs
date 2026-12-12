@@ -533,7 +533,7 @@ pub(crate) mod test_support {
         write_file(r, "crates/verin-core/src/kernel/carrier.rs", &verus_directives(3, 0, 0));
         write_file(r, "crates/verin-core/src/kernel/traits.rs", &verus_directives(1, 0, 0));
         write_file(r, "crates/verin-core/src/verus_proofs.rs", &verus_directives(7, 6, 47));
-        write_file(r, "crates/verin-macros-impl/src/verus_emit.rs", &verus_directives(0, 0, 4));
+        write_file(r, "crates/verin-macros-impl/src/verus_emit.rs", &verus_directives(0, 0, 3));
         write_file(r, "tests/verus_consumer/src/lib.rs", "pub fn ok() {}\n");
         write_file(r, "tests/plain_consumer/src/lib.rs", "pub fn ok() {}\n");
         write_file(r, "tests/no_std_consumer/src/lib.rs", "pub fn ok() {}\n");

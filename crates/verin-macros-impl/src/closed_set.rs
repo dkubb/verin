@@ -166,7 +166,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             mod #verus_mod {
                 use super::*;
                 use ::verin::__private::vstd::prelude::*;
-                use ::verin::__private::__verus_internal::VerusClosedSet;
 
                 ::verin::__private::verus! {
                     impl View for #name {
@@ -269,8 +268,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         #[must_use]
                         #mvis fn refined_index(self) -> (out: ::verin::Refined<usize, ::verin::IndexBelow<#count>>)
                             ensures
-                                out.spec_inner() as nat == self.spec_index(),
-                                (out.spec_inner() as nat) < Self::spec_count(),
+                                out.spec_inner() as nat == <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(self),
+                                (out.spec_inner() as nat) < <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
                         {
                             let idx = Self::verus_index(&self);
                             match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
@@ -314,8 +313,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     /// Auto-generated bijection proof: `spec_member(v.spec_index()) == v`.
                     proof fn __verin_lemma_index_bijection(v: #name)
                         ensures
-                            v.spec_index() < #name::spec_count(),
-                            #name::spec_member(v.spec_index()) == v,
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(v)
+                                < <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_member(
+                                <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(v)
+                            ) == v,
                     {
                     }
 
@@ -343,8 +345,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         let parsed = #name::verus_parse_bytes(raw);
                         proof {
                             match parsed {
-                                Some(w) => __verin_lemma_wire_injective(v, w),
-                                None => assert(raw@ != v.spec_wire_bytes()),
+                                ::core::option::Option::Some(w) => __verin_lemma_wire_injective(v, w),
+                                ::core::option::Option::None => assert(raw@ != v.spec_wire_bytes()),
                             }
                         }
                         parsed

@@ -139,7 +139,7 @@ pub use primitive::normalize::{
     verus_ascii_lowercase_string, verus_ascii_uppercase_string, verus_trim_ascii_string,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
-pub use primitive::path::spec_normal_relative_path;
+pub use primitive::path::{lemma_path_err_unique, spec_normal_relative_path, spec_path_err};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use primitive::total_map::VerusClosedSet;
 pub use primitive::{

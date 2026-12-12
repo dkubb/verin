@@ -113,7 +113,9 @@ vstd::prelude::verus! {
     }
 
     /// Mathematical characterization of the exact [`PathError`] reported for an
-    /// invalid relative path byte sequence.
+    /// invalid relative path byte sequence, encoding the total deterministic
+    /// precedence (`Empty` < first `ForbiddenByte` < `AbsoluteRoot` < earliest
+    /// invalid segment).
     pub open spec fn spec_path_err(bytes: vstd::prelude::Seq<u8>, err: PathError) -> bool {
         match err {
             PathError::Empty => bytes.len() == 0,
@@ -127,14 +129,23 @@ vstd::prelude::verus! {
             }
             PathError::AbsoluteRoot => {
                 bytes.len() > 0
+                    && (forall|k: int| 0 <= k && k < bytes.len()
+                        ==> spec_path_byte_ok(#[trigger] bytes[k]))
                     && (bytes[0] == b'/'
                         || (bytes.len() >= 2 && spec_ascii_alpha(bytes[0]) && bytes[1] == b':'))
             }
             PathError::EmptySegment | PathError::CurrentSegment | PathError::ParentSegment => {
                 bytes.len() > 0
-                    && exists|s: int, e: int|
+                    && (forall|k: int| 0 <= k && k < bytes.len()
+                        ==> spec_path_byte_ok(#[trigger] bytes[k]))
+                    && bytes[0] != b'/'
+                    && !(bytes.len() >= 2 && spec_ascii_alpha(bytes[0]) && bytes[1] == b':')
+                    && (exists|s: int, e: int|
                         #[trigger] spec_segment_bounds(bytes, s, e)
                         && spec_segment_err(bytes, s, e, err)
+                        && (forall|s0: int, e0: int|
+                            #[trigger] spec_segment_bounds(bytes, s0, e0) && e0 < s
+                                ==> spec_segment_ok(bytes, s0, e0)))
             }
         }
     }
@@ -144,6 +155,115 @@ vstd::prelude::verus! {
         ensures
             spec_path_err(vstd::prelude::Seq::<u8>::empty(), err) <==> (err == PathError::Empty),
     {
+    }
+
+    /// Every byte sequence satisfies at most one [`PathError`] under [`spec_path_err`].
+    pub proof fn lemma_path_err_unique(
+        bytes: vstd::prelude::Seq<u8>,
+        e1: PathError,
+        e2: PathError,
+    )
+        requires
+            spec_path_err(bytes, e1),
+            spec_path_err(bytes, e2),
+        ensures
+            e1 == e2,
+    {
+        match (e1, e2) {
+            (
+                PathError::ForbiddenByte { byte_offset: o1, byte: b1 },
+                PathError::ForbiddenByte { byte_offset: o2, byte: b2 },
+            ) => {
+                if o1 < o2 {
+                    assert(spec_path_byte_ok(bytes[o1 as int]));
+                }
+                if o2 < o1 {
+                    assert(spec_path_byte_ok(bytes[o2 as int]));
+                }
+                assert(o1 == o2);
+                assert(b1 == b2);
+            }
+            (
+                PathError::EmptySegment | PathError::CurrentSegment | PathError::ParentSegment,
+                PathError::EmptySegment | PathError::CurrentSegment | PathError::ParentSegment,
+            ) => {
+                let (s1, end1) = choose|s: int, e: int|
+                    #[trigger] spec_segment_bounds(bytes, s, e)
+                    && spec_segment_err(bytes, s, e, e1)
+                    && (forall|s0: int, e0: int|
+                        #[trigger] spec_segment_bounds(bytes, s0, e0) && e0 < s
+                            ==> spec_segment_ok(bytes, s0, e0));
+                let (s2, end2) = choose|s: int, e: int|
+                    #[trigger] spec_segment_bounds(bytes, s, e)
+                    && spec_segment_err(bytes, s, e, e2)
+                    && (forall|s0: int, e0: int|
+                        #[trigger] spec_segment_bounds(bytes, s0, e0) && e0 < s
+                            ==> spec_segment_ok(bytes, s0, e0));
+                assert(!spec_segment_ok(bytes, s1, end1));
+                assert(!spec_segment_ok(bytes, s2, end2));
+                if s1 < s2 {
+                    if end1 >= s2 {
+                        assert(bytes[s2 - 1] == b'/');
+                        assert(s1 <= s2 - 1 && s2 - 1 < end1);
+                        assert(bytes[s2 - 1] != b'/');
+                    }
+                    assert(end1 < s2);
+                    assert(spec_segment_ok(bytes, s1, end1));
+                }
+                if s2 < s1 {
+                    if end2 >= s1 {
+                        assert(bytes[s1 - 1] == b'/');
+                        assert(s2 <= s1 - 1 && s1 - 1 < end2);
+                        assert(bytes[s1 - 1] != b'/');
+                    }
+                    assert(end2 < s1);
+                    assert(spec_segment_ok(bytes, s2, end2));
+                }
+                assert(s1 == s2);
+                if end1 < end2 {
+                    assert(bytes[end1] == b'/');
+                    assert(s2 <= end1 && end1 < end2);
+                    assert(bytes[end1] != b'/');
+                }
+                if end2 < end1 {
+                    assert(bytes[end2] == b'/');
+                    assert(s1 <= end2 && end2 < end1);
+                    assert(bytes[end2] != b'/');
+                }
+                assert(end1 == end2);
+            }
+            _ => {}
+        }
+    }
+
+    /// Concrete precedence witnesses proving `/` maps uniquely to `AbsoluteRoot`,
+    /// `./..` maps uniquely to `CurrentSegment`, and `/\` maps uniquely to
+    /// `ForbiddenByte { byte_offset: 1, byte: b'\\' }`.
+    pub proof fn lemma_path_err_precedence_witnesses() {
+        let slash: Seq<u8> = seq![b'/'];
+        assert(spec_path_err(slash, PathError::AbsoluteRoot));
+        assert(!spec_path_err(slash, PathError::EmptySegment));
+
+        let dot_dotdot: Seq<u8> = seq![b'.', b'/', b'.', b'.'];
+        assert(spec_segment_bounds(dot_dotdot, 0, 1));
+        assert(spec_segment_err(dot_dotdot, 0, 1, PathError::CurrentSegment));
+        assert(spec_path_err(dot_dotdot, PathError::CurrentSegment));
+        assert(!spec_path_err(dot_dotdot, PathError::ParentSegment)) by {
+            if spec_path_err(dot_dotdot, PathError::ParentSegment) {
+                lemma_path_err_unique(
+                    dot_dotdot,
+                    PathError::CurrentSegment,
+                    PathError::ParentSegment,
+                );
+            }
+        }
+
+        let slash_backslash: Seq<u8> = seq![b'/', b'\\'];
+        assert(spec_path_err(
+            slash_backslash,
+            PathError::ForbiddenByte { byte_offset: 1, byte: b'\\' },
+        ));
+        assert(!spec_path_err(slash_backslash, PathError::AbsoluteRoot));
     }
 
     fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> (out: Result<(), PathError>)
@@ -208,7 +328,9 @@ vstd::prelude::verus! {
             invariant
                 len == bytes@.len(),
                 len > 0,
+                forall|k: int| 0 <= k && k < len ==> spec_path_byte_ok(#[trigger] bytes@[k]),
                 bytes@[0] != b'/',
+                !(len >= 2 && spec_ascii_alpha(bytes@[0]) && bytes@[1] == b':'),
                 0 <= seg_start <= pos <= len,
                 seg_start == 0 || bytes@[seg_start as int - 1] == b'/',
                 forall|k: int| seg_start <= k && k < pos ==> #[trigger] bytes@[k] != b'/',

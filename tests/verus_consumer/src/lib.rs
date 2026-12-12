@@ -279,7 +279,7 @@ pub struct SmallMap(BTreeMap<u32, u64>);
     exec = Self::check_changed,
     spec = Self::spec_changed
 )]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BytePatch {
     /// Original bytes.
     original: Vec<u8>,
@@ -940,6 +940,105 @@ verin::verus! {
             out.spec_note()@ == rec.spec_note()@,
     {
         rec.clone()
+    }
+
+    /// Downstream proof verifying exact error variant identity and declaration
+    /// order on `BoundedWindow::try_new` and `BoundedWindow::try_new_all`.
+    pub fn prove_model_report_ordering() {
+        let fast_field = BoundedWindow::try_new(0, 200);
+        proof {
+            assert(fast_field matches Result::Err(BoundedWindowError::Start(_)));
+            assert(!(fast_field matches Result::Err(BoundedWindowError::End(_))));
+        }
+
+        let fast_check = BoundedWindow::try_new(10, 5);
+        proof {
+            assert(fast_check matches Result::Err(BoundedWindowError::EndBeforeStart));
+        }
+        let _ = (&fast_field, &fast_check);
+
+        let both_fields = BoundedWindow::try_new_all(0, 200);
+        proof {
+            assert(both_fields matches Result::Err(_));
+        }
+        if let Result::Err(rep) = both_fields {
+            proof {
+                assert(rep@.len() == 2);
+                assert(rep@[0] matches BoundedWindowError::Start(_));
+                assert(rep@[1] matches BoundedWindowError::End(_));
+                assert(!(rep@[0] matches BoundedWindowError::End(_)));
+            }
+            let _ = rep;
+        }
+
+        let capped_fields = BoundedWindow::try_new_all_capped(1, 0, 200);
+        if let Result::Err(rep) = capped_fields {
+            proof {
+                assert(rep@.len() == 1);
+                assert(rep.spec_is_truncated());
+                assert(rep@[0] matches BoundedWindowError::Start(_));
+            }
+            let _ = rep;
+        }
+
+        let cross_check = BoundedWindow::try_new_all(10, 5);
+        if let Result::Err(rep) = cross_check {
+            proof {
+                assert(rep@.len() == 1);
+                assert(rep@[0] == BoundedWindowError::EndBeforeStart);
+            }
+            let _ = rep;
+        }
+    }
+}
+
+/// Regression module ensuring Verus-mode macro expansions remain immune to local
+/// `Option`/`Result`/`Some`/`None` shadows, `enum VerusClosedSet`, and internal
+/// model local-name collisions.
+#[allow(dead_code, non_camel_case_types, unused_imports)]
+mod verus_hygiene_regression {
+    use alloc::collections::BTreeMap;
+
+    type Option = ();
+    type Result = ();
+    enum ShadowOpt {
+        Some,
+        None,
+    }
+    use ShadowOpt::{None, Some};
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum VerusClosedSet {
+        #[verin(wire = "a")]
+        A,
+    }
+
+    #[verin::domain(index_below(4))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct HygienicIdx(usize);
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct HygienicNum(u8);
+
+    #[verin::domain(bytes(1..=4), borrowed = HygienicStrRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct HygienicStr(alloc::string::String);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct HygienicMap(BTreeMap<u32, u64>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct HygienicModel {
+        #[verin(1..=10)]
+        __verin_max_errors: u8,
+        #[verin(1..=10)]
+        __verin_collector: u8,
+        #[verin(1..=10)]
+        __verin_out: u8,
     }
 }
 
