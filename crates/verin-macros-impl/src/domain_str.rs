@@ -157,8 +157,10 @@ pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<(StrNorm, Vec<St
 pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
-    if !content.peek2(Token![..]) {
-        if let Ok(lit) = content.parse::<syn::LitInt>() {
+    let fork = content.fork();
+    if let Ok(lit) = fork.parse::<syn::LitInt>() {
+        if !fork.peek(Token![..]) {
+            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
             crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "`chars(...)`")?;
             let n: usize = lit.base10_parse()?;
             if !content.is_empty() {
@@ -174,8 +176,10 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
 pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
-    if !content.peek2(Token![..]) {
-        if let Ok(first) = content.parse::<syn::LitInt>() {
+    let fork = content.fork();
+    if let Ok(first) = fork.parse::<syn::LitInt>() {
+        if !fork.peek(Token![..]) {
+            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
             crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
             let a: usize = first.base10_parse()?;
             if content.parse::<Token![|]>().is_ok() {
@@ -229,7 +233,7 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usi
 }
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
-    if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = expr {
+    if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr) {
         crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "length bound")?;
         lit.base10_parse::<usize>()
     } else {
@@ -279,10 +283,18 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
 pub fn parse_custom_predicate(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
-    let ty: Type = content.parse()?;
-    if !content.is_empty() {
-        return Err(content.error("unexpected extra tokens inside `predicate(...)`"));
-    }
+    let raw_tokens = crate::drain_tokens(&content);
+    let preserved = crate::preserve_expr_none_groups(raw_tokens);
+    let ty: Type = syn::parse::Parser::parse2(
+        |inner: ParseStream<'_>| -> syn::Result<Type> {
+            let parsed: Type = inner.parse()?;
+            if !inner.is_empty() {
+                return Err(inner.error("unexpected extra tokens inside `predicate(...)`"));
+            }
+            Ok(parsed)
+        },
+        preserved,
+    )?;
     let variant_ident = match crate::peel_type_group(&ty) {
         Type::Path(tp) => tp.path.segments.last().map(|seg| seg.ident.clone()),
         _ => None,

@@ -1,9 +1,9 @@
 //! Implementation of `#[derive(verin::Value)]`.
 
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericParam, parse_quote};
+use syn::{Data, DeriveInput, Fields, GenericParam, Type, parse_quote};
 
 /// Expand `#[derive(verin::Value)]` for a struct or enum.
 ///
@@ -36,11 +36,11 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut field_tys = Vec::new();
     match &input.data {
         Data::Struct(data) => {
-            collect_field_tys(&data.fields, name, &mut field_tys);
+            collect_field_tys(&data.fields, &mut field_tys);
         }
         Data::Enum(data) => {
             for variant in &data.variants {
-                collect_field_tys(&variant.fields, name, &mut field_tys);
+                collect_field_tys(&variant.fields, &mut field_tys);
             }
         }
         Data::Union(data) => {
@@ -56,14 +56,20 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         TokenStream::new()
     } else {
         let assert_fn = crate::hygienic_ident("__verin_assert_value");
+        let check_trait = crate::hygienic_ident("__VerinCheckValueFields");
         let check_fn = crate::hygienic_ident("__verin_check_value_fields");
         let t_param = crate::hygienic_ident("__VerinValueT");
         quote! {
             const _: () = {
-                fn #assert_fn<#t_param: ::verin::Value + ?Sized>() {}
-                #[allow(dead_code)]
-                fn #check_fn #impl_generics () #where_clause {
-                    #( #assert_fn::<#field_tys>(); )*
+                trait #check_trait {
+                    #[allow(dead_code)]
+                    fn #check_fn();
+                }
+                impl #impl_generics #check_trait for #name #ty_generics #where_clause {
+                    fn #check_fn() {
+                        fn #assert_fn<#t_param: ::verin::Value + ?Sized>() {}
+                        #( #assert_fn::<#field_tys>(); )*
+                    }
                 }
             };
         }
@@ -75,9 +81,9 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
-fn collect_field_tys(fields: &Fields, name: &syn::Ident, out: &mut Vec<TokenStream>) {
+fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>) {
     for field in fields {
-        out.push(crate::replace_self_tokens(field.ty.to_token_stream(), name));
+        out.push(&field.ty);
     }
 }
 
@@ -101,9 +107,10 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where T : :: verin :: Value { }"));
+            assert!(named.contains("impl < 'a , T , const N : usize > __VerinCheckValueFields for S < 'a , T , N > where T : :: verin :: Value"));
             assert!(named.contains("__verin_assert_value :: < & 'a u8 > ()"));
             assert!(named.contains("__verin_assert_value :: < [T ; N] > ()"));
-            assert!(named.contains("__verin_assert_value :: < Option < Box < S > > > ()"));
+            assert!(named.contains("__verin_assert_value :: < Option < Box < Self > > > ()"));
 
             let tuple = expand(quote!(
                 struct Pair(u8, u16);
@@ -188,9 +195,12 @@ mod proptests {
                 let expected_g = format!(
                     "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , N > where T : :: verin :: Value {{ }}"
                 );
-                let expected_self = format!("__verin_assert_value :: < Option < Box < {g_name} > > > ()");
+                let expected_check = format!(
+                    "impl < 'a , T , const N : usize > __VerinCheckValueFields for {g_name} < 'a , T , N > where T : :: verin :: Value"
+                );
                 prop_assert!(g_out.contains(&expected_g));
-                prop_assert!(g_out.contains(&expected_self));
+                prop_assert!(g_out.contains(&expected_check));
+                prop_assert!(g_out.contains("__verin_assert_value :: < Option < Box < Self > > > ()"));
 
                 let t_name = format_ident!("Tuple{suffix}");
                 let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();

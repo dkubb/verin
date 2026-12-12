@@ -4,41 +4,91 @@
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 
-/// Parse attribute arguments after flattening transparent `Delimiter::None`
-/// groups while preserving the original attribute delimiter span for
-/// end-of-stream diagnostics.
-///
-/// # Errors
-///
-/// Returns a [`syn::Error`] if `attr` is not a parenthesized/bracketed/braced
-/// attribute list or its arguments fail to parse as `T`.
-pub fn parse_attr_args<T: syn::parse::Parse>(attr: &syn::Attribute) -> syn::Result<T> {
-    let mut cloned = attr.clone();
-    if let syn::Meta::List(ref mut list) = cloned.meta {
-        list.tokens = strip_none_groups(list.tokens.clone());
+/// Unwrap transparent `syn::Expr::Group` layers produced by forwarded
+/// `macro_rules!` `$x:literal` or `$x:expr` fragments before inspecting literal
+/// or unary-negation DSL bounds, leaving inner expressions and macro calls
+/// untouched.
+pub fn peel_expr_group(mut expr: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Group(group) = expr {
+        expr = &group.expr;
     }
-    cloned.parse_args()
+    expr
 }
 
-/// Flatten transparent `Delimiter::None` groups introduced when `macro_rules!`
-/// forwards `$x:literal`, `$t:ty`, or `$p:path` fragments into Verin attribute
-/// arguments while preserving explicit `(...)`, `[...]`, and `{...}` delimiters.
-pub fn strip_none_groups(tokens: TokenStream) -> TokenStream {
-    let mut out = TokenStream::new();
-    for tt in tokens {
-        match tt {
-            TokenTree::Group(group) if group.delimiter() == Delimiter::None => {
-                out.extend(strip_none_groups(group.stream()));
+/// Unwrap only outermost `Delimiter::None` groups wrapping an entire token
+/// stream (such as a forwarded `$p:path` argument inside `distinct_by($p)`),
+/// preserving all inner groups, expression precedence, and nested macro
+/// invocations verbatim.
+pub fn peel_outer_none_groups(mut tokens: TokenStream) -> TokenStream {
+    loop {
+        let mut iter = tokens.clone().into_iter();
+        match (iter.next(), iter.next()) {
+            (Some(TokenTree::Group(group)), None) if group.delimiter() == Delimiter::None => {
+                tokens = group.stream();
             }
-            TokenTree::Group(group) => {
-                let mut rebuilt = Group::new(group.delimiter(), strip_none_groups(group.stream()));
-                rebuilt.set_span(group.span());
-                out.extend(core::iter::once(TokenTree::Group(rebuilt)));
-            }
-            other => out.extend(core::iter::once(other)),
+            _ => return tokens,
         }
     }
+}
+
+/// Drain all remaining tokens from a [`syn::parse::ParseStream`] without
+/// introducing a fallible error branch.
+pub fn drain_tokens(input: syn::parse::ParseStream<'_>) -> TokenStream {
+    let mut out = TokenStream::new();
+    while let Ok(tt) = input.parse::<TokenTree>() {
+        out.extend(core::iter::once(tt));
+    }
     out
+}
+
+/// Convert non-macro `Delimiter::None` groups that wrap compound Rust
+/// expressions (such as a forwarded `$limit:expr` expanding to `1 + 1`) into
+/// explicit `(...)` parentheses so operator precedence (`$limit * 2` =>
+/// `(1 + 1) * 2`) survives `proc_macro` round-tripping, while leaving macro
+/// invocation payloads (`select!($limit)`) and atomic/type fragments intact.
+pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        if matches!(
+            (items.get(i), items.get(i + 1), items.get(i + 2)),
+            (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
+                if bang.as_char() == '!'
+        ) {
+            out.extend_from_slice(&items[i..i + 3]);
+            i += 3;
+            continue;
+        }
+        match &items[i] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                let inner = preserve_expr_none_groups(g.stream());
+                let needs_parens = syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| {
+                    matches!(
+                        peel_expr_group(&expr),
+                        syn::Expr::Binary(_)
+                            | syn::Expr::Unary(_)
+                            | syn::Expr::Cast(_)
+                            | syn::Expr::Range(_)
+                            | syn::Expr::Closure(_)
+                            | syn::Expr::Assign(_)
+                    )
+                });
+                let delim = if needs_parens { Delimiter::Parenthesis } else { Delimiter::None };
+                let mut ng = Group::new(delim, inner);
+                ng.set_span(g.span());
+                out.push(TokenTree::Group(ng));
+            }
+            TokenTree::Group(g) => {
+                let mut ng = Group::new(g.delimiter(), preserve_expr_none_groups(g.stream()));
+                ng.set_span(g.span());
+                out.push(TokenTree::Group(ng));
+            }
+            other => out.push(other.clone()),
+        }
+        i += 1;
+    }
+    out.into_iter().collect()
 }
 
 /// Unwrap transparent `syn::Type::Group` layers produced by forwarded
@@ -194,6 +244,11 @@ pub fn is_rust_int_suffix(suffix: &str) -> bool {
     )
 }
 
+/// Returns `true` when `suffix` is a standard Rust primitive float literal suffix.
+pub fn is_rust_float_suffix(suffix: &str) -> bool {
+    matches!(suffix, "f32" | "f64")
+}
+
 /// Reject any non-empty literal suffix in macro clauses that expect unsuffixed literals.
 ///
 /// # Errors
@@ -310,52 +365,180 @@ mod tests {
         }
     }
 
-    mod parse_attr_args {
-        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+    mod drain_tokens {
         use quote::quote;
 
-        use super::super::parse_attr_args;
+        use super::super::drain_tokens;
 
         #[test]
-        fn parses_plain_and_none_grouped_args_and_rejects_non_list() {
-            let plain: syn::Attribute = syn::parse_quote!(#[verin(42)]);
-            let parsed: syn::LitInt = parse_attr_args(&plain).unwrap();
-            assert_eq!(parsed.base10_digits(), "42");
+        fn drains_empty_and_non_empty_parse_streams() {
+            let empty = syn::parse::Parser::parse2(
+                |input: syn::parse::ParseStream<'_>| Ok(drain_tokens(input)),
+                quote!(),
+            )
+            .unwrap();
+            assert!(empty.is_empty());
 
-            let g = Group::new(Delimiter::None, quote!(99));
-            let mut list = plain.meta.require_list().unwrap().clone();
-            list.tokens = TokenStream::from(TokenTree::Group(g));
-            let mut grouped = plain;
-            grouped.meta = syn::Meta::List(list);
-            let parsed_grouped: syn::LitInt = parse_attr_args(&grouped).unwrap();
-            assert_eq!(parsed_grouped.base10_digits(), "99");
-
-            let bare: syn::Attribute = syn::parse_quote!(#[verin]);
-            assert!(parse_attr_args::<syn::LitInt>(&bare).is_err());
+            let drained = syn::parse::Parser::parse2(
+                |input: syn::parse::ParseStream<'_>| Ok(drain_tokens(input)),
+                quote!(a, b + c),
+            )
+            .unwrap();
+            assert_eq!(drained.to_string(), "a , b + c");
         }
     }
 
-    mod strip_none_groups {
+    mod peel_expr_group {
         use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
         use quote::quote;
 
-        use super::super::strip_none_groups;
+        use super::super::peel_expr_group;
 
         #[test]
-        fn flattens_nested_none_groups_and_preserves_explicit_delimiters() {
-            let inner = Group::new(Delimiter::None, quote!(42));
-            let outer = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(inner)));
-            let paren =
-                Group::new(Delimiter::Parenthesis, TokenStream::from(TokenTree::Group(outer)));
-            let input: TokenStream =
-                [TokenTree::Ident(quote::format_ident!("chars")), TokenTree::Group(paren)]
-                    .into_iter()
-                    .collect();
-            let stripped = strip_none_groups(input);
-            assert_eq!(stripped.to_string(), "chars (42)");
-            let dbg = format!("{stripped:?}");
-            assert!(dbg.contains("Parenthesis"));
-            assert!(!dbg.contains("None"));
+        fn peels_zero_one_and_nested_expr_groups() {
+            let plain: syn::Expr = syn::parse_quote!(42);
+            assert!(matches!(peel_expr_group(&plain), syn::Expr::Lit(_)));
+
+            let g1 = Group::new(Delimiter::None, quote!(42));
+            let g2 = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(g1)));
+            let wrapped: syn::Expr = syn::parse2(TokenStream::from(TokenTree::Group(g2))).unwrap();
+            assert!(matches!(wrapped, syn::Expr::Group(_)));
+            let peeled = peel_expr_group(&wrapped);
+            assert!(matches!(peeled, syn::Expr::Lit(_)));
+            assert_eq!(quote!(#peeled).to_string(), "42");
+        }
+    }
+
+    mod peel_outer_none_groups {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use quote::quote;
+
+        use super::super::peel_outer_none_groups;
+
+        #[test]
+        fn peels_only_outermost_none_groups_and_preserves_inner_none_groups() {
+            let inner_expr = Group::new(Delimiter::None, quote!(1 + 1));
+            let inner_ts = TokenStream::from(TokenTree::Group(inner_expr));
+            let call: TokenStream = [
+                TokenTree::Ident(quote::format_ident!("select")),
+                TokenTree::Punct(proc_macro2::Punct::new('!', proc_macro2::Spacing::Alone)),
+                TokenTree::Group(Group::new(Delimiter::Parenthesis, inner_ts)),
+            ]
+            .into_iter()
+            .collect();
+            let brace = Group::new(Delimiter::Brace, call);
+            let path_ts: TokenStream = [
+                TokenTree::Ident(quote::format_ident!("key")),
+                TokenTree::Punct(proc_macro2::Punct::new(':', proc_macro2::Spacing::Joint)),
+                TokenTree::Punct(proc_macro2::Punct::new(':', proc_macro2::Spacing::Alone)),
+                TokenTree::Punct(proc_macro2::Punct::new('<', proc_macro2::Spacing::Alone)),
+                TokenTree::Group(brace),
+                TokenTree::Punct(proc_macro2::Punct::new('>', proc_macro2::Spacing::Alone)),
+            ]
+            .into_iter()
+            .collect();
+            let outer1 = Group::new(Delimiter::None, path_ts);
+            let outer2 = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(outer1)));
+            let peeled = peel_outer_none_groups(TokenStream::from(TokenTree::Group(outer2)));
+            assert_eq!(peeled.to_string(), "key :: < { select ! (1 + 1) } >");
+            assert!(matches!(peeled.clone().into_iter().next(), Some(TokenTree::Ident(_))));
+            assert!(format!("{peeled:?}").contains("None"));
+
+            let paren = Group::new(Delimiter::Parenthesis, quote!(1));
+            let unchanged = peel_outer_none_groups(TokenStream::from(TokenTree::Group(paren)));
+            assert_eq!(unchanged.to_string(), "(1)");
+            assert!(matches!(
+                unchanged.into_iter().next(),
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+            ));
+        }
+    }
+
+    mod preserve_expr_none_groups {
+        use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
+        use quote::{format_ident, quote};
+
+        use super::super::preserve_expr_none_groups;
+
+        #[test]
+        fn parenthesizes_compound_expr_groups_and_keeps_macros_and_atoms_intact() {
+            let add_group = Group::new(Delimiter::None, quote!(1 + 1));
+            let mul_ts: TokenStream = [
+                TokenTree::Group(add_group.clone()),
+                TokenTree::Punct(Punct::new('*', Spacing::Alone)),
+                TokenTree::Literal(proc_macro2::Literal::u8_unsuffixed(2)),
+            ]
+            .into_iter()
+            .collect();
+            let preserved = preserve_expr_none_groups(mul_ts);
+            assert_eq!(preserved.to_string(), "(1 + 1) * 2");
+
+            // Non-`!` punct between ident and group is NOT a macro invocation.
+            let non_mac_ts: TokenStream = [
+                TokenTree::Ident(format_ident!("x")),
+                TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+                TokenTree::Group(add_group.clone()),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(non_mac_ts).to_string(), "x + (1 + 1)");
+
+            // Macro payload must stay verbatim with Delimiter::None intact.
+            let mac_ts: TokenStream = [
+                TokenTree::Ident(format_ident!("select")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Parenthesis,
+                    TokenStream::from(TokenTree::Group(add_group)),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            let preserved_mac = preserve_expr_none_groups(mac_ts);
+            assert_eq!(preserved_mac.to_string(), "select ! (1 + 1)");
+            assert!(format!("{preserved_mac:?}").contains("None"));
+
+            // Atomic / non-compound and non-expr fragments stay Delimiter::None,
+            // while all precedence-sensitive compound expressions get wrapped.
+            let atom_group = Group::new(Delimiter::None, quote!(MyType));
+            let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
+            let neg_group = Group::new(Delimiter::None, quote!(-1));
+            let cast_group = Group::new(Delimiter::None, quote!(1 as u8));
+            let range_group = Group::new(Delimiter::None, quote!(1..2));
+            let closure_group = Group::new(Delimiter::None, quote!(|x: u8| x));
+            let assign_group = Group::new(Delimiter::None, quote!(x = 1));
+            let brace_ts = TokenStream::from(TokenTree::Group(Group::new(
+                Delimiter::Brace,
+                [
+                    TokenTree::Group(atom_group),
+                    TokenTree::Group(non_expr),
+                    TokenTree::Group(neg_group),
+                    TokenTree::Group(cast_group),
+                    TokenTree::Group(range_group),
+                    TokenTree::Group(closure_group),
+                    TokenTree::Group(assign_group),
+                ]
+                .into_iter()
+                .collect(),
+            )));
+            let preserved_brace = preserve_expr_none_groups(brace_ts);
+            assert_eq!(
+                preserved_brace.to_string(),
+                "{ MyType fn (u8) -> u8 (- 1) (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
+            );
+        }
+    }
+
+    mod is_rust_float_suffix {
+        use super::super::is_rust_float_suffix;
+
+        #[test]
+        fn matches_exact_rust_float_suffixes() {
+            assert!(is_rust_float_suffix("f32"));
+            assert!(is_rust_float_suffix("f64"));
+            assert!(!is_rust_float_suffix(""));
+            assert!(!is_rust_float_suffix("u8"));
+            assert!(!is_rust_float_suffix("ms"));
         }
     }
 
@@ -783,12 +966,11 @@ mod proptests {
         }
     }
 
-    mod parse_attr_args {
-        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+    mod drain_tokens {
         use proptest::prelude::*;
         use quote::quote;
 
-        use super::super::parse_attr_args;
+        use super::super::drain_tokens;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -798,31 +980,31 @@ mod proptests {
             })]
 
             #[test]
-            fn parses_wrapped_and_plain_literals_and_rejects_non_list(n in 0_u32..500_u32) {
-                let plain: syn::Attribute = syn::parse_quote!(#[verin(#n)]);
-                let parsed: syn::LitInt = parse_attr_args(&plain).unwrap();
-                prop_assert_eq!(parsed.base10_parse::<u32>().unwrap(), n);
+            fn drains_empty_and_arbitrary_token_sequences(a in 0_u32..500_u32, b in 0_u32..500_u32) {
+                let empty = syn::parse::Parser::parse2(
+                    |input: syn::parse::ParseStream<'_>| Ok(drain_tokens(input)),
+                    quote!(),
+                )
+                .unwrap();
+                prop_assert!(empty.is_empty());
 
-                let g = Group::new(Delimiter::None, quote!(#n));
-                let mut list = plain.meta.require_list().unwrap().clone();
-                list.tokens = TokenStream::from(TokenTree::Group(g));
-                let mut grouped = plain;
-                grouped.meta = syn::Meta::List(list);
-                let parsed_grouped: syn::LitInt = parse_attr_args(&grouped).unwrap();
-                prop_assert_eq!(parsed_grouped.base10_parse::<u32>().unwrap(), n);
-
-                let bare: syn::Attribute = syn::parse_quote!(#[verin]);
-                prop_assert!(parse_attr_args::<syn::LitInt>(&bare).is_err());
+                let drained = syn::parse::Parser::parse2(
+                    |input: syn::parse::ParseStream<'_>| Ok(drain_tokens(input)),
+                    quote!(#a, #b),
+                )
+                .unwrap();
+                let expected = format!("{a}u32 , {b}u32");
+                prop_assert_eq!(drained.to_string(), expected);
             }
         }
     }
 
-    mod strip_none_groups {
+    mod peel_expr_group {
         use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
         use proptest::prelude::*;
         use quote::quote;
 
-        use super::super::strip_none_groups;
+        use super::super::peel_expr_group;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -832,23 +1014,180 @@ mod proptests {
             })]
 
             #[test]
-            fn removes_all_none_groups_inside_parentheses_for_any_int(n in 0_u32..500_u32) {
-                let inner = Group::new(Delimiter::None, quote!(#n));
-                let outer = Group::new(Delimiter::None, TokenStream::from(TokenTree::Group(inner)));
-                let paren =
-                    Group::new(Delimiter::Parenthesis, TokenStream::from(TokenTree::Group(outer)));
-                let input: TokenStream = [
-                    TokenTree::Ident(quote::format_ident!("bytes")),
-                    TokenTree::Group(paren),
+            fn peels_arbitrary_nesting_depth_to_inner_expr(depth in 0_usize..4_usize, n in 0_u32..500_u32) {
+                let mut ts = quote!(#n);
+                for _ in 0..depth {
+                    ts = TokenStream::from(TokenTree::Group(Group::new(Delimiter::None, ts)));
+                }
+                let expr: syn::Expr = syn::parse2(ts).unwrap();
+                let peeled = peel_expr_group(&expr);
+                prop_assert!(matches!(peeled, syn::Expr::Lit(_)));
+                let expected = format!("{n}u32");
+                prop_assert_eq!(quote!(#peeled).to_string(), expected);
+            }
+        }
+    }
+
+    mod peel_outer_none_groups {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::peel_outer_none_groups;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn peels_only_outer_wrappers_and_keeps_inner_none_groups(
+                depth in 0_usize..4_usize,
+                n in 1_u32..200_u32,
+            ) {
+                let id = format_ident!("f{n}");
+                let inner = Group::new(Delimiter::None, quote!(#n + 1));
+                let brace = Group::new(Delimiter::Brace, TokenStream::from(TokenTree::Group(inner)));
+                let base: TokenStream = [
+                    TokenTree::Ident(id.clone()),
+                    TokenTree::Group(brace),
                 ]
                 .into_iter()
                 .collect();
-                let stripped = strip_none_groups(input);
-                let expected = format!("bytes ({n}u32)");
-                prop_assert_eq!(stripped.to_string(), expected);
-                let dbg = format!("{stripped:?}");
-                prop_assert!(dbg.contains("Parenthesis"));
-                prop_assert!(!dbg.contains("None"));
+                let mut ts = base;
+                for _ in 0..depth {
+                    ts = TokenStream::from(TokenTree::Group(Group::new(Delimiter::None, ts)));
+                }
+                let peeled = peel_outer_none_groups(ts);
+                let expected = format!("{id} {{ {n}u32 + 1 }}");
+                prop_assert_eq!(peeled.to_string(), expected);
+                prop_assert!(matches!(peeled.clone().into_iter().next(), Some(TokenTree::Ident(_))));
+                let dbg = format!("{peeled:?}");
+                prop_assert!(dbg.contains("None"));
+
+                let paren = TokenStream::from(TokenTree::Group(Group::new(
+                    Delimiter::Parenthesis,
+                    quote!(#n),
+                )));
+                let kept = peel_outer_none_groups(paren);
+                let expected_paren = format!("({n}u32)");
+                prop_assert_eq!(kept.to_string(), expected_paren);
+                prop_assert!(matches!(
+                    kept.into_iter().next(),
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                ));
+            }
+        }
+    }
+
+    mod preserve_expr_none_groups {
+        use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::preserve_expr_none_groups;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_compound_precedence_and_macro_opacity(
+                a in 1_u8..50_u8,
+                b in 1_u8..50_u8,
+                c in 1_u8..50_u8,
+            ) {
+                let add_group = Group::new(Delimiter::None, quote!(#a + #b));
+                let mul_ts: TokenStream = [
+                    TokenTree::Group(add_group.clone()),
+                    TokenTree::Punct(Punct::new('*', Spacing::Alone)),
+                    TokenTree::Literal(proc_macro2::Literal::u8_unsuffixed(c)),
+                ]
+                .into_iter()
+                .collect();
+                let preserved = preserve_expr_none_groups(mul_ts);
+                let expected = format!("({a}u8 + {b}u8) * {c}");
+                prop_assert_eq!(preserved.to_string(), expected);
+
+                let non_mac_ts: TokenStream = [
+                    TokenTree::Ident(format_ident!("x")),
+                    TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+                    TokenTree::Group(add_group.clone()),
+                ]
+                .into_iter()
+                .collect();
+                let expected_non_mac = format!("x + ({a}u8 + {b}u8)");
+                prop_assert_eq!(preserve_expr_none_groups(non_mac_ts).to_string(), expected_non_mac);
+
+                let mac_ts: TokenStream = [
+                    TokenTree::Ident(format_ident!("select")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Group(Group::new(
+                        Delimiter::Parenthesis,
+                        TokenStream::from(TokenTree::Group(add_group)),
+                    )),
+                ]
+                .into_iter()
+                .collect();
+                let preserved_mac = preserve_expr_none_groups(mac_ts);
+                let dbg = format!("{preserved_mac:?}");
+                prop_assert!(dbg.contains("None"));
+                let expected_mac = format!("select ! ({a}u8 + {b}u8)");
+                prop_assert_eq!(preserved_mac.to_string(), expected_mac);
+
+                let atom = Group::new(Delimiter::None, quote!(#a));
+                let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
+                let neg = Group::new(Delimiter::None, quote!(-#b));
+                let cast = Group::new(Delimiter::None, quote!(#a as u16));
+                let range = Group::new(Delimiter::None, quote!(#a..#b));
+                let closure = Group::new(Delimiter::None, quote!(|x: u8| x));
+                let assign = Group::new(Delimiter::None, quote!(x = #c));
+                let brace = TokenStream::from(TokenTree::Group(Group::new(
+                    Delimiter::Brace,
+                    [
+                        TokenTree::Group(atom),
+                        TokenTree::Group(non_expr),
+                        TokenTree::Group(neg),
+                        TokenTree::Group(cast),
+                        TokenTree::Group(range),
+                        TokenTree::Group(closure),
+                        TokenTree::Group(assign),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )));
+                let preserved_brace = preserve_expr_none_groups(brace);
+                let expected_brace = format!(
+                    "{{ {a}u8 fn (u8) -> u8 (- {b}u8) ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
+                );
+                prop_assert_eq!(preserved_brace.to_string(), expected_brace);
+            }
+        }
+    }
+
+    mod is_rust_float_suffix {
+        use proptest::prelude::*;
+
+        use super::super::is_rust_float_suffix;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_exact_rust_float_suffixes(idx in 0_usize..2_usize, bad in "[a-z]{1,4}") {
+                let valid = ["f32", "f64"];
+                prop_assert!(is_rust_float_suffix(valid[idx]));
+                let is_valid = valid.contains(&bad.as_str());
+                prop_assert_eq!(is_rust_float_suffix(&bad), is_valid);
             }
         }
     }

@@ -103,6 +103,20 @@ fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
     quote!(#where_tok #predicates)
 }
 
+fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
+    while let Ok(tt) = input.parse::<TokenTree>() {
+        if let TokenTree::Group(body) = tt {
+            if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
+                return Ok(());
+            }
+        }
+    }
+    Err(syn::Error::new(
+        Span::call_site(),
+        "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+    ))
+}
+
 fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
     let fork = input.fork();
     if let Ok(body) = fork.parse::<Group>() {
@@ -196,7 +210,17 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, in_brace_block: bool) ->
         }
         Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
     };
-    allowed_prev && !is_rust_struct_lit_or_pat(&tokens[i], group)
+    if !allowed_prev {
+        return false;
+    }
+    if group.stream().is_empty() {
+        return match tokens.get(i + 2) {
+            None => false,
+            Some(TokenTree::Punct(p)) => !matches!(p.as_char(), ';' | ',' | '.' | '?' | '=' | '|'),
+            Some(_) => true,
+        };
+    }
+    !is_rust_struct_lit_or_pat(&tokens[i], group)
 }
 
 fn strip_proof_blocks(stream: TokenStream, in_brace_block: bool) -> TokenStream {
@@ -285,13 +309,19 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
             rust_quals.push(quote!(#tok));
         } else if let Ok(tok) = input.parse::<Token![async]>() {
             rust_quals.push(quote!(#tok));
+        } else if let Ok(tok) = input.parse::<Token![extern]>() {
+            if let Ok(abi) = input.parse::<syn::LitStr>() {
+                rust_quals.push(quote!(#tok #abi));
+            } else {
+                rust_quals.push(quote!(#tok));
+            }
         } else if let Ok(ident) = input.fork().parse::<syn::Ident>() {
             match ident.to_string().as_str() {
                 "spec" | "proof" => {
                     drop(input.parse::<syn::Ident>());
                     is_ghost = true;
                 }
-                "open" | "closed" | "exec" => {
+                "open" | "closed" | "exec" | "broadcast" => {
                     drop(input.parse::<syn::Ident>());
                 }
                 _ => {
@@ -325,6 +355,11 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
         ));
     }
 
+    if is_ghost {
+        consume_ghost_remainder(input)?;
+        return Ok(TokenStream::new());
+    }
+
     let ret_tokens = if let Ok(arrow) = input.parse::<Token![->]>() {
         if let Some(named_ty) = try_parse_named_return(input) {
             quote!(#arrow #named_ty)
@@ -338,10 +373,6 @@ fn parse_verus_fn(attrs: &[syn::Attribute], input: ParseStream<'_>) -> syn::Resu
 
     let where_tokens = parse_verus_where_clause(input);
     let body = consume_clauses_and_body(input)?;
-
-    if is_ghost {
-        return Ok(TokenStream::new());
-    }
 
     let plain_body = strip_proof_blocks(body.stream(), true);
     let lt = &generics.lt_token;
@@ -501,6 +532,45 @@ mod tests {
                 fn requires(a: u64) -> u64 {
                     a
                 }
+                fn empty_proof_stmt() -> u8 {
+                    proof {}
+                    7
+                }
+                fn empty_proof_tail() -> proof {
+                    proof {}
+                }
+                fn empty_proof_punct(x: proof) -> u8 {
+                    proof {};
+                    match x {
+                        proof {} => 1,
+                    }
+                }
+                fn empty_proof_unary(x: u8) -> u8 {
+                    proof {}
+                    !x
+                }
+                proof fn tracked_ret(x: u8) -> (tracked y: u8)
+                    ensures y == x,
+                {
+                    x
+                }
+                spec fn ho_spec() -> spec_fn(int) -> int {
+                    |x: int| x
+                }
+                spec fn ghost_brace_clause(x: u8) -> bool
+                    ensures { x } == x,
+                {
+                    true
+                }
+                broadcast proof fn broadcast_lem()
+                    ensures true,
+                {}
+                extern "C" fn ext_c(x: u8) -> u8 {
+                    x
+                }
+                extern fn ext_plain(x: u8) -> u8 {
+                    x
+                }
                 fn bare_hash() {
                     #
                 }
@@ -541,6 +611,17 @@ mod tests {
                     #[inline]
                     pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
                     fn requires(a: u64) -> u64 { a }
+                    fn empty_proof_stmt() -> u8 { 7 }
+                    fn empty_proof_tail() -> proof { proof {} }
+                    fn empty_proof_punct(x: proof) -> u8 {
+                        proof {};
+                        match x {
+                            proof {} => 1,
+                        }
+                    }
+                    fn empty_proof_unary(x: u8) -> u8 { !x }
+                    extern "C" fn ext_c(x: u8) -> u8 { x }
+                    extern fn ext_plain(x: u8) -> u8 { x }
                     fn bare_hash() { # }
                 }
             }
@@ -779,6 +860,7 @@ mod tests {
                 quote!(fn trailing_clause_no_body(x: u64) requires x > 0),
                 quote!(fn bad_trailing_clause(x: u64) bogus {}),
                 quote!(fn bad_named_ret() -> (out: u64, extra) {}),
+                quote!(spec fn ghost_no_body(x: int) -> int),
                 quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
@@ -937,6 +1019,21 @@ mod proptests {
                     fn ret_alias_path() -> crate::requires { 0 }
                     fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                     fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                    fn empty_proof_stmt() -> u8 { proof {} 7 }
+                    fn empty_proof_tail() -> proof { proof {} }
+                    fn empty_proof_punct(x: proof) -> u8 {
+                        proof {};
+                        match x {
+                            proof {} => 1,
+                        }
+                    }
+                    fn empty_proof_unary(x: u8) -> u8 { proof {} !x }
+                    proof fn tracked_ret(x: u8) -> (tracked y: u8) ensures y == x { x }
+                    spec fn ho_spec() -> spec_fn(int) -> int { |x: int| x }
+                    spec fn ghost_brace_clause(x: u8) -> bool ensures { x } == x { true }
+                    broadcast proof fn broadcast_lem() ensures true {}
+                    extern "C" fn ext_c(x: u8) -> u8 { x }
+                    extern fn ext_plain(x: u8) -> u8 { x }
                 };
                 let rendered = expand(&input).unwrap().to_string();
 
@@ -975,7 +1072,7 @@ mod proptests {
                         #[inline]
                         pub(crate) fn attr_named(a: u64) -> (u64, u64) { (a, a) }
                         fn requires(a: u64) -> u64 { a }
-                    fn bare_hash() { # }
+                        fn bare_hash() { # }
                         impl #ty_name<{ 1 + 2 }> {
                             pub fn m_comma(a: u64) -> u64 { a }
                             pub fn m_brace(a: u64) -> u64 { a }
@@ -1036,6 +1133,17 @@ mod proptests {
                         fn ret_alias_path() -> crate::requires { 0 }
                         fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
                         fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                        fn empty_proof_stmt() -> u8 { 7 }
+                        fn empty_proof_tail() -> proof { proof {} }
+                        fn empty_proof_punct(x: proof) -> u8 {
+                            proof {};
+                            match x {
+                                proof {} => 1,
+                            }
+                        }
+                        fn empty_proof_unary(x: u8) -> u8 { !x }
+                        extern "C" fn ext_c(x: u8) -> u8 { x }
+                        extern fn ext_plain(x: u8) -> u8 { x }
                     }
                 }
                 .to_string();
@@ -1072,6 +1180,7 @@ mod proptests {
                     quote!(fn #fn_name(x: u64) requires x > 0),
                     quote!(fn #fn_name(x: u64) bogus {}),
                     quote!(fn #fn_name() -> (out: u64, extra) {}),
+                    quote!(spec fn #fn_name(x: int) -> int),
                     quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());

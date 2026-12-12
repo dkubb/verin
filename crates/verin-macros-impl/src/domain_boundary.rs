@@ -94,13 +94,18 @@ pub enum BoundaryDomainArgs {
     UuidVersion(Rfc9562Version),
 }
 
-fn is_float_lit_expr(expr: &Expr) -> bool {
-    match expr {
+fn is_float_lit_atom(expr: &Expr) -> bool {
+    match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Float(_), .. }) => true,
-        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
-            matches!(inner.as_ref(), Expr::Lit(ExprLit { lit: Lit::Float(_), .. }))
-        }
+        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => crate::is_rust_float_suffix(lit.suffix()),
         _ => false,
+    }
+}
+
+fn is_float_lit_expr(expr: &Expr) -> bool {
+    match crate::peel_expr_group(expr) {
+        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => is_float_lit_atom(inner),
+        other => is_float_lit_atom(other),
     }
 }
 
@@ -150,31 +155,41 @@ fn parse_decimal_lit_str(
     }
 }
 
+fn reject_non_rust_float_or_int_suffix(suffix: &str, span: proc_macro2::Span) -> syn::Result<()> {
+    if crate::is_rust_float_suffix(suffix) {
+        Ok(())
+    } else {
+        crate::reject_non_rust_int_suffix(suffix, span, "float/decimal bound")
+    }
+}
+
 fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
-    match expr {
+    match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
             crate::reject_non_rust_float_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
             parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
         }
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
+            reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
             parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
         }
-        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => match inner.as_ref() {
-            Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
-                crate::reject_non_rust_float_suffix(
-                    lit.suffix(),
-                    lit.span(),
-                    "float/decimal bound",
-                )?;
-                parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
+            match crate::peel_expr_group(inner) {
+                Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
+                    crate::reject_non_rust_float_suffix(
+                        lit.suffix(),
+                        lit.span(),
+                        "float/decimal bound",
+                    )?;
+                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                }
+                Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+                    reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
+                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                }
+                _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
             }
-            Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-                crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
-                parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
-            }
-            _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
-        },
+        }
         _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
     }
 }
@@ -1200,6 +1215,9 @@ mod tests {
                 quote!(-2..=1.5),
                 quote!(..=1.0),
                 quote!(..=-1.5),
+                quote!(1f64..=2.0),
+                quote!(-1f64..=2.0),
+                quote!(-1f32..=1f32),
             ] {
                 let range: ExprRange = syn::parse2(yes).unwrap();
                 assert!(looks_like_float_or_decimal_range(&range));
@@ -1233,6 +1251,11 @@ mod tests {
             let (lo3, hi3) = parse_decimal_or_float_range(&r3).unwrap();
             assert_eq!((lo3.mantissa, *lo3.scale.as_inner()), (-2, 0));
             assert_eq!((hi3.mantissa, *hi3.scale.as_inner()), (15, 1));
+
+            let r_undotted: ExprRange = syn::parse2(quote!(-1f64..=2f32)).unwrap();
+            let (lo_u, hi_u) = parse_decimal_or_float_range(&r_undotted).unwrap();
+            assert_eq!((lo_u.mantissa, *lo_u.scale.as_inner()), (-1, 0));
+            assert_eq!((hi_u.mantissa, *hi_u.scale.as_inner()), (2, 0));
 
             let r28: ExprRange = syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
             let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
@@ -1831,10 +1854,14 @@ mod proptests {
             ) {
                 let fa = syn::LitFloat::new(&format!("{a}.5"), proc_macro2::Span::call_site());
                 let fb = syn::LitFloat::new(&format!("{b}.5"), proc_macro2::Span::call_site());
+                let ua = syn::LitInt::new(&format!("{a}f64"), proc_macro2::Span::call_site());
+                let ub = syn::LitInt::new(&format!("{b}f32"), proc_macro2::Span::call_site());
                 let r_pos: ExprRange = syn::parse2(quote!(#fa..=#fb)).unwrap();
                 let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
                 let r_end: ExprRange = syn::parse2(quote!(-#a..=#fb)).unwrap();
                 let r_at_most: ExprRange = syn::parse2(quote!(..=-#fb)).unwrap();
+                let r_undotted_pos: ExprRange = syn::parse2(quote!(#ua..=#b)).unwrap();
+                let r_undotted_neg: ExprRange = syn::parse2(quote!(-#ub..=#b)).unwrap();
                 let r_int: ExprRange = syn::parse2(quote!(#a..=#b)).unwrap();
                 let r_unbounded: ExprRange = syn::parse2(quote!(..)).unwrap();
 
@@ -1842,6 +1869,8 @@ mod proptests {
                 prop_assert!(looks_like_float_or_decimal_range(&r_neg));
                 prop_assert!(looks_like_float_or_decimal_range(&r_end));
                 prop_assert!(looks_like_float_or_decimal_range(&r_at_most));
+                prop_assert!(looks_like_float_or_decimal_range(&r_undotted_pos));
+                prop_assert!(looks_like_float_or_decimal_range(&r_undotted_neg));
                 prop_assert!(!looks_like_float_or_decimal_range(&r_int));
                 prop_assert!(!looks_like_float_or_decimal_range(&r_unbounded));
             }
@@ -1895,6 +1924,15 @@ mod proptests {
                 prop_assert_eq!(*ilo.scale.as_inner(), 0);
                 prop_assert_eq!(ihi.mantissa, i128::from(b) * 100 + i128::from(frac));
                 prop_assert_eq!(*ihi.scale.as_inner(), 2);
+
+                let ua = syn::LitInt::new(&format!("{a}f64"), proc_macro2::Span::call_site());
+                let ub = syn::LitInt::new(&format!("{b}f32"), proc_macro2::Span::call_site());
+                let r_undotted: ExprRange = syn::parse2(quote!(-#ua..=#ub)).unwrap();
+                let (u_lo, u_hi) = parse_decimal_or_float_range(&r_undotted).unwrap();
+                prop_assert_eq!(u_lo.mantissa, -i128::from(a));
+                prop_assert_eq!(*u_lo.scale.as_inner(), 0);
+                prop_assert_eq!(u_hi.mantissa, i128::from(b));
+                prop_assert_eq!(*u_hi.scale.as_inner(), 0);
 
                 let r28: ExprRange =
                     syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();

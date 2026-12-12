@@ -228,6 +228,34 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
     }
 
     verin::verus! {
+        fn empty_proof_stmt() -> u8 {
+            proof {}
+            7
+        }
+
+        proof fn tracked_return(x: u8) -> (tracked y: u8)
+            ensures y == x,
+        {
+            x
+        }
+
+        spec fn higher_order_spec() -> spec_fn(int) -> int {
+            |x: int| x
+        }
+
+        broadcast proof fn broadcast_lemma()
+            ensures true,
+        {}
+
+        extern "C" fn extern_c_add(a: u8, b: u8) -> u8 {
+            a + b
+        }
+
+        #[allow(missing_abi)]
+        extern fn extern_rust_id(a: u8) -> u8 {
+            a
+        }
+
         fn const_generic_ret() -> Holder<{ 1 + 2 }> {
             Holder
         }
@@ -311,6 +339,9 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
         }
     }
 
+    assert_eq!(empty_proof_stmt(), 7);
+    assert_eq!(extern_c_add(3, 4), 7);
+    assert_eq!(extern_rust_id(9), 9);
     let _: Holder<3> = const_generic_ret();
     assert_eq!(Holder::<3>::value(), 7);
     assert_eq!(Container::<fn(u8) -> u8>::seven(), 7);

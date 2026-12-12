@@ -20,14 +20,30 @@ use crate::verus_emit::{
 };
 
 enum CheckMode {
-    SelfRef(Box<Expr>),
-    FieldsWithSpec { exec_expr: Box<Expr>, spec_expr: Box<Expr> },
+    SelfRef(TokenStream),
+    FieldsWithSpec { exec_expr: TokenStream, spec_expr: TokenStream },
 }
 
 struct CheckSpec {
     variant: Ident,
     message: LitStr,
     mode: CheckMode,
+}
+
+fn parse_expr_preserving_tokens(input: ParseStream<'_>) -> syn::Result<TokenStream> {
+    let start = input.cursor();
+    drop(input.parse::<Expr>()?);
+    let end = input.cursor();
+    let mut cur = start;
+    let mut out = TokenStream::new();
+    while let Some((tt, next)) = cur.token_tree() {
+        if cur == end {
+            break;
+        }
+        out.extend(core::iter::once(tt));
+        cur = next;
+    }
+    Ok(crate::preserve_expr_none_groups(out))
 }
 
 impl Parse for CheckSpec {
@@ -46,7 +62,7 @@ impl Parse for CheckSpec {
                 ));
             }
             drop(input.parse::<Token![=]>());
-            let exec_expr: Expr = input.parse()?;
+            let exec_expr = parse_expr_preserving_tokens(input)?;
             let _: Token![,] = input.parse()?;
             let spec_key: Ident = input.parse()?;
             if spec_key != "spec" {
@@ -56,14 +72,11 @@ impl Parse for CheckSpec {
                 ));
             }
             let _: Token![=] = input.parse()?;
-            let spec_expr: Expr = input.parse()?;
-            CheckMode::FieldsWithSpec {
-                exec_expr: Box::new(exec_expr),
-                spec_expr: Box::new(spec_expr),
-            }
+            let spec_expr = parse_expr_preserving_tokens(input)?;
+            CheckMode::FieldsWithSpec { exec_expr, spec_expr }
         } else {
-            let check_expr: Expr = input.parse()?;
-            CheckMode::SelfRef(Box::new(check_expr))
+            let check_expr = parse_expr_preserving_tokens(input)?;
+            CheckMode::SelfRef(check_expr)
         };
         if !input.is_empty() {
             return Err(input.error("unexpected extra tokens in `#[verin::check(...)]`"));
@@ -97,7 +110,9 @@ enum FieldConstraint {
 fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
     let fork = input.fork();
     let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
-    fork.peek(LitInt) && fork.peek2(Token![-]) && fork.peek3(LitInt)
+    fork.parse::<LitInt>().is_ok()
+        && fork.parse::<Token![-]>().is_ok()
+        && fork.parse::<LitInt>().is_ok()
 }
 
 fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
@@ -752,7 +767,7 @@ fn parse_model_attr(attr: &TokenStream) -> syn::Result<bool> {
     if attr.is_empty() {
         return Ok(false);
     }
-    let ident: Ident = syn::parse2(attr.clone()).map_err(|_| {
+    let ident: Ident = syn::parse2(crate::peel_outer_none_groups(attr.clone())).map_err(|_| {
         syn::Error::new(Span::call_site(), "`#[verin::model]` only accepts optional `no_proptest`")
     })?;
     if ident == "no_proptest" {
@@ -783,8 +798,7 @@ struct ModelField {
 /// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let stripped_attr = crate::strip_none_groups(attr.clone());
-    let no_proptest = parse_model_attr(&stripped_attr)?;
+    let no_proptest = parse_model_attr(attr)?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -806,7 +820,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut checks = Vec::new();
     for attr in &item_struct.attrs {
         if is_verin_check_attr(attr) {
-            let spec: CheckSpec = crate::parse_attr_args(attr)?;
+            let spec: CheckSpec = attr.parse_args()?;
             checks.push(spec);
         } else {
             reject_forbidden_model_derive(attr)?;
@@ -879,7 +893,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         "duplicate `#[verin(...)]` constraint on field",
                     ));
                 }
-                let parsed_constraint: FieldConstraint = crate::parse_attr_args(attr)?;
+                let parsed_constraint: FieldConstraint = attr.parse_args()?;
                 field_constraint = Some(match parsed_constraint {
                     FieldConstraint::NumWithin(range) => {
                         let (known_min, known_max) = crate::domain::known_int_bounds(ty);
@@ -1067,11 +1081,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
-                verus_checks.push(ModelVerusCheck {
-                    variant,
-                    exec_expr: exec_expr.as_ref(),
-                    spec_expr: spec_expr.as_ref(),
-                });
+                verus_checks.push(ModelVerusCheck { variant, exec_expr, spec_expr });
             }
         }
     }
@@ -1558,6 +1568,22 @@ mod tests {
                 assert_eq!(parse(quote!(-7..)), "NumAtLeast(-7)");
                 assert_eq!(parse(quote!(..=10)), "NumAtMost(10)");
                 assert_eq!(parse(quote!(..=-5)), "NumAtMost(-5)");
+
+                let g_neg = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(-5),
+                ));
+                let g_pos = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(5),
+                ));
+                assert_eq!(parse(quote!(#g_neg..=#g_pos)), "NumWithin(-5,5)");
+                let g_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(1 + 2),
+                ));
+                assert!(syn::parse2::<FieldConstraint>(quote!(..=#g_bad)).is_err());
+                assert!(syn::parse2::<FieldConstraint>(quote!(..=(5))).is_err());
             }
 
             #[test]
@@ -2562,6 +2588,25 @@ mod proptests {
                         parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#d_lit)),
                         format!("DateRange({expected_days},{expected_days})")
                     );
+
+                    let g_lo = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                        proc_macro2::Delimiter::None,
+                        quote!(#lo),
+                    ));
+                    let g_hi = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                        proc_macro2::Delimiter::None,
+                        quote!(#hi),
+                    ));
+                    prop_assert_eq!(
+                        parse(quote!(#g_lo..=#g_hi)),
+                        format!("NumWithin({lo},{hi})")
+                    );
+                    let g_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                        proc_macro2::Delimiter::None,
+                        quote!(1 + 2),
+                    ));
+                    prop_assert!(syn::parse2::<FieldConstraint>(quote!(..=#g_bad)).is_err());
+                    prop_assert!(syn::parse2::<FieldConstraint>(quote!(..=(5))).is_err());
 
                     if day < max_day {
                         let next_d_lit = Literal::u32_unsuffixed(day + 1);

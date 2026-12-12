@@ -894,6 +894,9 @@ mod recursive_derive_value {
         next: Option<Box<Self>>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    pub struct GenericSelfNode<T>(T, Option<Box<Self>>);
+
     fn require_value<T: verin::Value>(_: &T) {}
 
     #[test]
@@ -904,6 +907,89 @@ mod recursive_derive_value {
         require_value(&MutA { b: Some(Box::new(MutB { a: None })) });
         require_value(&AliasNode { next: None, kids: Box::new([]) });
         require_value(&SelfNode { next: None });
+        require_value(&GenericSelfNode(1_u8, Some(Box::new(GenericSelfNode(2_u8, None)))));
+    }
+}
+
+/// Forwarded `$e:expr` fragments inside `#[verin::check]`, `predicate(...)`,
+/// `distinct_by(...)`, and `widens_to(...)` must preserve opaque expression
+/// boundaries and operator precedence (never flattening `Delimiter::None`
+/// inside Rust expressions or nested macro payloads).
+mod forwarded_expr_preservation {
+    macro_rules! select {
+        (1 + 1) => {
+            9
+        };
+        ($e:expr) => {
+            $e
+        };
+    }
+
+    macro_rules! def_capped_models {
+        ($limit:expr) => {
+            #[verin::model]
+            #[verin::check(TooHigh, "too high", |c: &SelectCap| *c.n() <= select!($limit))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct SelectCap {
+                n: u8,
+            }
+
+            #[verin::model]
+            #[verin::check(TooHigh, "too high", |c: &PrecCap| *c.n() <= $limit * 2)]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct PrecCap {
+                n: u8,
+            }
+
+            #[verin::domain(predicate(verin::LenBytes<{ select!($limit) }, 10>))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct SelectLenStr(String);
+
+            #[verin::domain(predicate(verin::LenBytes<{ $limit * 2 }, 10>))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct PrecLenStr(String);
+
+            fn key_slot<const M: usize>(row: &[u8; 10]) -> &u8 {
+                &row[M]
+            }
+
+            #[verin::domain(distinct_by(key_slot::<{ select!($limit) }>))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct SelectDistinctVec(Vec<[u8; 10]>);
+        };
+    }
+
+    def_capped_models!(1 + 1);
+
+    #[test]
+    fn forwarded_expressions_keep_macro_opacity_and_operator_precedence() {
+        // Direct invocation matches rule #1 -> `9`, whereas forwarded `$limit`
+        // must remain opaque and evaluate via rule #2 -> `2`.
+        assert_eq!(select!(1 + 1), 9);
+        assert!(SelectCap::try_new(2).is_ok());
+        assert!(SelectCap::try_new(3).is_err());
+
+        // `$limit * 2` must evaluate to `(1 + 1) * 2 = 4` (not `1 + 1 * 2 = 3`).
+        assert!(PrecCap::try_new(4).is_ok());
+        assert!(PrecCap::try_new(5).is_err());
+
+        // `LenBytes<{ select!($limit) }, 10>` must require at least 2 bytes (not 9).
+        assert!(SelectLenStr::try_new("ab".to_owned()).is_ok());
+        assert!(SelectLenStr::try_new("a".to_owned()).is_err());
+
+        // `LenBytes<{ $limit * 2 }, 10>` must require at least 4 bytes (not 3).
+        assert!(PrecLenStr::try_new("abcd".to_owned()).is_ok());
+        assert!(PrecLenStr::try_new("abc".to_owned()).is_err());
+
+        // `key_slot::<{ select!($limit) }>` must project index 2 (not index 9).
+        let mut a = [0_u8; 10];
+        let mut b = [0_u8; 10];
+        a[2] = 1;
+        b[2] = 2;
+        assert!(SelectDistinctVec::try_new(vec![a, b]).is_ok());
+        b[2] = 1;
+        b[9] = 9;
+        assert!(SelectDistinctVec::try_new(vec![a, b]).is_err());
     }
 }
 

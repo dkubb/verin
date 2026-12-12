@@ -45,9 +45,11 @@ impl proptest::arbitrary::Arbitrary for DurationConstraint {
 pub fn looks_like_duration_range(range: &ExprRange) -> bool {
     let is_dur = |expr: &Expr| {
         matches!(
-            expr,
+            crate::peel_expr_group(expr),
             Expr::Lit(ExprLit { lit: Lit::Int(lit), .. })
-                if !lit.suffix().is_empty() && !crate::is_rust_int_suffix(lit.suffix())
+                if !lit.suffix().is_empty()
+                    && !crate::is_rust_int_suffix(lit.suffix())
+                    && !crate::is_rust_float_suffix(lit.suffix())
         )
     };
     range.start.as_deref().is_some_and(is_dur) || range.end.as_deref().is_some_and(is_dur)
@@ -77,7 +79,7 @@ pub fn parse_duration_range(range: &ExprRange) -> syn::Result<DurationConstraint
 }
 
 fn parse_duration_nanos(expr: &Expr) -> syn::Result<Duration> {
-    let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = expr else {
+    let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr) else {
         return Err(syn::Error::new(
             expr.span(),
             "expected duration literal like `250ms` or `30s`",
@@ -488,6 +490,8 @@ mod tests {
             for no in [
                 quote!(0..=10),
                 quote!(0u8..=100u8),
+                quote!(1f64..=2.0),
+                quote!(1f32..=2f32),
                 quote!(1i32..),
                 quote!(..=5usize),
                 quote!(..=10),
@@ -741,6 +745,9 @@ mod proptests {
                 let u8_a = syn::LitInt::new(&format!("{a}u64"), proc_macro2::Span::call_site());
                 let u8_b = syn::LitInt::new(&format!("{b}u64"), proc_macro2::Span::call_site());
                 let r_int_suffixed: ExprRange = syn::parse2(quote!(#u8_a..=#u8_b)).unwrap();
+                let f64_a = syn::LitInt::new(&format!("{a}f64"), proc_macro2::Span::call_site());
+                let f32_b = syn::LitInt::new(&format!("{b}f32"), proc_macro2::Span::call_site());
+                let r_float_suffixed: ExprRange = syn::parse2(quote!(#f64_a..=#f32_b)).unwrap();
                 let r_unbounded: ExprRange = syn::parse2(quote!(..)).unwrap();
 
                 prop_assert!(looks_like_duration_range(&r_both));
@@ -748,6 +755,7 @@ mod proptests {
                 prop_assert!(looks_like_duration_range(&r_end));
                 prop_assert!(!looks_like_duration_range(&r_plain));
                 prop_assert!(!looks_like_duration_range(&r_int_suffixed));
+                prop_assert!(!looks_like_duration_range(&r_float_suffixed));
                 prop_assert!(!looks_like_duration_range(&r_unbounded));
             }
         }

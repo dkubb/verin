@@ -658,8 +658,8 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
 /// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
 pub struct ModelVerusCheck<'a> {
     pub variant: &'a Ident,
-    pub exec_expr: &'a syn::Expr,
-    pub spec_expr: &'a syn::Expr,
+    pub exec_expr: &'a TokenStream,
+    pub spec_expr: &'a TokenStream,
 }
 
 /// Verified field-level predicate specification for `#[verin::model]`.
@@ -2329,8 +2329,8 @@ mod tests {
             let name = format_ident!("Span");
             let err_name = format_ident!("SpanError");
             let variant = format_ident!("Empty");
-            let exec_expr: syn::Expr = syn::parse_quote!(Self::check_span);
-            let spec_expr: syn::Expr = syn::parse_quote!(Self::spec_span);
+            let exec_expr = quote!(Self::check_span);
+            let spec_expr = quote!(Self::spec_span);
             let checks = [ModelVerusCheck {
                 variant: &variant,
                 exec_expr: &exec_expr,
@@ -3370,8 +3370,8 @@ mod proptests {
                 let name = format_ident!("Model{suffix}");
                 let err_name = format_ident!("Model{suffix}Error");
                 let variant = format_ident!("Bad{suffix}");
-                let exec_expr: syn::Expr = syn::parse_quote!(Self::check_ok);
-                let spec_expr: syn::Expr = syn::parse_quote!(Self::spec_ok);
+                let exec_expr = quote!(Self::check_ok);
+                let spec_expr = quote!(Self::spec_ok);
                 let checks = [ModelVerusCheck {
                     variant: &variant,
                     exec_expr: &exec_expr,

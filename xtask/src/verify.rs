@@ -439,11 +439,31 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 }
 
-fn parse_verin_item_macro(
-    attr: &syn::Attribute,
-    allowed: &[VerinItemMacro],
-) -> Option<VerinItemMacro> {
-    let segs: Vec<String> = attr.path().segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+fn flatten_meta_in_order(meta: &syn::Meta, out: &mut Vec<syn::Meta>) {
+    if let syn::Meta::List(list) = meta {
+        let last_ident = list.path.segments.last().map(|seg| ident_name(&seg.ident));
+        if last_ident.as_deref() == Some("cfg_attr") {
+            let mut iter = list.tokens.clone().into_iter();
+            for tt in &mut iter {
+                if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',') {
+                    break;
+                }
+            }
+            let rest: TokenStream = iter.collect();
+            let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+            if let Ok(items) = syn::parse::Parser::parse2(parser, rest) {
+                for nested in &items {
+                    flatten_meta_in_order(nested, out);
+                }
+            }
+            return;
+        }
+    }
+    out.push(meta.clone());
+}
+
+fn parse_verin_item_meta(meta: &syn::Meta, allowed: &[VerinItemMacro]) -> Option<VerinItemMacro> {
+    let segs: Vec<String> = meta.path().segments.iter().map(|seg| ident_name(&seg.ident)).collect();
     let candidate = match segs.as_slice() {
         [name] => name.as_str(),
         [.., prefix, name] if prefix == "verin" => name.as_str(),
@@ -464,42 +484,24 @@ fn scan_meta_for_forbidden_derive(
         return;
     };
     let last_ident = list.path.segments.last().map(|seg| ident_name(&seg.ident));
-    match last_ident.as_deref() {
-        Some("derive") => {
-            let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
-            if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
-                for path in paths {
-                    let trait_name = path.segments.last().map(|seg| ident_name(&seg.ident));
-                    let forbidden = match trait_name.as_deref() {
-                        Some("Deserialize") => Some("Deserialize"),
-                        Some("Default") if verin_macro == VerinItemMacro::Model => Some("Default"),
-                        _ => None,
-                    };
-                    if let Some(trait_name) = forbidden {
-                        let macro_name = verin_macro.as_str();
-                        errors.push(format!(
-                            "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (place `#[verin::{macro_name}]` as the outermost attribute)"
-                        ));
-                    }
+    if last_ident.as_deref() == Some("derive") {
+        let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
+        if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+            for path in paths {
+                let trait_name = path.segments.last().map(|seg| ident_name(&seg.ident));
+                let forbidden = match trait_name.as_deref() {
+                    Some("Deserialize") => Some("Deserialize"),
+                    Some("Default") if verin_macro == VerinItemMacro::Model => Some("Default"),
+                    _ => None,
+                };
+                if let Some(trait_name) = forbidden {
+                    let macro_name = verin_macro.as_str();
+                    errors.push(format!(
+                        "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (place `#[verin::{macro_name}]` as the outermost attribute)"
+                    ));
                 }
             }
         }
-        Some("cfg_attr") => {
-            let mut iter = list.tokens.clone().into_iter();
-            for tt in &mut iter {
-                if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',') {
-                    break;
-                }
-            }
-            let rest: TokenStream = iter.collect();
-            let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
-            if let Ok(items) = syn::parse::Parser::parse2(parser, rest) {
-                for nested in &items {
-                    scan_meta_for_forbidden_derive(file, item_ident, verin_macro, nested, errors);
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -510,15 +512,19 @@ fn check_forbidden_derives_above_verin_macro(
     allowed_macros: &[VerinItemMacro],
     errors: &mut Vec<String>,
 ) {
-    let Some((verin_idx, verin_macro)) = attrs
+    let mut flat = Vec::with_capacity(attrs.len());
+    for attr in attrs {
+        flatten_meta_in_order(&attr.meta, &mut flat);
+    }
+    let Some((verin_idx, verin_macro)) = flat
         .iter()
         .enumerate()
-        .find_map(|(idx, attr)| parse_verin_item_macro(attr, allowed_macros).map(|m| (idx, m)))
+        .find_map(|(idx, meta)| parse_verin_item_meta(meta, allowed_macros).map(|m| (idx, m)))
     else {
         return;
     };
-    for attr in &attrs[..verin_idx] {
-        scan_meta_for_forbidden_derive(file, item_ident, verin_macro, &attr.meta, errors);
+    for meta in &flat[..verin_idx] {
+        scan_meta_for_forbidden_derive(file, item_ident, verin_macro, meta, errors);
     }
 }
 
@@ -1335,6 +1341,16 @@ mod tests {
             ),
             (
                 "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(true, derive(serde::Deserialize), verin::closed_set)]\npub enum TierInlineCond { Free }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(true, cfg_attr(all(), derive(Deserialize)), verin::domain(1..=10))]\npub struct DomainInlineCond(u8);",
+                "`Deserialize` derive placed above `#[verin::domain]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
                 "#[cfg_attr(true, cfg_attr(true, derive(Default)))]\n#[verin::model]\npub struct OrderTrue { qty: u8 }",
                 "`Default` derive placed above `#[verin::model]`",
             ),
@@ -1533,6 +1549,8 @@ mod proptests {
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Deserialize)]\n#[verin::closed_set]\npub enum T { A }", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(all(), derive(Deserialize))]\n#[domain(1..=2)]\npub struct S(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, derive(Deserialize))]\n#[domain(1..=2)]\npub struct STrue(u8);", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, derive(serde::Deserialize), verin::closed_set)]\npub enum CondSet { A }", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, cfg_attr(all(), derive(Deserialize)), verin::domain(1..=2))]\npub struct NestedCond(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Default)]\n#[verin::model]\npub struct M { a: u8 }", "`Default`"),
                     ("src/bad_lex.rs", "pub fn f() { \"unclosed }", "failed to lex"),
                     ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),

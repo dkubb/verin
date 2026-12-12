@@ -105,8 +105,11 @@ impl Parse for DomainArgs {
                     "widens_to" => {
                         let content;
                         parenthesized!(content in input);
-                        let targets: Punctuated<Type, Token![,]> =
-                            Punctuated::parse_separated_nonempty(&content)?;
+                        let raw_targets = crate::drain_tokens(&content);
+                        let targets: Punctuated<Type, Token![,]> = syn::parse::Parser::parse2(
+                            Punctuated::parse_separated_nonempty,
+                            crate::preserve_expr_none_groups(raw_targets),
+                        )?;
                         for target in targets {
                             let normalized = crate::peel_type_wrappers(&target).clone();
                             let key = crate::canonical_type_key(&normalized);
@@ -201,12 +204,22 @@ impl Parse for DomainArgs {
                         }
                         let content;
                         parenthesized!(content in input);
-                        let key_fn: syn::ExprPath = content.parse()?;
-                        if !content.is_empty() {
-                            return Err(
-                                content.error("unexpected extra tokens inside `distinct_by(...)`")
-                            );
-                        }
+                        let inner_tokens = crate::drain_tokens(&content);
+                        let preserved = crate::preserve_expr_none_groups(
+                            crate::peel_outer_none_groups(inner_tokens),
+                        );
+                        let key_fn: syn::ExprPath = syn::parse::Parser::parse2(
+                            |inner: ParseStream<'_>| -> syn::Result<syn::ExprPath> {
+                                let path: syn::ExprPath = inner.parse()?;
+                                if !inner.is_empty() {
+                                    return Err(inner.error(
+                                        "unexpected extra tokens inside `distinct_by(...)`",
+                                    ));
+                                }
+                                Ok(path)
+                            },
+                            preserved,
+                        )?;
                         vec_distinct = Some(VecDistinct::By(key_fn));
                     }
                     "max_scale" => {
@@ -447,7 +460,7 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
 }
 
 fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
-    match expr {
+    match crate::peel_expr_group(expr) {
         // Positive `Lit::Int` endpoints with non-Rust suffixes are already
         // routed to `parse_duration_range` by `looks_like_duration_range`.
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
@@ -455,7 +468,7 @@ fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
             .parse::<i128>()
             .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
-            if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = inner.as_ref() {
+            if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(inner) {
                 crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
                 let neg = format!("-{}", lit.base10_digits());
                 neg.parse::<i128>().map_err(|err| {
@@ -493,7 +506,7 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
 /// domain constraint specification is invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let args: DomainArgs = syn::parse2(crate::strip_none_groups(attr))?;
+    let args: DomainArgs = syn::parse2(attr)?;
     let item_struct: ItemStruct = syn::parse2(item)?;
 
     if !item_struct.generics.params.is_empty() {

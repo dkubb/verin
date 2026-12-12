@@ -73,6 +73,28 @@ fn float_domain_macros() {
         assert!(serde_json::from_str::<DyadicCap>("0.9007415771484376").is_err());
     }
 
+    // Undotted float suffixes (including negative `-1f64`, `1f32`) must classify
+    // as float ranges rather than duration literals or invalid integer suffixes.
+    #[verin::domain(-1f64..=2.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct NegUndottedF64(f64);
+
+    #[verin::domain(1f32..=2.5)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct PosUndottedF32(f32);
+
+    #[verin::domain(-1f32..=1f32)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct BothUndottedF32(f32);
+
+    assert!(NegUndottedF64::try_new(-1.0).is_ok());
+    assert!(NegUndottedF64::try_new(2.0).is_ok());
+    assert!(NegUndottedF64::try_new(-1.1).is_err());
+    assert!(PosUndottedF32::try_new(1.0).is_ok());
+    assert!(PosUndottedF32::try_new(0.9).is_err());
+    assert!(BothUndottedF32::try_new(0.0).is_ok());
+    assert!(BothUndottedF32::try_new(-1.5).is_err());
+
     // Shadowed `f64 as f32` must be resolved by Rust's FloatCarrierRangeGate, not syntactic `f32`.
     {
         use core::primitive::f64 as f32;

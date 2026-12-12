@@ -532,17 +532,15 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
     let Meta::List(list) = &attr.meta else {
         return Err(syn::Error::new(attr.span(), "expected `#[verin(wire = \"...\")]`"));
     };
-    let mut stripped = list.clone();
-    stripped.tokens = crate::strip_none_groups(list.tokens.clone());
     let mut wire = None;
-    stripped.parse_nested_meta(|meta| {
+    list.parse_nested_meta(|meta| {
         if meta.path.is_ident("wire") {
             if wire.is_some() {
                 return Err(meta.error("duplicate `wire` attribute on closed_set variant"));
             }
             let _: Token![=] = meta.input.parse()?;
             let expr: Expr = meta.input.parse()?;
-            if let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = expr {
+            if let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = crate::peel_expr_group(&expr) {
                 crate::reject_lit_suffix(lit.suffix(), lit.span(), "`#[verin(wire = ...)]`")?;
                 wire = Some(lit.value());
                 Ok(())
