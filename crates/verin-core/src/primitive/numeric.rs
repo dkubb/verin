@@ -338,6 +338,57 @@ pub mod const_value_gate {
     impl_const_value_gates!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
 }
 
+/// Sealed marker for primitive integer types permitted as named `const` range
+/// endpoints in `#[verin::domain(...)]`.
+///
+/// Rejects floats, booleans, and characters at compile time before lowering to
+/// `i128` const generics.
+#[doc(hidden)]
+pub trait IntBoundScalar: Copy + Sealed {
+    /// `true` for signed primitive integers; `false` for unsigned ones.
+    const IS_SIGNED: bool;
+}
+
+macro_rules! impl_int_bound_scalar {
+    ($($ty:ty => $signed:expr),* $(,)?) => {
+        $(
+            impl IntBoundScalar for $ty {
+                const IS_SIGNED: bool = $signed;
+            }
+        )*
+    };
+}
+
+impl Sealed for u128 {}
+
+impl_int_bound_scalar!(
+    i8 => true,
+    i16 => true,
+    i32 => true,
+    i64 => true,
+    i128 => true,
+    isize => true,
+    u8 => false,
+    u16 => false,
+    u32 => false,
+    u64 => false,
+    u128 => false,
+    usize => false,
+);
+
+/// Non-generic helper validating that an unsigned `const` bound did not wrap
+/// into a negative `i128` when cast.
+const fn assert_int_bound_inner(is_signed: bool, as_i128: i128) {
+    assert!(is_signed || as_i128 >= 0, "unsigned const bound exceeds i128::MAX");
+}
+
+/// Compile-time guard verifying that a named `const` range endpoint is a
+/// primitive integer representable as `i128` without sign wrap.
+#[doc(hidden)]
+pub const fn assert_int_bound<T: IntBoundScalar>(_val: T, as_i128: i128) {
+    assert_int_bound_inner(T::IS_SIGNED, as_i128);
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -490,6 +541,26 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    mod assert_int_bound {
+        use super::super::{assert_int_bound, assert_int_bound_inner};
+
+        #[test]
+        fn accepts_signed_and_non_wrapping_unsigned_bounds() {
+            assert_int_bound(-128_i8, -128);
+            assert_int_bound(255_u8, 255);
+            assert_int_bound(i128::MAX as u128, i128::MAX);
+            assert_int_bound_inner(true, i128::MIN);
+            assert_int_bound_inner(false, 0);
+        }
+
+        #[test]
+        #[allow(clippy::cast_possible_wrap)]
+        #[should_panic(expected = "unsigned const bound exceeds i128::MAX")]
+        fn rejects_wrapping_unsigned_bound() {
+            assert_int_bound(u128::MAX, u128::MAX as i128);
         }
     }
 
@@ -758,6 +829,32 @@ mod proptests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    mod assert_int_bound {
+        use proptest::prelude::*;
+
+        use super::super::{assert_int_bound, assert_int_bound_inner};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            #[allow(clippy::cast_possible_wrap)]
+            fn accepts_all_signed_and_in_range_unsigned_values(
+                signed in any::<i128>(),
+                unsigned in 0_u128..=(i128::MAX as u128),
+            ) {
+                assert_int_bound(signed, signed);
+                assert_int_bound(unsigned, unsigned as i128);
+                assert_int_bound_inner(true, signed);
+                assert_int_bound_inner(false, unsigned as i128);
             }
         }
     }

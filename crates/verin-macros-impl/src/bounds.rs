@@ -84,6 +84,28 @@ impl IntBound {
         }
     }
 
+    pub(crate) fn bound_guard(&self, owner: &Ident) -> TokenStream {
+        match self {
+            Self::Lit(_) => TokenStream::new(),
+            Self::Const(path) => {
+                let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                quote! {
+                    #[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
+                    const _: () = ::verin::__private::assert_int_bound(
+                        #resolved,
+                        #resolved as ::core::primitive::i128,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect_idents(&self, out: &mut std::collections::BTreeSet<String>) {
+        if let Self::Const(path) = self {
+            crate::verus_emit::collect_token_idents(quote!(#path), out);
+        }
+    }
+
     pub(crate) fn verus_const_i128_arg(&self, owner: &Ident) -> TokenStream {
         match self {
             Self::Lit(v) => quote!(#v),
@@ -125,6 +147,12 @@ impl UsizeBound {
         match self {
             Self::Lit(v) => Some(*v),
             Self::Const(_) => None,
+        }
+    }
+
+    pub(crate) fn collect_idents(&self, out: &mut std::collections::BTreeSet<String>) {
+        if let Self::Const(path) = self {
+            crate::verus_emit::collect_token_idents(quote!(#path), out);
         }
     }
 

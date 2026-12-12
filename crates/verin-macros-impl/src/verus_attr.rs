@@ -481,21 +481,57 @@ struct LoopRewrite<'a> {
     body: &'a Group,
 }
 
-fn is_loop_clause_continuation(tokens: &[TokenTree], brace_idx: usize) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClauseState {
+    ExpectExpr,
+    AfterComma,
+    ExprEnd,
+}
+
+fn next_is_bang(tokens: &[TokenTree], idx: usize) -> bool {
+    matches!(tokens.get(idx + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+}
+
+fn has_brace_before_semi(tokens: &[TokenTree], start: usize) -> bool {
+    for tt in &tokens[start..] {
+        match tt {
+            TokenTree::Punct(p) if p.as_char() == ';' => return false,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_strict_clause_continuation_after_brace(
+    tokens: &[TokenTree],
+    brace_idx: usize,
+    brace_group: &Group,
+    state: ClauseState,
+) -> bool {
+    if state == ClauseState::ExprEnd {
+        let is_struct_lit = matches!(tokens.get(brace_idx - 1), Some(TokenTree::Ident(_)))
+            && is_rust_struct_lit_or_pat(&tokens[brace_idx - 1], brace_group);
+        if !is_struct_lit {
+            return false;
+        }
+    }
     match tokens.get(brace_idx + 1) {
-        Some(TokenTree::Punct(p)) => matches!(
-            p.as_char(),
-            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
-        ),
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket => {
+            state == ClauseState::AfterComma
+        }
+        Some(TokenTree::Punct(p)) => match p.as_char() {
+            ',' | '.' | '+' | '/' | '%' | '<' | '>' | '^' | '@' => true,
+            '=' | '!' | '&' | '|' => p.spacing() == Spacing::Joint,
+            '*' | '-' => state == ClauseState::AfterComma,
+            _ => false,
+        },
         Some(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_loop_clause(&s)
-        }
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-            matches!(
-                &tokens[brace_idx - 1],
-                TokenTree::Ident(id) if id == "else" || is_verus_loop_clause(&id.to_string())
-            ) || find_match_head(tokens, brace_idx).is_some()
+            s == "as"
+                || s == "is"
+                || is_verus_loop_clause(&s)
+                || (s == "matches" && !next_is_bang(tokens, brace_idx + 1))
         }
         _ => false,
     }
@@ -503,10 +539,60 @@ fn is_loop_clause_continuation(tokens: &[TokenTree], brace_idx: usize) -> bool {
 
 fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(usize, &Group)> {
     let mut j = clause_start + 1;
+    let mut state = ClauseState::ExpectExpr;
     while j < tokens.len() {
-        if let TokenTree::Group(g) = &tokens[j] {
-            if g.delimiter() == Delimiter::Brace && !is_loop_clause_continuation(tokens, j) {
-                return Some((j, g));
+        match &tokens[j] {
+            TokenTree::Punct(p) => {
+                if p.as_char() == ';' {
+                    return None;
+                }
+                state = if p.as_char() == ',' {
+                    ClauseState::AfterComma
+                } else if matches!(p.as_char(), '?' | '@') {
+                    ClauseState::ExprEnd
+                } else {
+                    ClauseState::ExpectExpr
+                };
+            }
+            TokenTree::Ident(id) => {
+                let s = id.to_string();
+                let expects_expr = matches!(
+                    s.as_str(),
+                    "if" | "else"
+                        | "match"
+                        | "in"
+                        | "return"
+                        | "break"
+                        | "continue"
+                        | "move"
+                        | "async"
+                        | "const"
+                        | "as"
+                        | "is"
+                        | "forall"
+                        | "exists"
+                        | "choose"
+                        | "let"
+                ) || (state != ClauseState::ExpectExpr && is_verus_loop_clause(&s))
+                    || (s == "matches" && !next_is_bang(tokens, j));
+                state = if expects_expr { ClauseState::ExpectExpr } else { ClauseState::ExprEnd };
+            }
+            TokenTree::Literal(_) => {
+                state = ClauseState::ExprEnd;
+            }
+            TokenTree::Group(g) if g.delimiter() != Delimiter::Brace => {
+                state = ClauseState::ExprEnd;
+            }
+            TokenTree::Group(g) => {
+                let inside_clause = state == ClauseState::ExpectExpr
+                    || find_match_head(tokens, j).is_some()
+                    || matches!(tokens.get(j + 1), Some(TokenTree::Ident(id)) if id == "else")
+                    || (has_brace_before_semi(tokens, j + 1)
+                        && is_strict_clause_continuation_after_brace(tokens, j, g, state));
+                if !inside_clause {
+                    return Some((j, g));
+                }
+                state = ClauseState::ExprEnd;
             }
         }
         j += 1;
@@ -514,65 +600,38 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
     None
 }
 
-fn loop_header_skeleton(
-    tokens: &[TokenTree],
-    head: usize,
-    skip_pair: Option<usize>,
-    end: usize,
-) -> TokenStream {
-    let mut ts = TokenStream::new();
-    let mut k = head;
-    while k < end {
-        if skip_pair == Some(k) {
-            k += 2;
-            continue;
-        }
-        let tt = match &tokens[k] {
+fn parse_expr_prefix_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let slice: TokenStream = tokens[start..]
+        .iter()
+        .map(|tt| match tt {
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
                 TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))
             }
             other => other.clone(),
-        };
-        ts.extend(core::iter::once(tt));
-        k += 1;
-    }
-    ts.extend(core::iter::once(TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))));
-    ts
+        })
+        .collect();
+    let rem_count = syn::parse::Parser::parse2(
+        |input: ParseStream<'_>| -> syn::Result<usize> {
+            let _expr = syn::Expr::parse_without_eager_brace(input)?;
+            let rem = input.parse::<TokenStream>().unwrap_or_default();
+            Ok(rem.into_iter().count())
+        },
+        slice,
+    )
+    .ok()?;
+    Some(tokens.len() - rem_count)
 }
 
 fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
-    let mut k = head + 1;
-    while k < tokens.len() {
-        match &tokens[k] {
-            TokenTree::Punct(p) if p.as_char() == ';' => return None,
-            TokenTree::Ident(id) if k > head + 1 && is_verus_loop_clause(&id.to_string()) => {
-                if syn::parse2::<syn::ExprWhile>(loop_header_skeleton(tokens, head, None, k))
-                    .is_ok()
-                {
-                    let (body_idx, body) = find_loop_body_brace(tokens, k)?;
-                    return Some(LoopRewrite {
-                        strip_iter_name: None,
-                        clause_start: Some(k),
-                        body_idx,
-                        body,
-                    });
-                }
-            }
-            TokenTree::Group(g)
-                if g.delimiter() == Delimiter::Brace
-                    && k > head + 1
-                    && syn::parse2::<syn::ExprWhile>(loop_header_skeleton(
-                        tokens, head, None, k,
-                    ))
-                    .is_ok() =>
-            {
-                return None;
-            }
-            _ => {}
-        }
-        k += 1;
+    let end = parse_expr_prefix_end(tokens, head + 1)?;
+    let Some(TokenTree::Ident(id)) = tokens.get(end) else {
+        return None;
+    };
+    if !is_verus_loop_clause(&id.to_string()) {
+        return None;
     }
-    None
+    let (body_idx, body) = find_loop_body_brace(tokens, end)?;
+    Some(LoopRewrite { strip_iter_name: None, clause_start: Some(end), body_idx, body })
 }
 
 fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
@@ -596,51 +655,35 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>
         _ => None,
     };
     let expr_start = strip_iter_name.map_or(in_idx + 1, |idx| idx + 2);
-    let mut k = expr_start;
-    while k < tokens.len() {
-        match &tokens[k] {
-            TokenTree::Punct(p) if p.as_char() == ';' => return None,
-            TokenTree::Ident(id) if k > expr_start && is_verus_loop_clause(&id.to_string()) => {
-                if syn::parse2::<syn::ExprForLoop>(loop_header_skeleton(
-                    tokens,
-                    head,
-                    strip_iter_name,
-                    k,
-                ))
-                .is_ok()
-                {
-                    let (body_idx, body) = find_loop_body_brace(tokens, k)?;
-                    return Some(LoopRewrite {
-                        strip_iter_name,
-                        clause_start: Some(k),
-                        body_idx,
-                        body,
-                    });
-                }
-            }
-            TokenTree::Group(g)
-                if g.delimiter() == Delimiter::Brace
-                    && k > expr_start
-                    && syn::parse2::<syn::ExprForLoop>(loop_header_skeleton(
-                        tokens,
-                        head,
-                        strip_iter_name,
-                        k,
-                    ))
-                    .is_ok() =>
-            {
-                return strip_iter_name.map(|_| LoopRewrite {
-                    strip_iter_name,
-                    clause_start: None,
-                    body_idx: k,
-                    body: g,
-                });
-            }
-            _ => {}
+    let end = parse_expr_prefix_end(tokens, expr_start)?;
+    match tokens.get(end) {
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+            strip_iter_name.map(|_| LoopRewrite {
+                strip_iter_name,
+                clause_start: None,
+                body_idx: end,
+                body: g,
+            })
         }
-        k += 1;
+        Some(TokenTree::Ident(id)) if is_verus_loop_clause(&id.to_string()) => {
+            let (body_idx, body) = find_loop_body_brace(tokens, end)?;
+            Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body })
+        }
+        _ if end > expr_start + 1 => {
+            let clause_idx = end - 1;
+            let TokenTree::Ident(id) = &tokens[clause_idx] else {
+                return None;
+            };
+            if !is_verus_loop_clause(&id.to_string()) {
+                return None;
+            }
+            let prefix: TokenStream = tokens[expr_start..clause_idx].iter().cloned().collect();
+            syn::parse2::<syn::Expr>(prefix).ok()?;
+            let (body_idx, body) = find_loop_body_brace(tokens, clause_idx)?;
+            Some(LoopRewrite { strip_iter_name, clause_start: Some(clause_idx), body_idx, body })
+        }
+        _ => None,
     }
-    None
 }
 
 fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite<'_>> {
@@ -776,7 +819,11 @@ fn is_ghost_field_modifier(input: ParseStream<'_>, is_named: bool) -> bool {
     if is_named {
         fork.parse::<syn::Ident>().is_ok()
     } else {
-        !fork.is_empty() && !fork.peek(Token![,]) && !fork.peek(Token![::]) && !fork.peek(Token![<])
+        !fork.is_empty()
+            && !fork.peek(Token![,])
+            && !fork.peek(Token![::])
+            && !fork.peek(Token![<])
+            && !fork.peek(Token![!])
     }
 }
 
@@ -973,12 +1020,27 @@ fn parse_plain_enum(
 }
 
 fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
-    let _ident: syn::Ident = input.parse()?;
+    if input.parse::<Token![_]>().is_err() {
+        let _ident: syn::Ident = input.parse()?;
+    }
     let _colon: Token![:] = input.parse()?;
+    let _ty: syn::Type = input.parse()?;
+    if input.parse::<Token![;]>().is_ok() {
+        return Ok(());
+    }
+    let _eq: Token![=] = input.parse()?;
+    let mut prev: Option<TokenTree> = None;
     while let Ok(tt) = input.parse::<TokenTree>() {
         if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
             return Ok(());
         }
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
+            return Err(syn::Error::new(
+                tt.span(),
+                "`verin::verus!` expected `;` at end of ghost `const` item before subsequent item",
+            ));
+        }
+        prev = Some(tt);
     }
     Err(syn::Error::new(
         Span::call_site(),
@@ -992,7 +1054,12 @@ fn parse_plain_const(
     const_tok: Token![const],
     input: ParseStream<'_>,
 ) -> syn::Result<TokenStream> {
-    let ident: syn::Ident = input.parse()?;
+    let name_tok: TokenStream = if let Ok(underscore) = input.parse::<Token![_]>() {
+        quote!(#underscore)
+    } else {
+        let ident: syn::Ident = input.parse()?;
+        quote!(#ident)
+    };
     let colon: Token![:] = input.parse()?;
     let ty: syn::Type = input.parse()?;
     let eq: Token![=] = input.parse()?;
@@ -1015,7 +1082,7 @@ fn parse_plain_const(
     let _validated: syn::Expr = syn::parse2(plain_expr.clone())?;
     Ok(quote! {
         #(#attrs)*
-        #vis #const_tok #ident #colon #ty #eq #plain_expr #semi
+        #vis #const_tok #name_tok #colon #ty #eq #plain_expr #semi
     })
 }
 
@@ -1134,7 +1201,7 @@ fn parse_verus_vis_item(
             ));
         }
         if let Ok(const_tok) = input.parse::<Token![const]>() {
-            if input.peek(Token![fn]) {
+            if input.peek(Token![fn]) || input.peek(Token![extern]) {
                 rust_quals.push(quote!(#const_tok));
                 continue;
             }
@@ -1236,15 +1303,25 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
         if ctx == ItemContext::TopLevel {
             let raw_item = slice_consumed(&item_start, input);
             if let Some(enum_ident) = pub_enum_ident {
-                let mod_ident = quote::format_ident!("__verin_verus_enum_{enum_ident}");
+                let cfg_attrs: Vec<&syn::Attribute> = attrs
+                    .iter()
+                    .filter(|a| {
+                        a.path().get_ident().is_some_and(|id| crate::unraw_ident(id) == "cfg")
+                    })
+                    .collect();
+                let mod_ident =
+                    quote::format_ident!("__verin_verus_enum_{}", crate::unraw_ident(&enum_ident));
+                let lifted_item = crate::lift_relative_paths_for_child_mod(raw_item);
                 verus_enum_mods.push(quote! {
+                    #(#cfg_attrs)*
                     #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
                     mod #mod_ident {
                         use super::*;
                         ::verin::__private::verus! {
-                            #raw_item
+                            #lifted_item
                         }
                     }
+                    #(#cfg_attrs)*
                     pub use #mod_ident::#enum_ident;
                 });
             } else {
@@ -2240,6 +2317,167 @@ mod tests {
                 enum_only_out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(enum_only_verus.contains("mod __verin_verus_enum_OnlyEnum"));
             assert_eq!(enum_only_verus.matches("__private :: verus !").count(), 1);
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn handles_s14_1_raw_cfg_const_macro_and_loop_soundness_cases() {
+            let input = quote! {
+                #[rustfmt::skip]
+                pub enum r#type {
+                    A([u8; super::CAP]),
+                    B { x: super::Payload },
+                }
+
+                #[cfg(false)]
+                pub enum Disabled {
+                    Never,
+                }
+
+                #[cfg(feature = "a")]
+                pub enum Alt {
+                    A,
+                }
+
+                #[cfg(feature = "b")]
+                pub enum Alt {
+                    B,
+                }
+
+                pub const extern "C" fn abi_const(x: u8) -> u8 {
+                    x + 1
+                }
+
+                const _: () = ();
+                spec const _: int = 1 + 2;
+                spec const UNINTERP_CONST: int;
+
+                pub struct TupleMacros(ghost!(u8), tracked!(u16));
+                pub enum VariantMacros {
+                    Pair(ghost!(u8), tracked!(u16)),
+                }
+
+                fn loops(sink: &mut usize, invariant: usize, arr: [u8; 1], opt: Option<u8>) -> usize {
+                    let mut n = 0;
+                    for _ in 0..2 invariant () == { () } {
+                        n += 1;
+                    }
+                    while n < 3 invariant { arr }[0] == 1 {
+                        n += 1;
+                    }
+                    for _ in 0..2 invariant true, {
+                        n += 1;
+                    }
+                    *sink = 9;
+                    {
+                        n += 10;
+                    }
+                    for _ in 0..2 invariant true, {
+                        n += 1;
+                    }
+                    matches!(n, 2);
+                    {
+                        n += 10;
+                    }
+                    for _ in 0..2 invariant true, {
+                        n += 1;
+                    }
+                    #[allow(unused)]
+                    {
+                        n += 10;
+                    }
+                    for i in 0..invariant {
+                        n += i;
+                    }
+                    for i in 0..invariant invariant i <= invariant {
+                        n += i;
+                    }
+                    for i in 0.. invariant i >= 0 {
+                        if i == 1 { break; }
+                    }
+                    for i in 0.. foo {
+                        n += i;
+                    }
+                    while n < 4 invariant x == Foo { a: 1 }, ensures n <= 4, {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { arr }[0] == 1 {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { 1 } * 2 == 2 {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { 1 } == 1 {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { opt } matches Some(_) {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { opt } is Some {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { true } ensures n <= 4 {
+                        n += 1;
+                    }
+                    while n < 4 invariant true, { opt } as usize == 0 {
+                        n += 1;
+                    }
+                    while n < 4 invariant matches!(opt, Some(_)) && matches == 0 {
+                        n += 1;
+                    }
+                    while n < 4 invariant x@ <= 4 {
+                        n += 1;
+                    }
+                    foo(loop invariant true { break; }, { 1 });
+                    n
+                }
+            };
+            let rendered = expand(&input).unwrap().to_string();
+            let (plain_part, verus_part) =
+                rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain_part.contains("pub const extern \"C\" fn abi_const"));
+            assert!(plain_part.contains("const _ : () = () ;"));
+            assert!(!plain_part.contains("UNINTERP_CONST"));
+            assert!(plain_part.contains("pub struct TupleMacros (ghost ! (u8) , tracked ! (u16) ,) ;"));
+            assert!(plain_part.contains("Pair (ghost ! (u8) , tracked ! (u16) ,) ,"));
+            assert!(plain_part.contains("for _ in 0 .. 2 { n += 1 ; }"));
+            assert!(plain_part.contains("* sink = 9 ; { n += 10 ; }"));
+            assert!(plain_part.contains("matches ! (n , 2) ; { n += 10 ; }"));
+            assert!(plain_part.contains("for i in 0 .. invariant { n += i ; }"));
+            assert!(plain_part.contains("for i in 0 .. { if i == 1 { break ; } }"));
+            assert!(plain_part.contains("foo (loop { break ; } , { 1 }) ;"));
+            assert!(verus_part.contains("mod __verin_verus_enum_type"));
+            assert!(verus_part.contains("pub use __verin_verus_enum_type :: r#type ;"));
+            assert!(verus_part.contains("super :: super :: CAP"));
+            assert!(verus_part.contains("super :: super :: Payload"));
+            assert!(verus_part.contains("# [cfg (false)] # [allow (missing_docs"));
+            assert!(verus_part.contains("# [cfg (false)] pub use __verin_verus_enum_Disabled :: Disabled ;"));
+
+            // Missing `;` or malformed ghost `const` errors cleanly.
+            for bad_const in [
+                quote! { spec const BAD: int = 1 const SAVED: u8 = 2; },
+                quote! { spec const BAD: ; },
+                quote! { spec const BAD: int 1; },
+            ] {
+                assert!(expand(&bad_const).is_err());
+            }
+
+            // Degenerate / non-clause loop headers stay untouched without panic.
+            let none_g = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(1));
+            let bad_loops = quote! {
+                fn f() {
+                    while ;
+                    while x foo {}
+                    for x in a #none_g {}
+                    for x in 0..1 foo {}
+                    for x in 0..foo bar {}
+                    for x in (0) + invariant foo {}
+                }
+                fn eof_loop() { loop invariant true }
+                fn eof_open_for() { for x in 0.. invariant true }
+                fn tail_loop(mut n: usize) { while n < 1 invariant true { n += 1; } }
+            };
+            assert!(expand(&bad_loops).is_ok());
         }
     }
 }

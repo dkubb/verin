@@ -295,6 +295,7 @@ fn const_value_gate_stmt(
     owner: &Ident,
     inner_ty: &Type,
     constraint: &NumericConstraint,
+    const_param: &Ident,
 ) -> Option<TokenStream> {
     let (ident, allows_zero) = extract_const_gate_int_ident(inner_ty)?;
     let (min, max) = match constraint {
@@ -328,11 +329,11 @@ fn const_value_gate_stmt(
     };
     if allows_zero {
         Some(quote! {
-            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max>>();
+            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<#const_param, #min, #max>>();
         })
     } else {
         Some(quote! {
-            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<N, #min, #max, false>>();
+            ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<#const_param, #min, #max, false>>();
         })
     }
 }
@@ -433,8 +434,24 @@ pub fn emit_numeric_verus(
     } else {
         base_inv_on_refined
     };
+    let mut reserved_const = std::collections::BTreeSet::new();
+    reserved_const.insert(crate::unraw_ident(name));
+    collect_token_idents(quote!(#inner_ty), &mut reserved_const);
+    match constraint {
+        NumericConstraint::Within { min, max } => {
+            min.collect_idents(&mut reserved_const);
+            max.collect_idents(&mut reserved_const);
+        }
+        NumericConstraint::AtLeast(bound) | NumericConstraint::AtMost(bound) => {
+            bound.collect_idents(&mut reserved_const);
+        }
+        NumericConstraint::IndexBelow(bound) => {
+            bound.collect_idents(&mut reserved_const);
+        }
+    }
+    let const_param = crate::fresh_hygienic_ident("N", &reserved_const);
     let bounds_on_raw = bounds_expr(name, constraint, signedness, &spec_raw_val);
-    let bounds_on_n = bounds_expr(name, constraint, signedness, &quote! { N });
+    let bounds_on_n = bounds_expr(name, constraint, signedness, &quote! { #const_param });
     let base_bounds_on_ref_out = bounds_expr(name, constraint, signedness, &spec_ref_out_val);
     let base_bounds_on_val_out = bounds_expr(name, constraint, signedness, &spec_val_out_val);
     let bounds_on_ref_out = if nonzero_prim.is_some() {
@@ -639,7 +656,7 @@ pub fn emit_numeric_verus(
     };
 
     let const_new_method =
-        const_value_gate_stmt(name, inner_ty, constraint).map(|const_gate_stmt| {
+        const_value_gate_stmt(name, inner_ty, constraint, &const_param).map(|const_gate_stmt| {
             if let Some(prim) = nonzero_prim {
                 let prim_ident = format_ident!("{prim}");
                 quote! {
@@ -647,18 +664,18 @@ pub fn emit_numeric_verus(
                     /// be non-zero and satisfy the domain invariant at the call site.
                     #[inline]
                     #[must_use]
-                    #mvis const fn const_new<const N: ::core::primitive::#prim_ident>() -> (out: Self)
+                    #mvis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> (out: Self)
                         requires
-                            (N as int) != 0,
+                            (#const_param as int) != 0,
                             #bounds_on_n,
                         ensures
-                            out@ == (N as int),
-                            (N as int) != 0,
+                            out@ == (#const_param as int),
+                            (#const_param as int) != 0,
                             #bounds_on_n,
                     {
                         #const_gate_stmt
                         let nz: #mod_inner_ty =
-                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(N) {
+                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
                                 ::core::option::Option::Some(v) => v,
                                 ::core::option::Option::None => {
                                     proof {
@@ -692,15 +709,15 @@ pub fn emit_numeric_verus(
                     /// satisfy the domain invariant at the call site.
                     #[inline]
                     #[must_use]
-                    #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
+                    #mvis const fn const_new<const #const_param: #mod_inner_ty>() -> (out: Self)
                         requires
                             #bounds_on_n,
                         ensures
-                            out@ == (N as int),
+                            out@ == (#const_param as int),
                             #bounds_on_n,
                     {
                         #const_gate_stmt
-                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(N) {
+                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(#const_param) {
                             ::core::result::Result::Ok(refined) => Self(refined),
                             ::core::result::Result::Err(_) => {
                                 proof {
@@ -1479,7 +1496,7 @@ pub fn emit_composite_model_verus(
     into_parts_ret: &TokenStream,
     into_parts_body: &TokenStream,
 ) -> TokenStream {
-    let verus_mod = format_ident!("__verin_verus_{name}");
+    let verus_mod = format_ident!("__verin_verus_model_{}", crate::unraw_ident(name));
     let mvis = child_mod_vis(vis);
     let mod_field_tys: Vec<TokenStream> = field_tys
         .iter()
@@ -2241,7 +2258,7 @@ pub fn emit_vec_verus(
                 proof {
                     use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -2278,7 +2295,7 @@ pub fn emit_vec_verus(
                 proof {
                     use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())

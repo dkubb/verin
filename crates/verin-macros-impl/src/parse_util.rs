@@ -375,15 +375,19 @@ pub(crate) fn lift_relative_paths_for_child_mod(tokens: TokenStream) -> TokenStr
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
     while i < items.len() {
-        let prev = i.checked_sub(1).and_then(|p| items.get(p));
-        let preceded_by_colon = matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+        let preceded_by_path_sep = i >= 2
+            && matches!(
+                (&items[i - 2], &items[i - 1]),
+                (TokenTree::Punct(c1), TokenTree::Punct(c2))
+                    if c1.as_char() == ':' && c2.as_char() == ':'
+            );
         let followed_by_path_sep = matches!(
             (items.get(i + 1), items.get(i + 2)),
             (Some(TokenTree::Punct(c1)), Some(TokenTree::Punct(c2)))
                 if c1.as_char() == ':' && c2.as_char() == ':'
         );
         match &items[i] {
-            TokenTree::Ident(id) if !preceded_by_colon && followed_by_path_sep => {
+            TokenTree::Ident(id) if !preceded_by_path_sep && followed_by_path_sep => {
                 if id == "super" {
                     out.push(TokenTree::Ident(syn::Ident::new("super", id.span())));
                     out.push(TokenTree::Punct(proc_macro2::Punct::new(

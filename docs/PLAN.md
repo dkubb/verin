@@ -20,7 +20,7 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S11** | In Progress | Codex review hardening waves: macro hygiene, Verus consumer soundness, `Float32Interval` & recursive enum schemas, generator/shrink completeness, precision & performance refinements | All 17 examples | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
 | **S12** | Done | Upstream `symbiote` ergonomics + `NonZero<T>` carriers + structural-first `SKILL.md`: `verin::verus!` items/loops, composite models, generic collections + capped serde exports, per-type serde/schemars controls, named `const` bounds, `NonZero{U,I}*` | New consumer & Verus regressions | `plain_consumer`, `no_std_consumer`, `verus_consumer`, 100.00% 4-axis coverage, Verus 0 errors |
 | **S13** | Done | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
-| **S14** | Planned | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
+| **S14** | In Progress | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
 
 ## Active Task Backlog
 
@@ -57,7 +57,7 @@ All open work is externalized here and worked strictly in order.
 
 ### S14 — Codex Review Soundness & Wave 17H-3 Refinements
 
-- [ ] **S14-1:** `verin::verus!` soundness fixes (raw `r#type` enum/composite
+- [x] **S14-1:** `verin::verus!` soundness fixes (raw `r#type` enum/composite
   module names, forwarding `cfg` attrs onto generated `pub enum` modules and
   re-exports, `const extern`/anonymous `const _`, `ghost!()`/`tracked!()` tuple
   type macros, loop clause expression/`0..invariant`/post-loop statement

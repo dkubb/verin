@@ -1,5 +1,5 @@
 verin::verus! {
-    struct NotAFn {}
+    type UnsupportedAlias = u8;
 }
 
 fn main() {}

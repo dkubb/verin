@@ -755,3 +755,244 @@ fn verus_macro_supports_structs_enums_consts_and_loop_clauses_at_runtime() {
     assert_eq!(count_zeros(&[0, 1, 0, 2, 0]), 3);
     assert_eq!(advance_until(2, 7), 7);
 }
+
+#[allow(
+    clippy::needless_range_loop,
+    clippy::used_underscore_binding,
+    non_camel_case_types,
+    unused_braces,
+    unused_variables
+)]
+mod verus_s14_1_soundness_regressions {
+    macro_rules! ghost {
+        ($t:ty) => {
+            $t
+        };
+    }
+    macro_rules! tracked {
+        ($t:ty) => {
+            $t
+        };
+    }
+
+    pub const CAP: usize = 6;
+    pub const N: u16 = 42;
+    pub const SLOT_N: usize = 4;
+
+    #[verin::domain(1..=N)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct NamedNBound(u16);
+
+    #[verin::domain(index_below(SLOT_N))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct NamedSlotN(usize);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct r#type {
+        bound: NamedNBound,
+    }
+
+    pub mod raw_enum {
+        verin::verus! {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum r#type {
+                /// Variant A.
+                A(u8),
+            }
+        }
+    }
+
+    pub mod nested {
+        #[allow(dead_code)]
+        pub const CAP: usize = 4;
+
+        verin::verus! {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum NestedBuf {
+                /// Payload sized by parent `super::CAP` (6), not local `CAP` (4).
+                Buf([u8; super::CAP]),
+            }
+        }
+    }
+
+    verin::verus! {
+        #[cfg(false)]
+        pub enum DisabledEnum {
+            /// Never enabled.
+            Never,
+        }
+
+        #[cfg(all())]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum AltEnum {
+            /// Active branch.
+            Active,
+        }
+
+        #[cfg(any())]
+        pub enum AltEnum {
+            /// Inactive branch.
+            Inactive,
+        }
+
+        pub const extern "C" fn const_extern_c(x: u8) -> u8 {
+            x + 1
+        }
+
+        const _: () = ();
+
+        pub struct MacroTupleFields(pub ghost!(u8), pub tracked!(u8));
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum MacroVariantFields {
+            /// Two 1-byte fields from `ghost!` and `tracked!` type macros.
+            Pair(ghost!(u8), tracked!(u8)),
+        }
+
+        pub fn loop_clause_expr_block() -> usize {
+            let mut n = 0;
+            for _ in 0..2
+                invariant () == { () }
+            {
+                n += 1;
+            }
+            n
+        }
+
+        pub fn loop_indexed_block_clause(mut i: u64, n: u64, arr: [u8; 1]) -> u64 {
+            while i < n
+                invariant { arr }[0] == 1
+            {
+                i += 1;
+            }
+            i
+        }
+
+        pub fn loop_followed_by_deref(sink: &mut usize) -> usize {
+            let mut n = 0;
+            for _ in 0..2
+                invariant true,
+            {
+                n += 1;
+            }
+            *sink = 9;
+            {
+                n += 10;
+            }
+            n
+        }
+
+        pub fn loop_followed_by_matches() -> usize {
+            let mut n = 0;
+            for _ in 0..2
+                invariant true,
+            {
+                n += 1;
+            }
+            let _ = matches!(n, 2);
+            {
+                n += 10;
+            }
+            n
+        }
+
+        pub fn loop_for_bounded_by_clause_names(
+            invariant: usize,
+            ensures: usize,
+            decreases: usize,
+            invariant_except_break: usize,
+            invariant_ensures: usize,
+        ) -> [usize; 5] {
+            let mut c0 = 0;
+            for i in 0..invariant {
+                if i == 5 { break; }
+                c0 += 1;
+            }
+            let mut c1 = 0;
+            for i in 0..ensures {
+                if i == 5 { break; }
+                c1 += 1;
+            }
+            let mut c2 = 0;
+            for i in 0..decreases {
+                if i == 5 { break; }
+                c2 += 1;
+            }
+            let mut c3 = 0;
+            for i in 0..invariant_except_break {
+                if i == 5 { break; }
+                c3 += 1;
+            }
+            let mut c4 = 0;
+            for i in 0..invariant_ensures {
+                if i == 5 { break; }
+                c4 += 1;
+            }
+            [c0, c1, c2, c3, c4]
+        }
+
+        pub fn loop_for_bounded_by_invariant_with_clause(invariant: usize) -> usize {
+            let mut c = 0;
+            for i in 0..invariant
+                invariant i <= invariant,
+            {
+                c += 1;
+            }
+            c
+        }
+
+        pub fn loop_open_range_with_clause() -> usize {
+            let mut c = 0;
+            for i in 0..
+                invariant i >= 0,
+            {
+                if i == 3 {
+                    break;
+                }
+                c += 1;
+            }
+            c
+        }
+    }
+}
+
+#[test]
+fn verus_s14_1_regressions_execute_identically_to_plain_rust() {
+    use verus_s14_1_soundness_regressions as m;
+
+    // Named `const N` in `1..=N` and `index_below` works with `const_new`.
+    let b = m::NamedNBound::const_new::<42>();
+    assert_eq!(*b.as_inner(), 42);
+    assert!(m::NamedNBound::try_new(43).is_err());
+    let slot = m::NamedSlotN::const_new::<3>();
+    assert_eq!(*slot.get_from(&[10, 20, 30, 40]), 40);
+
+    // Composite `r#type` and `pub enum r#type` compile and work.
+    let raw_model = m::r#type::new(b);
+    assert_eq!(*raw_model.bound(), b);
+    let _ = m::raw_enum::r#type::A(1);
+    let _ = m::AltEnum::Active;
+
+    // `nested::NestedBuf` uses `super::CAP == 6`.
+    let m::nested::NestedBuf::Buf(arr) = m::nested::NestedBuf::Buf([0u8; 6]);
+    assert_eq!(arr.len(), 6);
+
+    // `const extern "C" fn` and `ghost!()`/`tracked!()` tuple fields preserve full layout.
+    assert_eq!(m::const_extern_c(7), 8);
+    assert_eq!(core::mem::size_of::<m::MacroTupleFields>(), 2);
+    let pair = m::MacroTupleFields(1, 2);
+    assert_eq!((pair.0, pair.1), (1, 2));
+    assert_eq!(m::MacroVariantFields::Pair(3, 4), m::MacroVariantFields::Pair(3, 4));
+
+    // Loop clause expression blocks, post-loop statements, and clause-named bounds.
+    assert_eq!(m::loop_clause_expr_block(), 2);
+    assert_eq!(m::loop_indexed_block_clause(0, 3, [1]), 3);
+    let mut sink = 0;
+    assert_eq!(m::loop_followed_by_deref(&mut sink), 12);
+    assert_eq!(sink, 9);
+    assert_eq!(m::loop_followed_by_matches(), 12);
+    assert_eq!(m::loop_for_bounded_by_clause_names(2, 2, 2, 2, 2), [2, 2, 2, 2, 2]);
+    assert_eq!(m::loop_for_bounded_by_invariant_with_clause(4), 4);
+    assert_eq!(m::loop_open_range_with_clause(), 3);
+}

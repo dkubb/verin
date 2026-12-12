@@ -545,34 +545,38 @@ mod proptests {
 
                 let verus_expanded = verus_attr::expand(&quote! {
                     pub const LIMIT: usize = 8;
+                    const _: () = ();
+                    pub const extern "C" fn abi_id(v: u8) -> u8 { v }
 
                     pub ghost struct GhostState {
                         pub count: int,
                     }
 
-                    pub struct Pair {
-                        pub lo: usize,
-                        pub hi: usize,
-                    }
+                    pub struct Pair(ghost!(u8), tracked!(u8));
 
-                    pub enum Mode {
-                        Ready,
+                    #[cfg(all())]
+                    pub enum r#type {
+                        Ready([u8; super::LIMIT]),
                         Done(usize),
                     }
 
-                    pub fn #fn_name(n: usize) -> (out: usize)
+                    pub fn #fn_name(n: usize, invariant: usize, sink: &mut usize) -> (out: usize)
                         requires n <= LIMIT,
                         ensures out == n,
                     {
                         let mut i = 0;
                         while i < n
-                            invariant i <= n,
+                            invariant () == { () },
                             decreases n - i,
                         {
                             proof {
                                 assert(i < n);
                             }
                             i += 1;
+                        }
+                        *sink = i;
+                        for k in 0..invariant {
+                            i += k;
                         }
                         i
                     }

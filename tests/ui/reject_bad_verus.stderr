@@ -1,8 +1,8 @@
-error: `verin::verus!` currently supports `fn` and `impl` items
+error: `verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items
  --> tests/ui/reject_bad_verus.rs:1:1
   |
 1 | / verin::verus! {
-2 | |     struct NotAFn {}
+2 | |     type UnsupportedAlias = u8;
 3 | | }
   | |_^
   |

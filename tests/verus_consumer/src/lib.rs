@@ -1689,3 +1689,146 @@ verin::verus! {
         delta.as_inner().get()
     }
 }
+
+/// Parent-scope constant shadowed inside `s14_nested` to verify `super::CAP` resolution.
+pub mod s14_scope {
+    use alloc::vec::Vec;
+
+    verin::verus! {
+        /// Outer capacity observed by `s14_nested::super::CAP`.
+        pub const CAP: usize = 6;
+
+        /// Named constant literally named `N` to verify `const_new` parameter hygiene.
+        pub const N: u16 = 12;
+
+        /// Named index constant literally named `N` in a sub-module.
+        pub const IDX_N: usize = 4;
+    }
+
+    /// Numeric domain bounded by a constant literally named `N`.
+    #[verin::domain(1..=N)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BoundedByN(u16);
+
+    /// Index domain bounded by `IDX_N`.
+    #[verin::domain(index_below(IDX_N))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct IndexByN(usize);
+
+    /// Composite model using raw keyword identifier `r#type`.
+    #[allow(non_camel_case_types)]
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct r#type {
+        /// Inner bounded field.
+        bound: BoundedByN,
+    }
+
+    /// Submodule isolating `pub enum r#type` from `struct r#type`.
+    pub mod raw_enum {
+        verin::verus! {
+            /// Public enum with raw keyword identifier `r#type`.
+            #[allow(non_camel_case_types)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum r#type {
+                /// Single payload variant.
+                Val(u8),
+            }
+        }
+    }
+
+    verin::verus! {
+        /// Disabled `pub enum` must not leave a dangling re-export under Verus.
+        #[cfg(false)]
+        pub enum DisabledPublicEnum {
+            /// Never compiled.
+            Never,
+        }
+
+        /// Active branch of mutually exclusive `cfg` `pub enum`.
+        #[cfg(all())]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum CfgBranchEnum {
+            /// Active variant.
+            On,
+        }
+
+        /// Inactive branch of mutually exclusive `cfg` `pub enum`.
+        #[cfg(any())]
+        pub enum CfgBranchEnum {
+            /// Inactive variant.
+            Off,
+        }
+
+        /// Proves `const_new` works with a named bound literally called `N`.
+        pub fn prove_named_n_const_new() -> (out: u16)
+            ensures
+                out == 12,
+        {
+            let v = BoundedByN::const_new::<12>();
+            *v.as_inner()
+        }
+    }
+
+    /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
+    pub mod child {
+        use super::Vec;
+        #[cfg(verus_keep_ghost)]
+        use vstd::prelude::old;
+
+        verin::verus! {
+            /// Local shadowed capacity (`4 != super::CAP`).
+            pub const CAP: usize = 4;
+        }
+
+        /// Bounded vector referencing `super::CAP` (`6`), verifying `try_push` lifts `super::`.
+        #[verin::domain(len(0..=super::CAP))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct SuperCapItems<T>(Vec<T>);
+
+        /// Bounded distinct vector referencing `super::CAP` (`6`), verifying `try_push` lifts `super::`.
+        #[verin::domain(len(0..=super::CAP), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct SuperCapUnique(Vec<u16>);
+
+        verin::verus! {
+            /// Public enum referencing `super::CAP` (must verify length == 6, not 4).
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum SuperSizedEnum {
+                /// Six-byte payload from `super::CAP`.
+                Buf([u8; super::CAP]),
+            }
+
+            /// Proves `SuperSizedEnum::Buf` has length 6 (`super::CAP`), agreeing with plain Rust.
+            pub fn prove_super_enum_len(e: &SuperSizedEnum) -> (out: usize)
+                ensures
+                    out == 6,
+            {
+                match e {
+                    SuperSizedEnum::Buf(arr) => arr.len(),
+                }
+            }
+
+            /// Proves `SuperCapItems::try_push` resolves `super::CAP` to 6.
+            pub fn prove_super_cap_push(items: &mut SuperCapItems<u8>, x: u8)
+                requires
+                    old(items)@.len() < 6,
+                ensures
+                    final(items)@.len() == old(items)@.len() + 1,
+            {
+                let _res = items.try_push(x);
+                proof {
+                    assert(_res.is_ok());
+                }
+            }
+
+            /// Proves `SuperCapUnique::try_push` resolves `super::CAP` to 6.
+            pub fn prove_super_cap_unique_push(items: &mut SuperCapUnique, x: u16) -> (out: bool)
+                ensures
+                    out ==> final(items)@.len() == old(items)@.len() + 1,
+            {
+                items.try_push(x).is_ok()
+            }
+        }
+    }
+}

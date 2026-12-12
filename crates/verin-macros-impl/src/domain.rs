@@ -721,6 +721,24 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     for target in &widens_to {
         crate::verus_emit::collect_token_idents(quote!(#target), &mut reserved);
     }
+    let bound_guards = match &constraint {
+        NumericConstraint::Within { min, max } => {
+            min.collect_idents(&mut reserved);
+            max.collect_idents(&mut reserved);
+            let lo_guard = min.bound_guard(name);
+            let hi_guard = max.bound_guard(name);
+            quote! { #lo_guard #hi_guard }
+        }
+        NumericConstraint::AtLeast(bound) | NumericConstraint::AtMost(bound) => {
+            bound.collect_idents(&mut reserved);
+            bound.bound_guard(name)
+        }
+        NumericConstraint::IndexBelow(bound) => {
+            bound.collect_idents(&mut reserved);
+            TokenStream::new()
+        }
+    };
+    let const_param = crate::fresh_hygienic_ident("N", &reserved);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
@@ -1141,11 +1159,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Zero and out-of-range constants fail to compile with zero runtime overhead.
                 #[inline]
                 #[must_use]
-                #vis const fn const_new<const N: ::core::primitive::#prim_ident>() -> Self {
+                #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
                     Self(const {
                         #[allow(clippy::panic)]
                         let #raw_var: #inner_ty =
-                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(N) {
+                            match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
                                 ::core::option::Option::Some(#val_var) => #val_var,
                                 ::core::option::Option::None => ::core::panic!(#panic_msg),
                             };
@@ -1164,10 +1182,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Invalid constants fail to compile with zero runtime overhead.
                 #[inline]
                 #[must_use]
-                #vis const fn const_new<const N: #inner_ty>() -> Self {
+                #vis const fn const_new<const #const_param: #inner_ty>() -> Self {
                     Self(const {
                         #[allow(clippy::panic)]
-                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#const_param) {
                             ::core::result::Result::Ok(#val_var) => #val_var,
                             ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                         }
@@ -1189,6 +1207,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     );
 
     Ok(quote! {
+        #bound_guards
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
         #unsigned_guard
         #canon_guard
