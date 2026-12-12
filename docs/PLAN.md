@@ -18,4 +18,58 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S9** | Done | Verus proofs across Layers 0–2 + `verin::verus!` + Kani CBMC harnesses + `verus-mutants` + downstream `tests/verus_consumer` | `16_verus_ledger_proof` | `cargo-verus verify` 0 errors, 0 trigger notes; Kani 9/9; 0 `coverage(off)` |
 | **S10** | Done | `verin::prelude`, `#[doc(alias)]`, `README.md`, `SKILL.md`, `llms.txt` / `llms-full.txt`, self-hosted `xtask`, three downstream consumers, fuzzing harnesses | All 17 examples | `plain_consumer`, `no_std_consumer` (zero `vstd`), `verus_consumer` green |
 | **S11** | In Progress | Codex review hardening waves: macro hygiene, Verus consumer soundness, `Float32Interval` & recursive enum schemas, generator/shrink completeness, precision & performance refinements | All 17 examples | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
-| **S12** | Planned | Upstream `symbiote` ergonomics: `struct`/`enum`/`const`/`ghost struct` + loop clause stripping in `verin::verus!`, composite `#[verin::model]`, generic collection domains + capped serde re-exports, opt-in serde/schemars workspace feature control, named `const` bounds & targeted `each_char(printable_line)` diagnostic | New consumer & Verus regressions | `plain_consumer`, `no_std_consumer`, `verus_consumer`, 100.00% 4-axis coverage, Verus 0 errors |
+| **S12** | In Progress | Upstream `symbiote` ergonomics + `NonZero<T>` carriers + structural-first `SKILL.md`: `verin::verus!` items/loops, composite models, generic collections + capped serde exports, per-type serde/schemars controls, named `const` bounds, `NonZero{U,I}*` | New consumer & Verus regressions | `plain_consumer`, `no_std_consumer`, `verus_consumer`, 100.00% 4-axis coverage, Verus 0 errors |
+| **S13** | Planned | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
+| **S14** | Planned | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
+
+## Active Task Backlog
+
+All open work is externalized here and worked strictly in order.
+
+### S12 — Upstream Ergonomics & Structural Carriers
+
+- [x] **S12-1:** `verin::verus!` `struct`/`enum`/`const`/`ghost struct` +
+  loop clause stripping (`b59d161`).
+- [x] **S12-2:** Composite `#[verin::model]` without inline checks (`f49ba0e`).
+- [ ] **S12-3:** Generic bounded collection domains (`Vec<T>`,
+  `BTreeMap<K, V>`) and public capped serde re-exports.
+- [ ] **S12-4:** Workspace feature-unification controls (`no_serde`,
+  `no_schemars`, `serde_cfg(...)`, `schemars_cfg(...)`) across `domain`,
+  `closed_set`, and `model`.
+- [ ] **S12-5:** Named `const` range bounds (numeric, collection, string) and
+  targeted `each_char(printable_line)` diagnostic.
+- [ ] **S12-6:** `NonZero<T>` and `NonZero{U,I}*` numeric carriers (preserving
+  niche layout and zero-excluding signed schemas/proptests), structural-first
+  guidance in `skills/verin/SKILL.md`, and docs/`llms-full.txt` refresh.
+
+### S13 — Verification System Hardening
+
+- [ ] **S13-1:** Bounded feature-combination compile matrix in `xtask`
+  (`--no-default-features`, `serde`, `schemars`, `proptest`, `verus`,
+  `--all-features`) plus MSRV 1.85.0 syntax compatibility fixes (`let`-chains
+  in `domain_str.rs` and `verin-core` `schemars`).
+- [ ] **S13-2:** Macro AST syntactic oracle (`syn::parse_file`) inside
+  `verin-macros-impl` property tests so generated code is syntax-checked across
+  all domain/model/verus shapes.
+- [ ] **S13-3:** `schemars`-vs-`serde_json` differential oracle covering
+  generic collections, composite models, `NonZero*`, and `proptest`
+  zero-rejection checks across all new carriers.
+
+### S14 — Codex Review Soundness & Wave 17H-3 Refinements
+
+- [ ] **S14-1:** `verin::verus!` soundness fixes (raw `r#type` enum/composite
+  module names, forwarding `cfg` attrs onto generated `pub enum` modules and
+  re-exports, `const extern`/anonymous `const _`, `ghost!()`/`tracked!()` tuple
+  type macros, loop clause expression/`0..invariant`/post-loop statement
+  parsing).
+- [ ] **S14-2:** Composite and collection macro soundness fixes (derive
+  composite reserved field names from constructor family, normalize
+  `r#Clone`/`r#derive`, keep `distinct_by` projection type-checking and
+  `WireInjective` at `max <= 1`, normalize raw/parenthesized `Vec`/`BTreeMap`
+  spellings, attach field name context to model cap errors).
+- [ ] **S14-3:** Wave 17H-3 proptest and schema refinements (`DistinctVecTree`
+  payload shrink recovery, discrete byte-length feasibility selection,
+  singleton string `Just` tree, `max_len == 0` map shortcut, one-sided model
+  date endpoints, map key sibling/chained `$ref` resolution).
+- [ ] **S14-4:** Audit unpushed commit history, run full verification gates,
+  and push to `origin/main`.
