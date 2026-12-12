@@ -357,8 +357,9 @@ fn expand_vec_domain(
     let actual_var = crate::hygienic_ident("__verin_actual");
     let index_var = crate::hygienic_ident("__verin_index");
     let fmt_var = crate::hygienic_ident("__verin_f");
+    let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
     let resolved_elem_ty: Type =
-        syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
+        syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::SeqCarrier>::Elem);
     let elem_ty = &resolved_elem_ty;
     let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
     let mut gates = Vec::new();

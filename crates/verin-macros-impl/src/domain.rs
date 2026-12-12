@@ -108,15 +108,18 @@ impl Parse for DomainArgs {
                         let targets: Punctuated<Type, Token![,]> =
                             Punctuated::parse_separated_nonempty(&content)?;
                         for target in targets {
-                            let key = quote!(#target).to_string();
-                            if widens_to.iter().any(|existing| quote!(#existing).to_string() == key)
+                            let normalized = crate::peel_type_wrappers(&target).clone();
+                            let key = crate::canonical_type_key(&normalized);
+                            if widens_to
+                                .iter()
+                                .any(|existing| crate::canonical_type_key(existing) == key)
                             {
                                 return Err(syn::Error::new(
                                     target.span(),
                                     format!("duplicate `widens_to` target `{key}`"),
                                 ));
                             }
-                            widens_to.push(target);
+                            widens_to.push(normalized);
                         }
                     }
                     "normalize" => {
@@ -467,7 +470,7 @@ fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
 }
 
 pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
-    match crate::verus_emit::extract_primitive_ident(ty).map(ToString::to_string).as_deref() {
+    match crate::verus_emit::extract_primitive_ident(ty).map(crate::unraw_ident).as_deref() {
         Some("u8") => (Some(i128::from(u8::MIN)), Some(i128::from(u8::MAX))),
         Some("u16") => (Some(i128::from(u16::MIN)), Some(i128::from(u16::MAX))),
         Some("u32") => (Some(i128::from(u32::MIN)), Some(i128::from(u32::MAX))),
@@ -891,6 +894,29 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         })
         .collect();
 
+    let widen_seal_items = if widens_to.len() > 1 {
+        let seal_mod = format_ident!("__verin_widen_seal_{}", crate::unraw_ident(name));
+        let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
+        quote! {
+            #[doc(hidden)]
+            #[allow(non_snake_case, unreachable_pub)]
+            mod #seal_mod {
+                pub trait Sealed {}
+            }
+
+            #[doc(hidden)]
+            #[allow(non_camel_case_types)]
+            #vis trait #widen_trait: #seal_mod::Sealed + ::core::convert::From<#name> {}
+
+            #(
+                impl #seal_mod::Sealed for #widens_to {}
+                impl #widen_trait for #widens_to {}
+            )*
+        }
+    } else {
+        TokenStream::new()
+    };
+
     let widen_method = match widens_to.as_slice() {
         [] => quote! {},
         [single] => quote! {
@@ -902,6 +928,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         },
         many => {
+            let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
             let mut target_methods = Vec::new();
             for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
                 if let Some(fn_name) = fn_name {
@@ -919,7 +946,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 /// Zero-cost proof-preserving widening into a declared target domain type.
                 #[inline]
                 #[must_use]
-                #vis fn widen<#elem_ty_param: ::core::convert::From<Self>>(self) -> #elem_ty_param {
+                #vis fn widen<#elem_ty_param: #widen_trait>(self) -> #elem_ty_param {
                     <#elem_ty_param as ::core::convert::From<Self>>::from(self)
                 }
 
@@ -1109,6 +1136,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
 
         #(#widen_impls)*
+        #widen_seal_items
         #serde_impls
         #schema_impls
         #arb_impls
@@ -1591,6 +1619,7 @@ mod tests {
             .to_string();
             assert!(one.contains("fn widen (self) -> A"));
             assert!(!one.contains("fn widen <"));
+            assert!(!one.contains("__VerinWidenTargetFor"));
             assert!(one.contains("impl :: core :: convert :: From < One > for A"));
 
             let two = expand(
@@ -1602,8 +1631,9 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(
-                two.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
+                two.contains("fn widen < __VerinT : __VerinWidenTargetForTwo > (self) -> __VerinT")
             );
+            assert!(two.contains("mod __verin_widen_seal_Two"));
             assert!(two.contains("pub fn widen_to_a (self) -> A"));
             assert!(two.contains("pub fn widen_to_b (self) -> B"));
             assert!(two.contains("impl :: core :: convert :: From < Two > for A"));
@@ -2159,6 +2189,7 @@ mod proptests {
                     .to_string();
                 prop_assert!(one_widen.contains("fn widen (self) -> A"));
                 prop_assert!(!one_widen.contains("fn widen <"));
+                prop_assert!(!one_widen.contains("__VerinWidenTargetFor"));
 
                 let two_widen = expand(
                     quote!(1..=5, widens_to(A, B, [u8; 1]), no_proptest),
@@ -2166,9 +2197,11 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(
-                    two_widen.contains("fn widen < T : :: core :: convert :: From < Self >> (self) -> T")
-                );
+                let expected_widen =
+                    format!("fn widen < __VerinT : __VerinWidenTargetFor{name} > (self) -> __VerinT");
+                let expected_seal = format!("mod __verin_widen_seal_{name}");
+                prop_assert!(two_widen.contains(&expected_widen));
+                prop_assert!(two_widen.contains(&expected_seal));
                 prop_assert!(two_widen.contains("pub fn widen_to_a (self) -> A"));
                 prop_assert!(two_widen.contains("pub fn widen_to_b (self) -> B"));
                 prop_assert!(!two_widen.contains("Arbitrary"));

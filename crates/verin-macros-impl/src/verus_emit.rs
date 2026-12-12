@@ -41,9 +41,10 @@ pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
 }
 
 /// Extract the final primitive identifier from `T`, `core::primitive::T`,
-/// `std::primitive::T`, `::core::primitive::T`, or `::std::primitive::T`.
+/// `std::primitive::T`, `::core::primitive::T`, or `::std::primitive::T`
+/// after peeling transparent and parenthesized wrappers.
 pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
-    let Type::Path(tp) = crate::peel_type_group(ty) else {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
         return None;
     };
     if tp.qself.is_some() {
@@ -51,8 +52,8 @@ pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
     }
     let seg = match tp.path.segments.len() {
         1 => &tp.path.segments[0],
-        3 if matches!(tp.path.segments[0].ident.to_string().as_str(), "core" | "std")
-            && tp.path.segments[1].ident == "primitive"
+        3 if matches!(crate::unraw_ident(&tp.path.segments[0].ident).as_str(), "core" | "std")
+            && crate::unraw_ident(&tp.path.segments[1].ident) == "primitive"
             && tp.path.segments[0].arguments.is_empty()
             && tp.path.segments[1].arguments.is_empty() =>
         {
@@ -70,7 +71,7 @@ pub(crate) fn extract_primitive_ident(ty: &Type) -> Option<&Ident> {
 pub fn is_verus_int_key_type(ty: &Type) -> bool {
     extract_primitive_ident(ty).is_some_and(|id| {
         matches!(
-            id.to_string().as_str(),
+            crate::unraw_ident(id).as_str(),
             "i8" | "i16"
                 | "i32"
                 | "i64"
@@ -94,7 +95,8 @@ pub fn is_verus_scalar_type(ty: &Type) -> bool {
     if is_verus_int_key_type(ty) {
         return true;
     }
-    extract_primitive_ident(ty).is_some_and(|id| matches!(id.to_string().as_str(), "bool" | "char"))
+    extract_primitive_ident(ty)
+        .is_some_and(|id| matches!(crate::unraw_ident(id).as_str(), "bool" | "char"))
 }
 
 /// Returns `true` when `ty` is `String`, `alloc::string::String`,
@@ -200,13 +202,14 @@ fn bounds_expr(
     }
 }
 
-fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<&Ident> {
+fn extract_const_gate_int_ident(inner_ty: &Type) -> Option<Ident> {
     let ident = extract_primitive_ident(inner_ty)?;
+    let name = crate::unraw_ident(ident);
     matches!(
-        ident.to_string().as_str(),
+        name.as_str(),
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
     )
-    .then_some(ident)
+    .then(|| format_ident!("{name}"))
 }
 
 fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Option<TokenStream> {
@@ -223,7 +226,7 @@ fn const_value_gate_stmt(inner_ty: &Type, constraint: &NumericConstraint) -> Opt
 }
 
 pub(crate) fn widen_target_fn_name(target: &Type) -> Option<Ident> {
-    if let Type::Path(tp) = target {
+    if let Type::Path(tp) = crate::peel_type_wrappers(target) {
         tp.path.segments.last().map(|seg| {
             format_ident!("widen_to_{}", pascal_to_snake(&crate::unraw_ident(&seg.ident)))
         })
@@ -409,12 +412,13 @@ pub fn emit_numeric_verus(
 
     let extra_plain_verus_companion = {
         let multi_widen = if widens_to.len() > 1 {
+            let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
             quote! {
                 /// Zero-cost widening into any declared target domain type via `From<Self>`
                 /// (dual-mode parity with plain Rust).
                 #[inline]
                 #[must_use]
-                #vis fn widen<T: ::core::convert::From<Self>>(self) -> T {
+                #vis fn widen<T: #widen_trait>(self) -> T {
                     <T as ::core::convert::From<Self>>::from(self)
                 }
             }

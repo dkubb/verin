@@ -123,22 +123,31 @@ fn parse_decimal_lit_str(
             "scientific notation is not supported in `#[verin::domain]` bounds; use decimal digits",
         ));
     }
-    let (int_part, frac_part) = match cleaned.split_once('.') {
+    let (int_part, raw_frac) = match cleaned.split_once('.') {
         Some((i, f)) => (i, f),
         None => (cleaned.as_str(), ""),
     };
-    let scale = u32::try_from(frac_part.len())
-        .ok()
-        .and_then(|n| DecimalScale::try_new(n).ok())
-        .ok_or_else(|| {
-            syn::Error::new(span, "decimal bound supports at most 28 fractional digits")
+    let build = |frac_part: &str| -> syn::Result<DecimalLit> {
+        let scale = u32::try_from(frac_part.len())
+            .ok()
+            .and_then(|n| DecimalScale::try_new(n).ok())
+            .ok_or_else(|| {
+                syn::Error::new(span, "decimal bound supports at most 28 fractional digits")
+            })?;
+        let combined = if negative {
+            format!("-{int_part}{frac_part}")
+        } else {
+            format!("{int_part}{frac_part}")
+        };
+        let mantissa = combined.parse::<i128>().map_err(|err| {
+            syn::Error::new(span, format!("invalid decimal literal bound: {err}"))
         })?;
-    let combined =
-        if negative { format!("-{int_part}{frac_part}") } else { format!("{int_part}{frac_part}") };
-    let mantissa = combined
-        .parse::<i128>()
-        .map_err(|err| syn::Error::new(span, format!("invalid decimal literal bound: {err}")))?;
-    Ok(DecimalLit { mantissa, scale })
+        Ok(DecimalLit { mantissa, scale })
+    };
+    match build(raw_frac) {
+        Ok(lit) if lit.mantissa.unsigned_abs() <= verin_core::DECIMAL_MAX_MANTISSA => Ok(lit),
+        _ => build(raw_frac.trim_end_matches('0')),
+    }
 }
 
 fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
@@ -185,7 +194,7 @@ pub fn parse_decimal_or_float_range(range: &ExprRange) -> syn::Result<(DecimalLi
 
 fn is_binary_float_type(ty: &Type) -> bool {
     crate::verus_emit::extract_primitive_ident(ty)
-        .is_some_and(|id| matches!(id.to_string().as_str(), "f32" | "f64"))
+        .is_some_and(|id| matches!(crate::unraw_ident(id).as_str(), "f32" | "f64"))
 }
 
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
@@ -1229,6 +1238,15 @@ mod tests {
             let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
             assert_eq!((lo28.mantissa, *lo28.scale.as_inner()), (1, 28));
             assert_eq!((hi28.mantissa, *hi28.scale.as_inner()), (10, 1));
+
+            let r_trim: ExprRange =
+                syn::parse2(quote!(0.0..=79228162514264337593543950335.0)).unwrap();
+            let (lo_t, hi_t) = parse_decimal_or_float_range(&r_trim).unwrap();
+            assert_eq!((lo_t.mantissa, *lo_t.scale.as_inner()), (0, 1));
+            assert_eq!(
+                (hi_t.mantissa, *hi_t.scale.as_inner()),
+                (79_228_162_514_264_337_593_543_950_335_i128, 0)
+            );
         }
 
         #[test]
@@ -1883,6 +1901,15 @@ mod proptests {
                 let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
                 prop_assert_eq!((lo28.mantissa, *lo28.scale.as_inner()), (1, 28));
                 prop_assert_eq!((hi28.mantissa, *hi28.scale.as_inner()), (10, 1));
+
+                let r_trim: ExprRange =
+                    syn::parse2(quote!(0.0..=79228162514264337593543950335.0)).unwrap();
+                let (lo_t, hi_t) = parse_decimal_or_float_range(&r_trim).unwrap();
+                prop_assert_eq!((lo_t.mantissa, *lo_t.scale.as_inner()), (0, 1));
+                prop_assert_eq!(
+                    (hi_t.mantissa, *hi_t.scale.as_inner()),
+                    (79_228_162_514_264_337_593_543_950_335_i128, 0)
+                );
 
                 for (bad, expected_msg) in [
                     (quote!(0.0..1.0), "closed inclusive range"),

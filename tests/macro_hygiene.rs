@@ -845,3 +845,172 @@ mod recursive_derive_value {
         require_value(&SelfNode { next: None });
     }
 }
+
+/// Hardened macro edge cases:
+/// - normalized widening targets (`$t:ty`, `(T)`, `r#T`), colliding grouped targets,
+///   and sealed multi-target `widen`
+/// - empty `where` clauses accepted on domain, model, and `closed_set`
+/// - `Self` preserved inside macro invocations (`stringify!(Self)`, `my_macro!(Self)`)
+///   and nested `impl` blocks, and resolved in `distinct_by` collection elements
+/// - parenthesized/raw float carriers, trailing-zero Decimal bounds, signed date years
+#[allow(unused_macro_rules, unused_parens)]
+mod macro_edge_cases {
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WideA(u8);
+
+    #[verin::domain(0..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WideB(u8);
+
+    macro_rules! def_forwarded_widen {
+        ($src:ident, $t1:ty, $t2:ty) => {
+            #[verin::domain(10..=20, widens_to($t1, $t2))]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $src(u8);
+        };
+    }
+
+    def_forwarded_widen!(Narrow, WideA, (WideB));
+
+    mod left {
+        #[verin::domain(0..=100)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Limit(u8);
+    }
+
+    mod right {
+        #[verin::domain(1..=100)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Limit(u8);
+    }
+
+    #[verin::domain(5..=10, widens_to((left::Limit), right::Limit))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CollidingWiden(u8);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EmptyWhereSet {
+        Alpha,
+    }
+
+    macro_rules! select_self_or_other {
+        (Self) => {
+            u8
+        };
+        ($other:ty) => {
+            u16
+        };
+    }
+
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct SelfSensitiveModel {
+        #[verin(1..=255)]
+        count: select_self_or_other!(Self),
+        tag: [u8; stringify!(Self).len()],
+        nested: [u8; {
+            struct Local;
+            impl Local {
+                const A: usize = 2;
+                const SIZE: usize = Self::A;
+            }
+            Local::SIZE
+        }],
+    }
+
+    impl SelfSensitiveModel {
+        pub const SIZE: usize = 3;
+    }
+
+    fn first_byte(a: &[u8; UniqueArr::SIZE]) -> &u8 {
+        &a[0]
+    }
+
+    #[verin::domain(distinct_by(first_byte))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UniqueArr(Vec<[u8; Self::SIZE]>);
+
+    impl UniqueArr {
+        pub const SIZE: usize = 2;
+    }
+
+    #[allow(unused_parens)]
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct ParenFloat((f64));
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct RawFloat(r#f64);
+
+    #[cfg(feature = "decimal")]
+    #[verin::domain(0.0..=79228162514264337593543950335.0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TrailingZeroMaxDec(rust_decimal::Decimal);
+
+    #[cfg(feature = "decimal")]
+    #[verin::domain(0.0..=7922816251426433759354395033.50)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TrailingZeroFracDec(rust_decimal::Decimal);
+
+    #[cfg(feature = "chrono")]
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct SignedYearModel {
+        #[verin(-0001-01-01..=+262142-12-31)]
+        when: chrono::NaiveDate,
+    }
+
+    #[test]
+    fn widening_self_isolation_and_carrier_spellings_work() {
+        let n = Narrow::const_new::<15>();
+        assert_eq!(*n.widen_to_wide_a().as_inner(), 15);
+        assert_eq!(*n.widen_to_wide_b().as_inner(), 15);
+        let wa: WideA = n.widen();
+        let wb: WideB = n.widen();
+        assert_eq!((*wa.as_inner(), *wb.as_inner()), (15, 15));
+
+        let c = CollidingWiden::const_new::<7>();
+        let cl: left::Limit = c.widen();
+        let cr: right::Limit = c.widen();
+        assert_eq!((*cl.as_inner(), *cr.as_inner()), (7, 7));
+
+        assert_eq!(EmptyWhereSet::parse("Alpha").unwrap(), EmptyWhereSet::Alpha);
+
+        let m = SelfSensitiveModel::try_new(255_u8, [1, 2, 3, 4], [9, 8]).unwrap();
+        assert_eq!(*m.count(), 255_u8);
+        assert_eq!(m.tag().len(), 4);
+        assert_eq!(m.nested().len(), 2);
+
+        let ua = UniqueArr::try_new(vec![[1, 2], [3, 4]]).unwrap();
+        assert_eq!(ua.as_inner().len(), 2);
+        assert!(UniqueArr::try_new(vec![[1, 2], [1, 9]]).is_err());
+
+        assert_eq!(*ParenFloat::try_new(0.5).unwrap().as_inner(), 0.5);
+        assert_eq!(*RawFloat::try_new(0.5).unwrap().as_inner(), 0.5);
+
+        #[cfg(feature = "decimal")]
+        {
+            assert!(TrailingZeroMaxDec::try_new(rust_decimal::Decimal::MAX).is_ok());
+            assert!(
+                TrailingZeroFracDec::try_new(rust_decimal::Decimal::from_i128_with_scale(
+                    79_228_162_514_264_337_593_543_950_335_i128,
+                    1,
+                ))
+                .is_ok()
+            );
+        }
+
+        #[cfg(feature = "chrono")]
+        {
+            let bce = chrono::NaiveDate::from_ymd_opt(-1, 1, 1).unwrap();
+            let max_d = chrono::NaiveDate::from_ymd_opt(262_142, 12, 31).unwrap();
+            let earlier = chrono::NaiveDate::from_ymd_opt(-2, 12, 31).unwrap();
+            assert!(SignedYearModel::try_new(bce).is_ok());
+            assert!(SignedYearModel::try_new(max_d).is_ok());
+            assert!(SignedYearModel::try_new(earlier).is_err());
+        }
+    }
+}

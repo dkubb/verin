@@ -485,9 +485,16 @@ fn scan_meta_for_forbidden_derive(
             }
         }
         Some("cfg_attr") => {
+            let mut iter = list.tokens.clone().into_iter();
+            for tt in &mut iter {
+                if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',') {
+                    break;
+                }
+            }
+            let rest: TokenStream = iter.collect();
             let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
-            if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
-                for nested in items.iter().skip(1) {
+            if let Ok(items) = syn::parse::Parser::parse2(parser, rest) {
+                for nested in &items {
                     scan_meta_for_forbidden_derive(file, item_ident, verin_macro, nested, errors);
                 }
             }
@@ -1323,6 +1330,16 @@ mod tests {
             ),
             (
                 "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(true, derive(Deserialize))]\n#[verin::closed_set]\npub enum TierTrue { Free }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[cfg_attr(true, cfg_attr(true, derive(Default)))]\n#[verin::model]\npub struct OrderTrue { qty: u8 }",
+                "`Default` derive placed above `#[verin::model]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
                 "#[derive(Deserialize)]\n#[verin::domain(1..=10)]\npub struct Small(u8);",
                 "`Deserialize` derive placed above `#[verin::domain]`",
             ),
@@ -1515,6 +1532,7 @@ mod proptests {
                     ("src/ex.rs", "pub mod MGate {}", "`MGate`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Deserialize)]\n#[verin::closed_set]\npub enum T { A }", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(all(), derive(Deserialize))]\n#[domain(1..=2)]\npub struct S(u8);", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, derive(Deserialize))]\n#[domain(1..=2)]\npub struct STrue(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Default)]\n#[verin::model]\npub struct M { a: u8 }", "`Default`"),
                     ("src/bad_lex.rs", "pub fn f() { \"unclosed }", "failed to lex"),
                     ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),

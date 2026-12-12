@@ -95,14 +95,26 @@ enum FieldConstraint {
 }
 
 fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
-    input.peek(LitInt) && input.peek2(Token![-]) && input.peek3(LitInt)
+    let fork = input.fork();
+    let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
+    fork.peek(LitInt) && fork.peek2(Token![-]) && fork.peek3(LitInt)
 }
 
 fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
+    let negative = input.parse::<Token![-]>().is_ok();
+    if !negative {
+        drop(input.parse::<Token![+]>());
+    }
     let year_lit: LitInt = input.parse()?;
     crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
     let span = year_lit.span();
-    let year: i32 = year_lit.base10_parse()?;
+    let year: i32 = if negative {
+        format!("-{}", year_lit.base10_digits())
+            .parse::<i32>()
+            .map_err(|err| syn::Error::new(span, format!("invalid date year: {err}")))?
+    } else {
+        year_lit.base10_parse()?
+    };
     let _: Token![-] = input.parse()?;
     let month_lit: LitInt = input.parse()?;
     crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
@@ -224,7 +236,7 @@ fn reject_forbidden_derive_tokens(
     let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
     if let Ok(paths) = syn::parse::Parser::parse2(parser, tokens) {
         for path in paths {
-            let ident = path.segments.last().map(|seg| seg.ident.to_string());
+            let ident = path.segments.last().map(|seg| crate::unraw_ident(&seg.ident));
             match ident.as_deref() {
                 Some("Default") if default_policy == DefaultDerivePolicy::Forbid => {
                     return Err(syn::Error::new(
@@ -257,17 +269,14 @@ fn reject_forbidden_meta(
     let syn::Meta::List(list) = meta else {
         return Ok(());
     };
-    let last_ident = list.path.segments.last().map(|seg| seg.ident.to_string());
+    let last_ident = list.path.segments.last().map(|seg| crate::unraw_ident(&seg.ident));
     match last_ident.as_deref() {
         Some("derive") => {
             reject_forbidden_derive_tokens(list.tokens.clone(), default_policy, target_macro)
         }
         Some("cfg_attr") => {
-            let parser = syn::punctuated::Punctuated::<syn::Meta, Token![,]>::parse_terminated;
-            if let Ok(items) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
-                for nested in items.iter().skip(1) {
-                    reject_forbidden_meta(nested, default_policy, target_macro)?;
-                }
+            for nested in crate::parse_cfg_attr_metas(list.tokens.clone()) {
+                reject_forbidden_meta(&nested, default_policy, target_macro)?;
             }
             Ok(())
         }
@@ -1474,6 +1483,7 @@ mod tests {
             fn parses_all_valid_field_constraints() {
                 let parse = |ts| summarize(&syn::parse2::<FieldConstraint>(ts).unwrap());
                 assert_eq!(parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)), "DateRange(-365,1)");
+                assert_eq!(parse(quote!(-0001 - 01 - 01..=+0001 - 01 - 01)), "DateRange(-730,1)");
                 assert_eq!(parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)), "DateRange(59,145791)");
                 assert_eq!(
                     parse(quote!(1600 - 03 - 01..=1900 - 02 - 28)),
@@ -1548,6 +1558,7 @@ mod tests {
                         "outside chrono::NaiveDate range",
                     ),
                     (quote!(..=300000 - 01 - 01), "outside chrono::NaiveDate range"),
+                    (quote!(-999999999999 - 01 - 01..), "invalid date year"),
                     (quote!(..=1 + 2), "unexpected trailing tokens"),
                     (quote!(..=2025 - x), "unexpected trailing tokens"),
                     (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
@@ -2541,6 +2552,15 @@ mod proptests {
                         "DateRange(-365,1)"
                     );
                     prop_assert_eq!(
+                        parse(quote!(-0001 - 01 - 01..=+0001 - 01 - 01)),
+                        "DateRange(-730,1)"
+                    );
+                    let neg_year_err = syn::parse2::<FieldConstraint>(quote!(-999999999999 - 01 - 01..))
+                        .err()
+                        .unwrap()
+                        .to_string();
+                    prop_assert!(neg_year_err.contains("invalid date year"));
+                    prop_assert_eq!(
                         parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)),
                         "DateRange(59,145791)"
                     );
@@ -2626,6 +2646,7 @@ mod proptests {
                         (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
                     (quote!(300000 - 01 - 01..=300001 - 01 - 01), "outside chrono::NaiveDate range"),
                     (quote!(..=300000 - 01 - 01), "outside chrono::NaiveDate range"),
+                    (quote!(-999999999999 - 01 - 01..), "invalid date year"),
                         (quote!(..=1 + 2), "unexpected trailing tokens"),
                         (quote!(..=2025 - x), "unexpected trailing tokens"),
                         (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
