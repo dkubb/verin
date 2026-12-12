@@ -1,0 +1,862 @@
+//! Bidirectional round-trip tests across every serializer/deserializer pair in `verin`.
+//!
+//! For every wire and text codec pair, verifies BOTH directions:
+//! - `data -> string -> data`
+//! - `string -> data -> string` (exact for canonical inputs, idempotent canonical
+//!   equivalence for normalizing ingress codecs).
+
+#![allow(missing_docs)]
+
+use core::str::FromStr;
+
+#[cfg(feature = "serde")]
+fn assert_json_bidirectional<T>(value: &T)
+where
+    T: core::fmt::Debug + PartialEq + serde::Serialize + serde::de::DeserializeOwned,
+{
+    // data -> string -> data
+    let wire_1 = serde_json::to_string(value).expect("serialize data -> string");
+    let decoded_1: T = serde_json::from_str(&wire_1).expect("deserialize string -> data");
+    assert_eq!(&decoded_1, value);
+
+    // string -> data -> string
+    let wire_2 = serde_json::to_string(&decoded_1).expect("re-serialize data -> string");
+    assert_eq!(wire_2, wire_1);
+}
+
+#[cfg(feature = "serde")]
+fn assert_json_wire_bidirectional<T>(canonical_wire: &str)
+where
+    T: core::fmt::Debug + PartialEq + serde::Serialize + serde::de::DeserializeOwned,
+{
+    // string -> data -> string
+    let decoded_1: T = serde_json::from_str(canonical_wire).expect("deserialize canonical wire");
+    let wire_1 = serde_json::to_string(&decoded_1).expect("serialize decoded value");
+    assert_eq!(wire_1, canonical_wire);
+
+    // data -> string -> data
+    let decoded_2: T = serde_json::from_str(&wire_1).expect("re-deserialize wire");
+    assert_eq!(decoded_2, decoded_1);
+}
+
+fn assert_display_from_str_bidirectional<T>(value: &T)
+where
+    T: core::fmt::Debug + core::fmt::Display + PartialEq + FromStr,
+    <T as FromStr>::Err: core::fmt::Debug,
+{
+    // data -> string -> data
+    let text_1 = value.to_string();
+    let parsed_from_str = T::from_str(&text_1).expect("FromStr parse");
+    assert_eq!(&parsed_from_str, value);
+
+    // string -> data -> string
+    let text_2 = parsed_from_str.to_string();
+    assert_eq!(text_2, text_1);
+}
+
+fn assert_display_from_str_wire_bidirectional<T>(canonical_text: &str)
+where
+    T: core::fmt::Debug + core::fmt::Display + PartialEq + FromStr,
+    <T as FromStr>::Err: core::fmt::Debug,
+{
+    // string -> data -> string
+    let decoded_1 = T::from_str(canonical_text).expect("FromStr canonical text");
+    let text_1 = decoded_1.to_string();
+    assert_eq!(text_1, canonical_text);
+
+    // data -> string -> data
+    let decoded_2 = T::from_str(&text_1).expect("re-parse canonical text");
+    assert_eq!(decoded_2, decoded_1);
+}
+
+fn assert_str_bidirectional<T>(value: &T)
+where
+    T: core::fmt::Debug + core::fmt::Display + PartialEq + FromStr + for<'a> TryFrom<&'a str>,
+    <T as FromStr>::Err: core::fmt::Debug,
+    for<'a> <T as TryFrom<&'a str>>::Error: core::fmt::Debug,
+{
+    assert_display_from_str_bidirectional(value);
+    let text = value.to_string();
+    assert_eq!(&T::try_from(text.as_str()).expect("TryFrom<&str> parse"), value);
+}
+
+fn assert_str_wire_bidirectional<T>(canonical_text: &str)
+where
+    T: core::fmt::Debug + core::fmt::Display + PartialEq + FromStr + for<'a> TryFrom<&'a str>,
+    <T as FromStr>::Err: core::fmt::Debug,
+    for<'a> <T as TryFrom<&'a str>>::Error: core::fmt::Debug,
+{
+    assert_display_from_str_wire_bidirectional::<T>(canonical_text);
+    let decoded = T::try_from(canonical_text).expect("TryFrom<&str> canonical text");
+    assert_eq!(decoded.to_string(), canonical_text);
+}
+
+#[test]
+fn string_normalized_path_and_closed_set_text_round_trips() {
+    #[verin::domain(chars(1..=16), each_char(ascii_alphanumeric | '-'))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Slug(String);
+
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        chars(2..=3),
+        each_char(ascii_uppercase | ascii_digit),
+        borrowed = CarrierRef
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Carrier(String);
+
+    #[verin::domain(normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RelPath(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Cabin {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+        First,
+    }
+
+    for s in ["a", "hello-42", "Z-0"] {
+        assert_str_wire_bidirectional::<Slug>(s);
+        assert_str_bidirectional(&Slug::try_from(s).unwrap());
+    }
+
+    // Canonical strings satisfy exact bidirectional string <-> data identity.
+    for canonical in ["LH", "BA9", "00"] {
+        assert_str_wire_bidirectional::<Carrier>(canonical);
+        let owned = Carrier::try_from(canonical).unwrap();
+        let borrowed = CarrierRef::try_new(canonical).unwrap();
+        assert_eq!(borrowed.as_str(), canonical);
+        assert_eq!(owned.as_domain_ref().as_str(), canonical);
+        assert_eq!(Carrier::try_from(borrowed.as_str()).unwrap(), owned);
+    }
+
+    // Non-canonical ingress normalizes once and then satisfies exact canonical round-trip.
+    for (raw, canonical) in [(" lh ", "LH"), ("\tba9\n", "BA9"), ("  a1 ", "A1")] {
+        let decoded = Carrier::from_str(raw).unwrap();
+        let rendered = decoded.to_string();
+        assert_eq!(rendered, canonical);
+        assert_eq!(Carrier::from_str(&rendered).unwrap(), decoded);
+        assert!(CarrierRef::try_new(raw).is_err());
+    }
+
+    for path in ["a", "docs/readme.md", "é/🦀.txt"] {
+        assert_str_wire_bidirectional::<RelPath>(path);
+        assert_str_bidirectional(&RelPath::try_from(path).unwrap());
+    }
+
+    for &member in Cabin::members() {
+        assert_str_bidirectional(&member);
+        assert_str_wire_bidirectional::<Cabin>(member.as_str());
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn numeric_float_and_duration_json_round_trips() {
+    #[verin::domain(0..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Pct(u8);
+
+    #[verin::domain(-128..=127)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SignedByte(i8);
+
+    #[verin::domain(-170141183460469231731687303715884105728..=170141183460469231731687303715884105727)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WideI128(i128);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitF32(f32);
+
+    #[verin::domain(-1000.0..=1000.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct BoundedF64(f64);
+
+    #[verin::domain(250ms..=30s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Backoff(core::time::Duration);
+
+    // Integers including i128 extremes and 2^64.
+    for raw in [0_u8, 42, 100] {
+        assert_json_bidirectional(&Pct::try_new(raw).unwrap());
+        assert_json_wire_bidirectional::<Pct>(&raw.to_string());
+    }
+    for raw in [i8::MIN, -1, 0, 1, i8::MAX] {
+        assert_json_bidirectional(&SignedByte::try_new(raw).unwrap());
+        assert_json_wire_bidirectional::<SignedByte>(&raw.to_string());
+    }
+    for raw in [i128::MIN, -(1_i128 << 64), -1, 0, 1, 1_i128 << 64, i128::MAX] {
+        assert_json_bidirectional(&WideI128::try_new(raw).unwrap());
+        assert_json_wire_bidirectional::<WideI128>(&raw.to_string());
+    }
+
+    // Floats.
+    for raw in [0.0_f32, 0.25, 0.5, 1.0] {
+        assert_json_bidirectional(&UnitF32::try_new(raw).unwrap());
+    }
+    for wire in ["0.0", "0.5", "1.0"] {
+        assert_json_wire_bidirectional::<UnitF32>(wire);
+    }
+    for raw in [-1000.0_f64, -0.125, 0.0, 42.5, 1000.0] {
+        assert_json_bidirectional(&BoundedF64::try_new(raw).unwrap());
+    }
+    for wire in ["-1000.0", "0.0", "42.5", "1000.0"] {
+        assert_json_wire_bidirectional::<BoundedF64>(wire);
+    }
+
+    // Durations.
+    for dur in [
+        core::time::Duration::from_millis(250),
+        core::time::Duration::from_secs(5),
+        core::time::Duration::from_secs(30),
+    ] {
+        assert_json_bidirectional(&Backoff::try_new(dur).unwrap());
+    }
+    assert_json_wire_bidirectional::<Backoff>(r#"{"secs":1,"nanos":500000000}"#);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn string_collection_and_closed_set_json_round_trips() {
+    use std::collections::BTreeMap;
+
+    use verin::{DomainType, TotalMap};
+
+    #[verin::domain(0..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Pct(u8);
+
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        chars(2..=3),
+        each_char(ascii_uppercase | ascii_digit)
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Carrier(String);
+
+    #[verin::domain(normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RelPath(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Tier {
+        #[verin(wire = "gold")]
+        Gold,
+        #[verin(wire = "silver")]
+        Silver,
+        Bronze,
+    }
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueBytes(Vec<u8>);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TierQuotas(BTreeMap<Tier, Pct>);
+
+    // Normalized strings & maps with normalized keys.
+    assert_json_wire_bidirectional::<Carrier>(r#""LH""#);
+    let normalized_from_wire: Carrier = serde_json::from_str(r#"" lh ""#).unwrap();
+    assert_eq!(serde_json::to_string(&normalized_from_wire).unwrap(), r#""LH""#);
+    assert_eq!(
+        serde_json::from_str::<Carrier>(&serde_json::to_string(&normalized_from_wire).unwrap())
+            .unwrap(),
+        normalized_from_wire,
+    );
+    let mut carrier_map = BTreeMap::new();
+    carrier_map.insert(Carrier::try_from("lh").unwrap(), 1_u8);
+    carrier_map.insert(Carrier::try_from("ba9").unwrap(), 2_u8);
+    assert_json_bidirectional(&carrier_map);
+
+    // Paths.
+    for path in ["a", "dir/file.txt", "é/🦀"] {
+        assert_json_bidirectional(&RelPath::try_from(path).unwrap());
+    }
+    assert_json_wire_bidirectional::<RelPath>(r#""dir/file.txt""#);
+
+    // ClosedSet JSON & TotalMap entries bidirectional round-trip.
+    for &tier in Tier::members() {
+        assert_json_bidirectional(&tier);
+        assert_json_wire_bidirectional::<Tier>(&format!(r#""{}""#, tier.as_str()));
+    }
+    let total = TotalMap::<Tier, u16>::from_fn(|t| match t {
+        Tier::Gold => 100,
+        Tier::Silver => 50,
+        Tier::Bronze => 10,
+    });
+    let pairs: Vec<(Tier, u16)> = Tier::members().iter().map(|&k| (k, *total.get(k))).collect();
+    let rebuilt = TotalMap::try_new(pairs.iter().copied().rev()).unwrap();
+    assert_eq!(rebuilt, total);
+    let pairs_2: Vec<(Tier, u16)> = Tier::members().iter().map(|&k| (k, *rebuilt.get(k))).collect();
+    assert_eq!(pairs_2, pairs);
+
+    // Collections + try_clone round-trip.
+    let bytes = UniqueBytes::try_new(vec![1, 2, 3]).unwrap();
+    assert_json_bidirectional(&bytes);
+    assert_json_wire_bidirectional::<UniqueBytes>("[1,2,3]");
+    assert_eq!(bytes.try_clone().unwrap(), bytes);
+
+    let mut quotas_raw = BTreeMap::new();
+    quotas_raw.insert(Tier::Gold, Pct::try_new(80).unwrap());
+    quotas_raw.insert(Tier::Bronze, Pct::try_new(20).unwrap());
+    let quotas = TierQuotas::try_new(quotas_raw).unwrap();
+    assert_json_bidirectional(&quotas);
+    assert_eq!(quotas.try_clone().unwrap(), quotas);
+}
+
+#[cfg(feature = "decimal-serde")]
+#[test]
+fn decimal_text_and_json_round_trips() {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(0.00..=1000000.00, max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(Decimal);
+
+    for raw_str in ["0", "0.05", "42.50", "1000000.00"] {
+        let dec = Decimal::from_str(raw_str).unwrap();
+        let price = Price::try_new(dec).unwrap();
+        assert_json_bidirectional(&price);
+        assert_eq!(
+            Price::try_new(Decimal::from_str(&price.as_inner().to_string()).unwrap()).unwrap(),
+            price
+        );
+    }
+
+    // String wire -> data -> string wire (exact) and numeric wire -> semantic equivalent.
+    assert_json_wire_bidirectional::<Price>(r#""12.34""#);
+    let from_num: Price = serde_json::from_str("12.34").unwrap();
+    assert_eq!(*from_num.as_inner(), Decimal::new(1234, 2));
+    let canonical = serde_json::to_string(&from_num).unwrap();
+    assert_eq!(serde_json::from_str::<Price>(&canonical).unwrap(), from_num);
+}
+
+#[cfg(feature = "chrono-serde")]
+#[test]
+fn chrono_date_four_digit_and_extended_year_json_round_trips() {
+    use chrono::NaiveDate;
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FourDigitDateModel {
+        #[verin(0000-01-01..=9999-12-31)]
+        date: NaiveDate,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ExtendedDateModel {
+        #[verin(..=10000-01-01)]
+        date: NaiveDate,
+    }
+
+    for (y, m, d, wire) in [
+        (0, 1, 1, r#"{"date":"0000-01-01"}"#),
+        (2024, 2, 29, r#"{"date":"2024-02-29"}"#),
+        (9999, 12, 31, r#"{"date":"9999-12-31"}"#),
+    ] {
+        let model = FourDigitDateModel::try_new(NaiveDate::from_ymd_opt(y, m, d).unwrap()).unwrap();
+        assert_json_bidirectional(&model);
+        assert_json_wire_bidirectional::<FourDigitDateModel>(wire);
+    }
+
+    for (date, wire) in [
+        (NaiveDate::from_ymd_opt(-1, 12, 31).unwrap(), r#"{"date":"-0001-12-31"}"#),
+        (NaiveDate::from_ymd_opt(2025, 6, 15).unwrap(), r#"{"date":"2025-06-15"}"#),
+        (NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap(), r#"{"date":"+10000-01-01"}"#),
+        (NaiveDate::MIN, r#"{"date":"-262143-01-01"}"#),
+    ] {
+        let model = ExtendedDateModel::try_new(date).unwrap();
+        assert_json_bidirectional(&model);
+        assert_json_wire_bidirectional::<ExtendedDateModel>(wire);
+    }
+}
+
+#[cfg(feature = "url-serde")]
+#[test]
+fn http_url_text_and_json_round_trips() {
+    use url::Url;
+
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Webhook(Url);
+
+    for canonical in ["https://example.com/", "http://api.example.org:8080/hooks/v1?active=1"] {
+        assert_display_from_str_wire_bidirectional::<Webhook>(canonical);
+        let hook = Webhook::from_str(canonical).unwrap();
+        assert_display_from_str_bidirectional(&hook);
+        assert_json_bidirectional(&hook);
+        assert_json_wire_bidirectional::<Webhook>(&format!(r#""{canonical}""#));
+    }
+
+    // Semantically equivalent non-canonical URL wire normalizes via `url::Url` once.
+    let from_upper: Webhook = serde_json::from_str(r#""HTTPS://EXAMPLE.COM""#).unwrap();
+    let canonical = serde_json::to_string(&from_upper).unwrap();
+    assert_eq!(canonical, r#""https://example.com/""#);
+    assert_eq!(serde_json::from_str::<Webhook>(&canonical).unwrap(), from_upper);
+}
+
+#[cfg(feature = "uuid-serde")]
+#[test]
+fn all_seven_rfc9562_uuid_versions_text_and_json_round_trips() {
+    use uuid::Uuid;
+
+    #[verin::domain(uuid_v1)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV1(Uuid);
+    #[verin::domain(uuid_v3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV3(Uuid);
+    #[verin::domain(uuid_v4)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV4(Uuid);
+    #[verin::domain(uuid_v5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV5(Uuid);
+    #[verin::domain(uuid_v6)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV6(Uuid);
+    #[verin::domain(uuid_v7)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV7(Uuid);
+    #[verin::domain(uuid_v8)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct IdV8(Uuid);
+
+    fn make_rfc9562(version: u8) -> Uuid {
+        let mut bytes = [0x12_u8; 16];
+        bytes[6] = (bytes[6] & 0x0f) | (version << 4);
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Uuid::from_bytes(bytes)
+    }
+
+    macro_rules! check_uuid {
+        ($ty:ty, $ver:expr) => {{
+            let raw = make_rfc9562($ver);
+            let val = <$ty>::try_new(raw).unwrap();
+            assert_display_from_str_bidirectional(&val);
+            assert_display_from_str_wire_bidirectional::<$ty>(&raw.to_string());
+            assert_json_bidirectional(&val);
+            assert_json_wire_bidirectional::<$ty>(&format!(r#""{raw}""#));
+        }};
+    }
+
+    check_uuid!(IdV1, 1);
+    check_uuid!(IdV3, 3);
+    check_uuid!(IdV4, 4);
+    check_uuid!(IdV5, 5);
+    check_uuid!(IdV6, 6);
+    check_uuid!(IdV7, 7);
+    check_uuid!(IdV8, 8);
+}
+
+#[cfg(feature = "serde")]
+mod compact_seq_codec {
+    use serde::de::Deserializer;
+    use serde::ser::{SerializeStruct, Serializer};
+
+    // Minimal compact non-human-readable JSON-array codec exercising the exact
+    // `is_human_readable() == false` struct-as-sequence path used by MessagePack/bincode.
+    struct CompactSeqDe<'a, 'de>(&'a mut serde_json::Deserializer<serde_json::de::StrRead<'de>>);
+    impl<'de> Deserializer<'de> for CompactSeqDe<'_, 'de> {
+        type Error = serde_json::Error;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.deserialize_any(visitor)
+        }
+    }
+
+    struct CompactStructSer<'a>(&'a mut Vec<serde_json::Value>);
+    impl SerializeStruct for CompactStructSer<'_> {
+        type Ok = ();
+        type Error = serde_json::Error;
+
+        fn serialize_field<T: ?Sized + serde::Serialize>(
+            &mut self,
+            _key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            self.0.push(serde_json::to_value(value)?);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(())
+        }
+    }
+
+    struct CompactSeqSer<'a>(&'a mut Vec<serde_json::Value>);
+    impl<'a> Serializer for CompactSeqSer<'a> {
+        type Ok = ();
+        type Error = serde_json::Error;
+        type SerializeSeq = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTuple = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTupleStruct = serde::ser::Impossible<(), Self::Error>;
+        type SerializeTupleVariant = serde::ser::Impossible<(), Self::Error>;
+        type SerializeMap = serde::ser::Impossible<(), Self::Error>;
+        type SerializeStruct = CompactStructSer<'a>;
+        type SerializeStructVariant = serde::ser::Impossible<(), Self::Error>;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            Ok(CompactStructSer(self.0))
+        }
+
+        fn serialize_bool(self, _: bool) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_i8(self, _: i8) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_i16(self, _: i16) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_i32(self, _: i32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_i64(self, _: i64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_u8(self, _: u8) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_u16(self, _: u16) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_u32(self, _: u32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_u64(self, _: u64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_f32(self, _: f32) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_f64(self, _: f64) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_char(self, _: char) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_str(self, _: &str) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_bytes(self, _: &[u8]) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_none(self) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_some<T: ?Sized + serde::Serialize>(self, _: &T) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_unit(self) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_unit_struct(self, _: &'static str) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_unit_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+            self,
+            _: &'static str,
+            _: &T,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: &T,
+        ) -> Result<(), Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+        fn serialize_struct_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(serde::ser::Error::custom("expected struct"))
+        }
+    }
+
+    pub(crate) fn to_compact_seq<T: serde::Serialize>(value: &T) -> String {
+        let mut items = Vec::new();
+        value.serialize(CompactSeqSer(&mut items)).unwrap();
+        serde_json::to_string(&items).unwrap()
+    }
+
+    pub(crate) fn from_compact_seq<T: serde::de::DeserializeOwned>(
+        wire: &str,
+    ) -> Result<T, serde_json::Error> {
+        let mut de = serde_json::Deserializer::from_str(wire);
+        let value = T::deserialize(CompactSeqDe(&mut de))?;
+        de.end()?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn model_named_json_and_compact_sequence_bidirectional_round_trips() {
+    use compact_seq_codec::{from_compact_seq, to_compact_seq};
+
+    #[verin::model]
+    #[verin::check(Ordered, "max must be >= min", |m: &Self| *m.max() >= *m.min())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Window {
+        #[verin(1..=100)]
+        min: u8,
+        #[verin(1..=100)]
+        max: u8,
+        #[verin(len(1..=3))]
+        tags: Vec<u8>,
+        #[verin(chars(1..=8))]
+        label: String,
+    }
+
+    let window = Window::try_new(10, 40, vec![1, 2], String::from("alpha")).unwrap();
+
+    // 1. Named JSON map: data -> string -> data AND string -> data -> string.
+    assert_json_bidirectional(&window);
+    assert_json_wire_bidirectional::<Window>(r#"{"min":10,"max":40,"tags":[1,2],"label":"alpha"}"#);
+
+    // Semantic key-reordered JSON object -> canonical object -> identical model.
+    let reordered = r#"{"label":"alpha","tags":[1,2],"max":40,"min":10}"#;
+    let decoded: Window = serde_json::from_str(reordered).unwrap();
+    assert_eq!(decoded, window);
+    assert_eq!(
+        serde_json::to_string(&decoded).unwrap(),
+        r#"{"min":10,"max":40,"tags":[1,2],"label":"alpha"}"#,
+    );
+
+    // 2. Compact sequence: data -> seq -> data AND seq -> data -> seq.
+    let seq_1 = to_compact_seq(&window);
+    assert_eq!(seq_1, r#"[10,40,[1,2],"alpha"]"#);
+    let decoded_seq: Window = from_compact_seq(&seq_1).unwrap();
+    assert_eq!(decoded_seq, window);
+    assert_eq!(to_compact_seq(&decoded_seq), seq_1);
+
+    // 3. Human-readable JSON strictly rejects sequence encoding for models.
+    assert!(serde_json::from_str::<Window>(&seq_1).is_err());
+}
+
+#[cfg(all(feature = "serde", feature = "proptest"))]
+mod proptests {
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+
+    use super::{
+        assert_display_from_str_bidirectional, assert_json_bidirectional, assert_str_bidirectional,
+    };
+
+    #[verin::domain(1..=255)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PropChannel(u8);
+
+    #[verin::domain(-50..=50)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PropOffset(i8);
+
+    #[verin::domain(0.0..=100.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct PropScore(f64);
+
+    #[verin::domain(250ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PropDelay(core::time::Duration);
+
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        chars(2..=4),
+        each_char(ascii_uppercase | ascii_digit)
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct PropCode(String);
+
+    #[verin::domain(normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropPath(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum PropTier {
+        #[verin(wire = "a")]
+        Alpha,
+        #[verin(wire = "b")]
+        Beta,
+        Gamma,
+    }
+
+    #[verin::domain(len(0..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropUnique(Vec<u8>);
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropMap(BTreeMap<PropTier, PropChannel>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropModel {
+        #[verin(1..=255)]
+        ch: u8,
+        #[verin(chars(1..=8))]
+        name: String,
+        #[verin(len(0..=3))]
+        items: Vec<u8>,
+    }
+
+    proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 64,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        #[test]
+        fn all_domain_and_model_codecs_satisfy_bidirectional_round_trip(
+            ch in any::<PropChannel>(),
+            off in any::<PropOffset>(),
+            score in any::<PropScore>(),
+            delay in any::<PropDelay>(),
+            code in any::<PropCode>(),
+            path in any::<PropPath>(),
+            tier in any::<PropTier>(),
+            unique in any::<PropUnique>(),
+            map in any::<PropMap>(),
+            model in any::<PropModel>(),
+        ) {
+            assert_json_bidirectional(&ch);
+            assert_json_bidirectional(&off);
+            assert_json_bidirectional(&score);
+            assert_json_bidirectional(&delay);
+            assert_str_bidirectional(&code);
+            assert_json_bidirectional(&code);
+            assert_str_bidirectional(&path);
+            assert_json_bidirectional(&path);
+            assert_str_bidirectional(&tier);
+            assert_json_bidirectional(&tier);
+            assert_json_bidirectional(&unique);
+            assert_json_bidirectional(&map);
+            assert_json_bidirectional(&model);
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    #[verin::domain(0.00..=1000.00, max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PropPrice(rust_decimal::Decimal);
+
+    #[cfg(feature = "chrono-serde")]
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropDateModel {
+        #[verin(2020-01-01..=2035-12-31)]
+        date: chrono::NaiveDate,
+    }
+
+    #[cfg(feature = "url-serde")]
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropWebhook(url::Url);
+
+    #[cfg(feature = "uuid-serde")]
+    #[verin::domain(uuid_v7)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PropUuidV7(uuid::Uuid);
+
+    #[cfg(all(
+        feature = "decimal-serde",
+        feature = "chrono-serde",
+        feature = "url-serde",
+        feature = "uuid-serde"
+    ))]
+    proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 64,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        #[test]
+        fn all_boundary_carrier_codecs_satisfy_bidirectional_round_trip(
+            price in any::<PropPrice>(),
+            date_model in any::<PropDateModel>(),
+            webhook in any::<PropWebhook>(),
+            id in any::<PropUuidV7>(),
+        ) {
+            assert_json_bidirectional(&price);
+            assert_json_bidirectional(&date_model);
+            assert_display_from_str_bidirectional(&webhook);
+            assert_json_bidirectional(&webhook);
+            assert_display_from_str_bidirectional(&id);
+            assert_json_bidirectional(&id);
+        }
+    }
+}
