@@ -1090,13 +1090,18 @@ pub fn assert_carrier_equiv(raw: &str) {
         (l, r) => panic!("CarrierCodeRef mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    // Wire JSON parity (including ingress cap!):
+    // Wire JSON parity (including ingress cap and structured error payloads):
     let json = serde_json::to_string(raw).unwrap_or_default();
     let vj = serde_json::from_str::<verin_ref::CarrierCode>(&json);
     let sj = serde_json::from_str::<standalone::CarrierCode>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "CarrierCode serde mismatch on {raw:?}");
-    if let (Ok(vr), Ok(sr)) = (vj, sj) {
-        assert_eq!(vr.as_ref(), sr.as_str());
+    match (vj, sj) {
+        (Ok(vr), Ok(sr)) => assert_eq!(vr.as_ref(), sr.as_str()),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "CarrierCode serde error mismatch on {raw:?}: {ve} vs {se}"
+        ),
+        (v_res, s_res) => panic!("CarrierCode serde mismatch on {raw:?}: {v_res:?} vs {s_res:?}"),
     }
 }
 
@@ -1128,9 +1133,14 @@ pub fn assert_git_oid_equiv(raw: &str) {
     let json = serde_json::to_string(raw).unwrap_or_default();
     let vj = serde_json::from_str::<verin_ref::GitTreeId>(&json);
     let sj = serde_json::from_str::<standalone::GitTreeId>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "GitTreeId serde mismatch on {raw:?}");
-    if let (Ok(vr), Ok(sr)) = (vj, sj) {
-        assert_eq!(vr.as_ref(), sr.to_string());
+    match (vj, sj) {
+        (Ok(vr), Ok(sr)) => assert_eq!(vr.as_ref(), sr.to_string()),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "GitTreeId serde error mismatch on {raw:?}: {ve} vs {se}"
+        ),
+        (v_res, s_res) => panic!("GitTreeId serde mismatch on {raw:?}: {v_res:?} vs {s_res:?}"),
     }
 }
 
@@ -1174,9 +1184,14 @@ pub fn assert_source_path_equiv(raw: &str) {
     let json = serde_json::to_string(raw).unwrap_or_default();
     let vj = serde_json::from_str::<verin_ref::SourcePath>(&json);
     let sj = serde_json::from_str::<standalone::SourcePath>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "SourcePath serde mismatch on {raw:?}");
-    if let (Ok(vr), Ok(sr)) = (vj, sj) {
-        assert_eq!(vr.as_ref(), sr.as_str());
+    match (vj, sj) {
+        (Ok(vr), Ok(sr)) => assert_eq!(vr.as_ref(), sr.as_str()),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "SourcePath serde error mismatch on {raw:?}: {ve} vs {se}"
+        ),
+        (v_res, s_res) => panic!("SourcePath serde mismatch on {raw:?}: {v_res:?} vs {s_res:?}"),
     }
 }
 
@@ -1189,7 +1204,6 @@ pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
     let json = serde_json::to_string(raw).unwrap_or_default();
     let vj = serde_json::from_str::<verin_ref::FareTier>(&json);
     let sj = serde_json::from_str::<standalone::FareTier>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "FareTier serde mismatch on {raw:?}");
 
     let vmap = verin::TotalMap::from_fn(|t| match t {
         verin_ref::FareTier::Economy => fares.0,
@@ -1197,56 +1211,273 @@ pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
         verin_ref::FareTier::First => fares.2,
     });
     let smap = standalone::FareTable { economy: fares.0, business: fares.1, first: fares.2 };
-    if let (Ok(vt), Ok(st)) = (vj, sj) {
-        assert_eq!(vmap[vt], smap.get(st));
-        let vw = serde_json::to_string(&vt).unwrap();
-        let sw = serde_json::to_string(&st).unwrap();
-        assert_eq!(vw, json);
-        assert_eq!(sw, json);
+    match (vj, sj) {
+        (Ok(vt), Ok(st)) => {
+            assert_eq!(vmap[vt], smap.get(st));
+            let vw = serde_json::to_string(&vt).unwrap();
+            let sw = serde_json::to_string(&st).unwrap();
+            assert_eq!(vw, json);
+            assert_eq!(sw, json);
+        }
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "FareTier serde error mismatch on {raw:?}: {ve} vs {se}"
+        ),
+        (v_res, s_res) => panic!("FareTier serde mismatch on {raw:?}: {v_res:?} vs {s_res:?}"),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditSpanSerdeErrorKind {
+/// Structured, payload-preserving serde error classification used by the
+/// differential oracle to verify exact cause parity (field names, indices,
+/// lengths, numeric bounds, byte offsets, invalid characters, and ingress caps).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SerdeErrorCause {
     Io,
     Syntax,
     Eof,
-    UnknownField,
-    DuplicateField,
-    MissingField,
     InvalidType,
-    KeyCap,
-    DomainInvariant,
-    OtherData,
+    InvalidValue,
+    InvalidLength(usize),
+    UnknownField(String),
+    DuplicateField(String),
+    MissingField(String),
+    UnknownVariant(String),
+    IngressCap,
+    AboveMax(u128),
+    BelowMin(u128),
+    CharLen(usize),
+    ByteLen(usize),
+    InvalidChar { byte_offset: usize, ch: String },
+    PathEmpty,
+    PathForbiddenByte { byte_offset: usize, byte: u8 },
+    PathAbsoluteRoot,
+    PathEmptySegment,
+    PathCurrentSegment,
+    PathParentSegment,
+    CollectionLen(usize),
+    CollectionDuplicate(usize),
+    EditSpanInvariant,
+    OtherData(String),
 }
 
-fn classify_edit_span_serde_error(err: &serde_json::Error) -> EditSpanSerdeErrorKind {
-    match err.classify() {
-        serde_json::error::Category::Io => EditSpanSerdeErrorKind::Io,
-        serde_json::error::Category::Syntax => EditSpanSerdeErrorKind::Syntax,
-        serde_json::error::Category::Eof => EditSpanSerdeErrorKind::Eof,
-        serde_json::error::Category::Data => {
-            let msg = err.to_string();
-            if msg.contains("unknown field") {
-                EditSpanSerdeErrorKind::UnknownField
-            } else if msg.contains("duplicate field") {
-                EditSpanSerdeErrorKind::DuplicateField
-            } else if msg.contains("missing field") {
-                EditSpanSerdeErrorKind::MissingField
-            } else if msg.contains("invalid type") {
-                EditSpanSerdeErrorKind::InvalidType
-            } else if msg.contains("64-byte")
-                || msg.contains("ingress cap")
-                || msg.contains("maximum")
-            {
-                EditSpanSerdeErrorKind::KeyCap
-            } else if msg.contains("start must be < end") {
-                EditSpanSerdeErrorKind::DomainInvariant
-            } else {
-                EditSpanSerdeErrorKind::OtherData
-            }
-        }
+fn strip_serde_json_location(msg: &str) -> &str {
+    let Some((prefix, loc)) = msg.rsplit_once(" at line ") else {
+        return msg;
+    };
+    let Some((line_part, col_part)) = loc.split_once(" column ") else {
+        return msg;
+    };
+    if !line_part.is_empty()
+        && line_part.bytes().all(|b| b.is_ascii_digit())
+        && !col_part.is_empty()
+        && col_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        prefix
+    } else {
+        msg
     }
+}
+
+fn parse_invalid_char_payload(rest: &str) -> Option<(usize, String)> {
+    let (ch, offset_str) = rest.rsplit_once(" at byte offset ")?;
+    let byte_offset = offset_str.parse::<usize>().ok()?;
+    Some((byte_offset, ch.to_owned()))
+}
+
+fn parse_forbidden_byte_payload(rest: &str) -> Option<(usize, u8)> {
+    let (hex, offset_str) = rest.split_once(" at offset ")?;
+    let byte = u8::from_str_radix(hex, 16).ok()?;
+    let byte_offset = offset_str.parse::<usize>().ok()?;
+    Some((byte_offset, byte))
+}
+
+fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
+    if core.starts_with("invalid type: ") {
+        return Some(SerdeErrorCause::InvalidType);
+    }
+    if core.starts_with("invalid value: ") {
+        return Some(SerdeErrorCause::InvalidValue);
+    }
+    if let Some(rest) = core.strip_prefix("invalid length ")
+        && let Some((len_str, _)) = rest.split_once(',')
+        && let Ok(len) = len_str.parse::<usize>()
+    {
+        return Some(SerdeErrorCause::InvalidLength(len));
+    }
+    if let Some(rest) = core.strip_prefix("unknown field `")
+        && let Some((field_part, _)) = rest.rsplit_once(", expected ")
+        && let Some(field) = field_part.strip_suffix('`')
+    {
+        return Some(SerdeErrorCause::UnknownField(field.to_owned()));
+    }
+    if let Some(rest) = core.strip_prefix("duplicate field `")
+        && let Some(field) = rest.strip_suffix('`')
+    {
+        return Some(SerdeErrorCause::DuplicateField(field.to_owned()));
+    }
+    if let Some(rest) = core.strip_prefix("missing field `")
+        && let Some(field) = rest.strip_suffix('`')
+    {
+        return Some(SerdeErrorCause::MissingField(field.to_owned()));
+    }
+    if let Some(rest) = core.strip_prefix("unknown variant `")
+        && let Some((variant_part, _)) = rest.rsplit_once(", expected ")
+        && let Some(variant) = variant_part.strip_suffix('`')
+    {
+        return Some(SerdeErrorCause::UnknownVariant(format!("{variant:?}")));
+    }
+    if let Some(variant) = core.strip_prefix("unrecognized closed-set wire value ") {
+        return Some(SerdeErrorCause::UnknownVariant(variant.to_owned()));
+    }
+    if matches!(
+        core,
+        "string byte length exceeds ingress cap"
+            | "string character count exceeds ingress cap"
+            | "carrier code exceeds ingress cap"
+            | "Git object ID exceeds 64-byte ingress cap"
+            | "fare tier wire value exceeds ingress cap"
+            | "sequence item count exceeds ingress cap"
+            | "order lines exceed 8-item ingress cap"
+            | "field name exceeds 64-byte ingress cap"
+    ) {
+        return Some(SerdeErrorCause::IngressCap);
+    }
+    None
+}
+
+fn classify_path_serde_data(core: &str) -> Option<SerdeErrorCause> {
+    if core == "path must not be empty" {
+        return Some(SerdeErrorCause::PathEmpty);
+    }
+    if let Some((byte_offset, byte)) = core
+        .strip_prefix("forbidden path byte 0x")
+        .or_else(|| core.strip_prefix("forbidden byte 0x"))
+        .and_then(parse_forbidden_byte_payload)
+    {
+        return Some(SerdeErrorCause::PathForbiddenByte { byte_offset, byte });
+    }
+    if matches!(core, "path must be relative, not absolute" | "path must be relative") {
+        return Some(SerdeErrorCause::PathAbsoluteRoot);
+    }
+    if matches!(core, "path must not contain empty segments" | "path contains an empty segment") {
+        return Some(SerdeErrorCause::PathEmptySegment);
+    }
+    if matches!(
+        core,
+        "normalized path must not contain `.` segments" | "path contains a `.` segment"
+    ) {
+        return Some(SerdeErrorCause::PathCurrentSegment);
+    }
+    if matches!(core, "path must not contain `..` parent segments" | "path contains a `..` segment")
+    {
+        return Some(SerdeErrorCause::PathParentSegment);
+    }
+    None
+}
+
+fn classify_domain_serde_data(core: &str) -> Option<SerdeErrorCause> {
+    if let Some(v) = core
+        .strip_prefix("value ")
+        .and_then(|s| s.strip_suffix(" exceeds the allowed maximum"))
+        .or_else(|| core.strip_prefix("AboveMax { value: ").and_then(|s| s.strip_suffix(" }")))
+        .or_else(|| {
+            core.strip_prefix("discount rate ").and_then(|s| s.strip_suffix(" exceeds 100"))
+        })
+        .and_then(|s| s.parse::<u128>().ok())
+    {
+        return Some(SerdeErrorCause::AboveMax(v));
+    }
+    if core == "port must be non-zero" {
+        return Some(SerdeErrorCause::BelowMin(0));
+    }
+    if let Some(v) = core
+        .strip_prefix("value ")
+        .and_then(|s| s.strip_suffix(" is below the allowed minimum"))
+        .or_else(|| core.strip_prefix("BelowMin { value: ").and_then(|s| s.strip_suffix(" }")))
+        .or_else(|| core.strip_prefix("user port ").and_then(|s| s.strip_suffix(" is below 1024")))
+        .and_then(|s| s.parse::<u128>().ok())
+    {
+        return Some(SerdeErrorCause::BelowMin(v));
+    }
+    if let Some(n) = core
+        .strip_prefix("character count ")
+        .and_then(|s| s.strip_suffix(" is out of allowed range"))
+        .or_else(|| {
+            core.strip_prefix("carrier code length ").and_then(|s| s.strip_suffix(" not in 2..=3"))
+        })
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(SerdeErrorCause::CharLen(n));
+    }
+    if let Some(n) = core
+        .strip_prefix("byte length ")
+        .and_then(|s| s.strip_suffix(" is out of allowed range"))
+        .or_else(|| {
+            core.strip_prefix("Git tree ID byte length ").and_then(|s| s.strip_suffix(" != 40|64"))
+        })
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(SerdeErrorCause::ByteLen(n));
+    }
+    if let Some((byte_offset, ch)) = core
+        .strip_prefix("invalid character ")
+        .or_else(|| core.strip_prefix("invalid hex character "))
+        .and_then(parse_invalid_char_payload)
+    {
+        return Some(SerdeErrorCause::InvalidChar { byte_offset, ch });
+    }
+    if let Some(cause) = classify_path_serde_data(core) {
+        return Some(cause);
+    }
+    if let Some(n) = core
+        .strip_prefix("collection length ")
+        .and_then(|s| s.strip_suffix(" is out of allowed range"))
+        .or_else(|| {
+            core.strip_prefix("Left(LenError { actual: ").and_then(|s| s.strip_suffix(" })"))
+        })
+        .or_else(|| core.strip_prefix("LenError { actual: ").and_then(|s| s.strip_suffix(" }")))
+        .or_else(|| {
+            core.strip_prefix("order line count ").and_then(|s| s.strip_suffix(" not in 1..=8"))
+        })
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(SerdeErrorCause::CollectionLen(n));
+    }
+    if let Some(idx) = core
+        .strip_prefix("duplicate entry at index ")
+        .or_else(|| {
+            core.strip_prefix("Right(DuplicateError { index: ").and_then(|s| s.strip_suffix(" })"))
+        })
+        .or_else(|| {
+            core.strip_prefix("DuplicateError { index: ").and_then(|s| s.strip_suffix(" }"))
+        })
+        .or_else(|| core.strip_prefix("duplicate SKU at index "))
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return Some(SerdeErrorCause::CollectionDuplicate(idx));
+    }
+    if core == "start must be < end" {
+        return Some(SerdeErrorCause::EditSpanInvariant);
+    }
+    None
+}
+
+/// Classify a `serde_json::Error` using anchored prefixes and structured payloads
+/// so arbitrary string payloads cannot spoof error categories.
+#[must_use]
+pub fn classify_serde_error(err: &serde_json::Error) -> SerdeErrorCause {
+    match err.classify() {
+        serde_json::error::Category::Io => return SerdeErrorCause::Io,
+        serde_json::error::Category::Syntax => return SerdeErrorCause::Syntax,
+        serde_json::error::Category::Eof => return SerdeErrorCause::Eof,
+        serde_json::error::Category::Data => {}
+    }
+    let msg = err.to_string();
+    let core = strip_serde_json_location(&msg);
+    classify_standard_serde_data(core)
+        .or_else(|| classify_domain_serde_data(core))
+        .unwrap_or_else(|| SerdeErrorCause::OtherData(core.to_owned()))
 }
 
 fn assert_order_lines_items_eq(vr: &verin_ref::OrderLines, sr: &standalone::OrderLines) {
@@ -1293,9 +1524,9 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
         (Ok(vr), Ok(sr)) => assert_order_lines_items_eq(&vr, &sr),
         (Err(ve), Err(se)) => {
             assert_eq!(
-                ve.classify(),
-                se.classify(),
-                "OrderLines serde error category mismatch on {items:?}: {ve} vs {se}"
+                classify_serde_error(&ve),
+                classify_serde_error(&se),
+                "OrderLines serde error cause mismatch on {items:?}: {ve} vs {se}"
             );
         }
         (v_res, s_res) => {
@@ -1337,8 +1568,8 @@ pub fn assert_edit_span_equiv(start: usize, end: usize, raw_json: &str) {
             }
             (Err(ve), Err(se)) => {
                 assert_eq!(
-                    classify_edit_span_serde_error(&ve),
-                    classify_edit_span_serde_error(&se),
+                    classify_serde_error(&ve),
+                    classify_serde_error(&se),
                     "EditSpan serde error cause mismatch on {doc:?}: {ve} vs {se}"
                 );
             }
@@ -1361,92 +1592,71 @@ pub struct FuzzCase {
     pub raw_json: String,
 }
 
-/// Assert raw unquoted JSON wire-deserialization parity (admission, decoded values, and error category) across all 9 construct types.
+fn assert_raw_json_pair<V, S>(label: &str, raw_json: &str, eq: impl FnOnce(&V, &S))
+where
+    V: serde::de::DeserializeOwned + core::fmt::Debug,
+    S: serde::de::DeserializeOwned + core::fmt::Debug,
+{
+    match (serde_json::from_str::<V>(raw_json), serde_json::from_str::<S>(raw_json)) {
+        (Ok(v), Ok(s)) => eq(&v, &s),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "{label} raw JSON error mismatch on {raw_json:?}: {ve} vs {se}"
+        ),
+        (v, s) => panic!("{label} raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
+    }
+}
+
+/// Assert raw unquoted JSON wire-deserialization parity (admission, decoded values, and structured error cause/payload) across all 9 construct types.
 ///
 /// # Panics
 ///
 /// Panics if `verin` and standalone implementations disagree on admitting, decoding, or classifying errors for `raw_json`.
 pub fn assert_raw_json_equiv(raw_json: &str) {
-    match (
-        serde_json::from_str::<verin_ref::DiscountRate>(raw_json),
-        serde_json::from_str::<standalone::DiscountRate>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("DiscountRate raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::Port>(raw_json),
-        serde_json::from_str::<standalone::Port>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("Port raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::UserPort>(raw_json),
-        serde_json::from_str::<standalone::UserPort>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(*v.as_inner(), s.get()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("UserPort raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::CarrierCode>(raw_json),
-        serde_json::from_str::<standalone::CarrierCode>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("CarrierCode raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::GitTreeId>(raw_json),
-        serde_json::from_str::<standalone::GitTreeId>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.to_string()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("GitTreeId raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::SourcePath>(raw_json),
-        serde_json::from_str::<standalone::SourcePath>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!(v.as_ref(), s.as_str()),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("SourcePath raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::FareTier>(raw_json),
-        serde_json::from_str::<standalone::FareTier>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => {
-            assert_eq!(serde_json::to_string(&v).ok(), serde_json::to_string(&s).ok());
-        }
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("FareTier raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::OrderLines>(raw_json),
-        serde_json::from_str::<standalone::OrderLines>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_order_lines_items_eq(&v, &s),
-        (Err(ve), Err(se)) => assert_eq!(ve.classify(), se.classify()),
-        (v, s) => panic!("OrderLines raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
-    match (
-        serde_json::from_str::<verin_ref::EditSpan>(raw_json),
-        serde_json::from_str::<standalone::EditSpan>(raw_json),
-    ) {
-        (Ok(v), Ok(s)) => assert_eq!((*v.start(), *v.end()), (s.start(), s.end())),
-        (Err(ve), Err(se)) => {
-            assert_eq!(
-                classify_edit_span_serde_error(&ve),
-                classify_edit_span_serde_error(&se),
-                "EditSpan raw JSON error cause mismatch on {raw_json:?}: {ve} vs {se}"
-            );
-        }
-        (v, s) => panic!("EditSpan raw JSON mismatch on {raw_json:?}: {v:?} vs {s:?}"),
-    }
+    assert_raw_json_pair::<verin_ref::DiscountRate, standalone::DiscountRate>(
+        "DiscountRate",
+        raw_json,
+        |v, s| assert_eq!(*v.as_inner(), s.get()),
+    );
+    assert_raw_json_pair::<verin_ref::Port, standalone::Port>("Port", raw_json, |v, s| {
+        assert_eq!(*v.as_inner(), s.get());
+    });
+    assert_raw_json_pair::<verin_ref::UserPort, standalone::UserPort>(
+        "UserPort",
+        raw_json,
+        |v, s| assert_eq!(*v.as_inner(), s.get()),
+    );
+    assert_raw_json_pair::<verin_ref::CarrierCode, standalone::CarrierCode>(
+        "CarrierCode",
+        raw_json,
+        |v, s| assert_eq!(v.as_ref(), s.as_str()),
+    );
+    assert_raw_json_pair::<verin_ref::GitTreeId, standalone::GitTreeId>(
+        "GitTreeId",
+        raw_json,
+        |v, s| assert_eq!(v.as_ref(), s.to_string()),
+    );
+    assert_raw_json_pair::<verin_ref::SourcePath, standalone::SourcePath>(
+        "SourcePath",
+        raw_json,
+        |v, s| assert_eq!(v.as_ref(), s.as_str()),
+    );
+    assert_raw_json_pair::<verin_ref::FareTier, standalone::FareTier>(
+        "FareTier",
+        raw_json,
+        |v, s| assert_eq!(serde_json::to_string(v).ok(), serde_json::to_string(s).ok()),
+    );
+    assert_raw_json_pair::<verin_ref::OrderLines, standalone::OrderLines>(
+        "OrderLines",
+        raw_json,
+        assert_order_lines_items_eq,
+    );
+    assert_raw_json_pair::<verin_ref::EditSpan, standalone::EditSpan>(
+        "EditSpan",
+        raw_json,
+        |v, s| assert_eq!((*v.start(), *v.end()), (s.start(), s.end())),
+    );
 }
 
 /// Single coverage-guided fuzz step exercising every construct family on arbitrary bytes.

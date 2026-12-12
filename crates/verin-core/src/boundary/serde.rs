@@ -550,10 +550,14 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error>;
 }
 
-/// Exact compile-time length-set summary carried by [`StrCapPolicy`] so
+/// Sound compile-time length-set summary carried by [`StrCapPolicy`] so
 /// conjunctions (`And`) eliminate infeasible byte-length alternatives (such as
 /// `{1, 128} ∩ {130, 1} = {1}` or `([1..=2] ∪ [8..=9]) ∩ {1, 7} = {1}`) before
 /// projecting to [`StrCap`].
+///
+/// Up to 4 disjoint byte-length intervals are preserved exactly; unions with
+/// more than 4 disjoint byte intervals or disjoint character intervals
+/// conservatively merge gaps so caps always remain sound upper bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrLenCap {
     /// Explicitly unbounded string predicate.
@@ -569,7 +573,7 @@ pub enum StrLenCap {
     BytesPair(usize, usize),
     /// Sorted, disjoint, non-adjacent UTF-8 byte-length intervals (`2..=4`),
     /// retained across disjunctions so later conjunctions can prune eliminated
-    /// gaps precisely.
+    /// gaps when at most 4 byte intervals remain.
     BytesIntervals {
         /// Number of active intervals in `ranges[..count as usize]`.
         count: u8,
@@ -903,6 +907,11 @@ impl StrLenCap {
     }
 
     /// Combine two length-set summaries under logical disjunction (`Or`).
+    ///
+    /// Preserves up to 4 disjoint byte-length intervals exactly; unions with
+    /// more than 4 disjoint byte intervals or disjoint character intervals
+    /// conservatively merge gaps into a sound over-approximation (never
+    /// tighter than the true admitted length set).
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         let (Some(left), Some(right)) = (self.into_bounded(), other.into_bounded()) else {
@@ -935,8 +944,10 @@ pub trait StrCapPolicy: Predicate<str> {
     /// Wire-ingress cap enforced when deserializing owned `String` values.
     const CAP_POLICY: StrCap;
 
-    /// Exact compile-time length-set summary used to intersect conjunctions
-    /// without retaining eliminated byte-length alternatives.
+    /// Sound compile-time length-set summary used to tighten conjunctions
+    /// without dropping valid lengths (exact for single intervals, byte pairs,
+    /// and up to 4 disjoint byte intervals; conservatively merges gaps beyond
+    /// 4 byte intervals or across disjoint character intervals).
     const LEN_CAP: StrLenCap = StrLenCap::from_str_cap(Self::CAP_POLICY);
 }
 

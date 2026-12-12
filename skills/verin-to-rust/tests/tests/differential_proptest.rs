@@ -5,9 +5,9 @@
 
 use proptest::prelude::*;
 use verin_to_rust_tests::{
-    assert_carrier_equiv, assert_discount_equiv, assert_edit_span_equiv, assert_fare_tier_equiv,
-    assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv, assert_raw_json_equiv,
-    assert_source_path_equiv, fuzz_step, verin_ref,
+    SerdeErrorCause, assert_carrier_equiv, assert_discount_equiv, assert_edit_span_equiv,
+    assert_fare_tier_equiv, assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv,
+    assert_raw_json_equiv, assert_source_path_equiv, classify_serde_error, fuzz_step, verin_ref,
 };
 
 fn adversarial_string() -> impl Strategy<Value = String> {
@@ -158,5 +158,48 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_raw_json_equiv(&huge_key);
     let key_err = serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(&huge_key)
         .expect_err("200-byte key must trigger 64-byte ingress cap");
-    assert!(key_err.to_string().contains("64-byte ingress cap"), "unexpected error: {key_err}");
+    assert_eq!(classify_serde_error(&key_err), SerdeErrorCause::IngressCap);
+
+    // Anchored prefix classification: string value containing "unknown field" must
+    // classify as InvalidType, NEVER UnknownField, and distinct unknown field names stay distinct:
+    let spoof_doc = r#"{"start":"unknown field `x`","end":5}"#;
+    assert_edit_span_equiv(1, 5, spoof_doc);
+    assert_raw_json_equiv(spoof_doc);
+    let spoof_v = serde_json::from_str::<verin_ref::EditSpan>(spoof_doc).unwrap_err();
+    let spoof_s =
+        serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(spoof_doc).unwrap_err();
+    assert_eq!(classify_serde_error(&spoof_v), SerdeErrorCause::InvalidType);
+    assert_eq!(classify_serde_error(&spoof_s), SerdeErrorCause::InvalidType);
+
+    let unk_foo =
+        serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":1,"end":5,"foo":1}"#).unwrap_err();
+    let unk_bar =
+        serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":1,"end":5,"bar":1}"#).unwrap_err();
+    assert_eq!(classify_serde_error(&unk_foo), SerdeErrorCause::UnknownField("foo".to_owned()));
+    assert_eq!(classify_serde_error(&unk_bar), SerdeErrorCause::UnknownField("bar".to_owned()));
+
+    // Structured error-payload parity across numeric, string, path, closed-set, and collection raw JSON:
+    for doc in [
+        "101",
+        "0",
+        "100",
+        r#""a""#,
+        r#""A!""#,
+        r#""a\\b""#,
+        r#""coach""#,
+        "[]",
+        r#"[{"sku":1,"qty":1},{"sku":1,"qty":2}]"#,
+        r#"[{"sku":1,"qty":1},{"sku":2,"qty":2},{"sku":1,"qty":3}]"#,
+    ] {
+        assert_raw_json_equiv(doc);
+    }
+    let dup1 =
+        serde_json::from_str::<verin_ref::OrderLines>(r#"[{"sku":1,"qty":1},{"sku":1,"qty":2}]"#)
+            .unwrap_err();
+    let dup2 = serde_json::from_str::<verin_ref::OrderLines>(
+        r#"[{"sku":1,"qty":1},{"sku":2,"qty":2},{"sku":1,"qty":3}]"#,
+    )
+    .unwrap_err();
+    assert_eq!(classify_serde_error(&dup1), SerdeErrorCause::CollectionDuplicate(1));
+    assert_eq!(classify_serde_error(&dup2), SerdeErrorCause::CollectionDuplicate(2));
 }

@@ -49,12 +49,15 @@ verified functions with `verin`.
     such as `#[verin(2025-01-01..=2035-12-31)]`), and struct-level cross-field
     checks:
     - `#[verin::check(Variant, "message", exec = Self::check_fn)]` validates
-        borrowed fields *before* constructing `Self` and allows `Copy`/`Clone`
-        (add `spec = Self::spec_fn` for Z3-verified `#[verifier::type_invariant]`
-        models).
+        borrowed fields *before* constructing `Self` and embeds
+        `CheckedModelSeal`, allowing derived `Copy`/`Clone` in plain Rust only
+        when every field is `Copy` (add `spec = Self::spec_fn` for Z3-verified
+        `#[verifier::type_invariant]` models under Verus, where Verus generates
+        a verified `Clone` impl for non-`Copy` structs).
     - `#[verin::check(Variant, "message", Self::predicate_fn)]` validates
         `&Self` and embeds a `!Clone`/`!Copy` seal (`SelfRefModelSeal`) so a
-        rejected value can never escape via `Copy` or `Clone`.
+        rejected candidate cannot escape via `Copy` or derived `Clone` (module
+        code still has normal Rust private-field access).
     - Call `try_new(...)` for fail-fast construction.
     - Call `try_new_all(...)` (default cap 64) or
         `try_new_all_capped(max_errors, ...)` (effective minimum 1) to collect
@@ -62,9 +65,11 @@ verified functions with `verin`.
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
     `0.00..=1000000.00, max_scale = 2` (`Decimal`; note validation runs on the
-    parsed `Decimal`, so use quoted JSON strings for exact decimal JSON ingress
-    because unquoted JSON numbers pass through `f64` and >28 significant digits
-    round in `Decimal::from_str`), `http_url` (`Url`),
+    parsed `Decimal` carrier — unquoted JSON numbers pass through `f64`, and
+    `Decimal::from_str` rounds coefficients exceeding 28 digits including
+    scientific notation before applying the exponent, so validate a canonical
+    fixed-point lexical format before parsing when strict exact monetary
+    ingress is required), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
     (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),

@@ -78,9 +78,13 @@ as a `#[verifier::type_invariant]` under Verus.
     (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
     carriers) fall back cleanly to plain Rust with zero `vstd` in plain or
     `no_std` builds. Models with `&self` `#[verin::check]` predicates embed a
-    `!Clone`/`!Copy` `SelfRefModelSeal` so rejected candidates can never escape
-    via `Copy` or `Clone`; `Copy`/`Clone` checked models use pre-construction
-    borrowed-field `#[verin::check(..., exec = ...)]` predicates instead.
+    `!Clone`/`!Copy` `SelfRefModelSeal` that blocks `Copy` and derived `Clone`
+    on rejected candidates (code inside the declaring module still follows
+    ordinary Rust private-field visibility). Pre-construction borrowed-field
+    `#[verin::check(..., exec = ...)]` models embed `CheckedModelSeal` in plain
+    Rust, allowing derived `Copy`/`Clone` only when all fields are `Copy`
+    (while Verus builds verify a generated `Clone` impl against
+    `#[verifier::type_invariant]`).
 
 ## Crate & Module Layout
 

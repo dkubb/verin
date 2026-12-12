@@ -6,11 +6,14 @@
 //! sub-cent values.
 //!
 //! Note on JSON ingress: `verin` validates the already-parsed `Decimal`
-//! carrier. For exact cent-level JSON ingress, transmit decimals as quoted
-//! JSON strings (`"19.99"`, `"0.0099999999999999999"`): unquoted JSON numbers
-//! are converted through `serde_json`'s `f64` parser before `Decimal`
-//! validation runs, and strings exceeding `rust_decimal`'s 28 significant
-//! digits are rounded by `Decimal::from_str`.
+//! carrier. Unquoted JSON numbers pass through `serde_json`'s `f64` parser
+//! before `Decimal` validation runs, and `Decimal::from_str` rounds inputs
+//! whose coefficient exceeds 28 significant digits (including scientific
+//! notation whose unscaled coefficient exceeds 28 fractional digits before
+//! applying the exponent, such as `"0.00000000000000000000000000101e26"` ->
+//! `0.10`). For strict exact monetary ingress, enforce a canonical fixed-point
+//! lexical format (no scientific notation, bounded fractional digits) before
+//! parsing into `Decimal`.
 
 use rust_decimal::Decimal;
 
