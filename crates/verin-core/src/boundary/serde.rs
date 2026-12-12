@@ -24,8 +24,9 @@ use crate::composition::{And, Or};
 use crate::kernel::{Normalize, Predicate, Refined, Value};
 use crate::primitive::{
     AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
-    DurationAtMost, DurationInRange, EachChar, IndexBelow, LenBytes, LenBytesEither, LenChars,
-    LenEntries, LenItems, NonEmpty, NormalRelativePath, Numeric, StrRule, Within,
+    DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed,
+    IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems,
+    NonEmpty, NormalRelativePath, Numeric, StrRule, Within,
 };
 
 #[cfg(feature = "chrono-serde")]
@@ -575,6 +576,22 @@ impl<C: CharPredicate> StrCapPolicy for EachChar<C> {
 }
 
 impl StrCapPolicy for NormalRelativePath {
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
+}
+
+impl StrCapPolicy for IsTrimmed {
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
+}
+
+impl StrCapPolicy for IsAsciiTrimmed {
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
+}
+
+impl StrCapPolicy for IsAsciiUppercase {
+    const CAP_POLICY: StrCap = StrCap::Uncapped;
+}
+
+impl StrCapPolicy for IsAsciiLowercase {
     const CAP_POLICY: StrCap = StrCap::Uncapped;
 }
 

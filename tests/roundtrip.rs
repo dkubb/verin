@@ -312,6 +312,35 @@ fn string_collection_and_closed_set_json_round_trips() {
     assert_eq!(quotas.try_clone().unwrap(), quotas);
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn refined_normalized_string_predicates_round_trip_and_enforce_caps() {
+    use verin::{DomainType, Refined};
+
+    macro_rules! check_norm_refined {
+        ($name:ident, $value:literal, $($norm:ident),+) => {{
+            #[verin::domain(normalize($($norm),+), bytes(1..=8))]
+            #[derive(Debug, PartialEq, Eq)]
+            struct $name(String);
+
+            type Inner = Refined<String, <$name as DomainType>::Predicate>;
+            let val: Inner = $name::try_from($value).unwrap().into_refined();
+            assert_json_bidirectional(&val);
+            assert_json_wire_bidirectional::<Inner>(&format!(r#""{}""#, $value));
+            assert!(serde_json::from_str::<Inner>(r#""123456789""#).is_err());
+        }};
+    }
+
+    check_norm_refined!(UnicodeTrim, "a", trim);
+    check_norm_refined!(AsciiTrim, "a", trim_ascii);
+    check_norm_refined!(Upper, "A", ascii_uppercase);
+    check_norm_refined!(Lower, "a", ascii_lowercase);
+    check_norm_refined!(TrimUpper, "A", trim, ascii_uppercase);
+    check_norm_refined!(AsciiTrimUpper, "A", trim_ascii, ascii_uppercase);
+    check_norm_refined!(TrimLower, "a", trim, ascii_lowercase);
+    check_norm_refined!(AsciiTrimLower, "a", trim_ascii, ascii_lowercase);
+}
+
 #[cfg(feature = "decimal-serde")]
 #[test]
 fn decimal_text_and_json_round_trips() {
