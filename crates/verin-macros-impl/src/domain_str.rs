@@ -1523,10 +1523,10 @@ pub fn expand_string_domain_with_emit(
     let sample_hint_method = if has_custom {
         let mut hint_exprs: Vec<TokenStream> =
             args.predicates().filter_map(pred_sample_hint_expr).collect();
-        if let Some(post) = &post_pred_ty
-            && is_trimmed
-        {
-            hint_exprs.push(quote!(<#post as ::verin::StrSchemaOf>::__str_sample_hint()));
+        if let Some(post) = &post_pred_ty {
+            if is_trimmed {
+                hint_exprs.push(quote!(<#post as ::verin::StrSchemaOf>::__str_sample_hint()));
+            }
         }
         hint_exprs
             .into_iter()

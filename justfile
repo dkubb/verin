@@ -15,6 +15,10 @@ fmt-check:
 lint:
     cargo xtask lint
 
+# Check bounded workspace feature-combination compile matrix
+feature-matrix:
+    cargo xtask feature-matrix
+
 # Run unit, integration, and doc tests across workspace and xtask
 test:
     cargo xtask test

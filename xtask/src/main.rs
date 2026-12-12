@@ -54,6 +54,8 @@ enum XtaskCommand {
     FmtCheck,
     #[verin(wire = "lint")]
     Lint,
+    #[verin(wire = "feature-matrix")]
+    FeatureMatrix,
     #[verin(wire = "test")]
     Test,
     #[verin(wire = "ui-tests")]
@@ -149,6 +151,9 @@ fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
         C::FmtCheck => D::core("fmt-check", "Check rustfmt formatting across workspace and xtask"),
         C::Lint => {
             D::core("lint", "Run clippy across all-features, no-default-features, and xtask")
+        }
+        C::FeatureMatrix => {
+            D::core("feature-matrix", "Check bounded workspace feature-combination compile matrix")
         }
         C::Test => D::core(
             "test [--skip-ui]",
@@ -332,6 +337,7 @@ enum CliRequest {
     Check,
     FmtCheck,
     Lint,
+    FeatureMatrix,
     Test(TestScope),
     UiTests,
     Examples,
@@ -392,6 +398,10 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, CliError> {
         XtaskCommand::Lint => {
             ensure_no_args(cmd, rest)?;
             Ok(CliRequest::Lint)
+        }
+        XtaskCommand::FeatureMatrix => {
+            ensure_no_args(cmd, rest)?;
+            Ok(CliRequest::FeatureMatrix)
         }
         XtaskCommand::Test => match rest {
             [] => Ok(CliRequest::Test(TestScope::Full)),
@@ -539,6 +549,7 @@ fn dispatch(
         CliRequest::Check => tasks::check(root, runner),
         CliRequest::FmtCheck => tasks::fmt_check(root, runner),
         CliRequest::Lint => tasks::lint(root, runner),
+        CliRequest::FeatureMatrix => tasks::feature_matrix(root, runner),
         CliRequest::Test(scope) => tasks::test(root, scope, runner),
         CliRequest::UiTests => tasks::ui_tests(root, runner),
         CliRequest::Examples => examples::run(root, runner),
@@ -739,6 +750,7 @@ mod tests {
                 "check",
                 "fmt-check",
                 "lint",
+                "feature-matrix",
                 "ui-tests",
                 "examples",
                 "docs",
@@ -804,13 +816,14 @@ mod tests {
                 (&["check"], "check", 2),
                 (&["fmt-check"], "fmt", 2),
                 (&["lint"], "clippy", 3),
+                (&["feature-matrix"], "schemars", 6),
                 (&["test"], "test", 3),
                 (&["test", "--skip-ui"], "--skip", 3),
                 (&["ui-tests"], "compile_fail", 1),
                 (&["examples"], "--example", 2),
                 (&["doc-build"], "doc", 2),
                 (&["deny"], "deny", 1),
-                (&["msrv"], "test", 1),
+                (&["msrv"], "test", 2),
                 (&["kani"], "kani", 1),
                 (&["skill-diff"], "clippy", 2),
                 (&["mutants", "--list"], "--list", 1),
@@ -904,7 +917,7 @@ mod tests {
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
-            assert_eq!(cir.status_calls.len(), 13);
+            assert_eq!(cir.status_calls.len(), 19);
         }
     }
 }
@@ -1035,7 +1048,7 @@ mod proptests {
 
                 // Every no-arg command rejects extra args without printing usage.
                 let no_arg = [
-                    "check", "fmt-check", "lint", "ui-tests", "examples", "docs", "doc-build",
+                    "check", "fmt-check", "lint", "feature-matrix", "ui-tests", "examples", "docs", "doc-build",
                     "verify", "shell-lint", "coverage", "llms-full-check", "ci", "verus-core",
                     "verus-consumer", "verus", "plain-consumers", "consumers", "deny", "msrv",
                     "kani", "skill-diff",
@@ -1079,13 +1092,14 @@ mod proptests {
                     (&["check"], "check", 2),
                     (&["fmt-check"], "fmt", 2),
                     (&["lint"], "clippy", 3),
+                    (&["feature-matrix"], "schemars", 6),
                     (&["test"], "test", 3),
                     (&["test", "--skip-ui"], "--skip", 3),
                     (&["ui-tests"], "compile_fail", 1),
                     (&["examples"], "--example", 2),
                     (&["doc-build"], "doc", 2),
                     (&["deny"], "deny", 1),
-                    (&["msrv"], "test", 1),
+                    (&["msrv"], "test", 2),
                     (&["kani"], "kani", 1),
                     (&["skill-diff"], "clippy", 2),
                     (&["mutants", "--list"], "--list", 1),
@@ -1172,7 +1186,7 @@ mod proptests {
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
-                prop_assert_eq!(cir.status_calls.len(), 13);
+                prop_assert_eq!(cir.status_calls.len(), 19);
             }
         }
     }

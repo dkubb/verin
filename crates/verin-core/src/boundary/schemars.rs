@@ -204,11 +204,16 @@ fn decode_ref_name(encoded: &str) -> Option<String> {
     let mut raw = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            raw.push((hi << 4) | lo);
+        let pct_byte = if bytes[i] == b'%' && i + 2 < bytes.len() {
+            match (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                (Some(hi), Some(lo)) => Some((hi << 4) | lo),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(decoded_byte) = pct_byte {
+            raw.push(decoded_byte);
             i += 3;
         } else {
             raw.push(bytes[i]);
@@ -254,12 +259,15 @@ fn is_non_string_keyable_value(
     if let Some(ty) = obj.get("type").and_then(Value::as_str) {
         return matches!(ty, "object" | "array" | "null");
     }
-    if follow_ref
-        && let Some(ref_str) = obj.get("$ref").and_then(Value::as_str)
-        && let Some(name) = resolved_def_name(ref_str, ref_prefix)
-        && let Some(target) = defs.get(&name)
-    {
-        return is_non_string_keyable_value(target, defs, ref_prefix, false);
+    if follow_ref {
+        if let Some(target) = obj
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|ref_str| resolved_def_name(ref_str, ref_prefix))
+            .and_then(|name| defs.get(&name))
+        {
+            return is_non_string_keyable_value(target, defs, ref_prefix, false);
+        }
     }
     for combinator in ["anyOf", "oneOf"] {
         if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
@@ -826,10 +834,10 @@ fn model_schema_guarded_impl(
     let schema = build(generator);
     let final_state = ACTIVE_MODELS.with(|stack| stack.borrow()[entry_idx].state.clone());
     drop(guard);
-    if let ActiveModelState::Resolved(target_ref) = final_state
-        && let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix)
-    {
-        generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
+    if let ActiveModelState::Resolved(target_ref) = final_state {
+        if let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix) {
+            generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
+        }
     }
     schema
 }

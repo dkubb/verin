@@ -265,6 +265,61 @@ pub fn lint(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
     )
 }
 
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeatureSlice {
+    #[verin(wire = "no-default-features")]
+    NoDefault,
+    #[verin(wire = "serde")]
+    Serde,
+    #[verin(wire = "schemars")]
+    Schemars,
+    #[verin(wire = "proptest")]
+    Proptest,
+    #[verin(wire = "verus")]
+    Verus,
+    #[verin(wire = "all-features")]
+    AllFeatures,
+}
+
+impl FeatureSlice {
+    const fn cargo_args(self) -> &'static [&'static str] {
+        match self {
+            Self::NoDefault => &["check", "--workspace", "--all-targets", "--no-default-features"],
+            Self::Serde => {
+                &["check", "--workspace", "--no-default-features", "--features", "serde"]
+            }
+            Self::Schemars => {
+                &["check", "--workspace", "--no-default-features", "--features", "schemars"]
+            }
+            Self::Proptest => {
+                &["check", "--workspace", "--no-default-features", "--features", "proptest"]
+            }
+            Self::Verus => {
+                &["check", "--workspace", "--no-default-features", "--features", "verus"]
+            }
+            Self::AllFeatures => &["check", "--workspace", "--all-targets", "--all-features"],
+        }
+    }
+}
+
+/// Bounded workspace feature-combination compile matrix
+/// (`--no-default-features`, `serde`, `schemars`, `proptest`, `verus`, `--all-features`).
+pub fn feature_matrix(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let cargo = Program::Tool(Tool::Cargo);
+    for &slice in FeatureSlice::members() {
+        runner.run_status(
+            &cargo,
+            slice.cargo_args(),
+            &[],
+            &[],
+            StdinMode::Inherit,
+            Some(repo_root),
+        )?;
+    }
+    Ok(())
+}
+
 /// Runs unit, integration, and doc tests across all-features, no-default-features, and `xtask`.
 pub fn test(
     repo_root: &Path,
@@ -507,12 +562,22 @@ pub fn deny(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
     )
 }
 
-/// Verifies MSRV (1.85.0) on standalone `plain_consumer`.
+/// Verifies MSRV (1.85.0) on standalone `plain_consumer` and `verin-macros-impl --all-features`.
 pub fn msrv(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let cargo = Program::Tool(Tool::Cargo);
+    let msrv_env = [(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::MsrvToolchain))];
     runner.run_status(
-        &Program::Tool(Tool::Cargo),
+        &cargo,
         &["test", "--manifest-path", SubManifest::PlainConsumer.as_str()],
-        &[(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::MsrvToolchain))],
+        &msrv_env,
+        &[],
+        StdinMode::Inherit,
+        Some(repo_root),
+    )?;
+    runner.run_status(
+        &cargo,
+        &["check", "--package", "verin-macros-impl", "--all-features"],
+        &msrv_env,
         &[],
         StdinMode::Inherit,
         Some(repo_root),
@@ -682,6 +747,7 @@ pub fn skill_fuzz(
 pub fn ci(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     fmt_check(repo_root, runner)?;
     lint(repo_root, runner)?;
+    feature_matrix(repo_root, runner)?;
     verify::run(repo_root)?;
     shell_lint::run(repo_root, runner)?;
     test(repo_root, TestScope::Full, runner)?;
@@ -1108,7 +1174,8 @@ mod tests {
             }));
             vstd_dir.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "no_std_consumer v0.0.0 (/tmp/vstd-checkout/tests/no_std_consumer)\n".to_owned(),
+                stdout: "no_std_consumer v0.0.0 (/tmp/vstd-checkout/tests/no_std_consumer)\n"
+                    .to_owned(),
                 stderr: String::new(),
             }));
             plain_consumers(Path::new("/tmp/vstd-checkout"), &mut vstd_dir).unwrap();
@@ -1198,14 +1265,49 @@ mod tests {
         fn tests_plain_consumer_under_msrv_toolchain_and_propagates_errors() {
             let mut r = FakeRunner::default();
             msrv(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
             assert_eq!(
                 r.status_calls[0].envs,
+                vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]
+            );
+            assert_eq!(
+                r.status_calls[1].envs,
                 vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]
             );
 
             let mut fail = FakeRunner::default();
             fail.push_status(Err("m".to_owned()));
             assert_eq!(msrv(Path::new("/repo"), &mut fail).unwrap_err(), "m");
+
+            let mut fail2 = FakeRunner::default();
+            fail2.push_status(Ok(()));
+            fail2.push_status(Err("m2".to_owned()));
+            assert_eq!(msrv(Path::new("/repo"), &mut fail2).unwrap_err(), "m2");
+        }
+    }
+
+    mod feature_matrix {
+        use std::path::Path;
+
+        use super::super::feature_matrix;
+        use crate::cmd::test_support::FakeRunner;
+
+        #[test]
+        fn checks_all_six_feature_slices_and_propagates_errors() {
+            let mut r = FakeRunner::default();
+            feature_matrix(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 6);
+            assert!(r.status_calls[0].args.contains(&"--no-default-features".to_owned()));
+            assert!(r.status_calls[1].args.contains(&"serde".to_owned()));
+            assert!(r.status_calls[2].args.contains(&"schemars".to_owned()));
+            assert!(r.status_calls[3].args.contains(&"proptest".to_owned()));
+            assert!(r.status_calls[4].args.contains(&"verus".to_owned()));
+            assert!(r.status_calls[5].args.contains(&"--all-features".to_owned()));
+
+            let mut fail = FakeRunner::default();
+            fail.push_status(Ok(()));
+            fail.push_status(Err("fm".to_owned()));
+            assert_eq!(feature_matrix(Path::new("/repo"), &mut fail).unwrap_err(), "fm");
         }
     }
 
@@ -1455,10 +1557,10 @@ mod tests {
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 13);
+            assert_eq!(r.status_calls.len(), 19);
 
-            // Propagates failures across fmt_check, lint, test, examples, doc_build, and docs.
-            for fail_status in [0usize, 2, 5, 8, 10, 11, 12] {
+            // Propagates failures across fmt_check, lint, feature_matrix, test, examples, doc_build, and docs.
+            for fail_status in [0usize, 2, 5, 11, 14, 16, 17, 18] {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -2067,10 +2169,39 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 msrv(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
                 prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]);
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
                 prop_assert!(msrv(&root, &mut fail).is_err());
+            }
+        }
+    }
+
+    mod feature_matrix {
+        use std::path::PathBuf;
+
+        use proptest::prelude::*;
+
+        use super::super::feature_matrix;
+        use crate::cmd::test_support::FakeRunner;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 8,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn checks_all_feature_slices(seg in "[a-z]{1,8}") {
+                let root = PathBuf::from(format!("/{seg}"));
+                let mut r = FakeRunner::default();
+                feature_matrix(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 6);
+                let mut fail = FakeRunner::default();
+                fail.push_status(Err("e".to_owned()));
+                prop_assert!(feature_matrix(&root, &mut fail).is_err());
             }
         }
     }
@@ -2352,9 +2483,9 @@ mod proptests {
                 r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 ci(root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 13);
+                prop_assert_eq!(r.status_calls.len(), 19);
 
-                for fail_status in [0usize, 2, 5, 8, 10, 11, 12] {
+                for fail_status in [0usize, 2, 5, 11, 14, 16, 17, 18] {
                     let mut f = FakeRunner::default();
                     f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                     f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
