@@ -968,12 +968,20 @@ pub fn assert_discount_equiv(raw: u8) {
         (l, r) => panic!("DiscountRate mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
     let json = serde_json::to_string(&raw).unwrap_or_default();
-    let vj = serde_json::from_str::<verin_ref::DiscountRate>(&json);
-    let sj = serde_json::from_str::<standalone::DiscountRate>(&json);
-    assert_eq!(vj.is_ok(), sj.is_ok(), "DiscountRate serde mismatch on {raw}");
-    if let (Ok(vr), Ok(sr)) = (vj, sj) {
-        assert_eq!(*vr.as_inner(), raw);
-        assert_eq!(sr.get(), raw);
+    match (
+        serde_json::from_str::<verin_ref::DiscountRate>(&json),
+        serde_json::from_str::<standalone::DiscountRate>(&json),
+    ) {
+        (Ok(vr), Ok(sr)) => {
+            assert_eq!(*vr.as_inner(), raw);
+            assert_eq!(sr.get(), raw);
+        }
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "DiscountRate serde error mismatch on {raw}: {ve} vs {se}"
+        ),
+        (l, r) => panic!("DiscountRate serde mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
 }
 
@@ -1026,17 +1034,29 @@ pub fn assert_ports_equiv(raw: u16) {
     }
 
     let json = serde_json::to_string(&raw).unwrap_or_default();
-    let vpj = serde_json::from_str::<verin_ref::Port>(&json);
-    let spj = serde_json::from_str::<standalone::Port>(&json);
-    assert_eq!(vpj.is_ok(), spj.is_ok(), "Port serde mismatch on {raw}");
-    if let (Ok(vr), Ok(sr)) = (vpj, spj) {
-        assert_eq!(*vr.as_inner(), sr.get());
+    match (
+        serde_json::from_str::<verin_ref::Port>(&json),
+        serde_json::from_str::<standalone::Port>(&json),
+    ) {
+        (Ok(vr), Ok(sr)) => assert_eq!(*vr.as_inner(), sr.get()),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "Port serde error mismatch on {raw}: {ve} vs {se}"
+        ),
+        (l, r) => panic!("Port serde mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
-    let vuj = serde_json::from_str::<verin_ref::UserPort>(&json);
-    let suj = serde_json::from_str::<standalone::UserPort>(&json);
-    assert_eq!(vuj.is_ok(), suj.is_ok(), "UserPort serde mismatch on {raw}");
-    if let (Ok(vr), Ok(sr)) = (vuj, suj) {
-        assert_eq!(*vr.as_inner(), sr.get());
+    match (
+        serde_json::from_str::<verin_ref::UserPort>(&json),
+        serde_json::from_str::<standalone::UserPort>(&json),
+    ) {
+        (Ok(vr), Ok(sr)) => assert_eq!(*vr.as_inner(), sr.get()),
+        (Err(ve), Err(se)) => assert_eq!(
+            classify_serde_error(&ve),
+            classify_serde_error(&se),
+            "UserPort serde error mismatch on {raw}: {ve} vs {se}"
+        ),
+        (l, r) => panic!("UserPort serde mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
 }
 
@@ -1236,14 +1256,16 @@ pub enum SerdeErrorCause {
     Io,
     Syntax,
     Eof,
-    InvalidType,
-    InvalidValue,
+    InvalidType(String),
+    InvalidValue(String),
     InvalidLength(usize),
     UnknownField(String),
     DuplicateField(String),
     MissingField(String),
     UnknownVariant(String),
-    IngressCap,
+    StringByteCap,
+    StringCharCap,
+    SeqIngressCap,
     AboveMax(u128),
     BelowMin(u128),
     CharLen(usize),
@@ -1293,11 +1315,13 @@ fn parse_forbidden_byte_payload(rest: &str) -> Option<(usize, u8)> {
 }
 
 fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
-    if core.starts_with("invalid type: ") {
-        return Some(SerdeErrorCause::InvalidType);
+    if let Some(rest) = core.strip_prefix("invalid type: ") {
+        let unexpected = rest.split_once(", expected ").map_or(rest, |(u, _)| u);
+        return Some(SerdeErrorCause::InvalidType(unexpected.to_owned()));
     }
-    if core.starts_with("invalid value: ") {
-        return Some(SerdeErrorCause::InvalidValue);
+    if let Some(rest) = core.strip_prefix("invalid value: ") {
+        let unexpected = rest.split_once(", expected ").map_or(rest, |(u, _)| u);
+        return Some(SerdeErrorCause::InvalidValue(unexpected.to_owned()));
     }
     if let Some(rest) = core.strip_prefix("invalid length ")
         && let Some((len_str, _)) = rest.split_once(',')
@@ -1333,15 +1357,23 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     if matches!(
         core,
         "string byte length exceeds ingress cap"
-            | "string character count exceeds ingress cap"
-            | "carrier code exceeds ingress cap"
             | "Git object ID exceeds 64-byte ingress cap"
             | "fare tier wire value exceeds ingress cap"
-            | "sequence item count exceeds ingress cap"
-            | "order lines exceed 8-item ingress cap"
             | "field name exceeds 64-byte ingress cap"
     ) {
-        return Some(SerdeErrorCause::IngressCap);
+        return Some(SerdeErrorCause::StringByteCap);
+    }
+    if matches!(
+        core,
+        "string character count exceeds ingress cap" | "carrier code exceeds ingress cap"
+    ) {
+        return Some(SerdeErrorCause::StringCharCap);
+    }
+    if matches!(
+        core,
+        "sequence item count exceeds ingress cap" | "order lines exceed 8-item ingress cap"
+    ) {
+        return Some(SerdeErrorCause::SeqIngressCap);
     }
     None
 }

@@ -145,31 +145,53 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_raw_json_equiv(r#"{"business":null}"#);
     assert_raw_json_equiv(r#"{"first":null}"#);
 
-    // Oversized OrderLines with invalid 9th element must abort on cap via IgnoredAny:
+    // Oversized OrderLines with invalid 9th element must abort on SeqIngressCap via IgnoredAny:
     let nine_with_bad_tail = r#"[{"sku":1,"qty":1},{"sku":2,"qty":1},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},"bad"]"#;
     assert_raw_json_equiv(nine_with_bad_tail);
-    let err =
+    let seq_err =
         serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
             .expect_err("9th element must trigger ingress cap before LineItem decode");
-    assert!(err.to_string().contains("ingress cap"), "unexpected error: {err}");
+    assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::SeqIngressCap);
 
-    // Oversized EditSpan key must abort at 64-byte cap before echoing key in error:
+    // Oversized EditSpan key must abort at StringByteCap (strictly distinct from SeqIngressCap and StringCharCap):
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
     assert_raw_json_equiv(&huge_key);
     let key_err = serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(&huge_key)
         .expect_err("200-byte key must trigger 64-byte ingress cap");
-    assert_eq!(classify_serde_error(&key_err), SerdeErrorCause::IngressCap);
+    assert_eq!(classify_serde_error(&key_err), SerdeErrorCause::StringByteCap);
+    assert_ne!(classify_serde_error(&key_err), classify_serde_error(&seq_err));
+
+    let huge_carrier = format!("\"{}\"", "A".repeat(200));
+    assert_raw_json_equiv(&huge_carrier);
+    let char_err = serde_json::from_str::<verin_ref::CarrierCode>(&huge_carrier).unwrap_err();
+    assert_eq!(classify_serde_error(&char_err), SerdeErrorCause::StringCharCap);
+    assert_ne!(classify_serde_error(&char_err), classify_serde_error(&key_err));
 
     // Anchored prefix classification: string value containing "unknown field" must
-    // classify as InvalidType, NEVER UnknownField, and distinct unknown field names stay distinct:
+    // classify as InvalidType with payload, NEVER UnknownField, and distinct overflows stay distinct:
     let spoof_doc = r#"{"start":"unknown field `x`","end":5}"#;
     assert_edit_span_equiv(1, 5, spoof_doc);
     assert_raw_json_equiv(spoof_doc);
     let spoof_v = serde_json::from_str::<verin_ref::EditSpan>(spoof_doc).unwrap_err();
     let spoof_s =
         serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(spoof_doc).unwrap_err();
-    assert_eq!(classify_serde_error(&spoof_v), SerdeErrorCause::InvalidType);
-    assert_eq!(classify_serde_error(&spoof_s), SerdeErrorCause::InvalidType);
+    assert_eq!(
+        classify_serde_error(&spoof_v),
+        SerdeErrorCause::InvalidType("string \"unknown field `x`\"".to_owned())
+    );
+    assert_eq!(classify_serde_error(&spoof_v), classify_serde_error(&spoof_s));
+
+    let ovf_256 = serde_json::from_str::<verin_ref::DiscountRate>("256").unwrap_err();
+    let ovf_257 = serde_json::from_str::<verin_ref::DiscountRate>("257").unwrap_err();
+    assert_eq!(
+        classify_serde_error(&ovf_256),
+        SerdeErrorCause::InvalidValue("integer `256`".to_owned())
+    );
+    assert_eq!(
+        classify_serde_error(&ovf_257),
+        SerdeErrorCause::InvalidValue("integer `257`".to_owned())
+    );
+    assert_ne!(classify_serde_error(&ovf_256), classify_serde_error(&ovf_257));
 
     let unk_foo =
         serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":1,"end":5,"foo":1}"#).unwrap_err();

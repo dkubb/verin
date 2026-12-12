@@ -77,14 +77,20 @@ as a `#[verifier::type_invariant]` under Verus.
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
     carriers) fall back cleanly to plain Rust with zero `vstd` in plain or
-    `no_std` builds. Models with `&self` `#[verin::check]` predicates embed a
-    `!Clone`/`!Copy` `SelfRefModelSeal` that blocks `Copy` and derived `Clone`
-    on rejected candidates (code inside the declaring module still follows
-    ordinary Rust private-field visibility). Pre-construction borrowed-field
-    `#[verin::check(..., exec = ...)]` models embed `CheckedModelSeal` in plain
-    Rust, allowing derived `Copy`/`Clone` only when all fields are `Copy`
-    (while Verus builds verify a generated `Clone` impl against
-    `#[verifier::type_invariant]`).
+    `no_std` builds. Models with any `&self` `#[verin::check]` predicate
+    (including models that mix `&self` checks with borrowed-field checks)
+    construct a candidate embedding a `!Clone`/`!Copy` `SelfRefModelSeal` that
+    blocks `Copy` and derived `Clone` on rejected candidates (code inside the
+    declaring module still follows ordinary Rust private-field visibility).
+    Models whose checks are exclusively pre-construction borrowed-field
+    `#[verin::check(..., exec = ...)]` predicates embed `CheckedModelSeal` in
+    plain Rust, allowing derived `Copy`/`Clone` only when all fields are `Copy`
+    (while Verus builds synthesize a verified `Clone` impl against
+    `#[verifier::type_invariant]` when the struct declares `#[derive(Clone)]`
+    without `Copy`). Distinct collection `serde` codecs require
+    `WireInjective` (`SerializeRule` + `DeserializeRule`), excluding lossy
+    wire representations such as `Option<Option<T>>`, `Option<()>`, and
+    arbitrary skipped-field structs at compile time.
 
 ## Crate & Module Layout
 

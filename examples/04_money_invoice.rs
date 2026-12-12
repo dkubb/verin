@@ -7,13 +7,16 @@
 //!
 //! Note on JSON ingress: `verin` validates the already-parsed `Decimal`
 //! carrier. Unquoted JSON numbers pass through `serde_json`'s `f64` parser
-//! before `Decimal` validation runs, and `Decimal::from_str` rounds inputs
-//! whose coefficient exceeds 28 significant digits (including scientific
-//! notation whose unscaled coefficient exceeds 28 fractional digits before
-//! applying the exponent, such as `"0.00000000000000000000000000101e26"` ->
-//! `0.10`). For strict exact monetary ingress, enforce a canonical fixed-point
-//! lexical format (no scientific notation, bounded fractional digits) before
-//! parsing into `Decimal`.
+//! before `Decimal` validation runs. `rust_decimal::Decimal` uses a 96-bit
+//! signed mantissa (`|m| <= 2^96 - 1`, holding 28–29 decimal digits depending
+//! on magnitude) and a maximum scale of 28: some 29-digit integers are exact
+//! while larger integers overflow, and `Decimal::from_str` rounds fractional
+//! coefficients exceeding 28 decimal places (including scientific notation
+//! before applying the exponent, such as
+//! `"0.00000000000000000000000000101e26"` -> `0.10`). For strict exact
+//! monetary ingress, enforce a canonical fixed-point lexical format (no
+//! scientific notation, bounded fractional digits) before parsing into
+//! `Decimal`.
 
 use rust_decimal::Decimal;
 
