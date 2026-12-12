@@ -4264,3 +4264,314 @@ fn s14_3_proptest_shrink_and_schema_ref_refinements() {
         }
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn s15_3_to_10_schemars_ref_scope_type_and_generator_isolation() {
+    use schemars::generate::SchemaSettings;
+
+    fn all_settings() -> Vec<SchemaSettings> {
+        let mut out = Vec::new();
+        for base in [
+            SchemaSettings::draft2020_12(),
+            SchemaSettings::draft07(),
+            SchemaSettings::draft2020_12()
+                .with(|s| s.definitions_path = "/components/schemas".into()),
+        ] {
+            for inline in [false, true] {
+                out.push(base.clone().with(|s| s.inline_subschemas = inline));
+            }
+        }
+        out
+    }
+
+    // S15-10 (L128) & S15-7 (L111): two same-named `Node` models with transparent alias
+    // recursive key + wrapped `Never` + referenced `anyOf`/`oneOf` with `false` branch.
+    {
+        #[derive(
+            Debug,
+            Clone,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
+        #[serde(transparent)]
+        struct Alias<T>(T);
+        impl<T: schemars::JsonSchema> schemars::JsonSchema for Alias<T> {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                format!("Alias_{}", T::schema_name()).into()
+            }
+            fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                g.subschema_for::<T>()
+            }
+        }
+
+        mod other_ns {
+            #[verin::model(no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+            pub struct Node {
+                #[verin(1..=3)]
+                n: u8,
+            }
+        }
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct Node {
+            #[verin(len_entries(0..=2))]
+            items: BTreeMap<Alias<Node>, u8>,
+        }
+
+        #[verin::model(no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Outer {
+            first: other_ns::Node,
+            second: Node,
+        }
+
+        let good = json!({"first": {"n": 1}, "second": {"items": {}}});
+        let bad_swap = json!({"first": {"items": {}}, "second": {"items": {}}});
+        let bad_key = json!({"first": {"n": 1}, "second": {"items": {"k": 1}}});
+        let parsed: Outer = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), good);
+        for s in all_settings() {
+            let schema =
+                serde_json::to_value(s.into_generator().into_root_schema_for::<Outer>()).unwrap();
+            let v = jsonschema::validator_for(&schema).unwrap();
+            assert!(v.is_valid(&good), "good rejected: schema={schema}");
+            assert!(!v.is_valid(&bad_swap), "bad_swap accepted: schema={schema}");
+            assert!(!v.is_valid(&bad_key), "bad_key accepted: schema={schema}");
+        }
+
+        {
+            #[derive(
+                Debug,
+                Clone,
+                PartialEq,
+                Eq,
+                PartialOrd,
+                Ord,
+                serde::Serialize,
+                serde::Deserialize,
+                verin::Value,
+            )]
+            enum Never {}
+            impl schemars::JsonSchema for Never {
+                fn schema_name() -> std::borrow::Cow<'static, str> {
+                    "NeverS15".into()
+                }
+                fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    schemars::Schema::from(false)
+                }
+            }
+            #[derive(
+                Debug,
+                Clone,
+                PartialEq,
+                Eq,
+                PartialOrd,
+                Ord,
+                serde::Serialize,
+                serde::Deserialize,
+                verin::Value,
+            )]
+            #[serde(untagged)]
+            enum UnionNever<const ONE: bool, const REF: bool> {
+                Arr(Vec<u8>),
+                Dead(Never),
+            }
+            impl<const ONE: bool, const REF: bool> schemars::JsonSchema for UnionNever<ONE, REF> {
+                fn schema_name() -> std::borrow::Cow<'static, str> {
+                    format!("UnionNever_{ONE}_{REF}").into()
+                }
+                fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    let never =
+                        if REF { g.subschema_for::<Never>() } else { Never::json_schema(g) };
+                    let arr = Vec::<u8>::json_schema(g);
+                    schemars::Schema::try_from(
+                        json!({ (if ONE { "oneOf" } else { "anyOf" }): [arr, never] }),
+                    )
+                    .unwrap()
+                }
+            }
+            #[verin::domain(len_entries(0..=2), no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MapOf<K>(BTreeMap<K, u8>);
+
+            for s in all_settings() {
+                for schema in [
+                    serde_json::to_value(
+                        s.clone().into_generator().into_root_schema_for::<MapOf<Alias<Never>>>(),
+                    )
+                    .unwrap(),
+                    serde_json::to_value(
+                        s.clone()
+                            .into_generator()
+                            .into_root_schema_for::<MapOf<UnionNever<true, false>>>(),
+                    )
+                    .unwrap(),
+                    serde_json::to_value(
+                        s.clone()
+                            .into_generator()
+                            .into_root_schema_for::<MapOf<UnionNever<true, true>>>(),
+                    )
+                    .unwrap(),
+                    serde_json::to_value(
+                        s.clone()
+                            .into_generator()
+                            .into_root_schema_for::<MapOf<UnionNever<false, false>>>(),
+                    )
+                    .unwrap(),
+                    serde_json::to_value(
+                        s.into_generator().into_root_schema_for::<MapOf<UnionNever<false, true>>>(),
+                    )
+                    .unwrap(),
+                ] {
+                    let v = jsonschema::validator_for(&schema).unwrap();
+                    assert!(v.is_valid(&json!({})));
+                    assert!(!v.is_valid(&json!({"k": 1})));
+                }
+            }
+        }
+    }
+
+    // S15-3 (L107), S15-4 (L108), S15-5 (L109): `$id` distinct cycle tracking, branch `$id`
+    // isolation, and orphan `$ref` scope preservation.
+    {
+        #[verin::model(no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Shared {
+            #[verin(1..=5)]
+            n: u8,
+        }
+        #[derive(
+            Clone,
+            Debug,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
+        #[serde(transparent)]
+        struct ScopedKey(String);
+        impl schemars::JsonSchema for ScopedKey {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                "ScopedKey".into()
+            }
+            fn inline_schema() -> bool {
+                true
+            }
+            fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::Schema::try_from(json!({
+                    "$id": "https://example.org/key.json",
+                    "$defs": {
+                        "Shared": {"type": "string", "minLength": 1},
+                        "Word": {"type": "string", "allOf": [{"$ref": "#/$defs/Shared"}]}
+                    },
+                    "allOf": [{"$ref": "#/$defs/Shared"}],
+                    "$ref": "#/$defs/Word"
+                }))
+                .unwrap()
+            }
+        }
+        #[verin::model(no_proptest)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct ScopedRoot {
+            other: Shared,
+            #[verin(len_entries(0..=2))]
+            map: BTreeMap<ScopedKey, u8>,
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(ScopedRoot)).unwrap();
+        let v = jsonschema::validator_for(&schema).unwrap();
+        assert!(v.is_valid(&json!({"other": {"n": 1}, "map": {"A": 1}})));
+        assert!(!v.is_valid(&json!({"other": {"n": 1}, "map": {"": 1}})));
+    }
+
+    // S15-6 (L110): `if`/`then`/`else` isolation across `$ref` and sibling layers (`C=0..=9`).
+    {
+        for (base_extra, sib_extra) in [
+            (json!({"if": {"const": "A"}}), json!({"then": {"const": "A"}})),
+            (json!({"if": {"const": "A"}}), json!({"then": {"const": "B"}})),
+            (json!({"then": {"const": "B"}}), json!({"if": {"const": "A"}})),
+            (json!({"if": {"const": "A"}}), json!({"else": {"const": "A"}})),
+            (json!({"else": {"const": "A"}}), json!({"if": {"const": "A"}})),
+            (json!({"if": {"const": "A"}}), json!({"else": {"const": "B"}})),
+            (
+                json!({"if": {"const": "A"}, "then": {"const": "A"}}),
+                json!({"if": {"const": "B"}, "else": {"const": "A"}}),
+            ),
+            (
+                json!({"if": {"const": "A"}, "else": {"const": "B"}}),
+                json!({"if": {"const": "B"}, "then": {"const": "B"}}),
+            ),
+        ] {
+            let mut base = json!({"type": "string", "enum": ["A", "B"]});
+            for (k, v) in base_extra.as_object().unwrap() {
+                base.as_object_mut().unwrap().insert(k.clone(), v.clone());
+            }
+            let mut defs = serde_json::Map::new();
+            defs.insert(String::from("Base"), base);
+            let mut key = json!({"$ref": "#/$defs/Base"});
+            for (k, v) in sib_extra.as_object().unwrap() {
+                key.as_object_mut().unwrap().insert(k.clone(), v.clone());
+            }
+            let projected = serde_json::to_value(verin::__private::model_map_schemars(
+                0,
+                2,
+                &schemars::Schema::try_from(key).unwrap(),
+                &defs,
+                schemars::Schema::from(true),
+            ))
+            .unwrap();
+            let v = jsonschema::validator_for(&projected).unwrap();
+            assert!(v.is_valid(&json!({"A": 1})));
+            assert!(v.is_valid(&json!({"B": 1})));
+            assert!(!v.is_valid(&json!({"C": 1})));
+        }
+    }
+
+    // S15-8 (L112) & S15-9 (L113): non-string `minLength`/`maxLength` and `integer` / `number`
+    // / type-array overlap.
+    {
+        for (target_ty, layer_ty) in [
+            (json!("integer"), json!("number")),
+            (json!("number"), json!("integer")),
+            (json!(["integer", "null"]), json!(["number", "boolean"])),
+            (json!(["number", "boolean"]), json!(["integer", "null"])),
+            (json!(["integer", "null"]), json!("number")),
+            (json!("number"), json!(["integer", "null"])),
+            (json!(["number", "null"]), json!("integer")),
+            (json!("integer"), json!(["number", "null"])),
+        ] {
+            let mut defs = serde_json::Map::new();
+            defs.insert(
+                String::from("K"),
+                json!({"type": target_ty, "minimum": 1, "maximum": 3, "minLength": 3}),
+            );
+            let key = schemars::Schema::try_from(
+                json!({"$ref": "#/$defs/K", "type": layer_ty, "maxLength": 1}),
+            )
+            .unwrap();
+            let projected = serde_json::to_value(verin::__private::model_map_schemars(
+                0,
+                2,
+                &key,
+                &defs,
+                schemars::Schema::from(true),
+            ))
+            .unwrap();
+            let v = jsonschema::validator_for(&projected).unwrap();
+            assert!(v.is_valid(&json!({"1": 1})));
+            assert!(v.is_valid(&json!({"2": 1})));
+            assert!(v.is_valid(&json!({"3": 1})));
+            assert!(!v.is_valid(&json!({"4": 1})));
+        }
+    }
+}

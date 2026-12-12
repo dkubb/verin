@@ -88,21 +88,21 @@ All open work is externalized here and worked strictly in order.
   type)
 - [x] **S15-2 (L209):** String validation and rendering repeat work. (includes
   domain_str FromStr check-before-allocate)
-- [ ] **S15-3 (L107):** Identical reference text in two resources can be
+- [x] **S15-3 (L107):** Identical reference text in two resources can be
   mistaken for a cycle.
-- [ ] **S15-4 (L108):** Local key references in alternatives can resolve against
+- [x] **S15-4 (L108):** Local key references in alternatives can resolve against
   the enclosing model.
-- [ ] **S15-5 (L109):** Projecting a referenced key can leave the map schema
+- [x] **S15-5 (L109):** Projecting a referenced key can leave the map schema
   with an unresolved reference.
-- [ ] **S15-6 (L110):** Merging separate schema conditionals can reject a valid
+- [x] **S15-6 (L110):** Merging separate schema conditionals can reject a valid
   map key.
-- [ ] **S15-7 (L111):** A transparent wrapper around an uninhabited map key
+- [x] **S15-7 (L111):** A transparent wrapper around an uninhabited map key
   still admits names in the projected schema.
-- [ ] **S15-8 (L112):** String length limits can rule out integer and boolean
+- [x] **S15-8 (L112):** String length limits can rule out integer and boolean
   map keys.
-- [ ] **S15-9 (L113):** Overlapping integer and number constraints can reject
+- [x] **S15-9 (L113):** Overlapping integer and number constraints can reject
   every valid map key.
-- [ ] **S15-10 (L128):** Independent schema generators on one thread can
+- [x] **S15-10 (L128):** Independent schema generators on one thread can
   overwrite a sibling definition.
 - [ ] **S15-11 (L134):** Shrinking a string selector through modulo can move
   away from the first letter.
@@ -277,6 +277,15 @@ All open work is externalized here and worked strictly in order.
   disagree on nonrepresentable values.
 - [ ] **S18-22 (L130):** Downstream format annotations reject valid raw
   collection values.
+- [ ] **S18-23:** Classify non-string-keyable `type` arrays (`["array","null"]`,
+  `["object","null"]`) and post-intersection `"object"`/`"array"`/`"null"` as
+  `propertyNames: false`.
+- [ ] **S18-24:** Support polyglot `$defs`+`definitions`, non-`$defs` internal
+  pointers, `$anchor`, `$dynamicRef`, and Draft-07 `#anchor` `$id` in
+  `schemars` map-key resolution.
+- [ ] **S18-25:** Project `exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`/
+  `enum`/`const`/multi-`not` on integer/boolean map keys, `contentMediaType`+
+  `contentSchema` pairing, and Draft-07 dead `$ref` siblings.
 
 ### S19 — Constructive Generators, Shrinking & Numeric Bounds
 

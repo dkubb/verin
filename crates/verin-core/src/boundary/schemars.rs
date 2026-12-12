@@ -161,6 +161,7 @@ enum ActiveModelState {
 }
 
 struct ActiveModelEntry {
+    gen_id: usize,
     schema_id: Cow<'static, str>,
     state: ActiveModelState,
 }
@@ -168,6 +169,10 @@ struct ActiveModelEntry {
 std::thread_local! {
     static ACTIVE_MODELS: RefCell<Vec<ActiveModelEntry>> = const { RefCell::new(Vec::new()) };
     static PROBING_FALSE_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn generator_id(generator: &SchemarsGenerator) -> usize {
+    core::ptr::from_ref(generator).addr()
 }
 
 struct ActiveModelGuard;
@@ -190,8 +195,10 @@ impl Drop for FalseKeyProbeGuard {
     }
 }
 
-fn is_active_model_id(schema_id: &str) -> bool {
-    ACTIVE_MODELS.with(|stack| stack.borrow().iter().any(|e| e.schema_id.as_ref() == schema_id))
+fn is_active_model_id(gen_id: usize, schema_id: &str) -> bool {
+    ACTIVE_MODELS.with(|stack| {
+        stack.borrow().iter().any(|e| e.gen_id == gen_id && e.schema_id.as_ref() == schema_id)
+    })
 }
 
 fn is_probing_false_key(schema_id: &str) -> bool {
@@ -297,13 +304,15 @@ fn resolve_ref_in_defs<'a>(
     Some(cur)
 }
 
+type DefsScope<'a> = (&'a Map<String, Value>, &'a str);
+type VisitedRef = (usize, String);
+
 fn scope_defs_for_obj<'a>(
     obj: &'a Map<String, Value>,
-    outer_defs: &'a Map<String, Value>,
-    outer_prefix: &'a str,
-) -> Option<(&'a Map<String, Value>, &'a str)> {
+    outer: Option<DefsScope<'a>>,
+) -> Option<DefsScope<'a>> {
     if !obj.contains_key("$id") {
-        return Some((outer_defs, outer_prefix));
+        return outer;
     }
     if let Some(local) = obj.get("$defs").and_then(Value::as_object) {
         return Some((local, "#/$defs/"));
@@ -311,41 +320,56 @@ fn scope_defs_for_obj<'a>(
     obj.get("definitions").and_then(Value::as_object).map(|local| (local, "#/definitions/"))
 }
 
-fn ref_chain_targets_false(val: &Value, defs: &Map<String, Value>, ref_prefix: &str) -> bool {
-    let mut cur = val;
-    let mut cur_defs = defs;
-    let mut cur_prefix = ref_prefix;
-    let mut visited: Vec<String> = Vec::new();
-    while let Some(obj) = cur.as_object() {
-        let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) else {
-            return false;
-        };
-        if visited.iter().any(|v| v == ref_str) {
-            return false;
-        }
-        visited.push(String::from(ref_str));
-        let Some((next_defs, next_prefix)) = scope_defs_for_obj(obj, cur_defs, cur_prefix) else {
-            return false;
-        };
-        let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) else {
-            return false;
-        };
-        if target.as_bool() == Some(false) {
+fn value_has_false_ref(
+    val: &Value,
+    scope: Option<DefsScope<'_>>,
+    visited: &mut Vec<VisitedRef>,
+) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let local_scope = scope_defs_for_obj(obj, scope);
+    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
+        if ref_str == "#" {
             return true;
         }
-        cur = target;
-        cur_defs = next_defs;
-        cur_prefix = next_prefix;
+        if let Some((next_defs, next_prefix)) = local_scope {
+            if split_defs_tail(ref_str, next_prefix).is_some() {
+                let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
+                if visited.contains(&key) {
+                    return true;
+                }
+                let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) else {
+                    return true;
+                };
+                if target.as_bool() == Some(false) {
+                    return true;
+                }
+                visited.push(key);
+                let found = value_has_false_ref(target, Some((next_defs, next_prefix)), visited);
+                drop(visited.pop());
+                if found {
+                    return true;
+                }
+            }
+        }
+    }
+    for combinator in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
+            if branches.iter().any(|b| value_has_false_ref(b, local_scope, visited)) {
+                return true;
+            }
+        }
     }
     false
 }
 
 fn is_non_string_keyable_value(
     val: &Value,
-    defs: &Map<String, Value>,
-    ref_prefix: &str,
+    scope: Option<DefsScope<'_>>,
     allow_bool_false: bool,
-    visited: &mut Vec<String>,
+    allow_ref_bool_false: bool,
+    visited: &mut Vec<VisitedRef>,
 ) -> bool {
     if allow_bool_false && val.as_bool() == Some(false) {
         return true;
@@ -358,13 +382,20 @@ fn is_non_string_keyable_value(
             return true;
         }
     }
+    let local_scope = scope_defs_for_obj(obj, scope);
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        if !visited.iter().any(|v| v == ref_str) {
-            if let Some((next_defs, next_prefix)) = scope_defs_for_obj(obj, defs, ref_prefix) {
+        if let Some((next_defs, next_prefix)) = local_scope {
+            let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
+            if !visited.contains(&key) {
                 if let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) {
-                    visited.push(String::from(ref_str));
-                    let non_keyable =
-                        is_non_string_keyable_value(target, next_defs, next_prefix, false, visited);
+                    visited.push(key);
+                    let non_keyable = is_non_string_keyable_value(
+                        target,
+                        Some((next_defs, next_prefix)),
+                        allow_ref_bool_false,
+                        allow_ref_bool_false,
+                        visited,
+                    );
                     drop(visited.pop());
                     if non_keyable {
                         return true;
@@ -373,12 +404,22 @@ fn is_non_string_keyable_value(
             }
         }
     }
+    if let Some(branches) = obj.get("allOf").and_then(Value::as_array) {
+        if branches.iter().any(|b| {
+            is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
+        }) {
+            return true;
+        }
+    }
     for combinator in ["anyOf", "oneOf"] {
         if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
-            return !branches.is_empty()
+            if !branches.is_empty()
                 && branches.iter().all(|b| {
-                    is_non_string_keyable_value(b, defs, ref_prefix, allow_bool_false, visited)
-                });
+                    is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
+                })
+            {
+                return true;
+            }
         }
     }
     false
@@ -429,9 +470,102 @@ fn merge_i128_bound(base: &mut Map<String, Value>, key: &str, incoming: i128, ta
     base.insert(String::from(key), i128_to_json_bound(merged, !take_max));
 }
 
-fn push_all_of_constraint(base: &mut Map<String, Value>, key: &str, val: Value) {
-    let mut entry = Map::new();
-    entry.insert(String::from(key), val);
+const JSON_TY_NULL: u8 = 1 << 0;
+const JSON_TY_BOOL: u8 = 1 << 1;
+const JSON_TY_OBJECT: u8 = 1 << 2;
+const JSON_TY_ARRAY: u8 = 1 << 3;
+const JSON_TY_INT: u8 = 1 << 4;
+const JSON_TY_FLOAT: u8 = 1 << 5;
+const JSON_TY_NUMBER: u8 = JSON_TY_INT | JSON_TY_FLOAT;
+const JSON_TY_STRING: u8 = 1 << 6;
+
+fn json_type_name_mask(name: &str) -> u8 {
+    match name {
+        "null" => JSON_TY_NULL,
+        "boolean" => JSON_TY_BOOL,
+        "object" => JSON_TY_OBJECT,
+        "array" => JSON_TY_ARRAY,
+        "integer" => JSON_TY_INT,
+        "number" => JSON_TY_NUMBER,
+        "string" => JSON_TY_STRING,
+        _ => 0,
+    }
+}
+
+fn json_type_mask(val: &Value) -> Option<u8> {
+    match val {
+        Value::String(s) => {
+            let mask = json_type_name_mask(s);
+            (mask != 0).then_some(mask)
+        }
+        Value::Array(arr) => {
+            let mut mask = 0_u8;
+            for item in arr {
+                let bits = json_type_name_mask(item.as_str()?);
+                if bits == 0 {
+                    return None;
+                }
+                mask |= bits;
+            }
+            (mask != 0).then_some(mask)
+        }
+        _ => None,
+    }
+}
+
+fn mask_to_json_type(mask: u8) -> Option<Value> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for (name, bit) in [
+        ("null", JSON_TY_NULL),
+        ("boolean", JSON_TY_BOOL),
+        ("object", JSON_TY_OBJECT),
+        ("array", JSON_TY_ARRAY),
+        ("string", JSON_TY_STRING),
+    ] {
+        if mask & bit != 0 {
+            names.push(name);
+        }
+    }
+    if mask & JSON_TY_NUMBER == JSON_TY_NUMBER {
+        names.push("number");
+    } else if mask & JSON_TY_INT != 0 {
+        names.push("integer");
+    }
+    match names.len() {
+        0 => None,
+        1 => Some(Value::from(names[0])),
+        _ => Some(Value::Array(names.into_iter().map(Value::from).collect())),
+    }
+}
+
+fn value_contains_ref(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => map.contains_key("$ref") || map.values().any(value_contains_ref),
+        Value::Array(arr) => arr.iter().any(value_contains_ref),
+        _ => false,
+    }
+}
+
+fn attach_resource_scope(
+    dst: &mut Map<String, Value>,
+    src: &Map<String, Value>,
+    id_str: &str,
+    res_idx: usize,
+) {
+    let base = id_str.split_once('#').map_or(id_str, |(b, _)| b);
+    let sep = if base.contains('?') { '&' } else { '?' };
+    dst.insert(
+        String::from("$id"),
+        Value::String(alloc::format!("{base}{sep}verin_res={res_idx}")),
+    );
+    for key in ["$defs", "definitions"] {
+        if let Some(v) = src.get(key) {
+            dst.insert(String::from(key), v.clone());
+        }
+    }
+}
+
+fn push_all_of_object(base: &mut Map<String, Value>, entry: Map<String, Value>) {
     if let Some(Value::Array(arr)) = base.get_mut("allOf") {
         arr.push(Value::Object(entry));
     } else {
@@ -439,61 +573,93 @@ fn push_all_of_constraint(base: &mut Map<String, Value>, key: &str, val: Value) 
     }
 }
 
-fn merge_sibling_layer(base: &mut Map<String, Value>, layer: &Map<String, Value>) -> bool {
-    if let Some(layer_ty) = layer.get("type").and_then(Value::as_str) {
-        if let Some(base_ty) = base.get("type").and_then(Value::as_str) {
-            if base_ty != layer_ty {
-                return false;
+fn merge_type_field(base: &mut Map<String, Value>, layer: &Map<String, Value>) -> bool {
+    if let Some(layer_ty) = layer.get("type") {
+        if let Some(base_ty) = base.get("type") {
+            if let (Some(base_mask), Some(layer_mask)) =
+                (json_type_mask(base_ty), json_type_mask(layer_ty))
+            {
+                let Some(intersected) = mask_to_json_type(base_mask & layer_mask) else {
+                    return false;
+                };
+                base.insert(String::from("type"), intersected);
             }
         } else {
-            base.insert(String::from("type"), Value::from(layer_ty));
+            base.insert(String::from("type"), layer_ty.clone());
         }
     }
-    if let Some(n) = layer.get("minLength").and_then(Value::as_u64) {
-        merge_u64_bound(base, "minLength", n, true);
-    }
-    if let Some(n) = layer.get("maxLength").and_then(Value::as_u64) {
-        merge_u64_bound(base, "maxLength", n, false);
-    }
-    if let Some(n) = layer.get("minimum").and_then(json_int_i128) {
-        merge_i128_bound(base, "minimum", n, true);
-    }
-    if let Some(n) = layer.get("maximum").and_then(json_int_i128) {
-        merge_i128_bound(base, "maximum", n, false);
-    }
-    let is_string = base.get("type").and_then(Value::as_str) == Some("string");
-    for (k, v) in layer {
-        if matches!(
-            k.as_str(),
-            "$ref"
-                | "$id"
-                | "$defs"
-                | "definitions"
-                | "$schema"
-                | "title"
-                | "description"
-                | "type"
-                | "minLength"
-                | "maxLength"
-                | "minimum"
-                | "maximum"
-        ) {
-            continue;
+    true
+}
+
+type ResourceOwner<'a> = (&'a Map<String, Value>, &'a str);
+
+fn merge_sibling_layer(
+    base: &mut Map<String, Value>,
+    layer: &Map<String, Value>,
+    layer_res: Option<ResourceOwner<'_>>,
+    is_string: bool,
+    is_integer: bool,
+    res_counter: &mut usize,
+) {
+    if is_string {
+        if let Some(n) = layer.get("minLength").and_then(Value::as_u64) {
+            merge_u64_bound(base, "minLength", n, true);
         }
-        if !base.contains_key(k) {
-            base.insert(k.clone(), v.clone());
-        } else if is_string {
-            push_all_of_constraint(base, k, v.clone());
+        if let Some(n) = layer.get("maxLength").and_then(Value::as_u64) {
+            merge_u64_bound(base, "maxLength", n, false);
+        }
+        let mut isolated = Map::new();
+        for (k, v) in layer {
+            if matches!(
+                k.as_str(),
+                "$ref"
+                    | "$id"
+                    | "$defs"
+                    | "definitions"
+                    | "$schema"
+                    | "title"
+                    | "description"
+                    | "type"
+                    | "minLength"
+                    | "maxLength"
+                    | "minimum"
+                    | "maximum"
+            ) {
+                continue;
+            }
+            let must_isolate = matches!(k.as_str(), "if" | "then" | "else")
+                || base.contains_key(k)
+                || (layer_res.is_some() && value_contains_ref(v));
+            if must_isolate {
+                isolated.insert(k.clone(), v.clone());
+            } else {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        if !isolated.is_empty() {
+            if let Some((res_obj, res_id)) = layer_res {
+                if isolated.values().any(value_contains_ref) {
+                    attach_resource_scope(&mut isolated, res_obj, res_id, *res_counter);
+                    *res_counter += 1;
+                }
+            }
+            push_all_of_object(base, isolated);
+        }
+        return;
+    }
+    if is_integer {
+        if let Some(n) = layer.get("minimum").and_then(json_int_i128) {
+            merge_i128_bound(base, "minimum", n, true);
+        }
+        if let Some(n) = layer.get("maximum").and_then(json_int_i128) {
+            merge_i128_bound(base, "maximum", n, false);
+        }
+        if !base.contains_key("not") {
+            if let Some(not_val) = layer.get("not") {
+                base.insert(String::from("not"), not_val.clone());
+            }
         }
     }
-    let str_empty = match (
-        base.get("minLength").and_then(Value::as_u64),
-        base.get("maxLength").and_then(Value::as_u64),
-    ) {
-        (Some(lo), Some(hi)) => lo > hi,
-        _ => false,
-    };
-    !str_empty
 }
 
 fn resolve_key_object(
@@ -502,30 +668,79 @@ fn resolve_key_object(
     ref_prefix: &str,
 ) -> Option<ResolvedKey> {
     let mut cur = key_schema.as_value();
-    let mut cur_defs = defs;
-    let mut cur_prefix = ref_prefix;
-    let mut visited: Vec<String> = Vec::new();
-    let mut layers: Vec<&Map<String, Value>> = Vec::new();
+    let mut cur_scope: Option<DefsScope<'_>> = Some((defs, ref_prefix));
+    let mut cur_resource: Option<ResourceOwner<'_>> = None;
+    let mut visited: Vec<VisitedRef> = Vec::new();
+    let mut layers: Vec<(&Map<String, Value>, Option<ResourceOwner<'_>>)> = Vec::new();
     loop {
         let obj = cur.as_object()?;
+        if let Some(id_str) = obj.get("$id").and_then(Value::as_str) {
+            cur_resource = Some((obj, id_str));
+        }
         let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) else {
             let mut merged = obj.clone();
-            for layer in layers.into_iter().rev() {
-                if !merge_sibling_layer(&mut merged, layer) {
+            for &(layer, _) in layers.iter().rev() {
+                if !merge_type_field(&mut merged, layer) {
                     return Some(ResolvedKey::Uninhabited);
                 }
             }
+            let final_ty = merged.get("type").and_then(Value::as_str);
+            let is_string = final_ty == Some("string");
+            let is_integer = final_ty == Some("integer");
+            let mut res_counter = 0_usize;
+            if is_string {
+                if let Some((res_obj, res_id)) = cur_resource {
+                    merged.remove("$id");
+                    merged.remove("$defs");
+                    merged.remove("definitions");
+                    let mut target_iso = Map::new();
+                    merged.retain(|k, v| {
+                        if value_contains_ref(v) {
+                            target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if !target_iso.is_empty() {
+                        attach_resource_scope(&mut target_iso, res_obj, res_id, res_counter);
+                        res_counter += 1;
+                        push_all_of_object(&mut merged, target_iso);
+                    }
+                }
+            }
+            for (layer, layer_res) in layers.into_iter().rev() {
+                merge_sibling_layer(
+                    &mut merged,
+                    layer,
+                    layer_res,
+                    is_string,
+                    is_integer,
+                    &mut res_counter,
+                );
+            }
+            let str_empty = is_string
+                && match (
+                    merged.get("minLength").and_then(Value::as_u64),
+                    merged.get("maxLength").and_then(Value::as_u64),
+                ) {
+                    (Some(lo), Some(hi)) => lo > hi,
+                    _ => false,
+                };
+            if str_empty {
+                return Some(ResolvedKey::Uninhabited);
+            }
             return Some(ResolvedKey::Object(merged));
         };
-        if visited.iter().any(|v| v == ref_str) {
+        let (next_defs, next_prefix) = scope_defs_for_obj(obj, cur_scope)?;
+        let visit_key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
+        if visited.contains(&visit_key) {
             return None;
         }
-        visited.push(String::from(ref_str));
-        layers.push(obj);
-        let (next_defs, next_prefix) = scope_defs_for_obj(obj, cur_defs, cur_prefix)?;
+        visited.push(visit_key);
+        layers.push((obj, cur_resource));
         cur = resolve_ref_in_defs(ref_str, next_defs, next_prefix)?;
-        cur_defs = next_defs;
-        cur_prefix = next_prefix;
+        cur_scope = Some((next_defs, next_prefix));
     }
 }
 
@@ -533,9 +748,16 @@ fn key_schema_to_property_names(
     key_schema: &JsonSchemaVal,
     defs: &Map<String, Value>,
     ref_prefix: &str,
+    allow_ref_bool_false: bool,
 ) -> Option<Value> {
     let mut visited = Vec::new();
-    if is_non_string_keyable_value(key_schema.as_value(), defs, ref_prefix, true, &mut visited) {
+    if is_non_string_keyable_value(
+        key_schema.as_value(),
+        Some((defs, ref_prefix)),
+        true,
+        allow_ref_bool_false,
+        &mut visited,
+    ) {
         return Some(Value::Bool(false));
     }
     let obj = match resolve_key_object(key_schema, defs, ref_prefix)? {
@@ -1002,10 +1224,11 @@ fn model_schema_guarded_impl(
     reentrant_ref: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
     build: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
 ) -> JsonSchemaVal {
+    let gen_id = generator_id(generator);
     let existing = ACTIVE_MODELS.with(|stack| {
         let s = stack.borrow();
         s.iter()
-            .rposition(|e| e.schema_id.as_ref() == schema_id.as_ref())
+            .rposition(|e| e.gen_id == gen_id && e.schema_id.as_ref() == schema_id.as_ref())
             .map(|idx| (idx, s[idx].state.clone()))
     });
     if let Some((idx, prev)) = existing {
@@ -1045,7 +1268,7 @@ fn model_schema_guarded_impl(
     let entry_idx = ACTIVE_MODELS.with(|stack| {
         let mut s = stack.borrow_mut();
         let idx = s.len();
-        s.push(ActiveModelEntry { schema_id, state: ActiveModelState::Entered });
+        s.push(ActiveModelEntry { gen_id, schema_id, state: ActiveModelState::Entered });
         idx
     });
     let guard = ActiveModelGuard;
@@ -1126,6 +1349,7 @@ fn model_map_schemars_with_prefix(
     key_schema: &JsonSchemaVal,
     defs: &Map<String, Value>,
     ref_prefix: &str,
+    allow_ref_bool_false: bool,
     val_schema: JsonSchemaVal,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
@@ -1133,7 +1357,9 @@ fn model_map_schemars_with_prefix(
     obj.insert(String::from("minProperties"), Value::from(min_entries));
     obj.insert(String::from("maxProperties"), Value::from(max_entries));
     obj.insert(String::from("additionalProperties"), Value::from(val_schema));
-    if let Some(prop_names) = key_schema_to_property_names(key_schema, defs, ref_prefix) {
+    if let Some(prop_names) =
+        key_schema_to_property_names(key_schema, defs, ref_prefix, allow_ref_bool_false)
+    {
         obj.insert(String::from("propertyNames"), prop_names);
     }
     JsonSchemaVal::from(obj)
@@ -1148,28 +1374,38 @@ fn model_map_schemars_for_impl(
     subschema_v: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
     generator: &mut SchemarsGenerator,
 ) -> JsonSchemaVal {
-    let key_schema = if is_active_model_id(key_schema_id) {
+    let gen_id = generator_id(generator);
+    let key_schema = if is_active_model_id(gen_id, key_schema_id) {
         JsonSchemaVal::from(false)
     } else {
         subschema_k(generator)
     };
     let val_schema = subschema_v(generator);
     let ref_prefix = defs_ref_prefix(generator);
-    if ref_chain_targets_false(key_schema.as_value(), generator.definitions(), &ref_prefix)
-        && !is_probing_false_key(key_schema_id)
+    let mut probe_visited = Vec::new();
+    if value_has_false_ref(
+        key_schema.as_value(),
+        Some((generator.definitions(), &ref_prefix)),
+        &mut probe_visited,
+    ) && !is_probing_false_key(key_schema_id)
     {
         PROBING_FALSE_KEYS.with(|stack| stack.borrow_mut().push(String::from(key_schema_id)));
         let _guard = FalseKeyProbeGuard;
         let mut probe_gen = SchemarsGenerator::new(generator.settings().clone());
         let probed = probe_k(&mut probe_gen);
-        return model_map_schemars_with_prefix(
-            min_entries,
-            max_entries,
-            &probed,
-            probe_gen.definitions(),
-            &ref_prefix,
-            val_schema,
-        );
+        if key_schema_to_property_names(&probed, probe_gen.definitions(), &ref_prefix, true)
+            == Some(Value::Bool(false))
+        {
+            return model_map_schemars_with_prefix(
+                min_entries,
+                max_entries,
+                &JsonSchemaVal::from(false),
+                generator.definitions(),
+                &ref_prefix,
+                false,
+                val_schema,
+            );
+        }
     }
     model_map_schemars_with_prefix(
         min_entries,
@@ -1177,6 +1413,7 @@ fn model_map_schemars_for_impl(
         &key_schema,
         generator.definitions(),
         &ref_prefix,
+        false,
         val_schema,
     )
 }
@@ -1217,6 +1454,7 @@ pub fn model_map_schemars(
         key_schema,
         defs,
         "#/$defs/",
+        false,
         val_schema,
     )
 }
@@ -1817,6 +2055,30 @@ mod tests {
             }
         }
 
+        struct NestedProbeNode;
+
+        impl schemars::JsonSchema for NestedProbeNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("DirectSubNode")
+            }
+
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(g, |outer_g| {
+                    let mut inner_g = SchemarsGenerator::new(outer_g.settings().clone());
+                    let inner_ref = model_schema_guarded::<Self>(&mut inner_g, |ig| {
+                        let sub = ig.subschema_for::<Self>();
+                        let mut m = Map::new();
+                        m.insert(String::from("sub"), Value::from(sub));
+                        JsonSchemaVal::from(m)
+                    });
+                    let mut obj = Map::new();
+                    obj.insert(String::from("type"), Value::from("object"));
+                    obj.insert(String::from("inner"), Value::from(inner_ref));
+                    JsonSchemaVal::from(obj)
+                })
+            }
+        }
+
         #[test]
         fn breaks_root_and_defs_reentrant_cycles_and_cleans_sentinel() {
             // Root schema generation returns `#` with empty definitions.
@@ -1873,6 +2135,14 @@ mod tests {
             assert_eq!(col["again"]["$ref"], Value::from("#/definitions/DirectSubNode2"));
             assert_eq!(collide_gen.definitions()["DirectSubNode"], Value::Bool(false));
             assert_eq!(collide_gen.definitions()["DirectSubNode2"]["type"], Value::from("object"));
+
+            // S15-10 (L128): nested independent `SchemarsGenerator` on the same thread
+            // must not overwrite outer `$defs` slots even when expanding the same `schema_id`.
+            let mut iso_gen = SchemarsGenerator::default();
+            drop(iso_gen.subschema_for::<CollidingNever>());
+            drop(iso_gen.subschema_for::<NestedProbeNode>());
+            assert_eq!(iso_gen.definitions()["DirectSubNode"], Value::Bool(false));
+            assert_eq!(iso_gen.definitions()["DirectSubNode2"]["type"], Value::from("object"));
         }
     }
 
@@ -1953,6 +2223,114 @@ mod tests {
             }
         }
 
+        struct AliasKey<T>(core::marker::PhantomData<T>);
+        impl<T: schemars::JsonSchema> schemars::JsonSchema for AliasKey<T> {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Owned(alloc::format!("AliasKey_{}", T::schema_name()))
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                g.subschema_for::<T>()
+            }
+        }
+
+        struct ArrayOrNeverRef;
+        impl schemars::JsonSchema for ArrayOrNeverRef {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("ArrayOrNeverRef")
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                let never = g.subschema_for::<UninhabitedKey>();
+                let arr = serde_json::json!({"type": "array"});
+                JsonSchemaVal::try_from(serde_json::json!({"anyOf": [arr, Value::from(never)]}))
+                    .unwrap()
+            }
+        }
+
+        struct ArrayOrNeverLit;
+        impl schemars::JsonSchema for ArrayOrNeverLit {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("ArrayOrNeverLit")
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({"oneOf": [{"type": "array"}, false]}))
+                    .unwrap()
+            }
+        }
+
+        struct SiblingNode;
+        impl schemars::JsonSchema for SiblingNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("CollidingNode")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({
+                    "type": "object",
+                    "properties": {"n": {"type": "integer"}}
+                }))
+                .unwrap()
+            }
+        }
+
+        struct RecursiveAliasNode;
+        impl schemars::JsonSchema for RecursiveAliasNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("CollidingNode")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(g, |g| {
+                    model_map_schemars_for::<AliasKey<Self>, u8>(0, 2, g)
+                })
+            }
+        }
+
+        struct SharedInt;
+        impl schemars::JsonSchema for SharedInt {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("SharedCollide")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({"type": "integer"})).unwrap()
+            }
+        }
+
+        struct SharedStr;
+        impl schemars::JsonSchema for SharedStr {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("SharedCollide")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({"type": "string"})).unwrap()
+            }
+        }
+
+        struct StrOrNeverUnion;
+        impl schemars::JsonSchema for StrOrNeverUnion {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("StrOrNeverUnion")
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                let never = g.subschema_for::<UninhabitedKey>();
+                let s = g.subschema_for::<SharedStr>();
+                JsonSchemaVal::try_from(serde_json::json!({
+                    "type": "string",
+                    "anyOf": [Value::from(never), Value::from(s)]
+                }))
+                .unwrap()
+            }
+        }
+
         #[test]
         fn emits_bounded_map_schema_directly_from_generator() {
             let mut generator = SchemarsGenerator::default();
@@ -2005,6 +2383,68 @@ mod tests {
             assert_eq!(
                 ext_gen.definitions()["ExternalRecKey"]["oneOf"][1].get("propertyNames"),
                 None
+            );
+
+            // S15-7 (L111): transparent alias to `false` and referenced `anyOf`/`oneOf` with
+            // array + `false` branches emit `propertyNames: false`.
+            let mut alias_never_gen = SchemarsGenerator::default();
+            assert_eq!(
+                Value::from(model_map_schemars_for::<AliasKey<UninhabitedKey>, u8>(
+                    0,
+                    2,
+                    &mut alias_never_gen
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
+            let mut union_ref_gen = SchemarsGenerator::default();
+            assert_eq!(
+                Value::from(model_map_schemars_for::<ArrayOrNeverRef, u8>(
+                    0,
+                    2,
+                    &mut union_ref_gen
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
+            let mut union_lit_gen = SchemarsGenerator::default();
+            assert_eq!(
+                Value::from(model_map_schemars_for::<ArrayOrNeverLit, u8>(
+                    0,
+                    2,
+                    &mut union_lit_gen
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
+
+            // S15-10 (L128): two same-named `Node` models with recursive `AliasKey` map key
+            // isolate probe state and emit `propertyNames: false` under both refs and inline.
+            let mut two_node_gen = SchemarsGenerator::default();
+            drop(two_node_gen.subschema_for::<SiblingNode>());
+            drop(two_node_gen.subschema_for::<RecursiveAliasNode>());
+            assert_eq!(
+                two_node_gen.definitions()["CollidingNode"]["properties"]["n"]["type"],
+                Value::from("integer")
+            );
+            assert_eq!(
+                two_node_gen.definitions()["CollidingNode2"]["propertyNames"],
+                Value::Bool(false)
+            );
+            let inline_alias_root = Value::from(
+                schemars::generate::SchemaSettings::draft2020_12()
+                    .with(|s| s.inline_subschemas = true)
+                    .into_generator()
+                    .into_root_schema_for::<RecursiveAliasNode>(),
+            );
+            assert_eq!(inline_alias_root["propertyNames"], Value::Bool(false));
+
+            // Non-false key probed via `probe_gen` never leaks `probe_gen`'s `$defs` names
+            // back into `generator`'s `propertyNames`.
+            let mut ns_gen = SchemarsGenerator::default();
+            drop(ns_gen.subschema_for::<SharedInt>());
+            let ns_map =
+                Value::from(model_map_schemars_for::<StrOrNeverUnion, u8>(0, 2, &mut ns_gen));
+            assert_eq!(
+                ns_map["propertyNames"]["anyOf"][1]["$ref"],
+                Value::from("#/$defs/SharedCollide2")
             );
         }
     }
@@ -2856,51 +3296,380 @@ mod tests {
                 .get("propertyNames"),
                 None
             );
-            // Direct helper coverage for `ref_chain_targets_false`.
-            assert!(!super::super::ref_chain_targets_false(
-                &Value::Bool(true),
-                &chain_defs,
-                "#/$defs/"
-            ));
-            let mut non_ref_obj = Map::new();
-            non_ref_obj.insert(String::from("type"), Value::from("string"));
-            assert!(!super::super::ref_chain_targets_false(
-                &Value::Object(non_ref_obj),
-                &chain_defs,
-                "#/$defs/"
-            ));
-            let mut to_cyc = Map::new();
-            to_cyc.insert(String::from("$ref"), Value::from("#/$defs/CycA"));
-            assert!(!super::super::ref_chain_targets_false(
-                &Value::Object(to_cyc),
-                &chain_defs,
-                "#/$defs/"
-            ));
-            let mut to_orphan = Map::new();
-            to_orphan.insert(String::from("$id"), Value::from("https://example.test/d"));
-            to_orphan.insert(String::from("$ref"), Value::from("#/$defs/InProgress"));
-            assert!(!super::super::ref_chain_targets_false(
-                &Value::Object(to_orphan),
-                &chain_defs,
-                "#/$defs/"
-            ));
-            let mut to_missing = Map::new();
-            to_missing.insert(String::from("$ref"), Value::from("#/$defs/NoSuch"));
-            assert!(!super::super::ref_chain_targets_false(
-                &Value::Object(to_missing),
-                &chain_defs,
-                "#/$defs/"
-            ));
-            let mut to_false_chain = Map::new();
-            to_false_chain.insert(String::from("$ref"), Value::from("#/$defs/AliasToFalse"));
             let mut alias_to_false = Map::new();
             alias_to_false.insert(String::from("$ref"), Value::from("#/$defs/InProgress"));
             chain_defs.insert(String::from("AliasToFalse"), Value::Object(alias_to_false));
-            assert!(super::super::ref_chain_targets_false(
-                &Value::Object(to_false_chain),
-                &chain_defs,
-                "#/$defs/"
+            // Direct helper coverage for `value_has_false_ref`.
+            let chain_scope = Some((&chain_defs, "#/$defs/"));
+            let mut v = alloc::vec::Vec::new();
+            assert!(!super::super::value_has_false_ref(&Value::Bool(true), chain_scope, &mut v));
+            let mut non_ref_obj = Map::new();
+            non_ref_obj.insert(String::from("type"), Value::from("string"));
+            assert!(!super::super::value_has_false_ref(
+                &Value::Object(non_ref_obj),
+                chain_scope,
+                &mut v,
             ));
+            let mut to_cyc = Map::new();
+            to_cyc.insert(String::from("$ref"), Value::from("#/$defs/CycA"));
+            assert!(
+                super::super::value_has_false_ref(&Value::Object(to_cyc), chain_scope, &mut v,)
+            );
+            let mut to_orphan = Map::new();
+            to_orphan.insert(String::from("$id"), Value::from("https://example.test/d"));
+            to_orphan.insert(String::from("$ref"), Value::from("#/$defs/InProgress"));
+            assert!(!super::super::value_has_false_ref(
+                &Value::Object(to_orphan),
+                chain_scope,
+                &mut v,
+            ));
+            let mut to_missing = Map::new();
+            to_missing.insert(String::from("$ref"), Value::from("#/$defs/NoSuch"));
+            assert!(super::super::value_has_false_ref(
+                &Value::Object(to_missing),
+                chain_scope,
+                &mut v,
+            ));
+            let mut to_external = Map::new();
+            to_external.insert(String::from("$ref"), Value::from("https://example.test/ext"));
+            assert!(!super::super::value_has_false_ref(
+                &Value::Object(to_external),
+                chain_scope,
+                &mut v,
+            ));
+            let mut to_false_chain = Map::new();
+            to_false_chain.insert(String::from("$ref"), Value::from("#/$defs/AliasToFalse"));
+            assert!(super::super::value_has_false_ref(
+                &Value::Object(to_false_chain),
+                chain_scope,
+                &mut v,
+            ));
+            let mut any_of_false = Map::new();
+            any_of_false.insert(
+                String::from("anyOf"),
+                Value::Array(alloc::vec![
+                    serde_json::json!({"type": "array"}),
+                    serde_json::json!({"$ref": "#/$defs/AliasToFalse"}),
+                ]),
+            );
+            assert!(super::super::value_has_false_ref(
+                &Value::Object(any_of_false),
+                Some((&chain_defs, "#/$defs/")),
+                &mut v,
+            ));
+            assert!(super::super::value_has_false_ref(
+                &serde_json::json!({"$ref": "#"}),
+                Some((&chain_defs, "#/$defs/")),
+                &mut v,
+            ));
+
+            // S15-3..S15-9: resource-scoped cycles, branch `$id` isolation, orphan
+            // `$ref` preservation, conditional `if`/`then`/`else` isolation,
+            // non-string `minLength`/`maxLength`, and `integer` / `number` / array type
+            // set intersection.
+            assert_eq!(super::super::json_type_mask(&Value::from("unknown")), None);
+            assert_eq!(super::super::json_type_mask(&Value::from(42)), None);
+            assert_eq!(super::super::json_type_mask(&serde_json::json!([123])), None);
+            assert_eq!(super::super::json_type_mask(&serde_json::json!(["string", "bogus"])), None);
+            assert_eq!(super::super::json_type_mask(&serde_json::json!([])), None);
+            assert_eq!(
+                super::super::mask_to_json_type(
+                    super::super::json_type_mask(&serde_json::json!([
+                        "null", "boolean", "object", "array", "number", "string"
+                    ]))
+                    .unwrap()
+                ),
+                Some(serde_json::json!(["null", "boolean", "object", "array", "string", "number"]))
+            );
+            assert_eq!(
+                super::super::mask_to_json_type(
+                    super::super::json_type_mask(&Value::from("integer")).unwrap()
+                        & super::super::json_type_mask(&Value::from("number")).unwrap()
+                ),
+                Some(Value::from("integer"))
+            );
+            assert_eq!(super::super::mask_to_json_type(0), None);
+
+            // S15-3 (L107): same `#/$defs/Letter` fragment in two distinct resources.
+            let mut two_res_defs = Map::new();
+            two_res_defs.insert(
+                String::from("Letter"),
+                serde_json::json!({
+                    "$id": "https://example.test/other.json",
+                    "$defs": {
+                        "Letter": {"type": "string", "pattern": "^[A-Z]$", "minLength": 1, "maxLength": 1}
+                    },
+                    "$ref": "#/$defs/Letter"
+                }),
+            );
+            let two_res_key =
+                JsonSchemaVal::try_from(serde_json::json!({"$ref": "#/$defs/Letter"})).unwrap();
+            let two_res_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &two_res_key,
+                &two_res_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(two_res_map["propertyNames"]["pattern"], "^[A-Z]$");
+
+            // S15-4 (L108): local `$ref` in `anyOf`/`allOf` under `$id` does not resolve
+            // against outer `$defs`.
+            let mut outer_shared_defs = Map::new();
+            outer_shared_defs.insert(String::from("Shared"), serde_json::json!({"type": "object"}));
+            let local_anyof_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$id": "https://example.test/local.json",
+                "$defs": {"Shared": {"type": "string"}},
+                "anyOf": [{"$ref": "#/$defs/Shared"}]
+            }))
+            .unwrap();
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &local_anyof_key,
+                    &outer_shared_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+            let local_allof_nonkey = JsonSchemaVal::try_from(serde_json::json!({
+                "allOf": [{"type": "object"}]
+            }))
+            .unwrap();
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &local_allof_nonkey,
+                    &outer_shared_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
+
+            // S15-5 (L109): sibling `allOf` with local `$ref` in `$id` resource keeps its
+            // owning `$id`+`$defs` in isolated `allOf` members with non-colliding `$id`,
+            // while top-level `propertyNames` stays in root scope.
+            let orphan_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$id": "https://example.test/key.json",
+                "$defs": {
+                    "Word": {"type": "string", "allOf": [{"$ref": "#/$defs/Text"}]},
+                    "Text": {"type": "string", "minLength": 1}
+                },
+                "allOf": [{"$ref": "#/$defs/Text"}],
+                "$ref": "#/$defs/Word"
+            }))
+            .unwrap();
+            let orphan_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &orphan_key,
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert!(orphan_map["propertyNames"].get("$id").is_none());
+            assert_eq!(
+                orphan_map["propertyNames"]["allOf"][0]["$id"],
+                "https://example.test/key.json?verin_res=0"
+            );
+            assert_eq!(
+                orphan_map["propertyNames"]["allOf"][1]["$id"],
+                "https://example.test/key.json?verin_res=1"
+            );
+            let orphan_sib_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$id": "https://example.test/sib.json?v=1#frag",
+                "$defs": {
+                    "Word": {"type": "string"},
+                    "Text": {"type": "string", "minLength": 1}
+                },
+                "allOf": [{"$ref": "#/$defs/Text"}],
+                "$ref": "#/$defs/Word"
+            }))
+            .unwrap();
+            let orphan_sib_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &orphan_sib_key,
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                orphan_sib_map["propertyNames"]["allOf"][0]["$id"],
+                "https://example.test/sib.json?v=1&verin_res=0"
+            );
+            // Nested `$id` target isolates its own `$id`/`$defs` while sibling non-ref
+            // colliding keyword (`pattern`) and nested `not` stay isolated without `$id`.
+            let nested_res_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$id": "https://example.test/outer.json",
+                "$defs": {
+                    "Word": {
+                        "$id": "https://example.test/inner.json",
+                        "$defs": {"Forbidden": {"const": "bad"}},
+                        "type": "string",
+                        "pattern": "^[a-z]+$",
+                        "not": {"$ref": "#/$defs/Forbidden"}
+                    }
+                },
+                "pattern": "^[a-z]{1,4}$",
+                "not": {"const": "zz"},
+                "$ref": "#/$defs/Word"
+            }))
+            .unwrap();
+            let nested_res_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &nested_res_key,
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert!(nested_res_map["propertyNames"].get("$id").is_none());
+            assert_eq!(
+                nested_res_map["propertyNames"]["allOf"][0]["$id"],
+                "https://example.test/inner.json?verin_res=0"
+            );
+            assert!(nested_res_map["propertyNames"]["allOf"][1].get("$id").is_none());
+
+            // Delayed `type: "string"` in outer layer preserves intermediate `minLength`/
+            // `pattern`, sibling `not` on `integer` is preserved, and `anyOf`+`oneOf` checks both.
+            let mut delayed_defs = Map::new();
+            delayed_defs.insert(String::from("BaseUntyped"), serde_json::json!({}));
+            delayed_defs.insert(
+                String::from("MidConstraints"),
+                serde_json::json!({
+                    "$ref": "#/$defs/BaseUntyped",
+                    "minLength": 2,
+                    "maxLength": 4,
+                    "pattern": "^[a-z]+$"
+                }),
+            );
+            let delayed_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/MidConstraints",
+                "type": "string"
+            }))
+            .unwrap();
+            let delayed_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &delayed_key,
+                &delayed_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(delayed_map["propertyNames"]["minLength"], 2);
+            assert_eq!(delayed_map["propertyNames"]["maxLength"], 4);
+            assert_eq!(delayed_map["propertyNames"]["pattern"], "^[a-z]+$");
+
+            let mut int_sib_defs = Map::new();
+            int_sib_defs.insert(
+                String::from("IntBase"),
+                serde_json::json!({"type": "integer", "minimum": -10, "maximum": 10}),
+            );
+            let int_sib_not = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/IntBase",
+                "not": {"const": 0}
+            }))
+            .unwrap();
+            let int_sib_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &int_sib_not,
+                &int_sib_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(int_sib_map["propertyNames"]["not"]["const"], "0");
+            int_sib_defs.insert(
+                String::from("IntWithNot"),
+                serde_json::json!({"type": "integer", "minimum": -10, "maximum": 10, "not": {"const": 1}}),
+            );
+            let int_both_not = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/IntWithNot",
+                "not": {"const": 2}
+            }))
+            .unwrap();
+            let int_both_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &int_both_not,
+                &int_sib_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(int_both_map["propertyNames"]["not"]["const"], "1");
+
+            let any_plus_one = JsonSchemaVal::try_from(serde_json::json!({
+                "anyOf": [{"type": "string"}],
+                "oneOf": [{"type": "object"}]
+            }))
+            .unwrap();
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &any_plus_one,
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
+
+            // S15-6 (L110): sibling `if`/`then`/`else` stays isolated in `allOf`.
+            let mut cond_defs = Map::new();
+            cond_defs.insert(
+                String::from("BaseIf"),
+                serde_json::json!({"type": "string", "enum": ["A", "B"], "if": {"const": "A"}}),
+            );
+            let cond_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/BaseIf",
+                "then": {"const": "B"}
+            }))
+            .unwrap();
+            let cond_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &cond_key,
+                &cond_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert!(cond_map["propertyNames"].get("then").is_none());
+            assert_eq!(cond_map["propertyNames"]["allOf"][0]["then"]["const"], "B");
+
+            // S15-8 (L112) & S15-9 (L113): `minLength`/`maxLength` ignored on integers,
+            // and `integer` + `number` overlap stays `integer`.
+            let mut num_defs = Map::new();
+            num_defs.insert(
+                String::from("SmallInt"),
+                serde_json::json!({"type": "integer", "minimum": 1, "maximum": 3}),
+            );
+            let num_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/SmallInt",
+                "type": "number",
+                "minLength": 2,
+                "maxLength": 1
+            }))
+            .unwrap();
+            let num_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &num_key,
+                &num_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(num_map["propertyNames"]["enum"], serde_json::json!(["1", "2", "3"]));
+            let invalid_ty_key = JsonSchemaVal::try_from(serde_json::json!({
+                "$ref": "#/$defs/SmallInt",
+                "type": 123
+            }))
+            .unwrap();
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &invalid_ty_key,
+                    &num_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"]["enum"],
+                serde_json::json!(["1", "2", "3"])
+            );
             // Multi-segment ref and malformed prefix are not top-level def names.
             assert_eq!(super::super::resolved_def_name("#/$defs/A/properties/k", "#/$defs/"), None);
             assert_eq!(super::super::resolved_def_name("#/$defs/Word", "invalid"), None);
@@ -3776,6 +4545,30 @@ mod proptests {
             }
         }
 
+        struct PropNestedProbe;
+
+        impl schemars::JsonSchema for PropNestedProbe {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropDirectSubNode")
+            }
+
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(g, |outer_g| {
+                    let mut inner_g = SchemarsGenerator::new(outer_g.settings().clone());
+                    let inner_ref = model_schema_guarded::<Self>(&mut inner_g, |ig| {
+                        let sub = ig.subschema_for::<Self>();
+                        let mut m = Map::new();
+                        m.insert(String::from("sub"), Value::from(sub));
+                        JsonSchemaVal::from(m)
+                    });
+                    let mut obj = Map::new();
+                    obj.insert(String::from("type"), Value::from("object"));
+                    obj.insert(String::from("inner"), Value::from(inner_ref));
+                    JsonSchemaVal::from(obj)
+                })
+            }
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
@@ -3869,6 +4662,17 @@ mod proptests {
                             &draft7.definitions()["PropDirectSubNode2"]["type"],
                             &Value::from("object")
                         );
+                        let mut iso_gen = SchemarsGenerator::default();
+                        drop(iso_gen.subschema_for::<PropCollidingNever>());
+                        drop(iso_gen.subschema_for::<PropNestedProbe>());
+                        prop_assert_eq!(
+                            &iso_gen.definitions()["PropDirectSubNode"],
+                            &Value::Bool(false)
+                        );
+                        prop_assert_eq!(
+                            &iso_gen.definitions()["PropDirectSubNode2"]["type"],
+                            &Value::from("object")
+                        );
                     }
                 }
             }
@@ -3906,6 +4710,99 @@ mod proptests {
             }
             fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
                 model_schema_guarded::<Self>(g, |g| model_map_schemars_for::<Self, u8>(0, 2, g))
+            }
+        }
+
+        struct PropNever;
+        impl schemars::JsonSchema for PropNever {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropNever")
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::from(false)
+            }
+        }
+
+        struct PropAlias<T>(core::marker::PhantomData<T>);
+        impl<T: schemars::JsonSchema> schemars::JsonSchema for PropAlias<T> {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Owned(alloc::format!("PropAlias_{}", T::schema_name()))
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                g.subschema_for::<T>()
+            }
+        }
+
+        struct PropSiblingNode;
+        impl schemars::JsonSchema for PropSiblingNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropNodeCol")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(
+                    serde_json::json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
+                )
+                .unwrap()
+            }
+        }
+
+        struct PropRecAliasNode;
+        impl schemars::JsonSchema for PropRecAliasNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropNodeCol")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(g, |g| {
+                    model_map_schemars_for::<PropAlias<Self>, u8>(0, 2, g)
+                })
+            }
+        }
+
+        struct PropSharedInt;
+        impl schemars::JsonSchema for PropSharedInt {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropSharedCol")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({"type": "integer"})).unwrap()
+            }
+        }
+
+        struct PropSharedStr;
+        impl schemars::JsonSchema for PropSharedStr {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropSharedCol")
+            }
+            fn schema_id() -> Cow<'static, str> {
+                super::super::type_schema_id::<Self>()
+            }
+            fn json_schema(_: &mut SchemarsGenerator) -> JsonSchemaVal {
+                JsonSchemaVal::try_from(serde_json::json!({"type": "string"})).unwrap()
+            }
+        }
+
+        struct PropStrOrNever;
+        impl schemars::JsonSchema for PropStrOrNever {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropStrOrNever")
+            }
+            fn json_schema(g: &mut SchemarsGenerator) -> JsonSchemaVal {
+                let never = g.subschema_for::<PropNever>();
+                let s = g.subschema_for::<PropSharedStr>();
+                JsonSchemaVal::try_from(serde_json::json!({
+                    "type": "string",
+                    "anyOf": [Value::from(never), Value::from(s)]
+                }))
+                .unwrap()
             }
         }
 
@@ -3947,6 +4844,45 @@ mod proptests {
                         .into_root_schema_for::<PropRecMapKey>(),
                 );
                 prop_assert_eq!(&root_rec["propertyNames"], &Value::Bool(false));
+
+                let mut never_alias_gen = SchemarsGenerator::default();
+                let never_alias_map = Value::from(model_map_schemars_for::<PropAlias<PropNever>, u8>(
+                    min,
+                    max,
+                    &mut never_alias_gen,
+                ));
+                prop_assert_eq!(&never_alias_map["propertyNames"], &Value::Bool(false));
+
+                let mut col_gen = SchemarsGenerator::default();
+                drop(col_gen.subschema_for::<PropSiblingNode>());
+                drop(col_gen.subschema_for::<PropRecAliasNode>());
+                prop_assert_eq!(
+                    &col_gen.definitions()["PropNodeCol"]["properties"]["n"]["type"],
+                    &Value::from("integer")
+                );
+                prop_assert_eq!(
+                    &col_gen.definitions()["PropNodeCol2"]["propertyNames"],
+                    &Value::Bool(false)
+                );
+                let inline_alias = Value::from(
+                    schemars::generate::SchemaSettings::draft2020_12()
+                        .with(|s| s.inline_subschemas = true)
+                        .into_generator()
+                        .into_root_schema_for::<PropRecAliasNode>(),
+                );
+                prop_assert_eq!(&inline_alias["propertyNames"], &Value::Bool(false));
+
+                let mut ns_gen = SchemarsGenerator::default();
+                drop(ns_gen.subschema_for::<PropSharedInt>());
+                let ns_map = Value::from(model_map_schemars_for::<PropStrOrNever, u8>(
+                    min,
+                    max,
+                    &mut ns_gen,
+                ));
+                prop_assert_eq!(
+                    &ns_map["propertyNames"]["anyOf"][1]["$ref"],
+                    &Value::from("#/$defs/PropSharedCol2")
+                );
             }
         }
     }
@@ -4678,6 +5614,194 @@ mod proptests {
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(untyped_v.as_object().unwrap().get("propertyNames"), None);
+
+                // S15-3..S15-9 proptest coverage: distinct `$id` cycle keys, branch `$id`
+                // isolation, orphan `$ref` scope preservation, conditional `if`/`then`/`else`
+                // isolation, non-string `minLength`/`maxLength`, and `integer` ∩ `number`.
+                let mut two_res_defs = Map::new();
+                two_res_defs.insert(
+                    String::from("Letter"),
+                    serde_json::json!({
+                        "$id": "https://example.test/other.json",
+                        "$defs": {"Letter": {"type": "string", "pattern": "^[A-Z]$"}},
+                        "$ref": "#/$defs/Letter"
+                    }),
+                );
+                let two_res_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({"$ref": "#/$defs/Letter"})).unwrap(),
+                    &two_res_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&two_res_v["propertyNames"]["pattern"], &Value::from("^[A-Z]$"));
+
+                let mut outer_defs = Map::new();
+                outer_defs.insert(String::from("Shared"), serde_json::json!({"type": "object"}));
+                let local_any_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$id": "https://example.test/local.json",
+                        "$defs": {"Shared": {"type": "string"}},
+                        "anyOf": [{"$ref": "#/$defs/Shared"}]
+                    }))
+                    .unwrap(),
+                    &outer_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(local_any_v.as_object().unwrap().get("propertyNames"), None);
+
+                let orphan_sib_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$id": "https://example.test/sib.json",
+                        "$defs": {
+                            "Word": {"type": "string"},
+                            "Text": {"type": "string", "minLength": 1}
+                        },
+                        "allOf": [{"$ref": "#/$defs/Text"}],
+                        "$ref": "#/$defs/Word"
+                    }))
+                    .unwrap(),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &orphan_sib_v["propertyNames"]["allOf"][0]["$id"],
+                    &Value::from("https://example.test/sib.json?verin_res=0")
+                );
+                let nested_res_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$id": "https://example.test/outer.json",
+                        "$defs": {
+                            "Word": {
+                                "$id": "https://example.test/inner.json?q=1#h",
+                                "$defs": {"Forbidden": {"const": "bad"}},
+                                "type": "string",
+                                "pattern": "^[a-z]+$",
+                                "not": {"$ref": "#/$defs/Forbidden"}
+                            }
+                        },
+                        "pattern": "^[a-z]{1,4}$",
+                        "not": {"const": "zz"},
+                        "$ref": "#/$defs/Word"
+                    }))
+                    .unwrap(),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert!(nested_res_v["propertyNames"].get("$id").is_none());
+                prop_assert_eq!(
+                    &nested_res_v["propertyNames"]["allOf"][0]["$id"],
+                    &Value::from("https://example.test/inner.json?q=1&verin_res=0")
+                );
+                prop_assert!(nested_res_v["propertyNames"]["allOf"][1].get("$id").is_none());
+
+                let mut delayed_defs = Map::new();
+                delayed_defs.insert(String::from("BaseUntyped"), serde_json::json!({}));
+                delayed_defs.insert(
+                    String::from("MidC"),
+                    serde_json::json!({"$ref": "#/$defs/BaseUntyped", "minLength": 2, "maxLength": 4}),
+                );
+                let delayed_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({"$ref": "#/$defs/MidC", "type": "string"})).unwrap(),
+                    &delayed_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&delayed_v["propertyNames"]["minLength"], &Value::from(2));
+                prop_assert_eq!(&delayed_v["propertyNames"]["maxLength"], &Value::from(4));
+
+                let mut int_sib_defs = Map::new();
+                int_sib_defs.insert(
+                    String::from("IntBase"),
+                    serde_json::json!({"type": "integer", "minimum": -10, "maximum": 10}),
+                );
+                let int_sib_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({"$ref": "#/$defs/IntBase", "not": {"const": 0}})).unwrap(),
+                    &int_sib_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&int_sib_v["propertyNames"]["not"]["const"], &Value::from("0"));
+                int_sib_defs.insert(
+                    String::from("IntWithNot"),
+                    serde_json::json!({"type": "integer", "minimum": -10, "maximum": 10, "not": {"const": 1}}),
+                );
+                let int_both_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({"$ref": "#/$defs/IntWithNot", "not": {"const": 2}})).unwrap(),
+                    &int_sib_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&int_both_v["propertyNames"]["not"]["const"], &Value::from("1"));
+
+                let mut cond_defs = Map::new();
+                cond_defs.insert(
+                    String::from("BaseIf"),
+                    serde_json::json!({"type": "string", "enum": ["A", "B"], "if": {"const": "A"}}),
+                );
+                let cond_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$ref": "#/$defs/BaseIf",
+                        "then": {"const": "B"}
+                    }))
+                    .unwrap(),
+                    &cond_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert!(cond_v["propertyNames"].get("then").is_none());
+                prop_assert_eq!(&cond_v["propertyNames"]["allOf"][0]["then"]["const"], &Value::from("B"));
+
+                let mut num_defs = Map::new();
+                num_defs.insert(
+                    String::from("SmallInt"),
+                    serde_json::json!({"type": "integer", "minimum": 1, "maximum": 3}),
+                );
+                let num_overlap_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$ref": "#/$defs/SmallInt",
+                        "type": ["number", "boolean"],
+                        "minLength": 2,
+                        "maxLength": 1
+                    }))
+                    .unwrap(),
+                    &num_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &num_overlap_v["propertyNames"]["enum"],
+                    &serde_json::json!(["1", "2", "3"])
+                );
+                let union_lit_false_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::try_from(serde_json::json!({
+                        "$ref": "#/$defs/UnionLit"
+                    }))
+                    .unwrap(),
+                    &{
+                        let mut d = Map::new();
+                        d.insert(
+                            String::from("UnionLit"),
+                            serde_json::json!({"anyOf": [{"type": "array"}, false]}),
+                        );
+                        d
+                    },
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&union_lit_false_v["propertyNames"], &Value::Bool(false));
             }
         }
     }
