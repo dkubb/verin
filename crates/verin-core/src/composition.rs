@@ -56,6 +56,18 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
         B::check(value).map_err(Either::Right)?;
         Ok(())
     }
+
+    #[inline]
+    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
+        A::__check_vec_len_before_push(existing_len).map_err(Either::Left)
+    }
+
+    #[inline]
+    fn __check_after_push(value: &T) -> Result<(), Self::Error> {
+        A::__check_after_push(value).map_err(Either::Left)?;
+        B::__check_after_push(value).map_err(Either::Right)?;
+        Ok(())
+    }
 }
 
 /// Conjunctive error pair returned when both branches of [`Or<A, B>`] fail.
@@ -217,6 +229,19 @@ mod tests {
                         assert_eq!(
                             And::<IsEven, NonNegative>::check(&-4),
                             Err(Either::Right(RightErr(-4)))
+                        );
+                        assert_eq!(And::<IsEven, NonNegative>::__check_after_push(&0), Ok(()));
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::__check_after_push(&3),
+                            Err(Either::Left(LeftErr(3)))
+                        );
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::__check_after_push(&-4),
+                            Err(Either::Right(RightErr(-4)))
+                        );
+                        assert_eq!(
+                            And::<IsEven, NonNegative>::__check_vec_len_before_push(0),
+                            Ok(())
                         );
                     }
                 }
@@ -426,6 +451,22 @@ mod proptests {
                             prop_assert_eq!(
                                 And::<IsEven, NonNegative>::check(&right_fail),
                                 Err(Either::Right(RightErr(right_fail)))
+                            );
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::__check_after_push(&both_ok),
+                                Ok(())
+                            );
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::__check_after_push(&left_fail),
+                                Err(Either::Left(LeftErr(left_fail)))
+                            );
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::__check_after_push(&right_fail),
+                                Err(Either::Right(RightErr(right_fail)))
+                            );
+                            prop_assert_eq!(
+                                And::<IsEven, NonNegative>::__check_vec_len_before_push(0),
+                                Ok(())
                             );
                         }
                     }

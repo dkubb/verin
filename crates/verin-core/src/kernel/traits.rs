@@ -62,6 +62,31 @@ pub trait Predicate<T: ?Sized> {
     ///
     /// Returns [`Self::Error`] when `value` violates the invariant.
     fn check(value: &T) -> Result<(), Self::Error>;
+
+    /// Optional pre-push length check for `Vec` carriers so pushing onto a
+    /// full bounded vector fails before mutating or reallocating storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] when pushing one more element would already
+    /// violate a leading length upper bound.
+    #[doc(hidden)]
+    #[inline]
+    fn __check_vec_len_before_push(_existing_len: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Optional incremental check run by [`Refined::try_push`] immediately
+    /// after appending one element to an already-valid `Vec` carrier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] when the appended element violates the invariant.
+    #[doc(hidden)]
+    #[inline]
+    fn __check_after_push(value: &T) -> Result<(), Self::Error> {
+        Self::check(value)
+    }
 }
 
 /// Ingress canonicalizer that runs once at the untrusted boundary before

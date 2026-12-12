@@ -390,3 +390,50 @@ fn canonical_error_enums_omit_unreachable_arms_across_carriers() {
     };
     assert_eq!(ch_tag, ("ch", 0));
 }
+
+#[test]
+fn total_map_preserves_value_covariance_and_try_map_revalidates_carrier() {
+    use core::any::TypeId;
+    use core::marker::PhantomData;
+
+    use verin::{Predicate, Refined, TotalMap};
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Side {
+        #[verin(wire = "left")]
+        Left,
+        #[verin(wire = "right")]
+        Right,
+    }
+
+    fn shorten_values<'a>(m: TotalMap<Side, &'static str>) -> TotalMap<Side, &'a str> {
+        m
+    }
+
+    #[derive(Clone, Copy)]
+    struct Tag<F>(PhantomData<fn() -> F>);
+    impl<F: 'static> Value for Tag<F> {}
+
+    struct OnlyForAll;
+    impl<F: 'static> Predicate<Tag<F>> for OnlyForAll {
+        type Error = ();
+        fn check(_: &Tag<F>) -> Result<(), ()> {
+            if TypeId::of::<F>() == TypeId::of::<fn(&str)>() { Ok(()) } else { Err(()) }
+        }
+    }
+
+    type TargetRefined = Refined<Tag<fn(&'static str)>, OnlyForAll>;
+
+    let static_map = TotalMap::<Side, &'static str>::from_fn(Side::as_str);
+    let local = String::from("probe");
+    let shortened: TotalMap<Side, &str> = shorten_values(static_map);
+    assert_eq!(*shortened.get(Side::Left), "left");
+    assert_eq!(*shortened.get(Side::Right), "right");
+    assert_ne!(local, "");
+
+    let ok = Refined::<Tag<fn(&str)>, OnlyForAll>::try_new(Tag(PhantomData)).unwrap();
+    let same: Refined<Tag<fn(&str)>, OnlyForAll> = ok;
+    let rechecked: Result<TargetRefined, ()> = same.try_map(|_| Tag(PhantomData));
+    assert!(rechecked.is_err());
+}

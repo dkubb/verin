@@ -1,10 +1,10 @@
-error[E0277]: `AtomicU8` is not a `verin::Value` (immutable carrier)
+error[E0277]: `Atomic<u8>` is not a `verin::Value` (immutable carrier)
   --> tests/ui/reject_atomic_carrier.rs:13:13
    |
 13 |     let _ = Refined::<AtomicU8, Any>::try_new(AtomicU8::new(1));
    |             ^^^^^^^^^^^^^^^^^^^^^^^^ carriers inside `Refined` must have no interior mutability
    |
-   = help: the trait `Value` is not implemented for `AtomicU8`
+   = help: the trait `Value` is not implemented for `Atomic<u8>`
    = note: add `#[derive(verin::Value)]` to immutable structs; never wrap `Cell`, `RefCell`, `Mutex`, or `Atomic*`
    = help: the following other types implement trait `Value`:
              &T
@@ -22,11 +22,11 @@ note: required by a bound in `Refined`
    | pub struct Refined<T: Value, P> {
    |                       ^^^^^ required by this bound in `Refined`
 
-error[E0599]: the associated function or constant `try_new` exists for struct `Refined<AtomicU8, Any>`, but its trait bounds were not satisfied
+error[E0599]: the associated function or constant `try_new` exists for struct `Refined<Atomic<u8>, Any>`, but its trait bounds were not satisfied
   --> tests/ui/reject_atomic_carrier.rs:13:39
    |
 13 |     let _ = Refined::<AtomicU8, Any>::try_new(AtomicU8::new(1));
-   |                                       ^^^^^^^ associated function or constant cannot be called on `Refined<AtomicU8, Any>` due to unsatisfied trait bounds
+   |                                       ^^^^^^^ associated function or constant cannot be called on `Refined<Atomic<u8>, Any>` due to unsatisfied trait bounds
    |
    = note: the following trait bounds were not satisfied:
-           `AtomicU8: Value`
+           `Atomic<u8>: Value`

@@ -44,7 +44,7 @@ impl<K: Debug> Error for TotalMapError<K> {}
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct TotalMap<K: ClosedSet, V> {
     values: Vec<V>,
-    _key: PhantomData<fn() -> K>,
+    _key: PhantomData<fn(K) -> K>,
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]

@@ -363,6 +363,13 @@ fn build_distinct_tokens(
                         ) -> ::core::result::Result<(), ::verin::DuplicateError> {
                             ::verin::check_distinct_by(#items_var, #resolved_key_fn)
                         }
+
+                        #[inline]
+                        fn check_distinct_last(
+                            #items_var: &[#elem_ty],
+                        ) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            ::verin::check_distinct_last_by(#items_var, #resolved_key_fn)
+                        }
                     }
                 };
 

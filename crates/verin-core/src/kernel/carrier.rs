@@ -60,7 +60,7 @@ impl<P> Copy for PredMarker<P> {}
 #[repr(transparent)]
 pub struct Refined<T: Value, P> {
     inner: T,
-    pred: PredMarker<P>,
+    pred: PredMarker<(T, P)>,
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
@@ -90,11 +90,12 @@ vstd::prelude::verus! {
 
     /// Zero-cost `#[repr(transparent)]` wrapper guaranteeing `inner` satisfies
     /// pure predicate `P`.
+    #[verifier::reject_recursive_types(T)]
     #[verifier::reject_recursive_types(P)]
     #[repr(transparent)]
     pub struct Refined<T: Value, P> {
         inner: T,
-        pred: PredMarker<P>,
+        pred: PredMarker<(T, P)>,
     }
 
     impl<T: Value, P> Refined<T, P> {
@@ -360,10 +361,11 @@ impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
             }
         }
 
+        P::__check_vec_len_before_push(self.inner.len())?;
         let old_cap = self.inner.capacity();
         self.inner.push(item);
         let guard = RestoreOnDrop(&mut self.inner, old_cap);
-        match P::check(guard.0) {
+        match P::__check_after_push(guard.0) {
             Ok(()) => {
                 core::mem::forget(guard);
                 Ok(())
@@ -818,8 +820,12 @@ mod tests {
                 use alloc::vec;
                 use alloc::vec::Vec;
 
+                use crate::composition::{And, Either};
                 use crate::kernel::{Predicate, Refined};
-                use crate::primitive::{LenError, LenItems};
+                use crate::primitive::{
+                    Distinct, DistinctBy, DistinctChecker, DuplicateError, LenError, LenItems,
+                    check_distinct_by,
+                };
 
                 struct ExactCap1;
                 impl Predicate<Vec<u8>> for ExactCap1 {
@@ -834,11 +840,28 @@ mod tests {
                     }
                 }
 
+                struct FirstByte;
+                impl DistinctChecker<(u8, u8)> for FirstByte {
+                    fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+                        check_distinct_by(items, |p| &p.0)
+                    }
+                }
+
                 #[test]
                 fn pushes_when_valid_and_rolls_back_atomically_on_error() {
                     let mut v = Refined::<Vec<i32>, LenItems<1, 2>>::try_new(vec![1]).unwrap();
                     assert!(v.try_push(2).is_ok());
                     assert_eq!(v.as_inner(), &vec![1, 2]);
+
+                    // Full exact-capacity bounded vector rejects before reallocating (`as_ptr` unchanged).
+                    let mut exact_full =
+                        Refined::<Vec<i32>, LenItems<1, 2>>::try_new(vec![1, 2]).unwrap();
+                    let ptr_before = exact_full.as_inner().as_ptr();
+                    let cap_before = exact_full.as_inner().capacity();
+                    assert_eq!(exact_full.try_push(3), Err(LenError { actual: 3 }));
+                    assert_eq!(exact_full.as_inner().as_ptr(), ptr_before);
+                    assert_eq!(exact_full.as_inner().capacity(), cap_before);
+                    assert_eq!(exact_full.as_inner(), &vec![1, 2]);
 
                     assert_eq!(v.try_push(3), Err(LenError { actual: 3 }));
                     assert_eq!(v.as_inner(), &vec![1, 2]);
@@ -856,6 +879,37 @@ mod tests {
                         Refined::<Vec<i32>, LenItems<1, 2>>::try_new(spare).unwrap();
                     assert_eq!(with_spare.try_push(3), Err(LenError { actual: 3 }));
                     assert_eq!(with_spare.as_inner().capacity(), 4);
+
+                    // Distinct incremental push with spare capacity exercises rollback without realloc.
+                    let mut spare_d = Vec::with_capacity(4);
+                    spare_d.push(10_u8);
+                    let mut distinct_v =
+                        Refined::<Vec<u8>, And<LenItems<1, 2>, Distinct>>::try_new(spare_d)
+                            .unwrap();
+                    assert_eq!(
+                        distinct_v.try_push(10),
+                        Err(Either::Right(DuplicateError { index: 1 }))
+                    );
+                    assert_eq!(distinct_v.as_inner().capacity(), 4);
+                    assert!(distinct_v.try_push(20).is_ok());
+                    // At full length, length cap takes priority over duplicate check before pushing.
+                    assert_eq!(distinct_v.try_push(10), Err(Either::Left(LenError { actual: 3 })));
+
+                    // DistinctBy default check_distinct_last path.
+                    let mut by_v =
+                        Refined::<Vec<(u8, u8)>, DistinctBy<FirstByte>>::try_new(vec![(1, 10)])
+                            .unwrap();
+                    assert!(by_v.try_push((2, 10)).is_ok());
+                    assert_eq!(by_v.try_push((1, 99)), Err(DuplicateError { index: 2 }));
+
+                    // And<ExactCap1, Distinct> exercises both Ok and Err(Left) on post-push check.
+                    let mut left_err = Refined::<Vec<u8>, And<ExactCap1, Distinct>>::try_new(
+                        Vec::with_capacity(1),
+                    )
+                    .unwrap();
+                    assert!(left_err.try_push(7).is_ok());
+                    assert!(matches!(left_err.try_push(8), Err(Either::Left(_))));
+                    assert_eq!(left_err.as_inner(), &vec![7]);
                 }
             }
 
@@ -1503,8 +1557,32 @@ mod proptests {
 
                 use proptest::prelude::*;
 
-                use crate::kernel::Refined;
-                use crate::primitive::{LenError, LenItems};
+                use crate::composition::{And, Either};
+                use crate::kernel::{Predicate, Refined};
+                use crate::primitive::{
+                    Distinct, DistinctBy, DistinctChecker, DuplicateError, LenError, LenItems,
+                    check_distinct_by,
+                };
+
+                struct ExactCap1;
+                impl Predicate<Vec<u8>> for ExactCap1 {
+                    type Error = (usize, usize);
+
+                    fn check(v: &Vec<u8>) -> Result<(), Self::Error> {
+                        if v.len() <= 1 && v.capacity() <= 1 {
+                            Ok(())
+                        } else {
+                            Err((v.len(), v.capacity()))
+                        }
+                    }
+                }
+
+                struct FirstByte;
+                impl DistinctChecker<(u8, u8)> for FirstByte {
+                    fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+                        check_distinct_by(items, |p| &p.0)
+                    }
+                }
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -1523,10 +1601,25 @@ mod proptests {
                         prop_assert!(v.try_push(b).is_ok());
                         prop_assert_eq!(v.as_inner(), &vec![a, b]);
 
+                        let ptr_before = v.as_inner().as_ptr();
                         let cap_before = v.as_inner().capacity();
                         prop_assert_eq!(v.try_push(c), Err(LenError { actual: 3 }));
                         prop_assert_eq!(v.as_inner(), &vec![a, b]);
+                        prop_assert_eq!(v.as_inner().as_ptr(), ptr_before);
                         prop_assert_eq!(v.as_inner().capacity(), cap_before);
+
+                        let mut tight = Refined::<Vec<u8>, ExactCap1>::try_new(vec![1]).unwrap();
+                        prop_assert!(tight.try_push(2).is_err());
+                        prop_assert_eq!(tight.as_inner().capacity(), 1);
+                        prop_assert!(ExactCap1::check(&Vec::with_capacity(2)).is_err());
+
+                        let mut left_err = Refined::<Vec<u8>, And<ExactCap1, Distinct>>::try_new(
+                            Vec::with_capacity(1),
+                        )
+                        .unwrap();
+                        prop_assert!(left_err.try_push(1).is_ok());
+                        prop_assert!(matches!(left_err.try_push(2), Err(Either::Left(_))));
+                        prop_assert_eq!(left_err.as_inner().capacity(), 1);
 
                         let mut spare = Vec::with_capacity(4);
                         spare.push(a);
@@ -1535,6 +1628,30 @@ mod proptests {
                             Refined::<Vec<i32>, LenItems<1, 2>>::try_new(spare).unwrap();
                         prop_assert_eq!(with_spare.try_push(c), Err(LenError { actual: 3 }));
                         prop_assert_eq!(with_spare.as_inner().capacity(), 4);
+
+                        let mut spare_d = Vec::with_capacity(4);
+                        spare_d.push(a);
+                        let mut distinct_v =
+                            Refined::<Vec<i32>, And<LenItems<1, 2>, Distinct>>::try_new(spare_d)
+                                .unwrap();
+                        prop_assert_eq!(
+                            distinct_v.try_push(a),
+                            Err(Either::Right(DuplicateError { index: 1 }))
+                        );
+                        prop_assert_eq!(distinct_v.as_inner().capacity(), 4);
+                        let other = a.wrapping_add(1);
+                        prop_assert!(distinct_v.try_push(other).is_ok());
+                        prop_assert_eq!(
+                            distinct_v.try_push(a),
+                            Err(Either::Left(LenError { actual: 3 }))
+                        );
+
+                        let mut by_v = Refined::<Vec<(u8, u8)>, DistinctBy<FirstByte>>::try_new(
+                            vec![(1, 0)],
+                        )
+                        .unwrap();
+                        prop_assert!(by_v.try_push((2, 0)).is_ok());
+                        prop_assert_eq!(by_v.try_push((1, 1)), Err(DuplicateError { index: 2 }));
                     }
                 }
             }

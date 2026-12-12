@@ -41,7 +41,7 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 
 | File | Directive | Count | Purpose |
 | --- | --- | --- | --- |
-| `crates/verin-core/src/kernel/carrier.rs` | `verifier::external_body` (`PredMarker`, `PredMarker::new`, `PredMarker::clone`) | 3 | Zero-sized `PhantomData<fn(P) -> P>` invariant marker bridging variance into `#[repr(transparent)] Refined<T, P>` |
+| `crates/verin-core/src/kernel/carrier.rs` | `verifier::external_body` (`PredMarker`, `PredMarker::new`, `PredMarker::clone`) | 3 | Zero-sized `PhantomData<fn(P) -> P>` invariant marker bridging `(T, P)` invariance into `#[repr(transparent)] Refined<T, P>` and `K` invariance into `TotalMap<K, V>` |
 | `crates/verin-core/src/kernel/traits.rs` | `verifier::external_body` (`force_gate`) | 1 | Compile-time-only const evaluation of `Gate::VALID` (`let () = G::VALID`) |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`, `ExAnd`, `ExStrRule`, `ExEachChar`, `ExCharOr`) | 7 | Zero-sized compile-time gate/combinator markers holding `PhantomData<fn() -> T>` |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExSealedImplies`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | 6 | Trait bridges for Layer 0–1 traits declared outside `verus!` |

@@ -16,7 +16,7 @@ pub use bytes::bytes_eq;
 pub use closed_set::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSet, ClosedSetError};
 pub use collection::{
     Distinct, DistinctBy, DistinctChecker, DuplicateError, LenEntries, LenError, LenItems,
-    MapCarrier, NonEmptyGate, NonEmptyVec, SeqCarrier, check_distinct_by,
+    MapCarrier, NonEmptyGate, NonEmptyVec, SeqCarrier, check_distinct_by, check_distinct_last_by,
 };
 pub use duration::{
     DURATION_MAX_NANOS, DurationAboveMax, DurationAtLeast, DurationAtMost, DurationBelowMin,

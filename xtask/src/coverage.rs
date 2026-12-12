@@ -219,12 +219,6 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
     let branches = PassingTrackedAxis::parse_from_raw(&totals.branches)
         .map_err(|e| failures.push(format!("branches: {e}")));
 
-    if let (Ok(regions), Ok(functions), Ok(lines), Ok(branches)) =
-        (regions, functions, lines, branches)
-    {
-        return Ok(PassingCoverageTotals { regions, functions, lines, branches });
-    }
-
     let mut offending_files = Vec::new();
     for file in entry.files.as_inner() {
         let s = &file.summary;
@@ -240,7 +234,18 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
         }
     }
 
-    let mut msg = format!("coverage gate FAILED:\n  {}", failures.join("\n  "));
+    if offending_files.is_empty()
+        && let (Ok(regions), Ok(functions), Ok(lines), Ok(branches)) =
+            (regions, functions, lines, branches)
+    {
+        return Ok(PassingCoverageTotals { regions, functions, lines, branches });
+    }
+
+    let mut msg = if failures.is_empty() {
+        String::from("coverage gate FAILED: per-file misses reported despite passing totals")
+    } else {
+        format!("coverage gate FAILED:\n  {}", failures.join("\n  "))
+    };
     if !offending_files.is_empty() {
         msg.push_str("\noffending files:\n");
         msg.push_str(&offending_files.join("\n"));
@@ -437,6 +442,55 @@ mod tests {
                 );
             let err_b = run_with_json(&missed_b).unwrap_err();
             assert!(err_b.contains("branches:") && err_b.contains("crates/verin-core/src/lib.rs"));
+
+            // Synthetic contradiction: file-only misses on all 4 axes in both file positions
+            // must fail even when aggregate totals claim 100.00%.
+            let two_files_ok = PASSING_JSON.replace(
+                r#""files": ["#,
+                r#""files": [{
+                    "filename": "crates/verin-core/src/a.rs",
+                    "summary": {
+                        "regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100.0 },
+                        "functions": { "count": 20,  "covered": 20,  "percent": 100.0 },
+                        "lines":     { "count": 80,  "covered": 80,  "percent": 100.0 },
+                        "branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }
+                    }
+                },"#,
+            );
+            assert!(run_with_json(&two_files_ok).is_ok());
+            for (from, to) in [
+                (
+                    r#""regions":   { "count": 100, "covered": 100, "notcovered": 0, "percent": 100.0 }"#,
+                    r#""regions":   { "count": 100, "covered": 99,  "notcovered": 1, "percent": 99.0 }"#,
+                ),
+                (
+                    r#""functions": { "count": 20,  "covered": 20,  "percent": 100.0 }"#,
+                    r#""functions": { "count": 20,  "covered": 19,  "percent": 95.0 }"#,
+                ),
+                (
+                    r#""lines":     { "count": 80,  "covered": 80,  "percent": 100.0 }"#,
+                    r#""lines":     { "count": 80,  "covered": 79,  "percent": 98.75 }"#,
+                ),
+                (
+                    r#""branches":  { "count": 12,  "covered": 12,  "notcovered": 0, "percent": 100.0 }"#,
+                    r#""branches":  { "count": 12,  "covered": 11,  "notcovered": 1, "percent": 91.67 }"#,
+                ),
+            ] {
+                let first_miss = two_files_ok.replacen(from, to, 1);
+                let err_first = run_with_json(&first_miss).unwrap_err();
+                assert!(
+                    err_first.contains("per-file misses")
+                        && err_first.contains("crates/verin-core/src/a.rs")
+                );
+                let idx = two_files_ok.rfind(from).unwrap();
+                let mut second_miss = two_files_ok.clone();
+                second_miss.replace_range(idx..idx + from.len(), to);
+                let err_second = run_with_json(&second_miss).unwrap_err();
+                assert!(
+                    err_second.contains("per-file misses")
+                        && err_second.contains("crates/verin-core/src/lib.rs")
+                );
+            }
 
             // Zero covered (covered=0 of N), zero total count (vacuous), and sub-100% with 0 missed.
             let zero_cov_axis = PASSING_JSON.replace(
@@ -684,6 +738,12 @@ mod proptests {
                 let b_sum = (r_ok, f_ok, l_ok, b_bad);
                 let err_b = run_json(make_json(b_sum, b_sum)).unwrap_err();
                 prop_assert!(err_b.contains("branches:") && err_b.contains("offending files:"));
+
+                // File-only misses with passing totals must be rejected on every axis.
+                for bad_file_sum in [r_sum, f_sum, l_sum, b_sum] {
+                    let err = run_json(make_json(bad_file_sum, ok_sum)).unwrap_err();
+                    prop_assert!(err.contains("per-file misses") && err.contains("offending files:"));
+                }
 
                 // Zero covered, vacuous 0 total, and sub-100% with 0 missed.
                 prop_assert!(run_json(make_json(ok_sum, (r_ok, (functions, 0, 0.0), l_ok, b_ok))).is_err());

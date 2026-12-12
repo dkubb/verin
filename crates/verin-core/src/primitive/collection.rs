@@ -147,6 +147,15 @@ impl<T, const MIN: usize, const MAX: usize> Predicate<Vec<T>> for LenItems<MIN, 
         }
         Ok(())
     }
+
+    #[inline]
+    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
+        force_gate::<LenGate<MIN, MAX>>();
+        if existing_len >= MAX {
+            return Err(LenError { actual: existing_len.saturating_add(1) });
+        }
+        Ok(())
+    }
 }
 
 /// Predicate requiring `MIN <= map.len() <= MAX` for a [`BTreeMap`].
@@ -175,6 +184,21 @@ pub trait DistinctChecker<T> {
     ///
     /// Returns [`DuplicateError`] pointing to the first duplicate item index.
     fn check_distinct(items: &[T]) -> Result<(), DuplicateError>;
+
+    /// Verify appending the final element to an already-distinct prefix
+    /// preserves uniqueness.
+    ///
+    /// Defaults to [`Self::check_distinct`]; generated key-projection checkers
+    /// override this to compare only the new tail against the existing prefix
+    /// without rebuilding a scratch `BTreeSet`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DuplicateError`] pointing to the duplicate item index.
+    #[inline]
+    fn check_distinct_last(items: &[T]) -> Result<(), DuplicateError> {
+        Self::check_distinct(items)
+    }
 }
 
 /// Check that every item in `items` produces a unique key under `key_fn`.
@@ -201,6 +225,33 @@ where
     Ok(())
 }
 
+/// Check that the last element in `items` does not collide with any earlier
+/// element under `key_fn`, assuming `items[..items.len() - 1]` is already
+/// distinct.
+///
+/// Performs zero heap allocations and runs in `O(n)` comparisons against the
+/// newly appended element's key.
+///
+/// # Errors
+///
+/// Returns [`DuplicateError`] pointing to `items.len() - 1` when the last
+/// element collides with an earlier element.
+pub fn check_distinct_last_by<T, K: Ord + ?Sized, F>(
+    items: &[T],
+    key_fn: F,
+) -> Result<(), DuplicateError>
+where
+    F: Fn(&T) -> &K,
+{
+    if let Some((tail, prefix)) = items.split_last() {
+        let tail_key = key_fn(tail);
+        if prefix.iter().any(|existing| key_fn(existing) == tail_key) {
+            return Err(DuplicateError { index: prefix.len() });
+        }
+    }
+    Ok(())
+}
+
 /// Predicate requiring all items in a `Vec<T>` to have distinct keys according
 /// to `C: DistinctChecker<T>`.
 pub struct DistinctBy<C>(PhantomData<fn() -> C>);
@@ -211,6 +262,11 @@ impl<T, C: DistinctChecker<T>> Predicate<Vec<T>> for DistinctBy<C> {
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {
         C::check_distinct(value.as_slice())
+    }
+
+    #[inline]
+    fn __check_after_push(value: &Vec<T>) -> Result<(), Self::Error> {
+        C::check_distinct_last(value.as_slice())
     }
 }
 
@@ -223,6 +279,11 @@ impl<T: Ord> Predicate<Vec<T>> for Distinct {
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {
         check_distinct_by(value.as_slice(), |item| item)
+    }
+
+    #[inline]
+    fn __check_after_push(value: &Vec<T>) -> Result<(), Self::Error> {
+        check_distinct_last_by(value.as_slice(), |item| item)
     }
 }
 
@@ -260,6 +321,25 @@ mod tests {
         fn rejects_first_duplicate_index() {
             assert_eq!(
                 check_distinct_by(&[(1, 10), (2, 20), (1, 30), (2, 40)], first_key),
+                Err(DuplicateError { index: 2 })
+            );
+        }
+    }
+
+    mod check_distinct_last_by {
+        use super::{DuplicateError, check_distinct_last_by, first_key};
+
+        #[test]
+        fn checks_tail_against_prefix_only() {
+            assert_eq!(check_distinct_last_by(&[], first_key), Ok(()));
+            assert_eq!(check_distinct_last_by(&[(1, 10)], first_key), Ok(()));
+            assert_eq!(check_distinct_last_by(&[(1, 10), (2, 10), (3, 20)], first_key), Ok(()));
+            assert_eq!(
+                check_distinct_last_by(&[(1, 10), (2, 20), (1, 30)], first_key),
+                Err(DuplicateError { index: 2 })
+            );
+            assert_eq!(
+                check_distinct_last_by(&[(1, 10), (2, 20), (2, 30)], first_key),
                 Err(DuplicateError { index: 2 })
             );
         }
@@ -462,6 +542,38 @@ mod proptests {
                     check_distinct_by(&dup, first_key),
                     Err(DuplicateError { index: 4 })
                 );
+            }
+        }
+    }
+
+    mod check_distinct_last_by {
+        use proptest::prelude::*;
+
+        use super::{DuplicateError, Vec, check_distinct_last_by, first_key};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_tail_membership_against_prefix(
+                prefix_keys in proptest::collection::btree_set(0_u8..16, 0..8),
+                tail_key in 0_u8..16,
+                tail_val in any::<u8>(),
+            ) {
+                let mut items: Vec<(u8, u8)> = prefix_keys.iter().map(|&k| (k, 0)).collect();
+                let expected = if prefix_keys.contains(&tail_key) {
+                    Err(DuplicateError { index: items.len() })
+                } else {
+                    Ok(())
+                };
+                items.push((tail_key, tail_val));
+                prop_assert_eq!(check_distinct_last_by(&items, first_key), expected);
+                prop_assert_eq!(check_distinct_last_by(&[], first_key), Ok(()));
+                prop_assert_eq!(check_distinct_last_by(&[(tail_key, tail_val)], first_key), Ok(()));
             }
         }
     }

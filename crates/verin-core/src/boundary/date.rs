@@ -1,10 +1,10 @@
 //! Quarantined `chrono::NaiveDate` range predicates.
 //!
-//! Dates are compared via `chrono::Datelike::num_days_from_ce` against
+//! Dates are compared with precomputed calendar endpoints from
 //! compile-time validated CE day bounds.
 
 #[cfg(feature = "chrono")]
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
@@ -252,11 +252,10 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Predicate<NaiveDate>
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
         force_gate::<DateRangeGate<MIN_DAYS, MAX_DAYS>>();
-        let days = value.num_days_from_ce();
-        if days < MIN_DAYS {
+        if *value < const { NaiveDate::from_num_days_from_ce_opt(MIN_DAYS).expect("gated date") } {
             return Err(RangeError::BelowMin { value: *value });
         }
-        if days > MAX_DAYS {
+        if *value > const { NaiveDate::from_num_days_from_ce_opt(MAX_DAYS).expect("gated date") } {
             return Err(RangeError::AboveMax { value: *value });
         }
         Ok(())
@@ -274,7 +273,7 @@ impl<const MIN_DAYS: i32> Predicate<NaiveDate> for DateAtLeast<MIN_DAYS> {
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
         force_gate::<DateBoundGate<MIN_DAYS>>();
-        if value.num_days_from_ce() < MIN_DAYS {
+        if *value < const { NaiveDate::from_num_days_from_ce_opt(MIN_DAYS).expect("gated date") } {
             return Err(BelowMin { value: *value });
         }
         Ok(())
@@ -292,7 +291,7 @@ impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
         force_gate::<DateBoundGate<MAX_DAYS>>();
-        if value.num_days_from_ce() > MAX_DAYS {
+        if *value > const { NaiveDate::from_num_days_from_ce_opt(MAX_DAYS).expect("gated date") } {
             return Err(AboveMax { value: *value });
         }
         Ok(())

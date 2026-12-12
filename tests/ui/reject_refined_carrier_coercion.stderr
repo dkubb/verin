@@ -1,0 +1,8 @@
+error[E0308]: mismatched types
+  --> tests/ui/reject_refined_carrier_coercion.rs:19:5
+   |
+19 |     v
+   |     ^ one type is more general than the other
+   |
+   = note: expected struct `Refined<Tag<fn(&str)>, OnlyForAll>`
+              found struct `Refined<Tag<for<'a> fn(&'a str)>, OnlyForAll>`

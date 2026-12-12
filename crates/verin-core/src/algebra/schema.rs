@@ -1803,7 +1803,7 @@ impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
 
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
-        C::check_distinct(items.as_slice()).is_ok()
+        C::check_distinct_last(items.as_slice()).is_ok()
     }
 }
 

@@ -155,3 +155,6 @@ required-features = ["uuid"]
 
 [lints]
 workspace = true
+
+[profile.test.package.proc-macro2]
+opt-level = 2
