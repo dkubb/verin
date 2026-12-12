@@ -373,4 +373,213 @@ mod proptests {
             }
         }
     }
+
+    mod macro_ast_oracle {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{closed_set, domain, model, value, verus_attr};
+
+        fn check_expanded_ast(tokens: &proc_macro2::TokenStream) {
+            let file = syn::parse_file(&tokens.to_string()).unwrap();
+            for item in &file.items {
+                if let syn::Item::Macro(item_macro) = item {
+                    let is_not_verus = item_macro
+                        .mac
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "__verin_if_not_verus");
+                    if is_not_verus {
+                        drop(syn::parse_file(&item_macro.mac.tokens.to_string()).unwrap());
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn every_macro_family_emits_syntactically_valid_rust_ast(
+                suffix in 1_u32..500_u32,
+                lo in 1_u8..=40_u8,
+                span in 0_u8..=40_u8,
+                use_cfg in any::<bool>(),
+            ) {
+                let hi = lo + span;
+                let lo_lit = proc_macro2::Literal::u8_unsuffixed(lo);
+                let hi_lit = proc_macro2::Literal::u8_unsuffixed(hi);
+                let dom_ty = format_ident!("Dom{suffix}");
+                let ref_ty = format_ident!("DomRef{suffix}");
+                let set_ty = format_ident!("Set{suffix}");
+                let mod_ty = format_ident!("Mod{suffix}");
+                let val_ty = format_ident!("Val{suffix}");
+                let fn_name = format_ident!("verified_fn_{suffix}");
+                let emit_ctrl = if use_cfg {
+                    quote!(, serde_cfg(feature = "wire"), schemars_cfg(feature = "schema"))
+                } else {
+                    quote!(, no_serde, no_schemars)
+                };
+
+                let domain_cases = [
+                    (
+                        quote!(#lo_lit..=#hi_lit #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(u8);),
+                    ),
+                    (
+                        quote!(1..=#hi_lit #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(core::num::NonZeroU8);),
+                    ),
+                    (
+                        quote!(-5..=#hi_lit),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(core::num::NonZero<i16>);),
+                    ),
+                    (
+                        quote!(1..=MAX_BOUND),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(u16);),
+                    ),
+                    (
+                        quote!(index_below(MAX_SLOTS)),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(usize);),
+                    ),
+                    (
+                        quote!(250ms..=30s #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(core::time::Duration);),
+                    ),
+                    (
+                        quote!(normalize(trim, ascii_uppercase), chars(1..=MAX_LEN), each_char(ascii_alphanumeric | '-'), borrowed = #ref_ty #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, PartialEq, Eq)] pub struct #dom_ty(String);),
+                    ),
+                    (
+                        quote!(len(1..=MAX_ITEMS), distinct #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, PartialEq, Eq)] pub struct #dom_ty<Item>(Vec<Item>);),
+                    ),
+                    (
+                        quote!(len_entries(0..=MAX_ITEMS) #emit_ctrl),
+                        quote!(#[derive(Debug, Clone, PartialEq, Eq)] pub struct #dom_ty<K, V>(std::collections::BTreeMap<K, V>);),
+                    ),
+                    (
+                        quote!(0.0..=1.0),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq)] pub struct #dom_ty(f64);),
+                    ),
+                    (
+                        quote!(0.01..=99.99, max_scale = 2),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(rust_decimal::Decimal);),
+                    ),
+                    (
+                        quote!(http_url),
+                        quote!(#[derive(Debug, Clone, PartialEq, Eq)] pub struct #dom_ty(url::Url);),
+                    ),
+                    (
+                        quote!(uuid_v7),
+                        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct #dom_ty(uuid::Uuid);),
+                    ),
+                ];
+                for (attr, item) in domain_cases {
+                    let expanded = domain::expand(attr, item).unwrap();
+                    check_expanded_ast(&expanded);
+                }
+
+                let cs_attr = if use_cfg {
+                    quote!(no_proptest, serde_cfg(feature = "wire"))
+                } else {
+                    quote!(no_serde, no_schemars)
+                };
+                let cs_expanded = closed_set::expand(
+                    &cs_attr,
+                    quote! {
+                        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                        pub enum #set_ty {
+                            #[verin(wire = "alpha")]
+                            Alpha,
+                            #[verin(wire = "beta")]
+                            Beta,
+                        }
+                    },
+                )
+                .unwrap();
+                check_expanded_ast(&cs_expanded);
+
+                let composite_model = model::expand(
+                    &cs_attr,
+                    quote! {
+                        #[derive(Debug, Clone, PartialEq, Eq)]
+                        pub struct #mod_ty {
+                            a: #dom_ty,
+                            b: #set_ty,
+                        }
+                    },
+                )
+                .unwrap();
+                check_expanded_ast(&composite_model);
+
+                let checked_model = model::expand(
+                    &quote!(),
+                    quote! {
+                        #[verin::check(Order, "lo must be <= hi", exec = Self::ordered, spec = Self::spec_ordered)]
+                        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                        pub struct #mod_ty {
+                            #[verin(0..=100)]
+                            lo: u8,
+                            #[verin(0..=100)]
+                            hi: u8,
+                        }
+                    },
+                )
+                .unwrap();
+                check_expanded_ast(&checked_model);
+
+                let val_expanded = value::expand(quote! {
+                    pub struct #val_ty<T> {
+                        pub item: T,
+                        pub count: u8,
+                    }
+                })
+                .unwrap();
+                check_expanded_ast(&val_expanded);
+
+                let verus_expanded = verus_attr::expand(&quote! {
+                    pub const LIMIT: usize = 8;
+
+                    pub ghost struct GhostState {
+                        pub count: int,
+                    }
+
+                    pub struct Pair {
+                        pub lo: usize,
+                        pub hi: usize,
+                    }
+
+                    pub enum Mode {
+                        Ready,
+                        Done(usize),
+                    }
+
+                    pub fn #fn_name(n: usize) -> (out: usize)
+                        requires n <= LIMIT,
+                        ensures out == n,
+                    {
+                        let mut i = 0;
+                        while i < n
+                            invariant i <= n,
+                            decreases n - i,
+                        {
+                            proof {
+                                assert(i < n);
+                            }
+                            i += 1;
+                        }
+                        i
+                    }
+                })
+                .unwrap();
+                check_expanded_ast(&verus_expanded);
+            }
+        }
+    }
 }

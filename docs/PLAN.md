@@ -48,7 +48,7 @@ All open work is externalized here and worked strictly in order.
   (`--no-default-features`, `serde`, `schemars`, `proptest`, `verus`,
   `--all-features`) plus MSRV 1.85.0 syntax compatibility fixes (`let`-chains
   in `domain_str.rs` and `verin-core` `schemars`).
-- [ ] **S13-2:** Macro AST syntactic oracle (`syn::parse_file`) inside
+- [x] **S13-2:** Macro AST syntactic oracle (`syn::parse_file`) inside
   `verin-macros-impl` property tests so generated code is syntax-checked across
   all domain/model/verus shapes.
 - [ ] **S13-3:** `schemars`-vs-`serde_json` differential oracle covering
