@@ -1483,3 +1483,51 @@ pub mod verus_items_and_loops {
         }
     }
 }
+
+/// Composite `Copy` model composed purely of existing `#[verin::domain]` types.
+#[verin::model]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompositeEventId {
+    producer: Port,
+    bucket: LedgerBucket,
+}
+
+/// Compile-time `const fn new` parity check for composite models.
+pub const DEFAULT_EVENT_ID: CompositeEventId =
+    CompositeEventId::new(Port::const_new::<80>(), LedgerBucket::const_new::<0>());
+
+/// Composite non-`Copy` `Clone` model composed of existing `verin` string, closed-set, and vec types.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompositeFlightRecord {
+    code: FlightCode,
+    cabin: CabinClass,
+    tags: NonEmptyTags,
+}
+
+verin::verus! {
+    /// Proves that a composite `#[verin::model]` preserves all nested domain
+    /// `#[verifier::type_invariant]`s without duplicating primitive constraints.
+    pub fn composite_event_id_preserves_invariants(id: CompositeEventId) -> (out: (u16, usize))
+        ensures
+            1 <= out.0 && out.0 <= 65535,
+            out.1 < 4,
+    {
+        (*id.producer().as_inner(), *id.bucket().as_inner())
+    }
+
+    /// Proves that a composite `#[verin::model]` supports verified `new`, `clone`, and `into_parts`.
+    pub fn composite_flight_record_roundtrip(
+        code: FlightCode,
+        cabin: CabinClass,
+        tags: NonEmptyTags,
+    ) -> (out: CabinClass)
+        ensures
+            out == cabin,
+    {
+        let rec = CompositeFlightRecord::new(code, cabin, tags);
+        let cloned = rec.clone();
+        let (_c, cab, _t) = cloned.into_parts();
+        cab
+    }
+}

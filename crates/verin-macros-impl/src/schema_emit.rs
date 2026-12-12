@@ -574,6 +574,7 @@ pub fn emit_model_arbitrary(
     name: &Ident,
     first: &ModelArbField,
     rest: &[ModelArbField],
+    is_infallible: bool,
 ) -> TokenStream {
     let mut combined_strat = first.strat_expr.clone();
     let first_arg = crate::hygienic_ident("__verin_arg_0");
@@ -586,16 +587,26 @@ pub fn emit_model_arbitrary(
         combined_pat = quote! { (#combined_pat, #arg) };
         args.push(arg);
     }
+    let mapped_strat = if is_infallible {
+        quote! {
+            ::verin::__private::proptest::strategy::Strategy::prop_map(
+                #combined_strat,
+                |#combined_pat| Self::new(#(#args),*),
+            )
+        }
+    } else {
+        quote! {
+            ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
+                #combined_strat,
+                "admissible model",
+                |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#args),*)),
+            )
+        }
+    };
     let impl_tokens = emit_arbitrary_impl(
         name,
         &quote! {
-            ::verin::__private::proptest::strategy::Strategy::boxed(
-                ::verin::__private::proptest::strategy::Strategy::prop_filter_map(
-                    #combined_strat,
-                    "admissible model",
-                    |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#args),*)),
-                ),
-            )
+            ::verin::__private::proptest::strategy::Strategy::boxed(#mapped_strat)
         },
     );
     quote! {
@@ -611,6 +622,7 @@ pub fn emit_model_arbitrary(
     _name: &Ident,
     _first: &ModelArbField,
     _rest: &[ModelArbField],
+    _is_infallible: bool,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -1114,17 +1126,23 @@ mod tests {
 
             let field_a = ModelArbField { strat_expr: quote!(strat_a()) };
             let field_b = ModelArbField { strat_expr: quote!(strat_b()) };
-            let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
-            let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
+            let single = emit_model_arbitrary(&name, &field_a, &[], false).to_string();
+            let multi =
+                emit_model_arbitrary(&name, &field_a, core::slice::from_ref(&field_b), false)
+                    .to_string();
+            let composite = emit_model_arbitrary(&name, &field_a, &[field_b], true).to_string();
             #[cfg(feature = "proptest")]
             {
                 assert!(single.contains("Arbitrary for Window"));
                 assert!(multi.contains("try_new"));
+                assert!(composite.contains("prop_map"));
+                assert!(composite.contains("Self :: new"));
             }
             #[cfg(not(feature = "proptest"))]
             {
                 assert_eq!(single, "");
                 assert_eq!(multi, "");
+                assert_eq!(composite, "");
             }
         }
     }
@@ -1797,17 +1815,23 @@ mod proptests {
 
                 let field_a = ModelArbField { strat_expr: quote!(strat_a()) };
                 let field_b = ModelArbField { strat_expr: quote!(strat_b()) };
-                let single = emit_model_arbitrary(&name, &field_a, &[]).to_string();
-                let multi = emit_model_arbitrary(&name, &field_a, &[field_b]).to_string();
+                let single = emit_model_arbitrary(&name, &field_a, &[], false).to_string();
+                let multi =
+                    emit_model_arbitrary(&name, &field_a, core::slice::from_ref(&field_b), false)
+                        .to_string();
+                let composite = emit_model_arbitrary(&name, &field_a, &[field_b], true).to_string();
                 #[cfg(feature = "proptest")]
                 {
                     prop_assert!(single.contains("try_new"));
                     prop_assert!(multi.contains("try_new"));
+                    prop_assert!(composite.contains("prop_map"));
+                    prop_assert!(composite.contains("Self :: new"));
                 }
                 #[cfg(not(feature = "proptest"))]
                 {
                     prop_assert!(single.is_empty());
                     prop_assert!(multi.is_empty());
+                    prop_assert!(composite.is_empty());
                 }
             }
         }

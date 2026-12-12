@@ -1243,6 +1243,199 @@ pub fn emit_model_verus(
     }
 }
 
+/// Emit automatic Verus `#[verifier::type_invariant]` + `spec_*` + infallible `new`
+/// verification for composite `#[verin::model]` structs with no inline field
+/// constraints or cross-field checks.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn emit_composite_model_verus(
+    vis: &Visibility,
+    name: &Ident,
+    struct_attrs: &[Attribute],
+    clean_fields: &[TokenStream],
+    field_idents: &[Ident],
+    field_tys: &[Type],
+    seal_ident: &Ident,
+    into_parts_ret: &TokenStream,
+    into_parts_body: &TokenStream,
+) -> TokenStream {
+    let verus_mod = format_ident!("__verin_verus_{name}");
+    let mvis = child_mod_vis(vis);
+    let mod_field_tys: Vec<TokenStream> = field_tys
+        .iter()
+        .map(|ty| {
+            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(quote!(#ty), name))
+        })
+        .collect();
+    let mod_into_parts_ret = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+        into_parts_ret.clone(),
+        name,
+    ));
+
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    reserved.insert(crate::unraw_ident(seal_ident));
+    for ident in field_idents {
+        reserved.insert(crate::unraw_ident(ident));
+    }
+    for ty in &mod_field_tys {
+        collect_token_idents(ty.clone(), &mut reserved);
+    }
+
+    let arg_idents: Vec<Ident> = (0..field_idents.len())
+        .map(|idx| crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &reserved))
+        .collect();
+    let out_ident = crate::fresh_hygienic_ident("__verin_out", &reserved);
+    let type_inv_ident = crate::fresh_hygienic_ident("__verin_type_invariant", &reserved);
+
+    let spec_getters = allocate_model_spec_getters(field_idents, &reserved);
+    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let spec_vis = if emit_verified_clone {
+        quote! { pub }
+    } else {
+        mvis.clone()
+    };
+
+    let spec_getter_fns: Vec<TokenStream> = field_idents
+        .iter()
+        .zip(mod_field_tys.iter())
+        .zip(spec_getters.iter())
+        .map(|((ident, ty), spec_fn)| {
+            let doc = format!("Verus specification accessor for the `{ident}` field.");
+            quote! {
+                #[doc = #doc]
+                #spec_vis closed spec fn #spec_fn(&self) -> #ty {
+                    self.#ident
+                }
+            }
+        })
+        .collect();
+
+    let verified_getters: Vec<TokenStream> = field_idents
+        .iter()
+        .zip(mod_field_tys.iter())
+        .zip(spec_getters.iter())
+        .map(|((ident, ty), spec_fn)| {
+            let doc = format!("Read-only reference to the validated `{ident}` field.");
+            quote! {
+                #[doc = #doc]
+                #[inline]
+                #[must_use]
+                #mvis const fn #ident(&self) -> (#out_ident: &#ty)
+                    ensures
+                        *#out_ident == self.#spec_fn(),
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    &self.#ident
+                }
+            }
+        })
+        .collect();
+
+    let into_parts_ensures = if let [sg] = spec_getters.as_slice() {
+        quote! { #out_ident == self.#sg() }
+    } else {
+        quote! { #out_ident == (#(self.#spec_getters()),*) }
+    };
+
+    let verified_clone_impl = if emit_verified_clone {
+        quote! {
+            impl ::core::clone::Clone for #name {
+                #[inline]
+                fn clone(&self) -> (#out_ident: Self)
+                    ensures
+                        #(::verin::__private::vstd::pervasive::cloned(
+                            self.#spec_getters(),
+                            #out_ident.#spec_getters()
+                        ),)*
+                {
+                    proof {
+                        use_type_invariant(self);
+                    }
+                    Self {
+                        #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
+                        #seal_ident: ::verin::__private::ModelSeal::new(),
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    quote! {
+        ::verin::__verin_if_verus! {
+            ::verin::__private::verus! {
+                #(#verus_struct_attrs)*
+                #vis struct #name {
+                    #(#clean_fields,)*
+                    /// Private construction seal preventing derive bypasses.
+                    #[doc(hidden)]
+                    #seal_ident: ::verin::__private::ModelSeal,
+                }
+            }
+
+            #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
+            mod #verus_mod {
+                use super::*;
+                use ::verin::__private::vstd::laws_eq::group_laws_eq;
+                use ::verin::__private::vstd::prelude::*;
+                use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
+
+                ::verin::__private::verus! {
+                    broadcast use {
+                        group_laws_eq,
+                        group_btree_axioms,
+                    };
+
+                    #verified_clone_impl
+
+                    impl #name {
+                        #(#spec_getter_fns)*
+
+                        #[verifier::type_invariant]
+                        spec fn #type_inv_ident(self) -> bool {
+                            true
+                        }
+
+                        /// Infallible Z3-verified constructor for composite models whose
+                        /// fields already carry their own domain invariants.
+                        #[inline]
+                        #[must_use]
+                        #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+                        #mvis const fn new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: Self)
+                            ensures
+                                #(#out_ident.#spec_getters() == #arg_idents &&)*
+                                true,
+                        {
+                            Self {
+                                #(#field_idents: #arg_idents,)*
+                                #seal_ident: ::verin::__private::ModelSeal::new(),
+                            }
+                        }
+
+                        #(#verified_getters)*
+
+                        /// Consume the model and return its validated fields in declaration order.
+                        #[inline]
+                        #[must_use]
+                        #mvis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
+                            ensures
+                                #into_parts_ensures,
+                        {
+                            proof {
+                                use_type_invariant(&self);
+                            }
+                            #into_parts_body
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Collection-domain constraint kind supported by automatic Verus emission.
 #[derive(Clone, Copy)]
 pub enum VecVerusKind {
@@ -2713,6 +2906,59 @@ mod tests {
         }
     }
 
+    mod emit_composite_model_verus {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_composite_model_verus;
+
+        #[test]
+        fn emits_composite_model_verus_for_single_and_multi_fields_with_and_without_clone() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("EventId");
+            let seal = format_ident!("__verin_seal");
+            let f_a = format_ident!("producer");
+            let f_b = format_ident!("seq");
+            let ty_a: syn::Type = syn::parse_quote!(ProducerId);
+            let ty_b: syn::Type = syn::parse_quote!(LocalSeq);
+
+            let copy_attrs: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
+            let single = emit_composite_model_verus(
+                &vis,
+                &name,
+                &copy_attrs,
+                &[quote!(producer: ProducerId)],
+                core::slice::from_ref(&f_a),
+                core::slice::from_ref(&ty_a),
+                &seal,
+                &quote!(ProducerId),
+                &quote!(self.producer),
+            )
+            .to_string();
+            assert!(single.contains("pub const fn new"));
+            assert!(single.contains("spec_producer"));
+            assert!(!single.contains("impl :: core :: clone :: Clone for EventId"));
+
+            let clone_attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
+            let multi = emit_composite_model_verus(
+                &vis,
+                &name,
+                &clone_attrs,
+                &[quote!(producer: ProducerId), quote!(seq: LocalSeq)],
+                &[f_a, f_b],
+                &[ty_a, ty_b],
+                &seal,
+                &quote!((ProducerId, LocalSeq)),
+                &quote!((self.producer, self.seq)),
+            )
+            .to_string();
+            assert!(multi.contains("pub const fn new"));
+            assert!(multi.contains("spec_producer"));
+            assert!(multi.contains("spec_seq"));
+            assert!(multi.contains("impl :: core :: clone :: Clone for EventId"));
+        }
+    }
+
     mod emit_model_verus {
         use quote::{format_ident, quote};
 
@@ -3905,6 +4151,71 @@ mod proptests {
                 prop_assert!(priv_w.contains("pub (super) fn widen"));
                 prop_assert!(priv_w.contains("pub (super) const fn try_new"));
                 prop_assert!(!priv_w.contains("pub fn widen"));
+            }
+        }
+    }
+
+    mod emit_composite_model_verus {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_composite_model_verus;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_composite_model_verus_for_single_and_multi_field_models(
+                suffix in 1u32..500u32,
+                is_copy in any::<bool>(),
+            ) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("Comp{suffix}");
+                let seal = format_ident!("__verin_seal");
+                let f_a = format_ident!("a_{suffix}");
+                let f_b = format_ident!("b_{suffix}");
+                let ty_a: syn::Type = syn::parse_quote!(ProducerId);
+                let ty_b: syn::Type = syn::parse_quote!(LocalSeq);
+                let attrs: Vec<syn::Attribute> = if is_copy {
+                    vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])]
+                } else {
+                    vec![syn::parse_quote!(#[derive(Debug, Clone)])]
+                };
+
+                let single = emit_composite_model_verus(
+                    &vis,
+                    &name,
+                    &attrs,
+                    &[quote!(#f_a: ProducerId)],
+                    core::slice::from_ref(&f_a),
+                    core::slice::from_ref(&ty_a),
+                    &seal,
+                    &quote!(ProducerId),
+                    &quote!(self.#f_a),
+                )
+                .to_string();
+                let multi = emit_composite_model_verus(
+                    &vis,
+                    &name,
+                    &attrs,
+                    &[quote!(#f_a: ProducerId), quote!(#f_b: LocalSeq)],
+                    &[f_a.clone(), f_b.clone()],
+                    &[ty_a, ty_b],
+                    &seal,
+                    &quote!((ProducerId, LocalSeq)),
+                    &quote!((self.#f_a, self.#f_b)),
+                )
+                .to_string();
+
+                prop_assert!(single.contains("pub const fn new"));
+                prop_assert!(multi.contains("pub const fn new"));
+                let clone_hdr = format!("impl :: core :: clone :: Clone for {name}");
+                prop_assert_eq!(single.contains(&clone_hdr), !is_copy);
+                prop_assert_eq!(multi.contains(&clone_hdr), !is_copy);
             }
         }
     }

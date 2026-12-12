@@ -15,8 +15,8 @@ use crate::schema_emit::{
 };
 use crate::serde_emit::{ModelSerdeField, emit_model_serde};
 use crate::verus_emit::{
-    ModelVerusCheck, ModelVerusField, emit_model_verus, is_verus_builtin_type,
-    is_verus_int_key_type,
+    ModelVerusCheck, ModelVerusField, emit_composite_model_verus, emit_model_verus,
+    is_verus_builtin_type, is_verus_int_key_type,
 };
 
 enum CheckMode {
@@ -1195,11 +1195,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     }
 
-    if err_variants.is_empty() {
-        return Err(syn::Error::new(
-            name.span(),
-            "`#[verin::model]` requires at least one field constraint or `#[verin::check(...)]`",
-        ));
+    let is_composite = err_variants.is_empty();
+    if is_composite {
+        for f in &fields {
+            if crate::unraw_ident(&f.ident) == "new" {
+                let ident = &f.ident;
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!(
+                        "field `{ident}` collides with generated method `{ident}` on `#[verin::model]`"
+                    ),
+                ));
+            }
+        }
     }
 
     let into_parts_ret = if let [single] = fields.as_slice() {
@@ -1223,7 +1231,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             pred_ty: f.pred_ty.clone(),
         })
         .collect();
-    let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields);
+    let serde_impls = emit_model_serde(name, &serde_fields, has_date_fields, is_composite);
     let schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
     let arb_impls = if no_proptest {
         TokenStream::new()
@@ -1233,8 +1241,82 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             .iter()
             .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
             .collect();
-        emit_model_arbitrary(name, &first_arb, &rest_arb)
+        emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite)
     };
+
+    let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
+    let assert_fields_fn =
+        crate::fresh_hygienic_ident("__verin_assert_model_fields", &plain_reserved);
+    let assert_t_param = crate::fresh_hygienic_ident("__VerinValueT", &plain_reserved);
+
+    if is_composite {
+        let mask_idents: Vec<&Ident> = arg_idents.iter().collect();
+        let composite_masks = crate::emit_local_masks(&mask_idents);
+        let verus_impl = emit_composite_model_verus(
+            vis,
+            name,
+            &struct_attrs,
+            &clean_fields,
+            &field_idents,
+            &raw_field_tys,
+            &seal_ident,
+            &into_parts_ret,
+            &into_parts_body,
+        );
+        return Ok(quote! {
+            const _: () = {
+                fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
+                fn #assert_fields_fn() {
+                    #( #assert_val_fn::<#field_tys>(); )*
+                }
+                let _ = #assert_fields_fn;
+
+                impl ::verin::Value for #name {}
+            };
+
+            ::verin::__verin_if_not_verus! {
+                #(#struct_attrs)*
+                #vis struct #name {
+                    #(#clean_fields,)*
+                    /// Private construction seal preventing derive bypasses.
+                    #[doc(hidden)]
+                    #seal_ident: ::verin::__private::ModelSeal,
+                }
+
+                const _: () = {
+                    #composite_masks
+
+                    impl #name {
+                        /// Infallible constructor for composite models whose fields
+                        /// already carry their own domain invariants.
+                        #[inline]
+                        #[must_use]
+                        #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+                        #vis const fn new(#(#arg_idents: #field_tys),*) -> Self {
+                            Self {
+                                #(#field_idents: #arg_idents,)*
+                                #seal_ident: ::verin::__private::ModelSeal::new(),
+                            }
+                        }
+
+                        #(#getters)*
+
+                        /// Consume the model and return its validated fields in declaration order.
+                        #[inline]
+                        #[must_use]
+                        #vis fn into_parts(self) -> #into_parts_ret {
+                            #into_parts_body
+                        }
+                    }
+                };
+            }
+
+            #verus_impl
+            #serde_impls
+            #schema_impls
+            #arb_impls
+        });
+    }
 
     let inv_all_block = if inv_all_checks.is_empty() {
         quote! {}
@@ -1526,11 +1608,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     } else {
         try_new_all_block
     };
-
-    let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
-    let assert_fields_fn =
-        crate::fresh_hygienic_ident("__verin_assert_model_fields", &plain_reserved);
-    let assert_t_param = crate::fresh_hygienic_ident("__VerinValueT", &plain_reserved);
 
     let err_enum_def = quote! {
         /// Domain validation error returned when constructing this model.
@@ -2451,8 +2528,8 @@ mod tests {
                 (
                     quote!(),
                     quote!(
-                        pub struct NoChecks {
-                            x: u8,
+                        pub struct CompositeNewCollision {
+                            new: u8,
                         }
                     ),
                 ),
@@ -2588,6 +2665,39 @@ mod tests {
             ] {
                 assert!(expand(&attr, item).is_err());
             }
+
+            let comp_single = expand(
+                &quote!(),
+                quote!(
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                    pub struct SingleComposite {
+                        producer: ProducerId,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(comp_single.contains("pub const fn new"));
+            assert!(!comp_single.contains("SingleCompositeError"));
+            assert!(!comp_single.contains("try_new"));
+            assert!(comp_single.contains("fn into_parts (self) -> ProducerId"));
+
+            let comp_multi = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[derive(Debug, Clone, PartialEq, Eq)]
+                    pub struct EventId {
+                        producer: ProducerId,
+                        seq: LocalSeq,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(comp_multi.contains("pub const fn new"));
+            assert!(!comp_multi.contains("EventIdError"));
+            assert!(comp_multi.contains("fn into_parts (self) -> (ProducerId , LocalSeq)"));
+            assert!(comp_multi.contains("impl :: core :: clone :: Clone for EventId"));
         }
     }
 
@@ -3516,7 +3626,7 @@ mod proptests {
                     (quote!(), quote!(pub struct #name(u8);)),
                     (quote!(), quote!(pub struct #name {})),
                     (quote!(), quote!(pub struct #name { #[verin(1..=2)] pub x: u8 })),
-                    (quote!(), quote!(pub struct #name { x: u8 })),
+                    (quote!(), quote!(pub struct #name { new: u8 })),
                     (quote!(), quote!(pub struct #name { #[verin(1..=2)] #[verin(1..=3)] x: u8 })),
                     (quote!(), quote!(pub struct #name { #[cfg(feature = "extra")] #[verin(1..=2)] x: u8 })),
                     (quote!(), quote!(pub struct #name { #[verin(1..=2)] _1st: u8 })),
@@ -3680,6 +3790,36 @@ mod proptests {
                     );
                     prop_assert!(singleton_dates.contains("extended_date_field_schemars ()"));
                 }
+
+                let comp_single = expand(
+                    &quote!(),
+                    quote!(
+                        #[derive(Debug, Clone, Copy)]
+                        pub struct #name {
+                            producer: ProducerId,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(comp_single.contains("pub const fn new"));
+                prop_assert!(!comp_single.contains("try_new"));
+
+                let comp_multi = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[derive(Debug, Clone)]
+                        pub struct #name {
+                            producer: ProducerId,
+                            seq: LocalSeq,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(comp_multi.contains("pub const fn new"));
+                prop_assert!(comp_multi.contains("spec_producer"));
+                prop_assert!(comp_multi.contains("spec_seq"));
             }
         }
     }

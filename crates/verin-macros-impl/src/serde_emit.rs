@@ -347,6 +347,7 @@ pub fn emit_model_serde(
     name: &Ident,
     fields: &[ModelSerdeField<'_>],
     has_date_fields: bool,
+    is_infallible: bool,
 ) -> TokenStream {
     #[cfg(not(feature = "chrono-serde"))]
     if has_date_fields {
@@ -506,6 +507,16 @@ pub fn emit_model_serde(
 
     let max_field_key_bytes = field_names.iter().map(String::len).fold(64, usize::max);
     let expecting_msg = format!("struct `{struct_name_str}`");
+    let build_model = if is_infallible {
+        quote! { ::core::result::Result::Ok(#name::new(#(#local_idents),*)) }
+    } else {
+        quote! {
+            ::core::result::Result::map_err(
+                #name::try_new(#(#local_idents),*),
+                ::verin::__private::serde::de::Error::custom,
+            )
+        }
+    };
 
     quote! {
         const _: () = {
@@ -616,10 +627,7 @@ pub fn emit_model_serde(
                                     ),
                                 );
                             }
-                            ::core::result::Result::map_err(
-                                #name::try_new(#(#local_idents),*),
-                                ::verin::__private::serde::de::Error::custom,
-                            )
+                            #build_model
                         }
 
                         fn visit_map<#acc_ty: ::verin::__private::serde::de::MapAccess<'de>>(
@@ -646,10 +654,7 @@ pub fn emit_model_serde(
                                 }
                             }
                             #(#unwrap_fields)*
-                            ::core::result::Result::map_err(
-                                #name::try_new(#(#local_idents),*),
-                                ::verin::__private::serde::de::Error::custom,
-                            )
+                            #build_model
                         }
                     }
 
@@ -672,6 +677,7 @@ pub fn emit_model_serde(
     _name: &Ident,
     _fields: &[ModelSerdeField<'_>],
     _has_date_fields: bool,
+    _is_infallible: bool,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -886,15 +892,19 @@ mod tests {
                 },
                 ModelSerdeField { ident: &f2, ty, pred_ty: None },
             ];
-            let plain_out = emit_model_serde(&name, &fields, false).to_string();
-            let date_out = emit_model_serde(&name, &fields, true).to_string();
-            let empty_out = emit_model_serde(&name, &[], false).to_string();
+            let plain_out = emit_model_serde(&name, &fields, false, false).to_string();
+            let infallible_out = emit_model_serde(&name, &fields, false, true).to_string();
+            let date_out = emit_model_serde(&name, &fields, true, false).to_string();
+            let empty_out = emit_model_serde(&name, &[], false, false).to_string();
 
             #[cfg(feature = "serde")]
             {
                 assert!(plain_out.contains("Serialize for Booking"));
+                assert!(plain_out.contains("Booking :: try_new"));
                 assert!(plain_out.contains("next_value_seed"));
                 assert!(plain_out.contains("next_value ::"));
+                assert!(infallible_out.contains("Booking :: new"));
+                assert!(!infallible_out.contains("try_new"));
                 assert!(empty_out.contains("Serialize for Booking"));
                 #[cfg(feature = "chrono-serde")]
                 assert!(date_out.contains("Serialize for Booking"));
@@ -904,6 +914,7 @@ mod tests {
             #[cfg(not(feature = "serde"))]
             {
                 assert_eq!(plain_out, "");
+                assert_eq!(infallible_out, "");
                 assert_eq!(date_out, "");
                 assert_eq!(empty_out, "");
             }
@@ -1226,26 +1237,34 @@ mod proptests {
                     },
                     ModelSerdeField { ident: &f_plain, ty, pred_ty: None },
                 ];
-                let rendered = emit_model_serde(&name, &fields, has_dates).to_string();
-                let empty_rendered = emit_model_serde(&name, &[], has_dates).to_string();
+                let rendered = emit_model_serde(&name, &fields, has_dates, false).to_string();
+                let infallible_rendered =
+                    emit_model_serde(&name, &fields, has_dates, true).to_string();
+                let empty_rendered = emit_model_serde(&name, &[], has_dates, false).to_string();
                 #[cfg(feature = "serde")]
                 {
                     #[cfg(not(feature = "chrono-serde"))]
                     if has_dates {
                         prop_assert!(rendered.is_empty());
+                        prop_assert!(infallible_rendered.is_empty());
                         prop_assert!(empty_rendered.is_empty());
                     } else {
                         let expected = format!("Serialize for {name}");
-                    prop_assert!(rendered.contains(&expected));
+                        prop_assert!(rendered.contains(&expected));
+                        prop_assert!(infallible_rendered.contains(&expected));
+                        let expected_new = format!("{name} :: new");
+                        prop_assert!(infallible_rendered.contains(&expected_new));
                         let expected_empty = format!("Serialize for {name}");
                         prop_assert!(empty_rendered.contains(&expected_empty));
                     }
                     #[cfg(feature = "chrono-serde")]
                     {
                         let expected = format!("Serialize for {name}");
-                    prop_assert!(rendered.contains(&expected));
+                        prop_assert!(rendered.contains(&expected));
                         prop_assert!(rendered.contains("next_value_seed"));
                         prop_assert!(rendered.contains("next_value ::"));
+                        let expected_new = format!("{name} :: new");
+                        prop_assert!(infallible_rendered.contains(&expected_new));
                         let expected_empty = format!("Serialize for {name}");
                         prop_assert!(empty_rendered.contains(&expected_empty));
                     }
@@ -1253,6 +1272,7 @@ mod proptests {
                 #[cfg(not(feature = "serde"))]
                 {
                     prop_assert!(rendered.is_empty());
+                    prop_assert!(infallible_rendered.is_empty());
                     prop_assert!(empty_rendered.is_empty());
                 }
             }

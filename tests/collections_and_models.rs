@@ -1414,3 +1414,75 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
         assert_eq!(map_dup.val_polls, 1, "must not consume duplicate key's value");
     }
 }
+
+#[test]
+fn composite_model_composes_existing_verin_types() {
+    #[verin::domain(1..=65535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ProducerId(u16);
+
+    #[verin::domain(1..=9_223_372_036_854_775_807)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LocalSeq(u64);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct EventId {
+        producer: ProducerId,
+        seq: LocalSeq,
+    }
+
+    const GENESIS: EventId =
+        EventId::new(ProducerId::const_new::<1>(), LocalSeq::const_new::<1>());
+    assert_eq!(*GENESIS.producer().as_inner(), 1);
+    assert_eq!(*GENESIS.seq().as_inner(), 1);
+    let (p, s) = GENESIS.into_parts();
+    assert_eq!(*p.as_inner(), 1);
+    assert_eq!(*s.as_inner(), 1);
+
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&GENESIS).unwrap();
+        assert_eq!(json, r#"{"producer":1,"seq":1}"#);
+        let round: EventId = serde_json::from_str(&json).unwrap();
+        assert_eq!(round, GENESIS);
+        // Nested field invariant rejects producer = 0 at deserialize boundary.
+        assert!(serde_json::from_str::<EventId>(r#"{"producer":0,"seq":1}"#).is_err());
+        // Strict closed-object rejects unknown and missing fields.
+        assert!(serde_json::from_str::<EventId>(r#"{"producer":1,"seq":1,"extra":2}"#).is_err());
+        assert!(serde_json::from_str::<EventId>(r#"{"producer":1}"#).is_err());
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let schema = schemars::schema_for!(EventId);
+        let val = serde_json::to_value(&schema).unwrap();
+        assert_eq!(val["type"], "object");
+        assert_eq!(val["additionalProperties"], false);
+        assert!(val["properties"]["producer"].is_object());
+        assert!(val["properties"]["seq"].is_object());
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 64,
+                max_local_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]),
+        );
+        runner
+            .run(&any::<EventId>(), |id| {
+                prop_assert!(*id.producer().as_inner() >= 1);
+                prop_assert!(*id.seq().as_inner() >= 1);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
