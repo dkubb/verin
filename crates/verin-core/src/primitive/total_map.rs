@@ -184,6 +184,9 @@ vstd::prelude::verus! {
         /// Inverse lookup from declaration index to variant.
         spec fn spec_member(idx: nat) -> Self;
 
+        /// Mathematical wire byte sequence for this variant.
+        spec fn spec_wire_bytes(self) -> Seq<u8>;
+
         /// Executable total variant count.
         fn verus_count() -> (out: usize)
             ensures

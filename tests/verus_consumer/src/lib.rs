@@ -1152,3 +1152,217 @@ mod visibility_regression {
         }
     }
 }
+
+/// Regression module covering Codex proof-consumer hygiene, relative paths,
+/// getter collision allocation, `Self` in field types, and 1-byte closed-set wires.
+#[allow(dead_code, non_camel_case_types, unreachable_pub)]
+mod proof_consumer_hygiene_regressions {
+    // 1. Model field type referencing `Self::SIZE` defined via `vstd::prelude::verus!`.
+    mod vstd_self_model {
+        verin::verus! {
+            pub(crate) open spec fn spec_first_zero(v: [u8; 2]) -> bool {
+                v[0] == 0
+            }
+
+            fn check_first_zero(v: &[u8; 2]) -> (out: bool)
+                ensures
+                    out == spec_first_zero(*v),
+            {
+                v[0] == 0
+            }
+        }
+
+        #[verin::model]
+        #[verin::check(Bad, "first byte must be zero", exec = check_first_zero, spec = spec_first_zero)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct SelfSizedModel {
+            data: [u8; Self::SIZE],
+        }
+
+        #[cfg(verus_keep_ghost)]
+        vstd::prelude::verus! {
+            impl SelfSizedModel {
+                pub const SIZE: usize = 2;
+            }
+        }
+        #[cfg(not(verus_keep_ghost))]
+        impl SelfSizedModel {
+            pub const SIZE: usize = 2;
+        }
+    }
+
+    // 2. Legal error variants literally named `spec_err_tag` / `spec_expected_err_tags`,
+    //    plus a closed-set variant literally named `spec_wire_bytes`.
+    verin::verus! {
+        pub open spec fn spec_nz(v: u8) -> bool {
+            v != 0
+        }
+
+        fn check_nz(v: &u8) -> (out: bool)
+            ensures
+                out == spec_nz(*v),
+        {
+            *v != 0
+        }
+    }
+
+    #[verin::model]
+    #[verin::check(spec_err_tag, "must be non-zero", exec = check_nz, spec = spec_nz)]
+    #[verin::check(spec_expected_err_tags, "must also be non-zero", exec = check_nz, spec = spec_nz)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TagVariantCollisionModel {
+        #[verin(1..=10)]
+        val: u8,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WireBytesVariantCollision {
+        #[verin(wire = "economy")]
+        spec_wire_bytes,
+        #[verin(wire = "business")]
+        Business,
+        #[verin(wire = "first")]
+        First,
+    }
+
+    // 3. Spec getter permutation collisions (`x`, `x_`, `spec_x`) and associated
+    //    `Self::spec_check` callback alongside field `check`.
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SpecGetterPermutationA {
+        #[verin(1..=9)]
+        x: u8,
+        x_: u8,
+        spec_x: u8,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SpecGetterPermutationB {
+        spec_x: u8,
+        x_: u8,
+        #[verin(1..=9)]
+        x: u8,
+    }
+
+    #[verin::model]
+    #[verin::check(Bad, "must be even", exec = Self::is_even, spec = Self::spec_check)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AssociatedSpecCallbackModel {
+        #[verin(1..=10)]
+        check: u8,
+    }
+
+    verin::verus! {
+        impl AssociatedSpecCallbackModel {
+            pub(crate) open spec fn spec_check(v: u8) -> bool {
+                v % 2 == 0
+            }
+
+            fn is_even(v: &u8) -> (out: bool)
+                ensures
+                    out == Self::spec_check(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+    }
+
+    // 4. Relative `super::` paths in model checks, widening targets, Vec, and BTreeMap.
+    mod parent_paths {
+        pub use alloc::collections::BTreeMap;
+        pub use alloc::vec::Vec;
+
+        verin::verus! {
+            pub(crate) open spec fn spec_even(v: u8) -> bool {
+                v % 2 == 0
+            }
+
+            pub(crate) fn check_even(v: &u8) -> (out: bool)
+                ensures
+                    out == spec_even(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+
+        #[verin::domain(1..=90)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Wide(u8);
+
+        mod child {
+            #[verin::model]
+            #[verin::check(Bad, "must be even", exec = super::check_even, spec = super::spec_even)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            struct SuperCheckedModel {
+                #[verin(1..=20)]
+                val: u8,
+            }
+
+            #[verin::domain(1..=20, widens_to(super::Wide))]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct SuperNarrow(u8);
+
+            #[verin::domain(len(1..=20))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct SuperVec(super::Vec<u8>);
+
+            #[verin::domain(len_entries(1..=20))]
+            #[derive(Debug, PartialEq, Eq)]
+            pub struct SuperMap(super::BTreeMap<u8, u8>);
+        }
+    }
+
+    // 5. One-byte and mixed-length closed-set wire injectivity proofs.
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OneByteAsc {
+        #[verin(wire = "a")]
+        A,
+        #[verin(wire = "b")]
+        B,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OneByteDesc {
+        #[verin(wire = "b")]
+        B,
+        #[verin(wire = "a")]
+        A,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum OneBytePrivate {
+        #[verin(wire = "X")]
+        X,
+        #[verin(wire = "Y")]
+        Y,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MixedLengthWires {
+        #[verin(wire = "a")]
+        ShortA,
+        #[verin(wire = "z")]
+        ShortZ,
+        #[verin(wire = "alpha")]
+        LongAlpha,
+        #[verin(wire = "ab")]
+        MidAb,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SharedPrefixWires {
+        #[verin(wire = "prefix_0")]
+        Zero,
+        #[verin(wire = "prefix_1")]
+        One,
+        #[verin(wire = "prefix_2")]
+        Two,
+    }
+}

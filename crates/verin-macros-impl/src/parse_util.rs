@@ -287,6 +287,54 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
     out.into_iter().collect()
 }
 
+/// Rewrite relative module prefixes (`super::...` -> `super::super::...` and
+/// `self::...` -> `super::...`) so caller-written types and callback paths
+/// keep their exact meaning when emitted inside a generated child module
+/// (`mod __verin_verus_* { use super::*; ... }`).
+pub(crate) fn lift_relative_paths_for_child_mod(tokens: TokenStream) -> TokenStream {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = Vec::with_capacity(items.len());
+    let mut i = 0;
+    while i < items.len() {
+        let prev = i.checked_sub(1).and_then(|p| items.get(p));
+        let preceded_by_colon = matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+        let followed_by_path_sep = matches!(
+            (items.get(i + 1), items.get(i + 2)),
+            (Some(TokenTree::Punct(c1)), Some(TokenTree::Punct(c2)))
+                if c1.as_char() == ':' && c2.as_char() == ':'
+        );
+        match &items[i] {
+            TokenTree::Ident(id) if !preceded_by_colon && followed_by_path_sep => {
+                if id == "super" {
+                    out.push(TokenTree::Ident(syn::Ident::new("super", id.span())));
+                    out.push(TokenTree::Punct(proc_macro2::Punct::new(
+                        ':',
+                        proc_macro2::Spacing::Joint,
+                    )));
+                    out.push(TokenTree::Punct(proc_macro2::Punct::new(
+                        ':',
+                        proc_macro2::Spacing::Alone,
+                    )));
+                    out.push(TokenTree::Ident(id.clone()));
+                } else if id == "self" {
+                    out.push(TokenTree::Ident(syn::Ident::new("super", id.span())));
+                } else {
+                    out.push(TokenTree::Ident(id.clone()));
+                }
+            }
+            TokenTree::Group(g) => {
+                let mut ng =
+                    Group::new(g.delimiter(), lift_relative_paths_for_child_mod(g.stream()));
+                ng.set_span(g.span());
+                out.push(TokenTree::Group(ng));
+            }
+            other => out.push(other.clone()),
+        }
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
 /// Returns `true` when `suffix` is a standard Rust primitive integer literal suffix.
 pub fn is_rust_int_suffix(suffix: &str) -> bool {
     matches!(
@@ -851,6 +899,41 @@ mod tests {
         }
     }
 
+    mod lift_relative_paths_for_child_mod {
+        use quote::quote;
+
+        use super::super::lift_relative_paths_for_child_mod;
+
+        #[test]
+        fn lifts_leading_super_and_self_paths_across_groups() {
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!(super::Item)).to_string(),
+                "super :: super :: Item"
+            );
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!(super::super::Item)).to_string(),
+                "super :: super :: super :: Item"
+            );
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!(self::Item)).to_string(),
+                "super :: Item"
+            );
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!([super::Item; self::N])).to_string(),
+                "[super :: super :: Item ; super :: N]"
+            );
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!(crate::Item)).to_string(),
+                "crate :: Item"
+            );
+            assert_eq!(
+                lift_relative_paths_for_child_mod(quote!(self.x + super + self: + a -> b))
+                    .to_string(),
+                "self . x + super + self : + a -> b"
+            );
+        }
+    }
+
     mod is_rust_int_suffix {
         use super::super::is_rust_int_suffix;
 
@@ -1116,6 +1199,51 @@ mod proptests {
                 prop_assert_eq!(mac, "[u8 ; stringify ! (Self) . len ()]");
                 prop_assert_eq!(nested, expected_nested);
                 prop_assert_eq!(plain, "u16");
+            }
+        }
+    }
+
+    mod lift_relative_paths_for_child_mod {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::lift_relative_paths_for_child_mod;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn lifts_super_and_self_prefixes_for_arbitrary_items(n in 1_u32..500_u32) {
+                let id = format_ident!("Item{n}");
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!(super::#id)).to_string(),
+                    format!("super :: super :: {id}")
+                );
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!(super::super::#id)).to_string(),
+                    format!("super :: super :: super :: {id}")
+                );
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!(self::#id)).to_string(),
+                    format!("super :: {id}")
+                );
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!([super::#id; self::N])).to_string(),
+                    format!("[super :: super :: {id} ; super :: N]")
+                );
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!(crate::#id)).to_string(),
+                    format!("crate :: {id}")
+                );
+                prop_assert_eq!(
+                    lift_relative_paths_for_child_mod(quote!(self.x + super + self: + #id -> b))
+                        .to_string(),
+                    format!("self . x + super + self : + {id} -> b")
+                );
             }
         }
     }

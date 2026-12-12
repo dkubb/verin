@@ -129,7 +129,27 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .iter()
         .map(|w| {
             let bytes = w.as_bytes();
-            quote!(seq![#(#bytes),*])
+            quote!((&[#(#bytes),*])@)
+        })
+        .collect();
+    let mut wire_diff_indices = std::collections::BTreeSet::new();
+    for (i, a) in wires.iter().enumerate() {
+        let ab = a.as_bytes();
+        for b in &wires[i + 1..] {
+            let bb = b.as_bytes();
+            if ab.len() == bb.len() {
+                wire_diff_indices.extend(ab.iter().zip(bb.iter()).position(|(x, y)| x != y));
+            }
+        }
+    }
+    let wire_diff_asserts: Vec<TokenStream> = wire_diff_indices
+        .into_iter()
+        .map(|pos| {
+            quote! {
+                if (#pos as int) < sa.len() {
+                    assert(sa[#pos as int] == sb[#pos as int]);
+                }
+            }
         })
         .collect();
     let indices: Vec<usize> = (0..count).collect();
@@ -193,6 +213,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             #spec_member_body
                         }
 
+                        #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
+                            match self {
+                                #(Self::#idents => #wire_seq_exprs,)*
+                            }
+                        }
+
                         fn verus_count() -> (out: usize) {
                             #count
                         }
@@ -217,13 +243,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     impl #name {
-                        /// Mathematical wire byte sequence for this variant.
-                        #mvis #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
-                            match self {
-                                #(Self::#idents => #wire_seq_exprs,)*
-                            }
-                        }
-
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
@@ -256,7 +275,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         #[must_use]
                         #mvis const fn verus_as_bytes(&self) -> (out: &'static [u8])
                             ensures
-                                out@ #ext_eq Self::spec_wire_bytes(*self),
+                                out@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(*self),
                         {
                             match self {
                                 #(Self::#idents => #wire_byte_lits,)*
@@ -283,13 +302,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             }
                         }
 
-                        /// Verified canonical wire-byte parser matching [`Self::spec_wire_bytes`].
+                        /// Verified canonical wire-byte parser matching `VerusClosedSet::spec_wire_bytes`.
                         #[inline]
                         #[must_use]
                         #mvis fn verus_parse_bytes(raw: &[u8]) -> (out: ::core::option::Option<Self>)
                             ensures
-                                out matches ::core::option::Option::Some(v) #imp raw@ #ext_eq v.spec_wire_bytes(),
-                                out.is_none() #imp forall|v: Self| raw@ != v.spec_wire_bytes(),
+                                out matches ::core::option::Option::Some(v) #imp raw@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
+                                out.is_none() #imp forall|v: Self| raw@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
                         {
                             #(
                                 if ::verin::bytes_eq(raw, #wire_byte_lits) {
@@ -297,11 +316,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 }
                             )*
                             proof {
-                                assert forall|v: Self| raw@ != v.spec_wire_bytes() by {
+                                assert forall|v: Self| raw@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v) by {
                                     match v {
                                         #(Self::#idents => {
                                             assert(raw@ != (#wire_byte_lits)@);
-                                            assert((#wire_byte_lits)@ #ext_eq Self::#idents.spec_wire_bytes());
+                                            assert((#wire_byte_lits)@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(Self::#idents));
                                         })*
                                     }
                                 };
@@ -324,16 +343,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     /// Auto-generated injectivity proof: distinct variants have distinct wire bytes.
                     proof fn __verin_lemma_wire_injective(a: #name, b: #name)
                         requires
-                            a.spec_wire_bytes() #ext_eq b.spec_wire_bytes(),
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(a)
+                                #ext_eq <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(b),
                         ensures
                             a == b,
                     {
-                        match (a, b) {
-                            #((#name::#idents, #name::#idents) => {},)*
-                            _ => {
-                                assert(a.spec_wire_bytes() #ext_eq b.spec_wire_bytes());
-                            }
-                        }
+                        let sa = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(a);
+                        let sb = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(b);
+                        assert(sa.len() == sb.len());
+                        #(#wire_diff_asserts)*
                     }
 
                     /// Auto-generated round-trip proof: `verus_parse_bytes(v.verus_as_bytes()) == Some(v)`.
@@ -346,7 +364,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         proof {
                             match parsed {
                                 ::core::option::Option::Some(w) => __verin_lemma_wire_injective(v, w),
-                                ::core::option::Option::None => assert(raw@ != v.spec_wire_bytes()),
+                                ::core::option::Option::None => assert(
+                                    raw@ != <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v)
+                                ),
                             }
                         }
                         parsed
@@ -615,8 +635,28 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(utf8_out.contains("\"🦀\""));
+            assert!(!utf8_out.contains("assert (sa ["));
             #[cfg(feature = "serde")]
             assert!(utf8_out.contains("4usize"));
+
+            // Equal-length wires sharing a prefix emit the exact first differing byte index.
+            let shared_out = expand(
+                &quote!(),
+                quote!(
+                    pub enum SharedPrefix {
+                        #[verin(wire = "aa")]
+                        Aa,
+                        #[verin(wire = "ab")]
+                        Ab,
+                        #[verin(wire = "z")]
+                        Z,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(shared_out.contains("assert (sa [1usize as int] == sb [1usize as int])"));
+            assert!(!shared_out.contains("assert (sa [0usize as int] == sb [0usize as int])"));
         }
 
         #[test]
@@ -912,6 +952,44 @@ mod proptests {
                     ),
                 );
                 prop_assert_eq!(pair_res.is_ok(), wire_a != wire_b);
+                if let Ok(ts) = pair_res {
+                    let rendered = ts.to_string();
+                    if wire_a.len() == wire_b.len() {
+                        let pos = wire_a
+                            .as_bytes()
+                            .iter()
+                            .zip(wire_b.as_bytes().iter())
+                            .position(|(x, y)| x != y)
+                            .unwrap();
+                        let expected_assert =
+                            format!("assert (sa [{pos}usize as int] == sb [{pos}usize as int])");
+                        prop_assert!(rendered.contains(&expected_assert));
+                    } else {
+                        prop_assert!(!rendered.contains("assert (sa ["));
+                    }
+                }
+
+                // Equal-length wire differing at the final byte exercises shared-prefix diff index.
+                let mut mutated = wire_a.as_bytes().to_vec();
+                let last_idx = mutated.len() - 1;
+                mutated[last_idx] = if mutated[last_idx] == b'a' { b'b' } else { b'a' };
+                let wire_same_len = String::from_utf8(mutated).unwrap();
+                let same_len_out = expand(
+                    &quote!(),
+                    quote!(
+                        #vis enum #name {
+                            #[verin(wire = #wire_a)]
+                            First,
+                            #[verin(wire = #wire_same_len)]
+                            Second,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let expected_last =
+                    format!("assert (sa [{last_idx}usize as int] == sb [{last_idx}usize as int])");
+                prop_assert!(same_len_out.contains(&expected_last));
             }
 
             #[test]

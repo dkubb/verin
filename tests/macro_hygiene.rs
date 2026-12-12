@@ -970,6 +970,16 @@ mod callback_and_seal_hygiene {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct UniqueRows2(Vec<Row>);
 
+    #[verin::domain(distinct_by(Self::key), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SelfKeyRows(Vec<u8>);
+
+    impl SelfKeyRows {
+        fn key(x: &u8) -> &u8 {
+            x
+        }
+    }
+
     #[test]
     fn callbacks_and_seal_field_are_hygienic() {
         let m = CallbackModel::try_new(2, 5).unwrap();
@@ -982,6 +992,8 @@ mod callback_and_seal_hygiene {
         assert!(UniqueRows::try_new(vec![r1, r2]).is_ok());
         assert!(UniqueRows::try_new(vec![r1, r1]).is_err());
         assert!(UniqueRows2::try_new(vec![r1, r2]).is_ok());
+        assert!(SelfKeyRows::try_new(vec![1, 2]).is_ok());
+        assert!(SelfKeyRows::try_new(vec![1, 1]).is_err());
     }
 }
 

@@ -872,8 +872,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut all_checks = Vec::new();
     let mut getters = Vec::new();
 
+    let all_field_idents: Vec<Ident> = named.named.iter().filter_map(|f| f.ident.clone()).collect();
     let field_names_set: std::collections::BTreeSet<String> =
-        named.named.iter().filter_map(|f| f.ident.as_ref().map(crate::unraw_ident)).collect();
+        all_field_idents.iter().map(crate::unraw_ident).collect();
     let mut verus_reserved = field_names_set.clone();
     for check in &checks {
         if let CheckMode::FieldsWithSpec { exec_expr, spec_expr } = &check.mode {
@@ -881,6 +882,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
         }
     }
+    let verus_spec_getters =
+        crate::verus_emit::allocate_model_spec_getters(&all_field_idents, &verus_reserved);
     let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
     let verus_collector_ident = fresh_local("__verin_collector", &verus_reserved);
     let verus_tags_ident = fresh_local("__verin_tags", &verus_reserved);
@@ -1009,12 +1012,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 ));
             }
             let verus_arg_ident = fresh_local(&format!("__verin_arg_{idx}"), &verus_reserved);
-            let verus_spec_getter =
-                fresh_local(&format!("spec_{}", crate::unraw_ident(ident)), &field_names_set);
+            let verus_spec_getter = &verus_spec_getters[idx];
             if let Some(vf) = verus_field_spec(
                 ident,
                 &verus_arg_ident,
-                &verus_spec_getter,
+                verus_spec_getter,
                 ty,
                 &variant,
                 &err_name,
@@ -2056,7 +2058,7 @@ mod tests {
             assert!(verus_one.contains("__verin_if_not_verus !"));
             assert!(verus_one.contains("CheckedModelSeal"));
             assert!(verus_one.contains("if ! (Self :: check_ok) (& __verin_arg_0)"));
-            assert!(verus_one.contains("Self :: spec_ok"));
+            assert!(verus_one.contains("VerifiedOne :: spec_ok"));
             assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
 
             let verus_two = expand(
@@ -2078,7 +2080,7 @@ mod tests {
             assert!(
                 verus_two.contains("if ! (Self :: check_span) (& __verin_arg_0 , & __verin_arg_1)")
             );
-            assert!(verus_two.contains("Self :: spec_span"));
+            assert!(verus_two.contains("VerifiedTwo :: spec_span"));
             assert!(verus_two.contains("const_try_new"));
             assert!(verus_two.contains(
                 "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }"
@@ -3240,8 +3242,9 @@ mod proptests {
                 let verus_one_into_parts = "pub fn into_parts (self) -> usize { self . value }";
                 prop_assert!(ok_verus_one.contains("__verin_if_not_verus !"));
                 prop_assert!(ok_verus_one.contains("CheckedModelSeal"));
+                let expected_spec_ok = format!("{name} :: spec_ok");
                 prop_assert!(ok_verus_one.contains("if ! (Self :: check_ok) (& __verin_arg_0)"));
-                prop_assert!(ok_verus_one.contains("Self :: spec_ok"));
+                prop_assert!(ok_verus_one.contains(&expected_spec_ok));
                 prop_assert!(ok_verus_one.contains(verus_one_into_parts));
 
                 let ok_verus_two = expand(
@@ -3265,7 +3268,7 @@ mod proptests {
                 prop_assert!(
                     ok_verus_two.contains("if ! (Self :: check_ok) (& __verin_arg_0 , & __verin_arg_1)")
                 );
-                prop_assert!(ok_verus_two.contains("Self :: spec_ok"));
+                prop_assert!(ok_verus_two.contains(&expected_spec_ok));
                 prop_assert!(ok_verus_two.contains("const_try_new"));
                 prop_assert!(ok_verus_two.contains(verus_two_into_parts));
 

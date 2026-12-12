@@ -287,38 +287,43 @@ pub fn emit_numeric_verus(
     let bounds_on_ref_out = bounds_expr(constraint, signedness, &quote! { *out });
     let bounds_on_val_out = bounds_expr(constraint, signedness, &quote! { out });
 
+    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
     let verus_widen = match widens_to {
         [] => quote! {},
-        [single] => quote! {
-            /// Verified zero-cost widening into the declared target domain type.
-            #[inline]
-            #[must_use]
-            #mvis fn widen(self) -> (out: #single)
-                ensures
-                    out@ == self@,
-            {
-                proof {
-                    use_type_invariant(&self);
+        [single] => {
+            let mod_single = crate::lift_relative_paths_for_child_mod(quote!(#single));
+            quote! {
+                /// Verified zero-cost widening into the declared target domain type.
+                #[inline]
+                #[must_use]
+                #mvis fn widen(self) -> (out: #mod_single)
+                    ensures
+                        out@ == self@,
+                {
+                    proof {
+                        use_type_invariant(&self);
+                    }
+                    <#mod_single>::__verin_from_refined(::verin::Refined::weaken(self.0))
                 }
-                <#single>::__verin_from_refined(::verin::Refined::weaken(self.0))
             }
-        },
+        }
         many => {
             let mut methods = Vec::new();
             for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
                 if let Some(fn_name) = fn_name {
+                    let mod_target = crate::lift_relative_paths_for_child_mod(quote!(#target));
                     methods.push(quote! {
                         /// Verified zero-cost widening into a declared target domain type.
                         #[inline]
                         #[must_use]
-                        #mvis fn #fn_name(self) -> (out: #target)
+                        #mvis fn #fn_name(self) -> (out: #mod_target)
                             ensures
                                 out@ == self@,
                         {
                             proof {
                                 use_type_invariant(&self);
                             }
-                            <#target>::__verin_from_refined(::verin::Refined::weaken(self.0))
+                            <#mod_target>::__verin_from_refined(::verin::Refined::weaken(self.0))
                         }
                     });
                 }
@@ -476,7 +481,7 @@ pub fn emit_numeric_verus(
             /// satisfy the domain invariant at the call site.
             #[inline]
             #[must_use]
-            #mvis const fn const_new<const N: #inner_ty>() -> (out: Self)
+            #mvis const fn const_new<const N: #mod_inner_ty>() -> (out: Self)
                 requires
                     #bounds_on_n,
                 ensures
@@ -484,7 +489,7 @@ pub fn emit_numeric_verus(
                     #bounds_on_n,
             {
                 #const_gate_stmt
-                match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(N) {
+                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::const_try_new(N) {
                     ::core::result::Result::Ok(refined) => Self(refined),
                     ::core::result::Result::Err(_) => {
                         proof {
@@ -541,7 +546,7 @@ pub fn emit_numeric_verus(
                         #[doc(hidden)]
                         #[inline]
                         #mvis fn __verin_from_refined(
-                            refined: ::verin::Refined<#inner_ty, #pred_ty>,
+                            refined: ::verin::Refined<#mod_inner_ty, #pred_ty>,
                         ) -> (out: Self)
                             requires
                                 #inv_on_refined,
@@ -553,7 +558,7 @@ pub fn emit_numeric_verus(
 
                         /// Validate `raw` against the domain invariant and construct `Self`.
                         #[inline]
-                        #mvis const fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #mvis const fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == (raw as int)
@@ -570,7 +575,7 @@ pub fn emit_numeric_verus(
                         /// the carried `#[verifier::type_invariant]` bounds to Z3.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
+                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
                             ensures
                                 (*out as int) == self@,
                                 #bounds_on_ref_out,
@@ -584,7 +589,7 @@ pub fn emit_numeric_verus(
                         /// Consume this domain value and return the underlying carrier.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #inner_ty)
+                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
                             ensures
                                 (out as int) == self@,
                                 #bounds_on_val_out,
@@ -687,6 +692,20 @@ pub(crate) fn collect_token_idents(
     }
 }
 
+pub(crate) fn allocate_model_spec_getters(
+    field_idents: &[Ident],
+    reserved: &std::collections::BTreeSet<String>,
+) -> Vec<Ident> {
+    let mut used = reserved.clone();
+    let mut out = Vec::with_capacity(field_idents.len());
+    for id in field_idents {
+        let getter = crate::model::fresh_local(&format!("spec_{}", crate::unraw_ident(id)), &used);
+        used.insert(crate::unraw_ident(&getter));
+        out.push(getter);
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_model_verus(
     vis: &Visibility,
@@ -708,17 +727,16 @@ pub fn emit_model_verus(
     let imp = verus_implies();
     let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
-    let mut reserved = field_names.clone();
+    let mut reserved = field_names;
     for c in checks {
         collect_token_idents(c.exec_expr.clone(), &mut reserved);
         collect_token_idents(c.spec_expr.clone(), &mut reserved);
     }
-    let spec_getters: Vec<Ident> = field_idents
-        .iter()
-        .map(|id| {
-            crate::model::fresh_local(&format!("spec_{}", crate::unraw_ident(id)), &field_names)
-        })
-        .collect();
+    let spec_getters = allocate_model_spec_getters(field_idents, &reserved);
+    let mut method_reserved = reserved.clone();
+    for g in &spec_getters {
+        method_reserved.insert(crate::unraw_ident(g));
+    }
     let arg_idents: Vec<Ident> = (0..field_idents.len())
         .map(|idx| crate::model::fresh_local(&format!("__verin_arg_{idx}"), &reserved))
         .collect();
@@ -730,9 +748,40 @@ pub fn emit_model_verus(
     let report_ident = crate::model::fresh_local("__verin_report", &reserved);
     let tags_ident = crate::model::fresh_local("__verin_tags", &reserved);
     let k_ident = crate::model::fresh_local("__verin_k", &reserved);
-    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &field_names);
+    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &method_reserved);
+    let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &reserved);
+    let expected_tags_fn = crate::model::fresh_local("__verin_spec_expected_err_tags", &reserved);
     let matches_fn = crate::model::fresh_local("__verin_matches", &reserved);
     let push_step_fn = crate::model::fresh_local("__verin_push_step", &reserved);
+
+    let mod_field_tys: Vec<TokenStream> = field_tys
+        .iter()
+        .map(|ty| {
+            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(quote!(#ty), name))
+        })
+        .collect();
+    let mod_into_parts_ret = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+        into_parts_ret.clone(),
+        name,
+    ));
+    let mod_exec_exprs: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+                c.exec_expr.clone(),
+                name,
+            ))
+        })
+        .collect();
+    let mod_spec_exprs: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
+                c.spec_expr.clone(),
+                name,
+            ))
+        })
+        .collect();
 
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
     let spec_vis = if emit_verified_clone {
@@ -743,7 +792,7 @@ pub fn emit_model_verus(
 
     let spec_getter_fns: Vec<TokenStream> = field_idents
         .iter()
-        .zip(field_tys.iter())
+        .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
         .map(|((ident, ty), spec_fn)| {
             let doc = format!("Verus specification accessor for the `{ident}` field.");
@@ -758,27 +807,20 @@ pub fn emit_model_verus(
 
     let mut inv_on_self_fields: Vec<TokenStream> =
         field_checks.iter().map(|f| f.spec_on_self.clone()).collect();
-    inv_on_self_fields.extend(checks.iter().map(|c| {
-        let spec = c.spec_expr;
+    inv_on_self_fields.extend(mod_spec_exprs.iter().map(|spec| {
         quote! { (#spec)(#(self.#field_idents),*) }
     }));
 
     let mut inv_on_self_spec_getters: Vec<TokenStream> =
         field_checks.iter().map(|f| f.spec_on_getter.clone()).collect();
-    inv_on_self_spec_getters.extend(checks.iter().map(|c| {
-        let spec = c.spec_expr;
+    inv_on_self_spec_getters.extend(mod_spec_exprs.iter().map(|spec| {
         quote! { (#spec)(#(self.#spec_getters()),*) }
     }));
 
     let field_inv_on_args: Vec<TokenStream> =
         field_checks.iter().map(|f| f.spec_on_arg.clone()).collect();
-    let check_inv_on_args: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            let spec = crate::replace_self_tokens(c.spec_expr.clone(), name);
-            quote! { (#spec)(#(#arg_idents),*) }
-        })
-        .collect();
+    let check_inv_on_args: Vec<TokenStream> =
+        mod_spec_exprs.iter().map(|spec| quote! { (#spec)(#(#arg_idents),*) }).collect();
     let mut inv_on_args = field_inv_on_args.clone();
     inv_on_args.extend(check_inv_on_args.iter().cloned());
 
@@ -871,8 +913,8 @@ pub fn emit_model_verus(
 
     let exec_checks: Vec<TokenStream> = checks
         .iter()
-        .map(|c| {
-            let exec = c.exec_expr;
+        .zip(mod_exec_exprs.iter())
+        .map(|(c, exec)| {
             let variant = c.variant;
             quote! {
                 if !(#exec)(#(&#arg_idents),*) {
@@ -883,9 +925,8 @@ pub fn emit_model_verus(
         .collect();
 
     let exec_checks_all: Vec<TokenStream> = (field_tag_base..)
-        .zip(checks.iter())
-        .map(|(tag, c)| {
-            let exec = c.exec_expr;
+        .zip(checks.iter().zip(mod_exec_exprs.iter()))
+        .map(|(tag, (c, exec))| {
             let variant = c.variant;
             quote! {
                 if !(#exec)(#(&#arg_idents),*) {
@@ -917,7 +958,7 @@ pub fn emit_model_verus(
 
     let verified_getters: Vec<TokenStream> = field_idents
         .iter()
-        .zip(field_tys.iter())
+        .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
         .map(|((ident, ty), spec_fn)| {
             let doc = format!(
@@ -1004,18 +1045,16 @@ pub fn emit_model_verus(
                         #(#err_variants)*
                     }
 
-                    impl #err_name {
-                        /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
-                        #mvis open spec fn spec_err_tag(err: #err_name) -> int {
-                            match err {
-                                #(#err_tag_arms)*
-                            }
+                    /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
+                    #mvis open spec fn #err_tag_fn(err: #err_name) -> int {
+                        match err {
+                            #(#err_tag_arms)*
                         }
+                    }
 
-                        /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
-                        #mvis open spec fn spec_expected_err_tags(#(#arg_idents: #field_tys),*) -> Seq<int> {
-                            #spec_expected_tags_body
-                        }
+                    /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
+                    #mvis open spec fn #expected_tags_fn(#(#arg_idents: #mod_field_tys),*) -> Seq<int> {
+                        #spec_expected_tags_body
                     }
 
                     #[verifier::opaque]
@@ -1028,7 +1067,7 @@ pub fn emit_model_verus(
                         c.len() == (if tags.len() <= limit { tags.len() as int } else { limit })
                         && trunc == (tags.len() > limit)
                         && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < c.len() #imp (
-                            #err_name::spec_err_tag(#[trigger] c[#k_ident]) == tags[#k_ident]
+                            self::#err_tag_fn(#[trigger] c[#k_ident]) == tags[#k_ident]
                         ))
                     }
 
@@ -1041,7 +1080,7 @@ pub fn emit_model_verus(
                     ) -> (out: Ghost<Seq<int>>)
                         requires
                             old(collector).spec_wf(),
-                            #err_name::spec_err_tag(err) == tag@,
+                            self::#err_tag_fn(err) == tag@,
                             self::#matches_fn(
                                 old(collector)@,
                                 old(collector).spec_truncated(),
@@ -1079,7 +1118,7 @@ pub fn emit_model_verus(
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
-                        #mvis fn try_new(#(#arg_idents: #field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
+                        #mvis fn try_new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
                                     #(#res_ident.#spec_getters() == #arg_idents &&)*
@@ -1102,7 +1141,7 @@ pub fn emit_model_verus(
                         /// field constraints or cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
                         #[inline]
                         #mvis fn try_new_all(
-                            #(#arg_idents: #field_tys),*
+                            #(#arg_idents: #mod_field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
@@ -1114,22 +1153,22 @@ pub fn emit_model_verus(
                                     #err_rep_ident@.len() >= 1
                                     && #err_rep_ident@.len() <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                     && #err_rep_ident@.len() == (
-                                        if #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
+                                        if self::#expected_tags_fn(#(#arg_idents),*).len()
                                             <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                         {
-                                            #err_name::spec_expected_err_tags(#(#arg_idents),*).len() as int
+                                            self::#expected_tags_fn(#(#arg_idents),*).len() as int
                                         } else {
                                             ::verin::DEFAULT_MAX_REPORT_ERRORS as int
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
+                                        self::#expected_tags_fn(#(#arg_idents),*).len()
                                             > (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
                                     )
                                     && !(#(#inv_on_args &&)* true)
                                     && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        #err_name::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
-                                            == #err_name::spec_expected_err_tags(#(#arg_idents),*)[#k_ident]
+                                        self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
+                                            == self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
                                     ))
                                 ),
                         {
@@ -1143,7 +1182,7 @@ pub fn emit_model_verus(
                         #[inline]
                         #mvis fn try_new_all_capped(
                             #max_errors_ident: usize,
-                            #(#arg_idents: #field_tys),*
+                            #(#arg_idents: #mod_field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
@@ -1155,10 +1194,10 @@ pub fn emit_model_verus(
                                     #err_rep_ident@.len() >= 1
                                     && #err_rep_ident@.len() <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                     && #err_rep_ident@.len() == (
-                                        if #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
+                                        if self::#expected_tags_fn(#(#arg_idents),*).len()
                                             <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                         {
-                                            #err_name::spec_expected_err_tags(#(#arg_idents),*).len() as int
+                                            self::#expected_tags_fn(#(#arg_idents),*).len() as int
                                         } else if #max_errors_ident >= 1 {
                                             #max_errors_ident as int
                                         } else {
@@ -1166,13 +1205,13 @@ pub fn emit_model_verus(
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        #err_name::spec_expected_err_tags(#(#arg_idents),*).len()
+                                        self::#expected_tags_fn(#(#arg_idents),*).len()
                                             > (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
                                     )
                                     && !(#(#inv_on_args &&)* true)
                                     && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        #err_name::spec_err_tag(#[trigger] #err_rep_ident@[#k_ident])
-                                            == #err_name::spec_expected_err_tags(#(#arg_idents),*)[#k_ident]
+                                        self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
+                                            == self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
                                     ))
                                 ),
                         {
@@ -1210,7 +1249,7 @@ pub fn emit_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_parts(self) -> (#out_ident: #into_parts_ret)
+                        #mvis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,
                                 #(#inv_on_self_spec_getters,)*
@@ -1571,6 +1610,8 @@ pub fn emit_vec_verus(
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
+    let mod_elem_ty = crate::lift_relative_paths_for_child_mod(quote!(#elem_ty));
 
     let (inv_on_seq, needs_eq, is_non_empty, try_new_err_ensures, try_push_err_ensures) = match kind
     {
@@ -1709,7 +1750,7 @@ pub fn emit_vec_verus(
             /// Verified panic-free borrow of the first item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            #mvis fn first(&self) -> (out: &#elem_ty)
+            #mvis fn first(&self) -> (out: &#mod_elem_ty)
                 ensures
                     self@.len() >= 1,
                     Self::spec_invariant(self@),
@@ -1724,7 +1765,7 @@ pub fn emit_vec_verus(
             /// Verified panic-free borrow of the last item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            #mvis fn last(&self) -> (out: &#elem_ty)
+            #mvis fn last(&self) -> (out: &#mod_elem_ty)
                 ensures
                     self@.len() >= 1,
                     Self::spec_invariant(self@),
@@ -1744,7 +1785,7 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
+            #mvis fn try_push(&mut self, item: #mod_elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 ensures
                     Self::spec_invariant(final(self)@),
                     out matches ::core::result::Result::Ok(()) #imp (
@@ -1759,7 +1800,7 @@ pub fn emit_vec_verus(
                 proof {
                     use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -1772,7 +1813,7 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
+            #mvis fn try_push(&mut self, item: #mod_elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 ensures
                     Self::spec_invariant(final(self)@),
                     out matches ::core::result::Result::Ok(()) #imp (
@@ -1783,7 +1824,7 @@ pub fn emit_vec_verus(
                                 old(self)@[j],
                                 #[trigger] final(self)@[j],
                             ))
-                        && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>() #imp
+                        && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#mod_elem_ty>() #imp
                             final(self)@ == old(self)@.push(item))
                     ),
                     out matches ::core::result::Result::Err(_) #imp (
@@ -1795,7 +1836,7 @@ pub fn emit_vec_verus(
                 proof {
                     use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -1833,9 +1874,9 @@ pub fn emit_vec_verus(
                     #verified_clone_impl
 
                     impl View for #name {
-                        type V = Seq<#elem_ty>;
+                        type V = Seq<#mod_elem_ty>;
 
-                        closed spec fn view(&self) -> Seq<#elem_ty> {
+                        closed spec fn view(&self) -> Seq<#mod_elem_ty> {
                             self.0.spec_inner()@
                         }
                     }
@@ -1843,7 +1884,7 @@ pub fn emit_vec_verus(
                     #[allow(clippy::same_name_method)]
                     impl #name {
                         /// Specification predicate defining the collection domain invariant.
-                        #mvis open spec fn spec_invariant(seq: Seq<#elem_ty>) -> bool {
+                        #mvis open spec fn spec_invariant(seq: Seq<#mod_elem_ty>) -> bool {
                             #inv_on_seq
                         }
 
@@ -1854,7 +1895,7 @@ pub fn emit_vec_verus(
 
                         /// Validate `raw` against the collection invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #mvis fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == raw@
@@ -1863,7 +1904,7 @@ pub fn emit_vec_verus(
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                                 #try_new_err_ensures
                         {
-                            match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_new(raw) {
+                            match ::verin::Refined::<#mod_inner_ty, #pred_ty>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
                             }
@@ -1874,7 +1915,7 @@ pub fn emit_vec_verus(
                         /// Zero-cost shared borrow of the underlying vector.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
+                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
@@ -1888,7 +1929,7 @@ pub fn emit_vec_verus(
                         /// Consume this domain value and return the underlying vector.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #inner_ty)
+                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
@@ -1927,6 +1968,9 @@ pub fn emit_map_verus(
     let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
+    let mod_key_ty = crate::lift_relative_paths_for_child_mod(quote!(#key_ty));
+    let mod_val_ty = crate::lift_relative_paths_for_child_mod(quote!(#val_ty));
 
     let verified_clone_impl = if emit_verified_clone {
         quote! {
@@ -1970,9 +2014,9 @@ pub fn emit_map_verus(
                     pub struct ExMapDomainErr(#err_name);
 
                     impl View for #name {
-                        type V = Map<#key_ty, #val_ty>;
+                        type V = Map<#mod_key_ty, #mod_val_ty>;
 
-                        closed spec fn view(&self) -> Map<#key_ty, #val_ty> {
+                        closed spec fn view(&self) -> Map<#mod_key_ty, #mod_val_ty> {
                             self.0.spec_inner()@
                         }
                     }
@@ -1982,7 +2026,7 @@ pub fn emit_map_verus(
                     #[allow(clippy::same_name_method)]
                     impl #name {
                         /// Mathematical invariant carried by this map domain type.
-                        #mvis open spec fn spec_invariant(m: Map<#key_ty, #val_ty>) -> bool {
+                        #mvis open spec fn spec_invariant(m: Map<#mod_key_ty, #mod_val_ty>) -> bool {
                             (#min as nat) <= m.len() && m.len() <= (#max as nat)
                         }
 
@@ -1993,9 +2037,9 @@ pub fn emit_map_verus(
 
                         /// Validate `raw` against the map entry-count invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #mvis fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             requires
-                                key_obeys_cmp_spec::<#key_ty>(),
+                                key_obeys_cmp_spec::<#mod_key_ty>(),
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == raw@
@@ -2004,7 +2048,7 @@ pub fn emit_map_verus(
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                         {
                             broadcast use group_btree_axioms;
-                            match ::verin::Refined::<#inner_ty, ::verin::LenEntries<#min, #max>>::verus_try_new(raw) {
+                            match ::verin::Refined::<#mod_inner_ty, ::verin::LenEntries<#min, #max>>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(::verin::LenError { actual }) => {
                                     ::core::result::Result::Err(#err_name::Len { actual })
@@ -2017,7 +2061,7 @@ pub fn emit_map_verus(
                         #[must_use]
                         #mvis fn len(&self) -> (out: usize)
                             requires
-                                key_obeys_cmp_spec::<#key_ty>(),
+                                key_obeys_cmp_spec::<#mod_key_ty>(),
                             ensures
                                 (out as nat) == self@.len(),
                                 Self::spec_invariant(self@),
@@ -2033,7 +2077,7 @@ pub fn emit_map_verus(
                         #[must_use]
                         #mvis fn is_empty(&self) -> (out: bool)
                             requires
-                                key_obeys_cmp_spec::<#key_ty>(),
+                                key_obeys_cmp_spec::<#mod_key_ty>(),
                             ensures
                                 out == (self@.len() == 0),
                                 Self::spec_invariant(self@),
@@ -2047,7 +2091,7 @@ pub fn emit_map_verus(
                         /// Zero-cost shared borrow of the underlying map.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#inner_ty)
+                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
@@ -2061,7 +2105,7 @@ pub fn emit_map_verus(
                         /// Consume this domain value and return the underlying map.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #inner_ty)
+                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
@@ -2081,6 +2125,54 @@ pub fn emit_map_verus(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod collect_token_idents {
+        use std::collections::BTreeSet;
+
+        use quote::quote;
+
+        use super::super::collect_token_idents;
+
+        #[test]
+        fn collects_flat_and_nested_idents_stripping_raw_prefix() {
+            let mut out = BTreeSet::new();
+            collect_token_idents(quote!(Self::spec_check(r#match, [super::alpha + 1])), &mut out);
+            assert!(out.contains("Self"));
+            assert!(out.contains("spec_check"));
+            assert!(out.contains("match"));
+            assert!(out.contains("super"));
+            assert!(out.contains("alpha"));
+            assert_eq!(out.len(), 5);
+        }
+    }
+
+    mod allocate_model_spec_getters {
+        use std::collections::BTreeSet;
+
+        use quote::format_ident;
+
+        use super::super::allocate_model_spec_getters;
+
+        #[test]
+        fn produces_unique_getters_avoiding_fields_callbacks_and_prior_getters() {
+            let fields = [
+                format_ident!("x"),
+                format_ident!("x_"),
+                format_ident!("spec_x"),
+                format_ident!("check"),
+            ];
+            let mut reserved: BTreeSet<String> = fields.iter().map(crate::unraw_ident).collect();
+            reserved.insert("spec_check".to_owned());
+            let getters = allocate_model_spec_getters(&fields, &reserved);
+            let names: Vec<String> = getters.iter().map(ToString::to_string).collect();
+            let unique: BTreeSet<&String> = names.iter().collect();
+            assert_eq!(unique.len(), fields.len());
+            assert_eq!(names, vec!["spec_x_", "spec_x__", "spec_spec_x", "spec_check_"]);
+            for name in &names {
+                assert!(!reserved.contains(name));
+            }
+        }
+    }
+
     mod is_verus_int_key_type {
         use super::super::is_verus_int_key_type;
 
@@ -2861,7 +2953,9 @@ mod tests {
             )
             .to_string();
             assert!(colliding_out.contains("let mut __verin_collector_ ="));
-            assert!(colliding_out.contains("impl SpanError"));
+            assert!(!colliding_out.contains("impl SpanError"));
+            assert!(colliding_out.contains("spec fn __verin_spec_err_tag"));
+            assert!(colliding_out.contains("spec fn __verin_spec_expected_err_tags"));
             assert!(!colliding_out.contains("Self :: __verin_push_step"));
             assert!(colliding_out.contains("self :: __verin_push_step"));
 
@@ -3187,6 +3281,71 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod collect_token_idents {
+        use std::collections::BTreeSet;
+
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::collect_token_idents;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn extracts_every_outer_and_grouped_ident(a in 1_u32..500_u32, b in 1_u32..500_u32) {
+                let outer = format_ident!("outer_{a}");
+                let inner = format_ident!("inner_{b}");
+                let mut out = BTreeSet::new();
+                collect_token_idents(quote!(#outer(r#type, [#inner + 1])), &mut out);
+                prop_assert!(out.contains(&outer.to_string()));
+                prop_assert!(out.contains(&inner.to_string()));
+                prop_assert!(out.contains("type"));
+                prop_assert_eq!(out.len(), 3);
+            }
+        }
+    }
+
+    mod allocate_model_spec_getters {
+        use std::collections::BTreeSet;
+
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::allocate_model_spec_getters;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_allocates_disjoint_getters_outside_reserved(n in 1_u32..200_u32) {
+                let base = format_ident!("f{n}");
+                let suffixed = format_ident!("f{n}_");
+                let prefixed = format_ident!("spec_f{n}");
+                let cb = format_ident!("cb{n}");
+                let fields = [base, suffixed, prefixed, cb];
+                let mut reserved: BTreeSet<String> =
+                    fields.iter().map(crate::unraw_ident).collect();
+                reserved.insert(format!("spec_cb{n}"));
+                let getters = allocate_model_spec_getters(&fields, &reserved);
+                let names: Vec<String> = getters.iter().map(ToString::to_string).collect();
+                let unique: BTreeSet<&String> = names.iter().collect();
+                prop_assert_eq!(unique.len(), fields.len());
+                for name in &names {
+                    prop_assert!(!reserved.contains(name));
+                }
+            }
+        }
+    }
+
     mod is_verus_int_key_type {
         use proptest::prelude::*;
 
@@ -3865,8 +4024,10 @@ mod proptests {
                         "__verin_out matches :: core :: result :: Result :: Err (_) ==> ! ("
                     )
                 );
-                let expected_err_impl = format!("impl {err_name}");
-                prop_assert!(s_out.contains(&expected_err_impl));
+                let unexpected_err_impl = format!("impl {err_name}");
+                prop_assert!(!s_out.contains(&unexpected_err_impl));
+                prop_assert!(s_out.contains("spec fn __verin_spec_err_tag"));
+                prop_assert!(s_out.contains("spec fn __verin_spec_expected_err_tags"));
                 prop_assert!(s_out.contains("self :: __verin_push_step"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
