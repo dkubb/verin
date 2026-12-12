@@ -732,8 +732,11 @@ fn hex_discrete_lengths_path_proptest_and_opt_outs() {
         assert!(oid.as_ref().bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     });
     assert_eq!(GitOid::try_new("a".repeat(41)), Err(GitOidError::ByteLen { actual: 41 }));
-    let cap_err: Result<GitOid, _> = serde_json::from_str(&format!("\"{}\"", "a".repeat(65)));
-    assert!(cap_err.is_err());
+    #[cfg(feature = "serde")]
+    {
+        let cap_err: Result<GitOid, _> = serde_json::from_str(&format!("\"{}\"", "a".repeat(65)));
+        assert!(cap_err.is_err());
+    }
     let oid_json = serde_json::to_value(schemars::schema_for!(GitOid)).unwrap();
     assert_eq!(oid_json["pattern"].as_str(), Some("^[0-9a-f]*$"));
 
@@ -1273,9 +1276,14 @@ fn f32_non_dyadic_range_inward_bounds_match_runtime_jsonschema_and_proptest() {
     let ratio_js = serde_json::to_value(schemars::schema_for!(RatioF32)).unwrap();
     let ratio_validator = jsonschema::validator_for(&ratio_js).unwrap();
     let ratio_min = RatioF32::try_new(0.1_f32).unwrap();
-    let ratio_wire: serde_json::Value =
-        serde_json::from_str(&serde_json::to_string(&ratio_min).unwrap()).unwrap();
-    assert!(ratio_validator.is_valid(&ratio_wire), "serialized 0.1_f32 must pass {ratio_js}");
+    #[cfg(feature = "serde")]
+    {
+        let ratio_wire: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&ratio_min).unwrap()).unwrap();
+        assert!(ratio_validator.is_valid(&ratio_wire), "serialized 0.1_f32 must pass {ratio_js}");
+    }
+    #[cfg(not(feature = "serde"))]
+    assert!(ratio_validator.is_valid(&serde_json::json!(f64::from(*ratio_min.as_inner()))));
     assert!(!ratio_validator.is_valid(&serde_json::json!(0.099_999_994_f64)));
 
     #[verin::domain(finite)]
@@ -1286,8 +1294,11 @@ fn f32_non_dyadic_range_inward_bounds_match_runtime_jsonschema_and_proptest() {
     let finite_validator = jsonschema::validator_for(&finite_js).unwrap();
     for edge in [f32::MIN, f32::MAX] {
         let dom = FiniteF32::try_new(edge).unwrap();
+        #[cfg(feature = "serde")]
         let wire: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&dom).unwrap()).unwrap();
+        #[cfg(not(feature = "serde"))]
+        let wire: serde_json::Value = serde_json::json!(f64::from(*dom.as_inner()));
         assert!(finite_validator.is_valid(&wire), "serialized {edge} must pass {finite_js}");
     }
 }
@@ -1363,6 +1374,7 @@ fn same_named_domains_in_distinct_modules_do_not_collide_in_json_schema() {
         (r#"{"product":100,"order":100,"quantity":1}"#, false),
     ] {
         let json: serde_json::Value = serde_json::from_str(raw).unwrap();
+        #[cfg(feature = "serde")]
         assert_eq!(serde_json::from_str::<LineItem>(raw).is_ok(), expected, "serde for {raw}");
         assert_eq!(validator.is_valid(&json), expected, "jsonschema for {raw}: {json_schema}");
     }
@@ -2017,6 +2029,7 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
 #[test]
 fn normalized_string_domains_carry_postconditions_in_predicates_views_boundaries_and_sampling() {
     use core::any::TypeId;
+    #[cfg(feature = "serde")]
     use std::collections::BTreeMap;
 
     #[verin::domain(chars(1..=4))]

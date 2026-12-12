@@ -281,7 +281,6 @@ where
 fn all_boundary_strategies_satisfy_zero_rejection_and_shrink_invariants() {
     use core::time::Duration;
     use proptest::arbitrary::any;
-    use std::cell::Cell;
 
     // Floats (non-dyadic f32, finite f32/f64, negative f32, dyadic singletons, Refined<f32|f64>)
     #[verin::domain(0.0..=0.1)]
@@ -393,7 +392,7 @@ fn all_boundary_strategies_satisfy_zero_rejection_and_shrink_invariants() {
             assert_eq!(v, Decimal::new(-101, 2));
             assert!(v.scale() <= 2);
         });
-        let saw_nonzero_scale = Cell::new(false);
+        let saw_nonzero_scale = std::cell::Cell::new(false);
         assert_zero_rejects_and_valid_shrinks(any::<ScaleOnly3>(), 256, |d| {
             let s = d.as_inner().scale();
             assert!(s <= 3);
