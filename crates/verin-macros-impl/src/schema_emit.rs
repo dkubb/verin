@@ -191,12 +191,14 @@ pub fn emit_vec_json_schema(
         name,
         Some(&gen_param),
         &quote! {
-            ::verin::__private::domain_seq_schemars::<#elem_ty>(
-                #min_items,
-                #max_expr,
-                #unique_items,
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#gen_param),
-            )
+            ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
+                ::verin::__private::domain_seq_schemars::<#elem_ty>(
+                    #min_items,
+                    #max_expr,
+                    #unique_items,
+                    ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#gen_param),
+                )
+            })
         },
         false,
     )
@@ -227,10 +229,12 @@ pub fn emit_map_json_schema(
         name,
         Some(&gen_param),
         &quote! {
-            ::verin::__private::model_map_schemars_for::<
-                <#map_ty as ::verin::__private::MapCarrier>::Key,
-                <#map_ty as ::verin::__private::MapCarrier>::Value,
-            >(#min_entries, #max_entries, #gen_param)
+            ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
+                ::verin::__private::model_map_schemars_for::<
+                    <#map_ty as ::verin::__private::MapCarrier>::Key,
+                    <#map_ty as ::verin::__private::MapCarrier>::Value,
+                >(#min_entries, #max_entries, #gen_param)
+            })
         },
         false,
     )
@@ -930,6 +934,7 @@ mod tests {
             let unbounded = emit_vec_json_schema(&name, &elem_ty, 0, None, false).to_string();
             #[cfg(feature = "schemars")]
             {
+                assert!(bounded.contains("model_schema_guarded"));
                 assert!(bounded.contains("domain_seq_schemars"));
                 assert!(bounded.contains("Some (5usize)"));
                 assert!(bounded.contains("subschema_for :: < u16 >"));
@@ -955,6 +960,7 @@ mod tests {
             let rendered = emit_map_json_schema(&name, &map_ty, 1, 8).to_string();
             #[cfg(feature = "schemars")]
             {
+                assert!(rendered.contains("model_schema_guarded"));
                 assert!(rendered.contains("model_map_schemars_for"));
                 assert!(rendered.contains("1usize , 8usize"));
                 assert!(rendered.contains("MapCarrier > :: Key"));
@@ -1526,6 +1532,7 @@ mod proptests {
                 let rendered = emit_vec_json_schema(&name, &elem_ty, min, max, unique).to_string();
                 #[cfg(feature = "schemars")]
                 {
+                    prop_assert!(rendered.contains("model_schema_guarded"));
                     prop_assert!(rendered.contains("domain_seq_schemars"));
                     prop_assert!(rendered.contains("subschema_for :: < u16 >"));
                 }
@@ -1561,6 +1568,7 @@ mod proptests {
                 #[cfg(feature = "schemars")]
                 {
                     let bounds_frag = format!("{min}usize , {max}usize");
+                    prop_assert!(rendered.contains("model_schema_guarded"));
                     prop_assert!(rendered.contains("model_map_schemars_for"));
                     prop_assert!(rendered.contains(&bounds_frag));
                     prop_assert!(rendered.contains("MapCarrier > :: Key"));

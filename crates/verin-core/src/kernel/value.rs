@@ -595,6 +595,7 @@ mod tests {
 mod proptests {
     mod model_seal {
         use alloc::format;
+        use alloc::vec::Vec;
         use core::cmp::Ordering;
 
         use proptest::prelude::*;
@@ -612,12 +613,14 @@ mod proptests {
                 })]
 
                 #[test]
-                fn always_zero_sized_and_equal(_seed in any::<u64>()) {
-                    let a = ModelSeal::new();
-                    let b = ModelSeal::new();
-                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
-                    prop_assert_eq!(a, b);
-                    prop_assert_eq!(a.cmp(&b), Ordering::Equal);
+                fn always_zero_sized_and_equal(count in 1usize..16usize) {
+                    let seals: Vec<ModelSeal> = (0..count).map(|_| ModelSeal::new()).collect();
+                    prop_assert_eq!(seals.len(), count);
+                    prop_assert_eq!(core::mem::size_of_val(&seals[0]), 0);
+                    for s in &seals {
+                        prop_assert_eq!(*s, seals[0]);
+                        prop_assert_eq!(s.cmp(&seals[0]), Ordering::Equal);
+                    }
                 }
             }
         }
@@ -636,8 +639,13 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_formats_consistently(_n in 0u8..8u8) {
-                        prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    fn always_formats_consistently(alternate in any::<bool>()) {
+                        let rendered = if alternate {
+                            format!("{:#?}", ModelSeal::new())
+                        } else {
+                            format!("{:?}", ModelSeal::new())
+                        };
+                        prop_assert_eq!(rendered, "ModelSeal");
                     }
                 }
             }
@@ -646,6 +654,7 @@ mod proptests {
 
     mod self_ref_model_seal {
         use alloc::format;
+        use alloc::vec::Vec;
         use core::cmp::Ordering;
 
         use proptest::prelude::*;
@@ -663,14 +672,15 @@ mod proptests {
                 })]
 
                 #[test]
-                fn always_zero_sized_and_equal(seed in any::<u64>()) {
-                    let a = (seed, SelfRefModelSeal::new());
-                    let b = (seed, SelfRefModelSeal::new());
-                    let c = (seed.wrapping_add(1), SelfRefModelSeal::new());
-                    prop_assert_eq!(core::mem::size_of_val(&a.1), 0);
-                    prop_assert_eq!(&a, &b);
-                    prop_assert_ne!(&a, &c);
-                    prop_assert_eq!(a.1.cmp(&b.1), Ordering::Equal);
+                fn always_zero_sized_and_equal(count in 1usize..16usize) {
+                    let seals: Vec<SelfRefModelSeal> =
+                        (0..count).map(|_| SelfRefModelSeal::new()).collect();
+                    prop_assert_eq!(seals.len(), count);
+                    prop_assert_eq!(core::mem::size_of_val(&seals[0]), 0);
+                    for s in &seals {
+                        prop_assert_eq!(s, &seals[0]);
+                        prop_assert_eq!(s.cmp(&seals[0]), Ordering::Equal);
+                    }
                 }
             }
         }
@@ -689,10 +699,13 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_formats_consistently(n in 0u64..1000u64) {
-                        let rendered = format!("{:?}", (n, SelfRefModelSeal::new()));
-                        let expected = format!("({n}, SelfRefModelSeal)");
-                        prop_assert_eq!(rendered, expected);
+                    fn always_formats_consistently(alternate in any::<bool>()) {
+                        let rendered = if alternate {
+                            format!("{:#?}", SelfRefModelSeal::new())
+                        } else {
+                            format!("{:?}", SelfRefModelSeal::new())
+                        };
+                        prop_assert_eq!(rendered, "SelfRefModelSeal");
                     }
                 }
             }
@@ -731,11 +744,15 @@ mod proptests {
                 })]
 
                 #[test]
-                fn always_zero_sized(_n in 0u8..8u8) {
-                    let a = CheckedModelSeal::<(u8, u16)>::new();
-                    let b = CheckedModelSeal::<(Vec<u8>,)>::new();
-                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
-                    prop_assert_eq!(core::mem::size_of_val(&b), 0);
+                fn always_zero_sized(count in 1usize..16usize) {
+                    let copy_seals: Vec<CheckedModelSeal<(u8, u16)>> =
+                        (0..count).map(|_| CheckedModelSeal::new()).collect();
+                    let non_copy_seals: Vec<CheckedModelSeal<(Vec<u8>,)>> =
+                        (0..count).map(|_| CheckedModelSeal::new()).collect();
+                    prop_assert_eq!(copy_seals.len(), count);
+                    prop_assert_eq!(non_copy_seals.len(), count);
+                    prop_assert_eq!(core::mem::size_of_val(&copy_seals[0]), 0);
+                    prop_assert_eq!(core::mem::size_of_val(&non_copy_seals[0]), 0);
                 }
             }
         }
@@ -756,9 +773,12 @@ mod proptests {
 
                     #[test]
                     #[allow(clippy::clone_on_copy)]
-                    fn always_clones_copy_seal(_n in 0u8..8u8) {
-                        let a = CheckedModelSeal::<(u8,)>::new();
-                        prop_assert_eq!(a.clone(), a);
+                    fn always_clones_copy_seal(count in 1usize..16usize) {
+                        let seals: Vec<CheckedModelSeal<(u8,)>> =
+                            (0..count).map(|_| CheckedModelSeal::new()).collect();
+                        let cloned: Vec<CheckedModelSeal<(u8,)>> =
+                            seals.iter().map(Clone::clone).collect();
+                        prop_assert_eq!(cloned, seals);
                     }
                 }
             }
@@ -778,11 +798,12 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_equal(_n in 0u8..8u8) {
-                        prop_assert_eq!(
-                            CheckedModelSeal::<(Vec<u8>,)>::new(),
-                            CheckedModelSeal::<(Vec<u8>,)>::new()
-                        );
+                    fn always_equal(count in 1usize..8usize) {
+                        let seals: Vec<CheckedModelSeal<(Vec<u8>,)>> =
+                            (0..count).map(|_| CheckedModelSeal::new()).collect();
+                        for s in &seals {
+                            prop_assert_eq!(s, &seals[0]);
+                        }
                     }
                 }
             }
@@ -802,12 +823,12 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_partial_equal(_n in 0u8..8u8) {
-                        prop_assert_eq!(
-                            CheckedModelSeal::<(Vec<u8>,)>::new()
-                                .partial_cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
-                            Some(Ordering::Equal)
-                        );
+                    fn always_partial_equal(count in 1usize..8usize) {
+                        let seals: Vec<CheckedModelSeal<(Vec<u8>,)>> =
+                            (0..count).map(|_| CheckedModelSeal::new()).collect();
+                        for s in &seals {
+                            prop_assert_eq!(s.partial_cmp(&seals[0]), Some(Ordering::Equal));
+                        }
                     }
                 }
             }
@@ -827,12 +848,12 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_cmp_equal(_n in 0u8..8u8) {
-                        prop_assert_eq!(
-                            CheckedModelSeal::<(Vec<u8>,)>::new()
-                                .cmp(&CheckedModelSeal::<(Vec<u8>,)>::new()),
-                            Ordering::Equal
-                        );
+                    fn always_cmp_equal(count in 1usize..8usize) {
+                        let seals: Vec<CheckedModelSeal<(Vec<u8>,)>> =
+                            (0..count).map(|_| CheckedModelSeal::new()).collect();
+                        for s in &seals {
+                            prop_assert_eq!(s.cmp(&seals[0]), Ordering::Equal);
+                        }
                     }
                 }
             }
@@ -853,11 +874,11 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_hashes_zero_bytes(b in any::<u8>()) {
+                    fn always_hashes_zero_bytes(prefix in prop::collection::vec(any::<u8>(), 0..32)) {
                         let mut h = CountHasher::default();
-                        h.write(&[b]);
+                        h.write(&prefix);
                         CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
-                        prop_assert_eq!(h.finish(), 1);
+                        prop_assert_eq!(h.finish(), prefix.len() as u64);
                     }
                 }
             }
@@ -877,11 +898,13 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn always_formats_consistently(_n in 0u8..8u8) {
-                        prop_assert_eq!(
-                            format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
-                            "CheckedModelSeal"
-                        );
+                    fn always_formats_consistently(alternate in any::<bool>()) {
+                        let rendered = if alternate {
+                            format!("{:#?}", CheckedModelSeal::<(Vec<u8>,)>::new())
+                        } else {
+                            format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new())
+                        };
+                        prop_assert_eq!(rendered, "CheckedModelSeal");
                     }
                 }
             }

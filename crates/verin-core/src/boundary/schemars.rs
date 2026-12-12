@@ -156,7 +156,29 @@ fn has_active_model_sentinel(defs: &Map<String, Value>) -> bool {
     defs.keys().any(|k| k.starts_with(ACTIVE_MODEL_SENTINEL_PREFIX))
 }
 
+fn is_active_model_def(defs: &Map<String, Value>, name: &str) -> bool {
+    defs.iter()
+        .any(|(k, v)| k.starts_with(ACTIVE_MODEL_SENTINEL_PREFIX) && v.as_str() == Some(name))
+}
+
+fn find_in_progress_def_name<'a>(
+    defs: &'a Map<String, Value>,
+    schema_name: &str,
+) -> Option<&'a str> {
+    defs.iter()
+        .find(|(k, v)| {
+            *v == &Value::Bool(false)
+                && (k.as_str() == schema_name
+                    || k.strip_prefix(schema_name)
+                        .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())))
+        })
+        .map(|(k, _)| k.as_str())
+}
+
 fn is_non_string_keyable_value(val: &Value, defs: &Map<String, Value>, follow_ref: bool) -> bool {
+    if val.as_bool() == Some(false) {
+        return true;
+    }
     let Some(obj) = val.as_object() else {
         return false;
     };
@@ -169,10 +191,10 @@ fn is_non_string_keyable_value(val: &Value, defs: &Map<String, Value>, follow_re
                 return has_active_model_sentinel(defs);
             }
             if let Some(name) = ref_str.strip_prefix("#/$defs/") {
+                if is_active_model_def(defs, name) {
+                    return true;
+                }
                 if let Some(target) = defs.get(name) {
-                    if target == &Value::Bool(true) {
-                        return has_active_model_sentinel(defs);
-                    }
                     return is_non_string_keyable_value(target, defs, false);
                 }
             }
@@ -185,6 +207,25 @@ fn is_non_string_keyable_value(val: &Value, defs: &Map<String, Value>, follow_re
         }
     }
     false
+}
+
+fn integer_not_property_names(obj: &Map<String, Value>) -> Option<Value> {
+    let not_obj = obj.get("not").and_then(Value::as_object)?;
+    if let Some(n) = not_obj.get("const").and_then(json_int_i128) {
+        let mut out = Map::new();
+        out.insert(String::from("const"), Value::String(n.to_string()));
+        return Some(Value::Object(out));
+    }
+    if let Some(arr) = not_obj.get("enum").and_then(Value::as_array) {
+        let vals: Vec<Value> =
+            arr.iter().filter_map(json_int_i128).map(|n| Value::String(n.to_string())).collect();
+        if !vals.is_empty() {
+            let mut out = Map::new();
+            out.insert(String::from("enum"), Value::Array(vals));
+            return Some(Value::Object(out));
+        }
+    }
+    None
 }
 
 fn resolve_key_object<'a>(
@@ -203,9 +244,6 @@ fn key_schema_to_property_names(
     key_schema: &JsonSchemaVal,
     defs: &Map<String, Value>,
 ) -> Option<Value> {
-    if key_schema.as_bool() == Some(false) {
-        return Some(Value::Bool(false));
-    }
     if is_non_string_keyable_value(key_schema.as_value(), defs, true) {
         return Some(Value::Bool(false));
     }
@@ -227,6 +265,9 @@ fn key_schema_to_property_names(
                 let max = obj.get("maximum").and_then(json_int_i128);
                 let mut pn = Map::new();
                 pn.insert(String::from("type"), Value::from("string"));
+                if let Some(not_pn) = integer_not_property_names(obj) {
+                    pn.insert(String::from("not"), not_pn);
+                }
                 if let (Some(lo), Some(hi)) = (min, max) {
                     if lo > hi {
                         return Some(Value::Bool(false));
@@ -242,10 +283,14 @@ fn key_schema_to_property_names(
                     pn.insert(String::from("pattern"), Value::String(int_range_regex(lo, hi)));
                     return Some(Value::Object(pn));
                 }
-                let pattern = if min.is_some_and(|lo| lo >= 0) {
+                let pattern = if min.is_some_and(|lo| lo >= 1) {
+                    "^[1-9][0-9]*$"
+                } else if min.is_some_and(|lo| lo == 0) {
                     "^(0|[1-9][0-9]*)$"
                 } else if max.is_some_and(|hi| hi < 0) {
                     "^-[1-9][0-9]*$"
+                } else if max.is_some_and(|hi| hi == 0) {
+                    "^(0|-[1-9][0-9]*)$"
                 } else {
                     "^(0|-?[1-9][0-9]*)$"
                 };
@@ -645,9 +690,13 @@ fn model_schema_guarded_impl(
     build: &mut dyn FnMut(&mut SchemarsGenerator) -> JsonSchemaVal,
 ) -> JsonSchemaVal {
     let sentinel = alloc::format!("{ACTIVE_MODEL_SENTINEL_PREFIX}{type_id:?}");
-    if generator.definitions().contains_key(&sentinel) {
-        let target = if generator.definitions().contains_key(schema_name) {
-            alloc::format!("#/$defs/{schema_name}")
+    if let Some(prev) = generator.definitions().get(&sentinel) {
+        let def_name = find_in_progress_def_name(generator.definitions(), schema_name)
+            .or_else(|| prev.as_str())
+            .map(String::from);
+        let target = if let Some(name) = def_name {
+            generator.definitions_mut().insert(sentinel, Value::String(name.clone()));
+            alloc::format!("#/$defs/{name}")
         } else {
             String::from("#")
         };
@@ -655,9 +704,24 @@ fn model_schema_guarded_impl(
         obj.insert(String::from("$ref"), Value::String(target));
         return JsonSchemaVal::from(obj);
     }
-    generator.definitions_mut().insert(sentinel.clone(), Value::Bool(true));
+    let initial_sentinel = find_in_progress_def_name(generator.definitions(), schema_name)
+        .map_or(Value::Null, |n| Value::String(String::from(n)));
+    generator.definitions_mut().insert(sentinel.clone(), initial_sentinel);
     let schema = build(generator);
-    drop(generator.definitions_mut().remove(&sentinel));
+    let removed = generator.definitions_mut().remove(&sentinel);
+    if let Some(def_name) = removed.as_ref().and_then(Value::as_str) {
+        let self_ref = alloc::format!("#/$defs/{def_name}");
+        let is_self_ref = generator
+            .definitions()
+            .get(def_name)
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("$ref"))
+            .and_then(Value::as_str)
+            == Some(self_ref.as_str());
+        if is_self_ref {
+            generator.definitions_mut().insert(String::from(def_name), Value::from(schema.clone()));
+        }
+    }
     schema
 }
 
@@ -1295,6 +1359,26 @@ mod tests {
             }
         }
 
+        struct DirectSubNode;
+
+        impl schemars::JsonSchema for DirectSubNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("DirectSubNode")
+            }
+
+            fn json_schema(generator: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(generator, |g| {
+                    let sub = g.subschema_for::<Self>();
+                    let direct_again = Self::json_schema(g);
+                    let mut obj = Map::new();
+                    obj.insert(String::from("type"), Value::from("object"));
+                    obj.insert(String::from("sub"), Value::from(sub));
+                    obj.insert(String::from("again"), Value::from(direct_again));
+                    JsonSchemaVal::from(obj)
+                })
+            }
+        }
+
         #[test]
         fn breaks_root_and_defs_reentrant_cycles_and_cleans_sentinel() {
             let mut root_gen = SchemarsGenerator::default();
@@ -1310,6 +1394,31 @@ mod tests {
                 Value::from("#/$defs/DummyNode")
             );
             assert_eq!(defs_gen.definitions().len(), 1);
+
+            // Direct entry followed by nested `subschema_for::<Self>()` backfills `$defs`
+            // with the concrete schema instead of leaving a self-referential `$ref`.
+            let mut backfill_gen = SchemarsGenerator::default();
+            let direct = Value::from(<DirectSubNode as schemars::JsonSchema>::json_schema(
+                &mut backfill_gen,
+            ));
+            assert_eq!(direct["type"], Value::from("object"));
+            assert_eq!(direct["sub"]["$ref"], Value::from("#/$defs/DirectSubNode"));
+            assert_eq!(direct["again"]["$ref"], Value::from("#/$defs/DirectSubNode"));
+            assert_eq!(backfill_gen.definitions()["DirectSubNode"]["type"], Value::from("object"));
+            assert_eq!(backfill_gen.definitions().len(), 1);
+
+            // Disambiguated collision name (`DirectSubNode2`) with non-digit sibling ignored.
+            let mut collide_gen = SchemarsGenerator::default();
+            collide_gen.definitions_mut().insert(String::from("DirectSubNode"), Value::Bool(true));
+            collide_gen
+                .definitions_mut()
+                .insert(String::from("DirectSubNodeExtra"), Value::Bool(false));
+            collide_gen
+                .definitions_mut()
+                .insert(String::from("DirectSubNode2"), Value::Bool(false));
+            let col =
+                Value::from(<DirectSubNode as schemars::JsonSchema>::json_schema(&mut collide_gen));
+            assert_eq!(col["again"]["$ref"], Value::from("#/$defs/DirectSubNode2"));
         }
     }
 
@@ -1657,7 +1766,18 @@ mod tests {
                 signed_map["propertyNames"]["pattern"],
                 Value::from("^(?:-(?:[1-9]|[1-9][0-9]|100)|[0-9]|[1-9][0-9]|100)$")
             );
-            // Half-bounded and wide i128 integer schemas fall back to canonical signed/unsigned regexes.
+            // Half-bounded, excluded-integer, and wide i128 integer schemas preserve exact bounds.
+            let mut min_pos = Map::new();
+            min_pos.insert(String::from("type"), Value::from("integer"));
+            min_pos.insert(String::from("minimum"), Value::from(1));
+            let min_pos_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(min_pos),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(min_pos_map["propertyNames"]["pattern"], Value::from("^[1-9][0-9]*$"));
             let mut min_only = Map::new();
             min_only.insert(String::from("type"), Value::from("integer"));
             min_only.insert(String::from("minimum"), Value::from(0));
@@ -1680,6 +1800,86 @@ mod tests {
                 JsonSchemaVal::from(true),
             ));
             assert_eq!(max_neg_map["propertyNames"]["pattern"], Value::from("^-[1-9][0-9]*$"));
+            let mut max_zero = Map::new();
+            max_zero.insert(String::from("type"), Value::from("integer"));
+            max_zero.insert(String::from("maximum"), Value::from(0));
+            let max_zero_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(max_zero),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(max_zero_map["propertyNames"]["pattern"], Value::from("^(0|-[1-9][0-9]*)$"));
+            let mut not_const = Map::new();
+            not_const.insert(String::from("type"), Value::from("integer"));
+            not_const.insert(String::from("minimum"), Value::from(-128));
+            not_const.insert(String::from("maximum"), Value::from(127));
+            let mut not_zero = Map::new();
+            not_zero.insert(String::from("const"), Value::from(0));
+            not_const.insert(String::from("not"), Value::Object(not_zero));
+            let not_const_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(not_const),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(not_const_map["propertyNames"]["not"]["const"], Value::from("0"));
+            let mut not_enum = Map::new();
+            not_enum.insert(String::from("type"), Value::from("integer"));
+            let mut not_list = Map::new();
+            not_list.insert(
+                String::from("enum"),
+                Value::Array(alloc::vec![Value::from(0), Value::from(2)]),
+            );
+            not_enum.insert(String::from("not"), Value::Object(not_list));
+            let not_enum_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(not_enum),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                not_enum_map["propertyNames"]["not"]["enum"],
+                Value::Array(alloc::vec![Value::from("0"), Value::from("2")])
+            );
+            let mut not_empty = Map::new();
+            not_empty.insert(String::from("type"), Value::from("integer"));
+            let mut not_empty_list = Map::new();
+            not_empty_list.insert(String::from("enum"), Value::Array(alloc::vec![]));
+            not_empty.insert(String::from("not"), Value::Object(not_empty_list));
+            let not_empty_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(not_empty),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(not_empty_map["propertyNames"].get("not"), None);
+            let mut not_other = Map::new();
+            not_other.insert(String::from("type"), Value::from("integer"));
+            not_other.insert(String::from("not"), Value::Object(Map::new()));
+            let not_other_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(not_other),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(not_other_map["propertyNames"].get("not"), None);
+            let mut not_bool = Map::new();
+            not_bool.insert(String::from("type"), Value::from("integer"));
+            not_bool.insert(String::from("not"), Value::Bool(true));
+            let not_bool_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(not_bool),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(not_bool_map["propertyNames"].get("not"), None);
             let wide_i128 =
                 schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX });
             let wide_map = Value::from(model_map_schemars(
@@ -1713,7 +1913,8 @@ mod tests {
             ));
             assert_eq!(dur_map["propertyNames"], Value::Bool(false));
 
-            // `oneOf` object branches (e.g. `Result<u8, u8>`) and recursive active-model refs emit `propertyNames: false`.
+            // `oneOf` object branches (e.g. `Result<u8, u8>`) and recursive active-model refs emit `propertyNames: false`,
+            // while legitimate user `true` schemas remain permissible.
             let mut obj_branch = Map::new();
             obj_branch.insert(String::from("type"), Value::from("object"));
             let mut one_of_obj = Map::new();
@@ -1735,8 +1936,12 @@ mod tests {
                 Value::Bool(false)
             );
             let mut active_defs = Map::new();
-            active_defs.insert(String::from("__verin_active_model_test"), Value::Bool(true));
-            active_defs.insert(String::from("InProgress"), Value::Bool(true));
+            active_defs.insert(
+                String::from("__verin_active_model_test"),
+                Value::String(String::from("InProgress")),
+            );
+            active_defs.insert(String::from("InProgress"), Value::Bool(false));
+            active_defs.insert(String::from("UserAnyKey"), Value::Bool(true));
             active_defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
             let mut any_obj_def = Map::new();
             any_obj_def.insert(
@@ -1781,6 +1986,19 @@ mod tests {
                     JsonSchemaVal::from(true),
                 ))["propertyNames"],
                 Value::Bool(false)
+            );
+            let mut user_any_ref = Map::new();
+            user_any_ref.insert(String::from("$ref"), Value::from("#/$defs/UserAnyKey"));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(user_any_ref),
+                    &active_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
             );
             let mut done_ref = Map::new();
             done_ref.insert(String::from("$ref"), Value::from("#/$defs/DoneObj"));
@@ -2514,6 +2732,26 @@ mod proptests {
             }
         }
 
+        struct PropDirectSubNode;
+
+        impl schemars::JsonSchema for PropDirectSubNode {
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed("PropDirectSubNode")
+            }
+
+            fn json_schema(generator: &mut SchemarsGenerator) -> JsonSchemaVal {
+                model_schema_guarded::<Self>(generator, |g| {
+                    let sub = g.subschema_for::<Self>();
+                    let direct_again = Self::json_schema(g);
+                    let mut obj = Map::new();
+                    obj.insert(String::from("type"), Value::from("object"));
+                    obj.insert(String::from("sub"), Value::from(sub));
+                    obj.insert(String::from("again"), Value::from(direct_again));
+                    JsonSchemaVal::from(obj)
+                })
+            }
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
@@ -2522,21 +2760,65 @@ mod proptests {
             })]
 
             #[test]
-            fn always_terminates_and_removes_sentinel(use_subschema in any::<bool>()) {
+            fn always_terminates_and_removes_sentinel(mode in 0_u8..4_u8) {
                 let mut generator = SchemarsGenerator::default();
-                if use_subschema {
-                    let sub = Value::from(generator.subschema_for::<PropNode>());
-                    prop_assert_eq!(&sub["$ref"], &Value::from("#/$defs/PropNode"));
-                    prop_assert_eq!(
-                        &generator.definitions()["PropNode"]["self_ref"]["$ref"],
-                        &Value::from("#/$defs/PropNode")
-                    );
-                    prop_assert_eq!(generator.definitions().len(), 1);
-                } else {
-                    let root =
-                        Value::from(<PropNode as schemars::JsonSchema>::json_schema(&mut generator));
-                    prop_assert_eq!(&root["self_ref"]["$ref"], &Value::from("#"));
-                    prop_assert!(generator.definitions().is_empty());
+                match mode {
+                    0 => {
+                        let sub = Value::from(generator.subschema_for::<PropNode>());
+                        prop_assert_eq!(&sub["$ref"], &Value::from("#/$defs/PropNode"));
+                        prop_assert_eq!(
+                            &generator.definitions()["PropNode"]["self_ref"]["$ref"],
+                            &Value::from("#/$defs/PropNode")
+                        );
+                        prop_assert_eq!(generator.definitions().len(), 1);
+                    }
+                    1 => {
+                        let root = Value::from(<PropNode as schemars::JsonSchema>::json_schema(
+                            &mut generator,
+                        ));
+                        prop_assert_eq!(&root["self_ref"]["$ref"], &Value::from("#"));
+                        prop_assert!(generator.definitions().is_empty());
+                    }
+                    2 => {
+                        let direct = Value::from(
+                            <PropDirectSubNode as schemars::JsonSchema>::json_schema(
+                                &mut generator,
+                            ),
+                        );
+                        prop_assert_eq!(&direct["type"], &Value::from("object"));
+                        prop_assert_eq!(
+                            &direct["sub"]["$ref"],
+                            &Value::from("#/$defs/PropDirectSubNode")
+                        );
+                        prop_assert_eq!(
+                            &direct["again"]["$ref"],
+                            &Value::from("#/$defs/PropDirectSubNode")
+                        );
+                        prop_assert_eq!(
+                            &generator.definitions()["PropDirectSubNode"]["type"],
+                            &Value::from("object")
+                        );
+                    }
+                    _ => {
+                        generator
+                            .definitions_mut()
+                            .insert(String::from("PropDirectSubNode"), Value::Bool(true));
+                        generator
+                            .definitions_mut()
+                            .insert(String::from("PropDirectSubNodeExtra"), Value::Bool(false));
+                        generator
+                            .definitions_mut()
+                            .insert(String::from("PropDirectSubNode2"), Value::Bool(false));
+                        let col = Value::from(
+                            <PropDirectSubNode as schemars::JsonSchema>::json_schema(
+                                &mut generator,
+                            ),
+                        );
+                        prop_assert_eq!(
+                            &col["again"]["$ref"],
+                            &Value::from("#/$defs/PropDirectSubNode2")
+                        );
+                    }
                 }
             }
         }
@@ -2872,6 +3154,19 @@ mod proptests {
                     &Value::from("^(?:-(?:[1-9]|[1-9][0-9]|100)|[0-9]|[1-9][0-9]|100)$")
                 );
 
+                let mut min_pos = Map::new();
+                min_pos.insert(String::from("type"), Value::from("integer"));
+                min_pos.insert(String::from("minimum"), Value::from(1));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(min_pos),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["pattern"],
+                    &Value::from("^[1-9][0-9]*$")
+                );
                 let mut min_only = Map::new();
                 min_only.insert(String::from("type"), Value::from("integer"));
                 min_only.insert(String::from("minimum"), Value::from(0));
@@ -2898,6 +3193,78 @@ mod proptests {
                     ))["propertyNames"]["pattern"],
                     &Value::from("^-[1-9][0-9]*$")
                 );
+                let mut max_zero = Map::new();
+                max_zero.insert(String::from("type"), Value::from("integer"));
+                max_zero.insert(String::from("maximum"), Value::from(0));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(max_zero),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["pattern"],
+                    &Value::from("^(0|-[1-9][0-9]*)$")
+                );
+                let mut not_const = Map::new();
+                not_const.insert(String::from("type"), Value::from("integer"));
+                not_const.insert(String::from("minimum"), Value::from(-128));
+                not_const.insert(String::from("maximum"), Value::from(127));
+                let mut not_zero = Map::new();
+                not_zero.insert(String::from("const"), Value::from(0));
+                not_const.insert(String::from("not"), Value::Object(not_zero));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(not_const),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["not"]["const"],
+                    &Value::from("0")
+                );
+                let mut not_enum = Map::new();
+                not_enum.insert(String::from("type"), Value::from("integer"));
+                let mut not_list = Map::new();
+                not_list.insert(
+                    String::from("enum"),
+                    Value::Array(alloc::vec![Value::from(0), Value::from(2)]),
+                );
+                not_enum.insert(String::from("not"), Value::Object(not_list));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(not_enum),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["not"]["enum"],
+                    &Value::Array(alloc::vec![Value::from("0"), Value::from("2")])
+                );
+                let mut not_empty = Map::new();
+                not_empty.insert(String::from("type"), Value::from("integer"));
+                let mut not_empty_list = Map::new();
+                not_empty_list.insert(String::from("enum"), Value::Array(alloc::vec![]));
+                not_empty.insert(String::from("not"), Value::Object(not_empty_list));
+                let not_empty_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(not_empty),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(not_empty_v["propertyNames"].get("not"), None);
+                let mut not_other = Map::new();
+                not_other.insert(String::from("type"), Value::from("integer"));
+                not_other.insert(String::from("not"), Value::Object(Map::new()));
+                let not_other_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(not_other),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(not_other_v["propertyNames"].get("not"), None);
                 let wide_v = Value::from(model_map_schemars(
                     min,
                     max,
@@ -2950,8 +3317,12 @@ mod proptests {
                 ));
                 prop_assert_eq!(&one_of_v["propertyNames"], &Value::Bool(false));
                 let mut active_defs = Map::new();
-                active_defs.insert(String::from("__verin_active_model_prop"), Value::Bool(true));
-                active_defs.insert(String::from("InProgress"), Value::Bool(true));
+                active_defs.insert(
+                    String::from("__verin_active_model_prop"),
+                    Value::String(String::from("InProgress")),
+                );
+                active_defs.insert(String::from("InProgress"), Value::Bool(false));
+                active_defs.insert(String::from("UserAnyKey"), Value::Bool(true));
                 active_defs.insert(String::from("DoneObj"), Value::Object(obj_branch.clone()));
                 let mut any_obj_def = Map::new();
                 any_obj_def.insert(
@@ -2990,6 +3361,16 @@ mod proptests {
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(&prog_ref_v["propertyNames"], &Value::Bool(false));
+                let mut user_any_ref = Map::new();
+                user_any_ref.insert(String::from("$ref"), Value::from("#/$defs/UserAnyKey"));
+                let user_any_ref_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(user_any_ref),
+                    &active_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(user_any_ref_v.as_object().unwrap().get("propertyNames"), None);
                 let mut done_ref = Map::new();
                 done_ref.insert(String::from("$ref"), Value::from("#/$defs/DoneObj"));
                 let done_ref_v = Value::from(model_map_schemars(

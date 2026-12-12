@@ -3089,4 +3089,126 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"2": 1}})));
     assert!(!validate(&km_schema, &json!({"letters": {"a": 1}, "seats": {"2": 1}})));
     assert!(!validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"4": 1}})));
+
+    // Collection-domain recursion through inline `BTreeMap` keys terminates cleanly.
+    #[verin::domain(len(0..=2), no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Forest(Vec<BTreeMap<Forest, u8>>);
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Tree(BTreeMap<u8, BTreeMap<Tree, u8>>);
+
+    let forest_schema = schemars::schema_for!(Forest);
+    assert!(validate(&forest_schema, &json!([])));
+    assert!(validate(&forest_schema, &json!([{}])));
+
+    let tree_schema = schemars::schema_for!(Tree);
+    assert!(validate(&tree_schema, &json!({})));
+    assert!(validate(&tree_schema, &json!({"1": {}})));
+
+    // Direct map-key visit of a recursive model followed by a `$defs` field
+    // backfills `$defs["BackfillNode"]` with its concrete object schema rather
+    // than leaving `{"$ref": "#/$defs/BackfillNode"}`.
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct BackfillNode {
+        #[verin(1..=10)]
+        id: u8,
+        children: Vec<BackfillNode>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq)]
+    struct BackfillParent {
+        keys: BTreeMap<BackfillNode, u8>,
+        #[verin(1..=10)]
+        id: u8,
+        node: BackfillNode,
+    }
+
+    let parent_schema = schemars::schema_for!(BackfillParent);
+    let parent_json = serde_json::to_value(&parent_schema).unwrap();
+    assert_eq!(parent_json["$defs"]["BackfillNode"]["type"], json!("object"));
+    assert!(validate(
+        &parent_schema,
+        &json!({
+            "keys": {},
+            "id": 1,
+            "node": { "id": 2, "children": [{ "id": 3, "children": [] }] }
+        }),
+    ));
+    assert!(!validate(
+        &parent_schema,
+        &json!({
+            "keys": {},
+            "id": 1,
+            "node": { "id": 0, "children": [] }
+        }),
+    ));
+
+    // A non-inline user key whose schema is `true` must NOT be misclassified as
+    // an active model sentinel inside a constrained model map.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    #[cfg_attr(feature = "serde", serde(transparent))]
+    struct TrueSchemaKey(u8);
+
+    impl schemars::JsonSchema for TrueSchemaKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("TrueSchemaKey")
+        }
+
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::Schema::from(true)
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrueKeyModel {
+        #[verin(len_entries(0..=2))]
+        items: BTreeMap<TrueSchemaKey, u8>,
+    }
+
+    let true_key_schema = schemars::schema_for!(TrueKeyModel);
+    assert!(validate(&true_key_schema, &json!({"items": {"7": 1}})));
+    #[cfg(feature = "serde")]
+    {
+        let parsed: TrueKeyModel = serde_json::from_str(r#"{"items":{"7":1}}"#).unwrap();
+        let encoded = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(serde_json::from_str::<TrueKeyModel>(&encoded).unwrap(), parsed);
+    }
+
+    // `NonZeroI8` and `NonZeroU32` map keys preserve zero exclusion in `propertyNames`.
+    #[verin::domain(len_entries(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonZeroI8Map(BTreeMap<core::num::NonZeroI8, u8>);
+
+    #[verin::domain(len_entries(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonZeroU32Map(BTreeMap<core::num::NonZeroU32, u8>);
+
+    let nzi8_schema = schemars::schema_for!(NonZeroI8Map);
+    assert!(validate(&nzi8_schema, &json!({"-128": 1, "-1": 2, "1": 3, "127": 4})));
+    assert!(!validate(&nzi8_schema, &json!({"0": 1})));
+    assert!(!validate(&nzi8_schema, &json!({"128": 1})));
+
+    let nzu32_schema = schemars::schema_for!(NonZeroU32Map);
+    assert!(validate(&nzu32_schema, &json!({"1": 1, "4294967295": 2})));
+    assert!(!validate(&nzu32_schema, &json!({"0": 1})));
+    assert!(!validate(&nzu32_schema, &json!({"-1": 1})));
+    #[cfg(feature = "serde")]
+    {
+        let nzi8: NonZeroI8Map =
+            serde_json::from_str(r#"{"-128":1,"-1":2,"1":3,"127":4}"#).unwrap();
+        let nzi8_json = serde_json::to_string(&nzi8).unwrap();
+        assert_eq!(serde_json::from_str::<NonZeroI8Map>(&nzi8_json).unwrap(), nzi8);
+        assert!(serde_json::from_str::<NonZeroI8Map>(r#"{"0":1}"#).is_err());
+
+        let nzu32: NonZeroU32Map = serde_json::from_str(r#"{"1":1,"4294967295":2}"#).unwrap();
+        let nzu32_json = serde_json::to_string(&nzu32).unwrap();
+        assert_eq!(serde_json::from_str::<NonZeroU32Map>(&nzu32_json).unwrap(), nzu32);
+        assert!(serde_json::from_str::<NonZeroU32Map>(r#"{"0":1}"#).is_err());
+    }
 }
