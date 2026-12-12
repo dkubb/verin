@@ -149,8 +149,50 @@ pub trait CopyFields {}
 
 impl<F: Copy> CopyFields for F {}
 
-/// Zero-sized un-derivable seal for `#[verin::model]` structs carrying plain
+/// Zero-sized un-derivable seal for `#[verin::model]` structs carrying `&Self`
 /// `#[verin::check]` predicates.
+///
+/// Intentionally implements neither `Clone` nor `Copy` so a `&Self` check
+/// callback can never copy or clone an unvalidated candidate before rejecting
+/// it (regardless of attribute ordering, `cfg_attr`, or manual `impl Copy`):
+///
+/// ```compile_fail
+/// use verin_core::kernel::SelfRefModelSeal;
+///
+/// #[derive(Clone, Copy)]
+/// struct BadSpan {
+///     lo: u8,
+///     hi: u8,
+///     seal: SelfRefModelSeal,
+/// }
+/// ```
+///
+/// Models needing `Clone` or `Copy` should use borrowed-field checks
+/// (`#[verin::check(Variant, "message", exec = ...)]`), which validate fields
+/// before `Self` is ever constructed.
+#[doc(hidden)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SelfRefModelSeal(());
+
+impl SelfRefModelSeal {
+    /// Construct a `&Self`-checked model seal inside macro-generated constructors.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self(())
+    }
+}
+
+impl Debug for SelfRefModelSeal {
+    #[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("SelfRefModelSeal")
+    }
+}
+
+/// Zero-sized un-derivable seal for `#[verin::model]` structs carrying plain
+/// borrowed-field `#[verin::check(..., exec = ...)]` predicates.
 ///
 /// Implements `Clone` and `Copy` **only** when every field in `F` is `Copy`,
 /// blocking `#[derive(Clone)]` on non-`Copy` checked models regardless of
@@ -301,6 +343,39 @@ mod tests {
                 #[test]
                 fn debug_formats_as_model_seal() {
                     assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                }
+            }
+        }
+    }
+
+    mod self_ref_model_seal {
+        use alloc::format;
+        use core::cmp::Ordering;
+
+        use super::super::SelfRefModelSeal;
+
+        mod new {
+            use super::*;
+
+            #[test]
+            fn constructs_zero_sized_non_copy_seal() {
+                let a = SelfRefModelSeal::new();
+                let b = SelfRefModelSeal::new();
+                assert_eq!(core::mem::size_of_val(&a), 0);
+                assert_eq!(a, b);
+                assert_eq!(a.cmp(&b), Ordering::Equal);
+            }
+        }
+
+        mod debug {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                #[test]
+                fn debug_formats_as_self_ref_model_seal() {
+                    assert_eq!(format!("{:?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
                 }
             }
         }
@@ -544,6 +619,57 @@ mod proptests {
                     #[test]
                     fn always_formats_consistently(_n in 0u8..8u8) {
                         prop_assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    }
+                }
+            }
+        }
+    }
+
+    mod self_ref_model_seal {
+        use alloc::format;
+        use core::cmp::Ordering;
+
+        use proptest::prelude::*;
+
+        use super::super::SelfRefModelSeal;
+
+        mod new {
+            use super::*;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn always_zero_sized_and_equal(_seed in any::<u64>()) {
+                    let a = SelfRefModelSeal::new();
+                    let b = SelfRefModelSeal::new();
+                    prop_assert_eq!(core::mem::size_of_val(&a), 0);
+                    prop_assert_eq!(&a, &b);
+                    prop_assert_eq!(a.cmp(&b), Ordering::Equal);
+                }
+            }
+        }
+
+        mod debug {
+            use super::*;
+
+            mod fmt {
+                use super::*;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn always_formats_consistently(_n in 0u8..8u8) {
+                        prop_assert_eq!(format!("{:?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
                     }
                 }
             }

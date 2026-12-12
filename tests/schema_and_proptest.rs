@@ -935,7 +935,7 @@ fn all_domain_kinds_and_models_generate_arbitrary_values() {
         use chrono::NaiveDate;
 
         #[verin::model]
-        #[verin::check(Inverted, "end >= start", Self::ordered)]
+        #[verin::check(Inverted, "end >= start", exec = Self::ordered)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct DateRangeModel {
             #[verin(2025-01-01..=2035-12-31)]
@@ -946,8 +946,8 @@ fn all_domain_kinds_and_models_generate_arbitrary_values() {
 
         impl DateRangeModel {
             #[allow(clippy::trivially_copy_pass_by_ref)]
-            fn ordered(&self) -> bool {
-                self.end >= self.start
+            fn ordered(start: &NaiveDate, end: &NaiveDate) -> bool {
+                end >= start
             }
         }
 

@@ -77,7 +77,7 @@ pub enum Mode {
 
 /// Multi-field product model with cross-field check in `#![no_std]`.
 #[verin::model]
-#[verin::check(Inverted, "lo must be <= hi", Self::ordered)]
+#[verin::check(Inverted, "lo must be <= hi", exec = Self::ordered)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     #[verin(0..=100)]
@@ -87,8 +87,9 @@ pub struct Window {
 }
 
 impl Window {
-    const fn ordered(&self) -> bool {
-        self.lo <= self.hi
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    const fn ordered(lo: &u64, hi: &u64) -> bool {
+        *lo <= *hi
     }
 }
 

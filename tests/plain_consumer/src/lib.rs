@@ -153,7 +153,7 @@ impl PortRangeRequest {
 
 /// Private model exercising `#vis` method generation on `#[verin::model]`.
 #[verin::model]
-#[verin::check(NotOrdered, "second must be >= first", Self::ordered)]
+#[verin::check(NotOrdered, "second must be >= first", exec = Self::ordered)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InternalPair {
     /// First port.
@@ -164,8 +164,12 @@ struct InternalPair {
 
 impl InternalPair {
     /// Checks ordering.
-    const fn ordered(&self) -> bool {
-        *self.second.as_inner() >= *self.first.as_inner()
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "borrowed-field check signature takes &Field"
+    )]
+    const fn ordered(first: &Port, second: &Port) -> bool {
+        *second.as_inner() >= *first.as_inner()
     }
 }
 

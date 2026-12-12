@@ -85,7 +85,7 @@ pub mod verin_ref {
 
     /// Half-open byte span with `start < end`.
     #[verin::model]
-    #[verin::check(EmptyOrInverted, "start must be < end", Self::is_nonempty)]
+    #[verin::check(EmptyOrInverted, "start must be < end", exec = Self::is_nonempty)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct EditSpan {
         start: usize,
@@ -93,8 +93,9 @@ pub mod verin_ref {
     }
 
     impl EditSpan {
-        const fn is_nonempty(&self) -> bool {
-            self.start < self.end
+        #[allow(clippy::trivially_copy_pass_by_ref)]
+        const fn is_nonempty(start: &usize, end: &usize) -> bool {
+            *start < *end
         }
     }
 }

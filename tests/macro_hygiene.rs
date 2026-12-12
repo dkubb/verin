@@ -199,7 +199,7 @@ mod trait_import_hijacking {
 
         #[verin::model]
         #[verin::check(Inverted, "lo must be <= hi", Self::ordered)]
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq)]
         pub struct Window {
             #[verin(1..=10)]
             lo: u8,
@@ -548,7 +548,7 @@ mod callback_and_seal_hygiene {
     #[verin::check(BadCand, "check must be >= 1", __verin_candidate)]
     #[verin::check(BadColl, "seal must be <= 10", __verin_collector)]
     #[verin::check(BadCap, "sum must be <= 20", __verin_max_errors)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     pub struct CallbackModel {
         #[verin(1..=10)]
         check: u8,

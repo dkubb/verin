@@ -44,7 +44,7 @@ struct CoverageFilePath(String);
 #[verin::check(
     CoveredExceedsCount,
     "covered count must not exceed total count",
-    Self::covered_within_count
+    exec = Self::covered_within_count
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RawAxis {
@@ -54,8 +54,9 @@ struct RawAxis {
 }
 
 impl RawAxis {
-    fn covered_within_count(&self) -> bool {
-        self.covered <= self.count
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn covered_within_count(count: &u64, covered: &u64, _percent: &CoveragePercent) -> bool {
+        *covered <= *count
     }
 
     fn missed(&self) -> u64 {
@@ -67,7 +68,7 @@ impl RawAxis {
 #[verin::check(
     InconsistentCounts,
     "covered + notcovered must equal total count",
-    Self::counts_consistent
+    exec = Self::counts_consistent
 )]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RawTrackedAxis {
@@ -78,8 +79,14 @@ struct RawTrackedAxis {
 }
 
 impl RawTrackedAxis {
-    fn counts_consistent(&self) -> bool {
-        self.covered.checked_add(self.notcovered) == Some(self.count)
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn counts_consistent(
+        count: &u64,
+        covered: &u64,
+        notcovered: &u64,
+        _percent: &CoveragePercent,
+    ) -> bool {
+        covered.checked_add(*notcovered) == Some(*count)
     }
 }
 
@@ -125,7 +132,7 @@ struct RawCoverageReport {
 }
 
 #[verin::model(no_proptest)]
-#[verin::check(MissedItems, "covered count must equal total count", Self::is_complete)]
+#[verin::check(MissedItems, "covered count must equal total count", exec = Self::is_complete)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PassingAxis {
     count: NonZeroCount,
@@ -134,8 +141,9 @@ struct PassingAxis {
 }
 
 impl PassingAxis {
-    fn is_complete(&self) -> bool {
-        *self.covered.as_inner() == *self.count.as_inner()
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_complete(count: &NonZeroCount, covered: &NonZeroCount, _percent: &FullPercent) -> bool {
+        *covered.as_inner() == *count.as_inner()
     }
 
     fn parse_from_raw(raw: &RawAxis) -> Result<Self, String> {

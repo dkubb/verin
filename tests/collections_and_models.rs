@@ -518,7 +518,7 @@ fn model_compact_sequence_and_named_serde_round_trips() {
 fn model_fields_named_like_generated_locals_compile_and_round_trip() {
     #[verin::model]
     #[verin::check(ValidSum, "sum must stay <= 20", |m: &Self| *m.__map() + *m.__collector() <= 20)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     struct HygienicModel {
         #[verin(1..=10)]
         __map: u8,
@@ -844,7 +844,7 @@ fn checked_model_copy_and_non_copy_clone_contracts() {
     }
 
     #[verin::model]
-    #[verin::check(Ordered, "hi >= lo", |p: &Self| p.hi() >= p.lo())]
+    #[verin::check(Ordered, "hi >= lo", exec = |lo: &u8, hi: &u8| hi >= lo)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct CopySpan {
         #[verin(1..=10)]
@@ -1113,7 +1113,7 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
     #[verin::model]
     #[verin::check(OrderBad, "start must be <= mid", Self::start_le_mid)]
     #[verin::check(CapBad, "mid + end must be <= 15", Self::sum_within_cap)]
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     struct ThreeStage {
         #[verin(1..=10)]
         start: u8,

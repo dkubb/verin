@@ -1,0 +1,10 @@
+error[E0204]: the trait `Copy` cannot be implemented for this type
+  --> tests/ui/reject_model_self_ref_copy.rs:13:8
+   |
+ 7 | #[verin::model]
+   | --------------- this field does not implement `Copy`
+...
+12 | #[derive(Debug, Copy, PartialEq, Eq)]
+   |                 ---- in this derive macro expansion
+13 | struct LeakySpan {
+   |        ^^^^^^^^^

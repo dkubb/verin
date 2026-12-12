@@ -14,7 +14,7 @@ use chrono::NaiveDate;
 #[verin::check(
     ReturnBeforeDeparture,
     "return date must be on or after departure",
-    Self::chronological
+    exec = Self::chronological
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookingWindow {
@@ -26,11 +26,12 @@ pub struct BookingWindow {
 }
 
 impl BookingWindow {
-    /// Enforced at construction by both `try_new` and `try_new_all` (for Z3
-    /// elevation on Verus-eligible models, use `exec = ..., spec = ...`).
+    /// Enforced against borrowed fields before `Self` is constructed by both
+    /// `try_new` and `try_new_all` (for Z3 elevation on Verus-eligible models,
+    /// add `spec = ...`).
     #[allow(clippy::trivially_copy_pass_by_ref)]
-    fn chronological(&self) -> bool {
-        self.return_on >= self.depart
+    fn chronological(depart: &NaiveDate, return_on: &NaiveDate) -> bool {
+        return_on >= depart
     }
 }
 

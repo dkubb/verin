@@ -1,5 +1,5 @@
 #[verin::model]
-#[verin::check(BadOrder, "b must be >= a", Self::ordered)]
+#[verin::check(BadOrder, "b must be >= a", exec = Self::ordered)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pair {
     #[verin(1..=10)]
@@ -9,8 +9,8 @@ pub struct Pair {
 }
 
 impl Pair {
-    fn ordered(&self) -> bool {
-        self.b >= self.a
+    fn ordered(a: &u8, b: &u8) -> bool {
+        b >= a
     }
 }
 

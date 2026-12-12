@@ -21,6 +21,7 @@ use crate::verus_emit::{
 
 enum CheckMode {
     SelfRef(TokenStream),
+    FieldsExecOnly(TokenStream),
     FieldsWithSpec { exec_expr: TokenStream, spec_expr: TokenStream },
 }
 
@@ -58,22 +59,26 @@ impl Parse for CheckSpec {
             if exec_key != "exec" {
                 return Err(syn::Error::new(
                     exec_key.span(),
-                    "expected `exec = ...` in Verus-verified `#[verin::check(...)]`",
+                    "expected `exec = ...` in borrowed-field `#[verin::check(...)]`",
                 ));
             }
             drop(input.parse::<Token![=]>());
             let exec_expr = parse_expr_preserving_tokens(input)?;
-            let _: Token![,] = input.parse()?;
-            let spec_key: Ident = input.parse()?;
-            if spec_key != "spec" {
-                return Err(syn::Error::new(
-                    spec_key.span(),
-                    "expected `spec = ...` after `exec = ...` in `#[verin::check(...)]`",
-                ));
+            if input.is_empty() {
+                CheckMode::FieldsExecOnly(exec_expr)
+            } else {
+                let _: Token![,] = input.parse()?;
+                let spec_key: Ident = input.parse()?;
+                if spec_key != "spec" {
+                    return Err(syn::Error::new(
+                        spec_key.span(),
+                        "expected `spec = ...` after `exec = ...` in `#[verin::check(...)]`",
+                    ));
+                }
+                let _: Token![=] = input.parse()?;
+                let spec_expr = parse_expr_preserving_tokens(input)?;
+                CheckMode::FieldsWithSpec { exec_expr, spec_expr }
             }
-            let _: Token![=] = input.parse()?;
-            let spec_expr = parse_expr_preserving_tokens(input)?;
-            CheckMode::FieldsWithSpec { exec_expr, spec_expr }
         } else {
             let check_expr = parse_expr_preserving_tokens(input)?;
             CheckMode::SelfRef(check_expr)
@@ -1031,7 +1036,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
 
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
-    let any_plain_check = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
+    let any_self_ref = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
+    let any_exec_only = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsExecOnly(_)));
+    let any_plain_check = any_self_ref || any_exec_only;
     if any_verus_spec && (any_plain_check || !all_fields_verus_eligible) {
         return Err(syn::Error::new(
             name.span(),
@@ -1073,6 +1080,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
                 inv_all_checks.push(quote! {
                     if !(#expr)(#candidate_ident) {
+                        ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
+                    }
+                });
+            }
+            CheckMode::FieldsExecOnly(exec_expr) => {
+                let call = if any_self_ref {
+                    quote! { (#exec_expr)(#(&#candidate_ident.#field_idents),*) }
+                } else {
+                    quote! { (#exec_expr)(#(&#arg_idents),*) }
+                };
+                inv_fast_checks.push(quote! {
+                    if !#call {
+                        return ::core::result::Result::Err(#err_name::#variant);
+                    }
+                });
+                inv_all_checks.push(quote! {
+                    if !#call {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
@@ -1217,7 +1241,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         };
         (core, all_body)
     } else {
-        let (seal_ty, seal_init) = if any_plain_check {
+        let (seal_ty, seal_init) = if any_self_ref {
+            (
+                quote! { ::verin::__private::SelfRefModelSeal },
+                quote! { ::verin::__private::SelfRefModelSeal::new() },
+            )
+        } else if any_exec_only {
             (
                 quote! { ::verin::__private::CheckedModelSeal<(#(#field_tys,)*)> },
                 quote! { ::verin::__private::CheckedModelSeal::new() },
@@ -1228,15 +1257,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 quote! { ::verin::__private::ModelSeal::new() },
             )
         };
-        let try_new_body = if inv_fast_checks.is_empty() {
-            quote! {
-                #(#fast_checks)*
-                ::core::result::Result::Ok(Self {
-                    #(#field_idents: #arg_idents,)*
-                    #seal_ident: #seal_init,
-                })
-            }
-        } else {
+        let try_new_body = if any_self_ref {
             quote! {
                 #(#fast_checks)*
                 ::verin::__private::validate_candidate(
@@ -1250,6 +1271,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         ::core::result::Result::Ok(())
                     },
                 )
+            }
+        } else {
+            quote! {
+                #(#fast_checks)*
+                #(#inv_fast_checks)*
+                ::core::result::Result::Ok(Self {
+                    #(#field_idents: #arg_idents,)*
+                    #seal_ident: #seal_init,
+                })
             }
         };
         let core = quote! {
@@ -1284,9 +1314,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
             }
         };
-        let all_body = if inv_all_checks.is_empty() {
+        let all_body = if !any_self_ref {
             quote! {
                 #(#all_checks)*
+                #inv_all_block
                 match ::verin::ValidationCollector::into_report(#collector_ident) {
                     ::core::option::Option::Some(#report_local) => ::core::result::Result::Err(#report_local),
                     ::core::option::Option::None => {
@@ -1458,15 +1489,21 @@ mod tests {
 
             #[test]
             fn parses_self_ref_and_fields_with_spec_checks() {
-                let is_verus_mode = |mode: &CheckMode| match mode {
-                    CheckMode::SelfRef(_) => false,
-                    CheckMode::FieldsWithSpec { .. } => true,
+                let mode_tag = |mode: &CheckMode| match mode {
+                    CheckMode::SelfRef(_) => 0_u8,
+                    CheckMode::FieldsExecOnly(_) => 1_u8,
+                    CheckMode::FieldsWithSpec { .. } => 2_u8,
                 };
 
                 let self_ref: CheckSpec =
                     syn::parse2(quote!(BadOrder, "end before start", Self::valid)).unwrap();
                 assert_eq!(self_ref.variant, "BadOrder");
-                assert!(!is_verus_mode(&self_ref.mode));
+                assert_eq!(mode_tag(&self_ref.mode), 0);
+
+                let exec_only: CheckSpec =
+                    syn::parse2(quote!(Empty, "start < end", exec = Self::check_span)).unwrap();
+                assert_eq!(exec_only.variant, "Empty");
+                assert_eq!(mode_tag(&exec_only.mode), 1);
 
                 let verus_spec: CheckSpec = syn::parse2(quote!(
                     Empty,
@@ -1476,7 +1513,7 @@ mod tests {
                 ))
                 .unwrap();
                 assert_eq!(verus_spec.variant, "Empty");
-                assert!(is_verus_mode(&verus_spec.mode));
+                assert_eq!(mode_tag(&verus_spec.mode), 2);
             }
 
             #[test]
@@ -1813,6 +1850,49 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(check_only.contains("validate_candidate"));
+            assert!(check_only.contains("SelfRefModelSeal"));
+
+            let exec_only = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Order, "lo <= hi", exec = Self::ordered)]
+                    pub struct ExecOnly {
+                        #[verin(1..=10)]
+                        lo: u8,
+                        #[verin(1..=10)]
+                        hi: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(exec_only.contains("CheckedModelSeal"));
+            assert!(
+                exec_only.contains("if ! (Self :: ordered) (& __verin_arg_0 , & __verin_arg_1)")
+            );
+            assert!(!exec_only.contains("validate_candidate"));
+            assert!(!exec_only.contains("__verin_if_not_verus"));
+
+            let mixed_checks = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Order, "lo <= hi", exec = Self::ordered)]
+                    #[verin::check(SelfOk, "self ok", Self::ok)]
+                    pub struct MixedChecks {
+                        lo: u8,
+                        hi: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(mixed_checks.contains("SelfRefModelSeal"));
+            assert!(mixed_checks.contains("validate_candidate"));
+            assert!(mixed_checks.contains(
+                "if ! (Self :: ordered) (& __verin_candidate . lo , & __verin_candidate . hi)"
+            ));
+            assert!(mixed_checks.contains("if ! (Self :: ok) (__verin_candidate)"));
+            assert!(ext_date.contains("ModelSeal"));
             assert!(!multi.contains("const _ : () = { } ;"));
             assert!(!multi.contains("__verin_if_not_verus"));
             #[cfg(feature = "proptest")]
@@ -2483,13 +2563,18 @@ mod proptests {
                     suffix in 1u32..500u32,
                     msg in "[a-z ]{1,16}",
                 ) {
-                    let is_verus_mode = |mode: &CheckMode| match mode {
-                        CheckMode::SelfRef(_) => false,
-                        CheckMode::FieldsWithSpec { .. } => true,
+                    let mode_tag = |mode: &CheckMode| match mode {
+                        CheckMode::SelfRef(_) => 0_u8,
+                        CheckMode::FieldsExecOnly(_) => 1_u8,
+                        CheckMode::FieldsWithSpec { .. } => 2_u8,
                     };
                     let var = format_ident!("Err{suffix}");
                     let s: CheckSpec = syn::parse2(quote!(#var, #msg, Self::valid)).unwrap();
-                    prop_assert!(!is_verus_mode(&s.mode));
+                    prop_assert_eq!(mode_tag(&s.mode), 0);
+
+                    let e: CheckSpec =
+                        syn::parse2(quote!(#var, #msg, exec = Self::exec_fn)).unwrap();
+                    prop_assert_eq!(mode_tag(&e.mode), 1);
 
                     let v: CheckSpec = syn::parse2(quote!(
                         #var,
@@ -2498,7 +2583,7 @@ mod proptests {
                         spec = Self::spec_fn
                     ))
                     .unwrap();
-                    prop_assert!(is_verus_mode(&v.mode));
+                    prop_assert_eq!(mode_tag(&v.mode), 2);
 
                     for bad in [
                         quote!(123, #msg, Self::ok),
@@ -2964,6 +3049,50 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 prop_assert!(check_only.contains("validate_candidate"));
+                prop_assert!(check_only.contains("SelfRefModelSeal"));
+
+                let exec_only = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[verin::check(Order, "lo <= hi", exec = Self::ordered)]
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            lo: u8,
+                            #[verin(1..=10)]
+                            hi: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(exec_only.contains("CheckedModelSeal"));
+                prop_assert!(
+                    exec_only.contains("if ! (Self :: ordered) (& __verin_arg_0 , & __verin_arg_1)")
+                );
+                prop_assert!(!exec_only.contains("validate_candidate"));
+                prop_assert!(!exec_only.contains("__verin_if_not_verus"));
+
+                let mixed_checks = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[verin::check(Order, "lo <= hi", exec = Self::ordered)]
+                        #[verin::check(SelfOk, "self ok", Self::ok)]
+                        pub struct #name {
+                            lo: u8,
+                            hi: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(mixed_checks.contains("SelfRefModelSeal"));
+                prop_assert!(mixed_checks.contains("validate_candidate"));
+                prop_assert!(
+                    mixed_checks.contains(
+                        "if ! (Self :: ordered) (& __verin_candidate . lo , & __verin_candidate . hi)"
+                    )
+                );
+                prop_assert!(mixed_checks.contains("if ! (Self :: ok) (__verin_candidate)"));
 
                 let ok_single = expand(
                     &quote!(no_proptest),
