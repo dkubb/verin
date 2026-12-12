@@ -221,9 +221,10 @@ pub fn expand_boundary_domain(
                     "`max_scale` is only valid for `Decimal` domain types, not binary floats",
                 ));
             }
+            let max_96 = (1_i128 << 96) - 1;
             (
                 expand_decimal(vis, name, attrs, inner_ty, &err_name, DecimalSpec::ScaleOnly(*ms)),
-                emit_decimal_arbitrary(name, -1_000_000, 0, 1_000_000, 0, *ms.as_inner()),
+                emit_decimal_arbitrary(name, -max_96, 0, max_96, 0, *ms.as_inner()),
             )
         }
         BoundaryDomainArgs::DecimalRange { min, max, max_scale } => {
@@ -1347,7 +1348,7 @@ mod tests {
             #[cfg(feature = "proptest")]
             assert!(
                 dec_scale.contains(
-                    "decimal_domain_strategy :: < Self > (- 1000000i128 , 0u32 , 1000000i128 , 0u32 , 4u32 ,)"
+                    "decimal_domain_strategy :: < Self > (- 79228162514264337593543950335i128 , 0u32 , 79228162514264337593543950335i128 , 0u32 , 4u32 ,)"
                 )
             );
 
@@ -2002,7 +2003,7 @@ mod proptests {
                 #[cfg(feature = "proptest")]
                 {
                     let expected_scale_arb = format!(
-                        "decimal_domain_strategy :: < Self > (- 1000000i128 , 0u32 , 1000000i128 , 0u32 , {scale}u32 ,)"
+                        "decimal_domain_strategy :: < Self > (- 79228162514264337593543950335i128 , 0u32 , 79228162514264337593543950335i128 , 0u32 , {scale}u32 ,)"
                     );
                     prop_assert!(dec_scale.contains(&expected_scale_arb));
                 }

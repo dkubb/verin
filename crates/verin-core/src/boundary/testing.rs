@@ -858,9 +858,13 @@ fn decimal_range_raw_strategy(
             let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
             let near_lo = lo.saturating_add(1).min(hi);
             let near_hi = hi.saturating_sub(1).max(lo);
+            let small_lo = lo.max(-1_000_000);
+            let small_hi = hi.min(1_000_000);
+            let small_strat = if small_lo <= small_hi { small_lo..=small_hi } else { lo..=hi };
             proptest::prop_oneof![
                 2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
-                6 => lo..=hi,
+                3 => small_strat,
+                3 => lo..=hi,
             ]
             .prop_map(move |m| Decimal::from_i128_with_scale(m, s))
         })
@@ -1059,13 +1063,15 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
     }
 }
 
+type MapEntryTree<K, V> = (Box<dyn ValueTree<Value = K>>, Box<dyn ValueTree<Value = V>>);
+
 struct DistinctMapTree<K, V> {
-    trees: Vec<Box<dyn ValueTree<Value = (K, V)>>>,
+    trees: Vec<MapEntryTree<K, V>>,
     window: ShrinkWindow,
 }
 
 impl<K, V> DistinctMapTree<K, V> {
-    fn new(trees: Vec<Box<dyn ValueTree<Value = (K, V)>>>, min_len: usize) -> Self {
+    fn new(trees: Vec<MapEntryTree<K, V>>, min_len: usize) -> Self {
         let window = ShrinkWindow::new(trees.len(), min_len);
         Self { trees, window }
     }
@@ -1075,7 +1081,7 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
     type Value = BTreeMap<K, V>;
 
     fn current(&self) -> Self::Value {
-        self.trees[..self.window.active].iter().map(ValueTree::current).collect()
+        self.trees[..self.window.active].iter().map(|(k, v)| (k.current(), v.current())).collect()
     }
 
     fn simplify(&mut self) -> bool {
@@ -1155,13 +1161,18 @@ where
             let target_len = len_tree.current();
             let budget = distinct_attempt_budget(target_len);
             let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::with_capacity(target_len);
+            let mut order: Vec<usize> = Vec::with_capacity(target_len);
             let mut attempts = 0_usize;
             while kept.len() < target_len && attempts < budget {
                 let tree = self.elem_strat.new_tree(runner)?;
                 let val = tree.current();
                 let key = (self.key_fn)(&val);
-                let is_fresh = !kept.iter().any(|(existing, _)| (self.key_fn)(existing) == key);
-                kept.extend(is_fresh.then_some((val, tree)));
+                if let Err(pos) =
+                    order.binary_search_by(|&idx| (self.key_fn)(&kept[idx].0).cmp(key))
+                {
+                    order.insert(pos, kept.len());
+                    kept.push((val, tree));
+                }
                 attempts += 1;
             }
             let trees: Vec<Box<dyn ValueTree<Value = T>>> =
@@ -1174,7 +1185,8 @@ where
 
 struct DistinctMapStrategy<K, V> {
     len_strat: BoxedStrategy<usize>,
-    entry_strat: BoxedStrategy<(K, V)>,
+    key_strat: BoxedStrategy<K>,
+    val_strat: BoxedStrategy<V>,
     min_len: usize,
 }
 
@@ -1196,15 +1208,18 @@ where
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
             let budget = distinct_attempt_budget(target_len);
-            let mut seen: BTreeMap<K, Box<dyn ValueTree<Value = (K, V)>>> = BTreeMap::new();
+            let mut seen: BTreeMap<K, MapEntryTree<K, V>> = BTreeMap::new();
             let mut attempts = 0_usize;
             while seen.len() < target_len && attempts < budget {
-                let tree = self.entry_strat.new_tree(runner)?;
-                let (k, _) = tree.current();
-                seen.entry(k).or_insert(tree);
+                let k_tree = self.key_strat.new_tree(runner)?;
+                let k = k_tree.current();
+                if let alloc::collections::btree_map::Entry::Vacant(slot) = seen.entry(k) {
+                    let v_tree = self.val_strat.new_tree(runner)?;
+                    slot.insert((k_tree, v_tree));
+                }
                 attempts += 1;
             }
-            let trees: Vec<Box<dyn ValueTree<Value = (K, V)>>> = seen.into_values().collect();
+            let trees: Vec<MapEntryTree<K, V>> = seen.into_values().collect();
             check_min_cardinality(trees.len(), self.min_len)
                 .map(|()| DistinctMapTree::new(trees, self.min_len))
         })
@@ -1272,7 +1287,8 @@ where
     };
     DistinctMapStrategy {
         len_strat,
-        entry_strat: (proptest::arbitrary::any::<K>(), proptest::arbitrary::any::<V>()).boxed(),
+        key_strat: proptest::arbitrary::any::<K>().boxed(),
+        val_strat: proptest::arbitrary::any::<V>().boxed(),
         min_len,
     }
     .boxed()
@@ -3942,6 +3958,14 @@ mod tests {
                 })
                 .unwrap();
 
+            TestRunner::new(cfg())
+                .run(&decimal_domain_strategy::<AnyDecDom>(2_000_000, 0, 3_000_000, 0, 0), |d| {
+                    let v = *d.as_inner();
+                    assert!((Decimal::from(2_000_000)..=Decimal::from(3_000_000)).contains(&v));
+                    Ok(())
+                })
+                .unwrap();
+
             // Empty grid within `max_allowed_scale` must reject rather than emit an out-of-scale value.
             let mut runner = TestRunner::new(cfg());
             assert!(
@@ -4316,53 +4340,6 @@ mod tests {
                 )
                 .is_err()
             );
-            let mut shrink_map = proptest::strategy::Strategy::new_tree(
-                &super::super::DistinctMapStrategy {
-                    len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                        3_usize,
-                    )),
-                    entry_strat: proptest::strategy::Strategy::boxed((
-                        proptest::arbitrary::any::<u16>(),
-                        proptest::arbitrary::any::<u8>(),
-                    )),
-                    min_len: 1,
-                },
-                &mut runner,
-            )
-            .unwrap();
-            assert!(proptest::strategy::ValueTree::simplify(&mut shrink_map));
-            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 2);
-            assert!(proptest::strategy::ValueTree::complicate(&mut shrink_map));
-            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 3);
-            assert!(!proptest::strategy::ValueTree::complicate(&mut shrink_map));
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &super::super::DistinctMapStrategy {
-                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            2_usize,
-                        )),
-                        entry_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            (0_u16, 0_u8),
-                        )),
-                        min_len: 0,
-                    },
-                    &mut runner,
-                )
-                .is_ok()
-            );
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &super::super::DistinctMapStrategy {
-                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            1_usize,
-                        )),
-                        entry_strat: super::super::rejecting_strategy::<(u16, u8)>("fail entry"),
-                        min_len: 0,
-                    },
-                    &mut runner,
-                )
-                .is_err()
-            );
             TestRunner::new(cfg())
                 .run(&strat_bool, |m| {
                     assert_eq!(m.len(), 2);
@@ -4386,6 +4363,97 @@ mod tests {
                 proptest::strategy::Strategy::new_tree(
                     &bounded_map_strategy::<bool, u8>(3, 3),
                     &mut runner
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn shrinks_maps_and_skips_duplicate_key_payload_draws() {
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let mut shrink_map =
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            3_usize,
+                        )),
+                        key_strat: proptest::strategy::Strategy::boxed(proptest::arbitrary::any::<
+                            u16,
+                        >()),
+                        val_strat: proptest::strategy::Strategy::boxed(proptest::arbitrary::any::<
+                            u8,
+                        >()),
+                        min_len: 1,
+                    },
+                    &mut runner,
+                )
+                .unwrap();
+            assert!(proptest::strategy::ValueTree::simplify(&mut shrink_map));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 2);
+            assert!(proptest::strategy::ValueTree::complicate(&mut shrink_map));
+            assert_eq!(proptest::strategy::ValueTree::current(&shrink_map).len(), 3);
+            assert!(!proptest::strategy::ValueTree::complicate(&mut shrink_map));
+            // Duplicate keys must not draw payload values beyond the unique keys kept.
+            let val_draws = alloc::rc::Rc::new(core::cell::Cell::new(0_usize));
+            let val_draws_c = alloc::rc::Rc::clone(&val_draws);
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            2_usize,
+                        )),
+                        key_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            0_u16,
+                        )),
+                        val_strat: proptest::strategy::Strategy::boxed(
+                            proptest::strategy::Strategy::prop_flat_map(
+                                proptest::strategy::Just(0_u8),
+                                move |v| {
+                                    val_draws_c.set(val_draws_c.get() + 1);
+                                    proptest::strategy::Just(v)
+                                },
+                            ),
+                        ),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_ok()
+            );
+            assert_eq!(val_draws.get(), 1);
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            1_usize,
+                        )),
+                        key_strat: super::super::rejecting_strategy::<u16>("fail key"),
+                        val_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            0_u8,
+                        )),
+                        min_len: 0,
+                    },
+                    &mut runner,
+                )
+                .is_err()
+            );
+            assert!(
+                proptest::strategy::Strategy::new_tree(
+                    &super::super::DistinctMapStrategy {
+                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            1_usize,
+                        )),
+                        key_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
+                            0_u16,
+                        )),
+                        val_strat: super::super::rejecting_strategy::<u8>("fail val"),
+                        min_len: 0,
+                    },
+                    &mut runner,
                 )
                 .is_err()
             );
