@@ -313,3 +313,80 @@ fn closed_set_error_and_err_variants_and_multi_widens_to_collisions() {
         assert_eq!(*t.as_inner(), raw);
     }
 }
+
+#[test]
+fn canonical_error_enums_omit_unreachable_arms_across_carriers() {
+    #[verin::domain(1..=255)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Channel(u8);
+
+    #[verin::domain(-128..=0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NonPositiveI8(i8);
+
+    #[verin::domain(0..=127)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NonNegativeI8(i8);
+
+    #[verin::domain(0ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WaitBudget(core::time::Duration);
+
+    #[verin::domain(chars(1..=2), non_empty)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Short(String);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PinnedModel {
+        #[verin(0..=100)]
+        pct: u8,
+        #[verin(1..=255)]
+        ch: u8,
+    }
+
+    // Exhaustive matches prove no unreachable AboveMax / BelowMin / Empty variants exist.
+    for raw in 0_u8..=255 {
+        match Channel::try_new(raw) {
+            Ok(v) => assert_eq!(*v.as_inner(), raw),
+            Err(ChannelError::BelowMin { value }) => assert_eq!(value, 0),
+        }
+    }
+    for raw in i8::MIN..=i8::MAX {
+        match NonPositiveI8::try_new(raw) {
+            Ok(v) => assert!(*v.as_inner() <= 0),
+            Err(NonPositiveI8Error::AboveMax { value }) => assert!(value > 0),
+        }
+        match NonNegativeI8::try_new(raw) {
+            Ok(v) => assert!(*v.as_inner() >= 0),
+            Err(NonNegativeI8Error::BelowMin { value }) => assert!(value < 0),
+        }
+    }
+    match WaitBudget::try_new(core::time::Duration::from_secs(6)).unwrap_err() {
+        WaitBudgetError::AboveMax { value } => {
+            assert_eq!(value, core::time::Duration::from_secs(6));
+        }
+    }
+    assert!(WaitBudget::try_new(core::time::Duration::ZERO).is_ok());
+
+    for raw in ["", "a", "é🦀", "abc"] {
+        match Short::try_from(raw) {
+            Ok(v) => assert!((1..=2).contains(&v.as_str().chars().count())),
+            Err(ShortError::CharLen { actual }) => assert!(actual == 0 || actual > 2),
+        }
+    }
+
+    let pct_err = PinnedModel::try_new(101, 1).unwrap_err();
+    let pct_tag = match pct_err {
+        PinnedModelError::Pct(verin::AboveMax { value }) => ("pct", value),
+        PinnedModelError::Ch(verin::BelowMin { value }) => ("ch", value),
+    };
+    assert_eq!(pct_tag, ("pct", 101));
+
+    let ch_err = PinnedModel::try_new(50, 0).unwrap_err();
+    let ch_tag = match ch_err {
+        PinnedModelError::Pct(verin::AboveMax { value }) => ("pct", value),
+        PinnedModelError::Ch(verin::BelowMin { value }) => ("ch", value),
+    };
+    assert_eq!(ch_tag, ("ch", 0));
+}

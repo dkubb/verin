@@ -492,6 +492,9 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
     let mut wire = None;
     list.parse_nested_meta(|meta| {
         if meta.path.is_ident("wire") {
+            if wire.is_some() {
+                return Err(meta.error("duplicate `wire` attribute on closed_set variant"));
+            }
             let _: Token![=] = meta.input.parse()?;
             let expr: Expr = meta.input.parse()?;
             if let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = expr {
@@ -612,6 +615,24 @@ mod tests {
                         #[verin(wire = "x")]
                         #[verin(wire = "y")]
                         A,
+                    }
+                ),
+                quote!(
+                    pub enum DupGroupedConflict {
+                        #[verin(wire = "first", wire = "economy")]
+                        Seat,
+                    }
+                ),
+                quote!(
+                    pub enum DupGroupedReversed {
+                        #[verin(wire = "economy", wire = "first")]
+                        Seat,
+                    }
+                ),
+                quote!(
+                    pub enum DupGroupedSame {
+                        #[verin(wire = "first", wire = "first")]
+                        Seat,
                     }
                 ),
                 quote!(
@@ -754,6 +775,9 @@ mod proptests {
                     (quote!(), quote!(pub enum #name { A(u8) })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "x")] A, #[verin(wire = "x")] B })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = "x")] #[verin(wire = "y")] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "first", wire = "economy")] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "economy", wire = "first")] A })),
+                    (quote!(), quote!(pub enum #name { #[verin(wire = "first", wire = "first")] A })),
                     (quote!(), quote!(pub enum #name { #[verin] A })),
                     (quote!(), quote!(pub enum #name { #[verin(other = "x")] A })),
                     (quote!(), quote!(pub enum #name { #[verin(wire = 123)] A })),

@@ -142,7 +142,26 @@ pub fn expand_duration_domain(
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
 
-    let (pred_ty, gate_ty, err_def, try_new_map) = match *constraint {
+    // Auto-canonicalize ranges pinned to `Duration::ZERO` or `Duration::MAX`
+    // into one-sided `AtMost` / `AtLeast` so no unreachable `BelowMin` or
+    // `AboveMax` error variant is generated.
+    let constraint = match *constraint {
+        DurationConstraint::InRange(range)
+            if range.min().is_zero() && range.max() != Duration::MAX =>
+        {
+            DurationConstraint::AtMost(range.max())
+        }
+        DurationConstraint::InRange(range)
+            if range.max() == Duration::MAX && !range.min().is_zero() =>
+        {
+            DurationConstraint::AtLeast(range.min())
+        }
+        DurationConstraint::InRange(range) => DurationConstraint::InRange(range),
+        DurationConstraint::AtLeast(min) => DurationConstraint::AtLeast(min),
+        DurationConstraint::AtMost(max) => DurationConstraint::AtMost(max),
+    };
+
+    let (pred_ty, gate_ty, err_def, try_new_map) = match constraint {
         DurationConstraint::InRange(range) => {
             let min = range.min().as_nanos();
             let max = range.max().as_nanos();
@@ -277,7 +296,7 @@ pub fn expand_duration_domain(
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
-    let (arb_min, arb_max) = match *constraint {
+    let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
         DurationConstraint::AtMost(max) => (0, max.as_nanos()),
@@ -625,6 +644,64 @@ mod tests {
             assert!(!at_most.contains("BelowMin"));
             assert!(!at_most.contains("Arbitrary"));
         }
+
+        #[test]
+        fn canonicalizes_carrier_pinned_duration_ranges() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("RetryBackoff");
+            let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
+            let attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
+
+            let zero_to_max = expand_duration_domain(
+                &vis,
+                &name,
+                &attrs,
+                &dur_ty,
+                &DurationConstraint::InRange(
+                    OrderedRange::try_new(
+                        core::time::Duration::ZERO,
+                        core::time::Duration::from_secs(5),
+                    )
+                    .unwrap(),
+                ),
+                false,
+            )
+            .to_string();
+            assert!(zero_to_max.contains("DurationAtMost"));
+            assert!(!zero_to_max.contains("BelowMin"));
+
+            let min_to_dur_max = expand_duration_domain(
+                &vis,
+                &name,
+                &attrs,
+                &dur_ty,
+                &DurationConstraint::InRange(
+                    OrderedRange::try_new(
+                        core::time::Duration::from_nanos(1),
+                        core::time::Duration::MAX,
+                    )
+                    .unwrap(),
+                ),
+                false,
+            )
+            .to_string();
+            assert!(min_to_dur_max.contains("DurationAtLeast"));
+            assert!(!min_to_dur_max.contains("AboveMax"));
+
+            let full_dur = expand_duration_domain(
+                &vis,
+                &name,
+                &attrs,
+                &dur_ty,
+                &DurationConstraint::InRange(
+                    OrderedRange::try_new(core::time::Duration::ZERO, core::time::Duration::MAX)
+                        .unwrap(),
+                ),
+                false,
+            )
+            .to_string();
+            assert!(full_dur.contains("DurationInRange"));
+        }
     }
 }
 
@@ -827,7 +904,59 @@ mod proptests {
                     false,
                 )
                 .to_string();
-                prop_assert!(r.contains("DurationInRange"));
+                if a == 0 {
+                    prop_assert!(r.contains("DurationAtMost"));
+                    prop_assert!(!r.contains("BelowMin"));
+                } else {
+                    prop_assert!(r.contains("DurationInRange"));
+                }
+
+                let pinned_zero = expand_duration_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dur_ty,
+                    &DurationConstraint::InRange(
+                        OrderedRange::try_new(core::time::Duration::ZERO, d_hi).unwrap(),
+                    ),
+                    false,
+                )
+                .to_string();
+                prop_assert!(pinned_zero.contains("DurationAtMost"));
+
+                let pinned_max = expand_duration_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dur_ty,
+                    &DurationConstraint::InRange(
+                        OrderedRange::try_new(
+                            core::time::Duration::from_nanos(a.saturating_add(1)),
+                            core::time::Duration::MAX,
+                        )
+                        .unwrap(),
+                    ),
+                    false,
+                )
+                .to_string();
+                prop_assert!(pinned_max.contains("DurationAtLeast"));
+
+                let full_dur = expand_duration_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dur_ty,
+                    &DurationConstraint::InRange(
+                        OrderedRange::try_new(
+                            core::time::Duration::ZERO,
+                            core::time::Duration::MAX,
+                        )
+                        .unwrap(),
+                    ),
+                    false,
+                )
+                .to_string();
+                prop_assert!(full_dur.contains("DurationInRange"));
 
                 let al = expand_duration_domain(
                     &vis,

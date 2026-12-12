@@ -820,7 +820,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         "duplicate `#[verin(...)]` constraint on field",
                     ));
                 }
-                field_constraint = Some(attr.parse_args::<FieldConstraint>()?);
+                field_constraint = Some(match attr.parse_args::<FieldConstraint>()? {
+                    FieldConstraint::NumWithin(range) => {
+                        let (known_min, known_max) = crate::domain::known_int_bounds(ty);
+                        match (known_min == Some(range.min()), known_max == Some(range.max())) {
+                            (true, false) => FieldConstraint::NumAtMost(range.max()),
+                            (false, true) => FieldConstraint::NumAtLeast(range.min()),
+                            _ => FieldConstraint::NumWithin(range),
+                        }
+                    }
+                    other => other,
+                });
             } else if attr.path().is_ident("cfg") {
                 return Err(syn::Error::new(
                     attr.span(),
@@ -1505,6 +1515,10 @@ mod tests {
                         j: u8,
                         #[verin(..=10)]
                         k: u8,
+                        #[verin(0..=100)]
+                        pct: u8,
+                        #[verin(1..=255)]
+                        ch: u8,
                         /// Plain field without inline attr.
                         plain: u8,
                     }
@@ -1527,6 +1541,8 @@ mod tests {
                 "I (:: verin :: RangeError < i8 >)",
                 "J (:: verin :: BelowMin < u8 >)",
                 "K (:: verin :: AboveMax < u8 >)",
+                "Pct (:: verin :: AboveMax < u8 >)",
+                "Ch (:: verin :: BelowMin < u8 >)",
                 "BadOrder ,",
                 "Self :: BadOrder => f . write_str (\"end before start\")",
                 ":: verin :: DateInRange < 738945i32 , 743023i32 >",
@@ -1553,7 +1569,7 @@ mod tests {
                 "pub fn try_new_all",
                 "pub fn try_new_all_capped",
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
-                "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . plain) }",
+                "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }",
                 "if ! (Self :: valid) (& __verin_candidate)",
                 "if __verin_collector . is_empty ()",
                 "impl :: verin :: Value for Multi",
@@ -1566,12 +1582,15 @@ mod tests {
                     pub struct ExtDate {
                         #[verin(2025-01-01..=10000-01-01)]
                         d: NaiveDate,
+                        #[verin(0..=255)]
+                        full: u8,
                     }
                 ),
             )
             .unwrap()
             .to_string();
             assert!(ext_date.contains("DateInRange"));
+            assert!(ext_date.contains("Full (:: verin :: RangeError < u8 >)"));
             #[cfg(feature = "schemars")]
             assert!(ext_date.contains("extended_date_field_schemars"));
             assert!(!multi.contains("const _ : () = { } ;"));
@@ -2468,6 +2487,10 @@ mod proptests {
                             j: u8,
                             #[verin(..=10)]
                             k: u8,
+                            #[verin(0..=100)]
+                            pct: u8,
+                            #[verin(1..=255)]
+                            ch: u8,
                             /// Plain field.
                             plain: u8,
                         }
@@ -2484,7 +2507,7 @@ mod proptests {
                     "pub const fn {field_a} (& self) -> & NaiveDate {{ & self . {field_a} }}"
                 );
                 let expected_into_parts = format!(
-                    "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8) {{ (self . {field_a} , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . plain) }}"
+                    "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) {{ (self . {field_a} , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }}"
                 );
                 let expected_value_impl = format!("impl :: verin :: Value for {name}");
 
@@ -2506,6 +2529,8 @@ mod proptests {
                     "I (:: verin :: RangeError < i8 >)",
                     "J (:: verin :: BelowMin < u8 >)",
                     "K (:: verin :: AboveMax < u8 >)",
+                    "Pct (:: verin :: AboveMax < u8 >)",
+                    "Ch (:: verin :: BelowMin < u8 >)",
                     "BadOrder ,",
                     "Self :: BadOrder => f . write_str (\"end before start\")",
                     ":: verin :: DateInRange < 738945i32 , 743023i32 >",
@@ -2729,6 +2754,19 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 prop_assert!(ok_hygiene.contains("__verin_collector_"));
+
+                let full_u8_model = expand(
+                    &quote!(),
+                    quote!(
+                        pub struct #name {
+                            #[verin(0..=255)]
+                            full: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(full_u8_model.contains("Full (:: verin :: RangeError < u8 >)"));
 
                 for (attr, item) in [
                     (quote!(extra), quote!(pub struct #name { #[verin(1..=2)] x: u8 })),

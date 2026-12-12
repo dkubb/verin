@@ -441,9 +441,20 @@ fn parse_i128_expr(expr: &Expr) -> syn::Result<i128> {
     }
 }
 
-fn is_unsigned_int_type(ty: &Type) -> bool {
-    crate::verus_emit::extract_primitive_ident(ty)
-        .is_some_and(|id| matches!(id.to_string().as_str(), "u8" | "u16" | "u32" | "u64" | "usize"))
+pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
+    match crate::verus_emit::extract_primitive_ident(ty).map(ToString::to_string).as_deref() {
+        Some("u8") => (Some(i128::from(u8::MIN)), Some(i128::from(u8::MAX))),
+        Some("u16") => (Some(i128::from(u16::MIN)), Some(i128::from(u16::MAX))),
+        Some("u32") => (Some(i128::from(u32::MIN)), Some(i128::from(u32::MAX))),
+        Some("u64") => (Some(i128::from(u64::MIN)), Some(i128::from(u64::MAX))),
+        Some("usize") => (Some(0), None),
+        Some("i8") => (Some(i128::from(i8::MIN)), Some(i128::from(i8::MAX))),
+        Some("i16") => (Some(i128::from(i16::MIN)), Some(i128::from(i16::MAX))),
+        Some("i32") => (Some(i128::from(i32::MIN)), Some(i128::from(i32::MAX))),
+        Some("i64") => (Some(i128::from(i64::MIN)), Some(i128::from(i64::MAX))),
+        Some("i128") => (Some(i128::MIN), Some(i128::MAX)),
+        _ => (None, None),
+    }
 }
 
 /// Expand `#[verin::domain(...)]` on a single-field tuple struct.
@@ -511,11 +522,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
-    // Auto-canonicalize `0..=MAX` on unsigned integers to `AtMost(MAX)` so no
-    // dead `BelowMin` error variant or branch is ever generated.
+    // Auto-canonicalize ranges pinned to a known primitive carrier floor or
+    // ceiling (e.g. `0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`) into
+    // one-sided `AtMost` / `AtLeast` so no unreachable `BelowMin` or `AboveMax`
+    // error variant is generated.
+    let (known_min, known_max) = known_int_bounds(inner_ty);
     let constraint = match raw_constraint {
-        NumericConstraint::Within(range) if range.min() == 0 && is_unsigned_int_type(inner_ty) => {
+        NumericConstraint::Within(range)
+            if known_min == Some(range.min()) && known_max != Some(range.max()) =>
+        {
             NumericConstraint::AtMost(range.max())
+        }
+        NumericConstraint::Within(range)
+            if known_max == Some(range.max()) && known_min != Some(range.min()) =>
+        {
+            NumericConstraint::AtLeast(range.min())
         }
         other => other,
     };
@@ -790,7 +811,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
     let schema_impls = emit_domain_json_schema(name);
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
-    let (signedness, unsigned_guard) = if is_unsigned_int_type(inner_ty) {
+    let (signedness, unsigned_guard) = if known_int_bounds(inner_ty).0 == Some(0) {
         (
             IntSignedness::Unsigned,
             quote! {
@@ -1318,6 +1339,49 @@ mod tests {
                 assert!(auto_at_most.contains(":: verin :: AtMost < 100i128 >"));
                 assert!(!auto_at_most.contains(":: verin :: Within"));
                 assert!(!auto_at_most.contains("BelowMin"));
+            }
+
+            let auto_u8_at_least = expand(
+                quote!(1..=255),
+                quote!(
+                    pub struct Channel(u8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(auto_u8_at_least.contains(":: verin :: AtLeast < 1i128 >"));
+            assert!(auto_u8_at_least.contains("BelowMin"));
+            assert!(!auto_u8_at_least.contains("AboveMax"));
+
+            let full_u8_kept = expand(
+                quote!(0..=255),
+                quote!(
+                    pub struct FullU8(u8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(full_u8_kept.contains(":: verin :: Within < 0i128 , 255i128 >"));
+
+            for (range_tok, ty_tok, expected_pred) in [
+                (quote!(1..=65535), quote!(u16), ":: verin :: AtLeast < 1i128 >"),
+                (quote!(1..=4294967295), quote!(u32), ":: verin :: AtLeast < 1i128 >"),
+                (quote!(1..=18446744073709551615), quote!(u64), ":: verin :: AtLeast < 1i128 >"),
+                (quote!(-128..=0), quote!(i8), ":: verin :: AtMost < 0i128 >"),
+                (quote!(0..=127), quote!(i8), ":: verin :: AtLeast < 0i128 >"),
+                (quote!(-32768..=0), quote!(i16), ":: verin :: AtMost < 0i128 >"),
+                (quote!(-2147483648..=0), quote!(i32), ":: verin :: AtMost < 0i128 >"),
+                (quote!(-9223372036854775808..=0), quote!(i64), ":: verin :: AtMost < 0i128 >"),
+                (
+                    quote!(-170141183460469231731687303715884105728..=0),
+                    quote!(i128),
+                    ":: verin :: AtMost < 0i128 >",
+                ),
+            ] {
+                let rendered =
+                    expand(range_tok, quote!(pub struct BoundCanon(#ty_tok);)).unwrap().to_string();
+                assert!(rendered.contains(expected_pred), "got: {rendered}");
+                assert!(!rendered.contains(":: verin :: Within"));
             }
 
             for non_unsigned in
@@ -1869,6 +1933,46 @@ mod proptests {
                 prop_assert!(!signed_within.contains("MIN_I128 == 0"));
                 #[cfg(feature = "proptest")]
                 prop_assert!(signed_within.contains("Arbitrary"));
+
+                let u8_pinned_max =
+                    expand(quote!(#hi_lit..=255), quote!(pub struct #name(u8);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(u8_pinned_max.contains(":: verin :: AtLeast"));
+                prop_assert!(!u8_pinned_max.contains("AboveMax"));
+
+                let i8_pinned_min =
+                    expand(quote!(-128..=#hi_lit), quote!(pub struct #name(i8);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(i8_pinned_min.contains(":: verin :: AtMost"));
+                prop_assert!(!i8_pinned_min.contains("BelowMin"));
+
+                let i128_pinned_max = expand(
+                    quote!(#hi_lit..=170141183460469231731687303715884105727),
+                    quote!(pub struct #name(i128);),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(i128_pinned_max.contains(":: verin :: AtLeast"));
+
+                let i64_pinned_min = expand(
+                    quote!(-9223372036854775808..=#hi_lit),
+                    quote!(pub struct #name(i64);),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(i64_pinned_min.contains(":: verin :: AtMost"));
+
+                let i32_pinned_min =
+                    expand(quote!(-2147483648..=#hi_lit), quote!(pub struct #name(i32);))
+                        .unwrap()
+                        .to_string();
+                prop_assert!(i32_pinned_min.contains(":: verin :: AtMost"));
+
+                let full_u8 =
+                    expand(quote!(0..=255), quote!(pub struct #name(u8);)).unwrap().to_string();
+                prop_assert!(full_u8.contains(":: verin :: Within"));
 
                 let at_most =
                     expand(quote!(..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();

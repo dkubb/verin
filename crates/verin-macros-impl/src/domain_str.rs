@@ -677,7 +677,7 @@ fn compile_single_pred(
 
 fn compile_pred_list(
     first: &StrPredSpec,
-    rest: &[StrPredSpec],
+    rest: &[&StrPredSpec],
     err_name: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
@@ -760,6 +760,31 @@ fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
     }
 }
 
+fn guarantees_non_empty(pred: &StrPredSpec) -> bool {
+    match *pred {
+        StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
+        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
+        StrPredSpec::BytesEither(pair) => pair.first().min(pair.second()) > 0,
+        _ => false,
+    }
+}
+
+fn prune_redundant_non_empty<'a>(
+    first: &'a StrPredSpec,
+    rest: &'a [StrPredSpec],
+) -> Vec<&'a StrPredSpec> {
+    let mut guaranteed = guarantees_non_empty(first);
+    let mut kept = Vec::new();
+    for pred in rest {
+        if matches!(pred, StrPredSpec::NonEmpty) && guaranteed {
+            continue;
+        }
+        guaranteed |= guarantees_non_empty(pred);
+        kept.push(pred);
+    }
+    kept
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn expand_string_domain(
     vis: &Visibility,
@@ -769,7 +794,8 @@ pub fn expand_string_domain(
     args: &StrDomainArgs,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
-    let compiled = compile_pred_list(&args.first_pred, &args.rest_preds, &err_name, &|inner| inner);
+    let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
+    let compiled = compile_pred_list(&args.first_pred, &pruned_rest, &err_name, &|inner| inner);
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
     let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) =
@@ -858,12 +884,7 @@ pub fn expand_string_domain(
         }),
         None => combined_charset,
     };
-    let requires_non_empty = args.predicates().any(|pred| match *pred {
-        StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
-        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => min > 0,
-        StrPredSpec::BytesEither(pair) => pair.first().min(pair.second()) > 0,
-        _ => false,
-    });
+    let requires_non_empty = args.predicates().any(guarantees_non_empty);
     if combined_charset.is_empty() && requires_non_empty {
         return syn::Error::new(
             name.span(),
@@ -1896,6 +1917,49 @@ mod tests {
             assert!(plain_arb.contains("str_domain_strategy_from_pred :: < Self > (false)"));
             #[cfg(feature = "schemars")]
             assert!(plain_arb.contains("JsonSchema for Code"));
+
+            // Redundant trailing `non_empty` after an earlier non-empty guarantee is pruned.
+            for (first_pred, rest_preds, expect_empty_variant, expect_non_empty_pred) in [
+                (StrPredSpec::Chars(1, 2), vec![StrPredSpec::NonEmpty], false, false),
+                (StrPredSpec::Bytes(1, 4), vec![StrPredSpec::NonEmpty], false, false),
+                (
+                    StrPredSpec::BytesEither(crate::bounds::DistinctPair::try_new(40, 64).unwrap()),
+                    vec![StrPredSpec::NonEmpty],
+                    false,
+                    false,
+                ),
+                (StrPredSpec::NormalRelativePath, vec![StrPredSpec::NonEmpty], true, false),
+                (StrPredSpec::Chars(0, 2), vec![StrPredSpec::NonEmpty], true, true),
+                (
+                    StrPredSpec::BytesEither(crate::bounds::DistinctPair::try_new(0, 4).unwrap()),
+                    vec![StrPredSpec::NonEmpty],
+                    true,
+                    true,
+                ),
+                (StrPredSpec::NonEmpty, vec![StrPredSpec::Chars(1, 2)], true, true),
+            ] {
+                let rendered = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred,
+                        rest_preds,
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                assert_eq!(rendered.contains("Empty ,"), expect_empty_variant, "got: {rendered}");
+                assert_eq!(
+                    rendered.contains("StrRule < :: verin :: And <"),
+                    expect_non_empty_pred,
+                    "got: {rendered}",
+                );
+            }
         }
 
         #[test]
@@ -2914,6 +2978,40 @@ mod proptests {
                 prop_assert!(plain.contains("StrRule < :: verin :: NonEmpty >"));
                 prop_assert!(plain.contains(":: try_new (raw)"));
                 prop_assert!(!plain.contains("try_new_normalized"));
+
+                let pruned = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::Chars(1, 2),
+                        rest_preds: vec![StrPredSpec::NonEmpty],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!pruned.contains("Empty ,"));
+
+                let kept = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::Chars(0, 2),
+                        rest_preds: vec![StrPredSpec::NonEmpty],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(kept.contains("Empty ,"));
 
                 let non_ascii_only = expand_string_domain(
                     &vis,
