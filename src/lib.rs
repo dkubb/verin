@@ -45,13 +45,13 @@ pub use verin_core::{
     DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DomainType, DuplicateError,
     DurationAboveMax, DurationAtLeast, DurationAtMost, DurationBelowMin, DurationInRange,
     DurationRangeError, EachChar, Either, EmptyError, Finite, FiniteError, FloatCarrier,
-    FloatInRange, FloatRangeError, IndexBelow, IndexOutOfRange, InvalidCharError, IsAsciiLowercase,
-    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries,
-    LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize, NotNormalizedError,
-    Numeric, Or, OrError, ParseError, PathError, Predicate, PredicateSchema, PrintableLine,
-    PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf, ToAsciiLowercase,
-    ToAsciiUppercase, TotalMapError, Trim, TrimAscii, ValidationCollector, ValidationReport, Value,
-    Within, bytes_eq, check_distinct_by,
+    FloatInRange, FloatRangeError, IdempotentChain, IndexBelow, IndexOutOfRange, InvalidCharError,
+    IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither,
+    LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize,
+    NotNormalizedError, Numeric, Or, OrError, ParseError, PathError, Predicate, PredicateSchema,
+    PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf,
+    ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, TrimAscii, ValidationCollector,
+    ValidationReport, Value, Within, bytes_eq, check_distinct_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 
-use crate::composition::{And, Chain};
+use crate::composition::{And, Chain, IdempotentChain};
 use crate::kernel::sealed::SealedNormalizedPostcondition;
 use crate::kernel::{Normalize, Predicate};
 use crate::primitive::string::{IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed};
@@ -64,6 +64,26 @@ impl Normalize<String> for ToAsciiLowercase {
         raw
     }
 }
+
+macro_rules! impl_idempotent_string_chains {
+    ($($a:ty => [$($b:ty),* $(,)?]),* $(,)?) => {
+        $(
+            $(
+                impl IdempotentChain<String, $b> for $a {}
+            )*
+        )*
+    };
+}
+
+// Trimming and ASCII case-folding preserve each other's fixed points on all
+// valid UTF-8 strings (ASCII letters are never whitespace, and case-folding
+// leaves whitespace scalars untouched).
+impl_idempotent_string_chains!(
+    Trim => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+    TrimAscii => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+    ToAsciiUppercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+    ToAsciiLowercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+);
 
 /// Sealed marker certifying that pure string predicate `Self` is guaranteed to
 /// hold on the output of ingress normalizer `N`.

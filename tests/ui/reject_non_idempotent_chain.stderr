@@ -1,0 +1,119 @@
+error[E0277]: chaining `NormalizeNfc` before `ToAsciiLowercase` is not certified idempotent (`verin::IdempotentChain<String, ToAsciiLowercase>`)
+ --> tests/ui/reject_non_idempotent_chain.rs:8:24
+  |
+8 |     let _ = run_norm::<Chain<NormalizeNfc, ToAsciiLowercase>>(String::from("H\u{0331}"));
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Chain<A, B>` requires `A: IdempotentChain<T, B>` so `normalize(normalize(x)) == normalize(x)` holds
+  |
+  = help: the trait `IdempotentChain<String, ToAsciiLowercase>` is not implemented for `NormalizeNfc`
+  = note: Unicode NFC + ASCII case-folding compositions (such as `Chain<NormalizeNfc, ToAsciiLowercase>`) change on a second pass for concrete Unicode inputs (e.g. H+U+0331, i+U+0307, U+212A); implement `IdempotentChain` only when idempotence is proved
+help: `NormalizeNfc` implements trait `IdempotentChain<T, B>`
+ --> crates/verin-core/src/boundary/unicode.rs
+  |
+  | impl IdempotentChain<String, NormalizeNfc> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, NormalizeNfc>`
+  | impl IdempotentChain<String, NormalizeNfc> for Trim {}
+  | impl IdempotentChain<String, Trim> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, Trim>`
+  | impl IdempotentChain<String, NormalizeNfc> for TrimAscii {}
+  | impl IdempotentChain<String, TrimAscii> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, TrimAscii>`
+  = note: required for `verin::Chain<NormalizeNfc, ToAsciiLowercase>` to implement `Normalize<String>`
+note: required by a bound in `run_norm`
+ --> tests/ui/reject_non_idempotent_chain.rs:3:16
+  |
+3 | fn run_norm<N: Normalize<String>>(s: String) -> String {
+  |                ^^^^^^^^^^^^^^^^^ required by this bound in `run_norm`
+
+error[E0277]: chaining `NormalizeNfc` before `ToAsciiUppercase` is not certified idempotent (`verin::IdempotentChain<String, ToAsciiUppercase>`)
+ --> tests/ui/reject_non_idempotent_chain.rs:9:24
+  |
+9 |     let _ = run_norm::<Chain<NormalizeNfc, ToAsciiUppercase>>(String::from("i\u{0307}"));
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Chain<A, B>` requires `A: IdempotentChain<T, B>` so `normalize(normalize(x)) == normalize(x)` holds
+  |
+  = help: the trait `IdempotentChain<String, ToAsciiUppercase>` is not implemented for `NormalizeNfc`
+  = note: Unicode NFC + ASCII case-folding compositions (such as `Chain<NormalizeNfc, ToAsciiLowercase>`) change on a second pass for concrete Unicode inputs (e.g. H+U+0331, i+U+0307, U+212A); implement `IdempotentChain` only when idempotence is proved
+help: `NormalizeNfc` implements trait `IdempotentChain<T, B>`
+ --> crates/verin-core/src/boundary/unicode.rs
+  |
+  | impl IdempotentChain<String, NormalizeNfc> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, NormalizeNfc>`
+  | impl IdempotentChain<String, NormalizeNfc> for Trim {}
+  | impl IdempotentChain<String, Trim> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, Trim>`
+  | impl IdempotentChain<String, NormalizeNfc> for TrimAscii {}
+  | impl IdempotentChain<String, TrimAscii> for NormalizeNfc {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IdempotentChain<String, TrimAscii>`
+  = note: required for `verin::Chain<NormalizeNfc, ToAsciiUppercase>` to implement `Normalize<String>`
+note: required by a bound in `run_norm`
+ --> tests/ui/reject_non_idempotent_chain.rs:3:16
+  |
+3 | fn run_norm<N: Normalize<String>>(s: String) -> String {
+  |                ^^^^^^^^^^^^^^^^^ required by this bound in `run_norm`
+
+error[E0277]: chaining `ToAsciiLowercase` before `NormalizeNfc` is not certified idempotent (`verin::IdempotentChain<String, NormalizeNfc>`)
+  --> tests/ui/reject_non_idempotent_chain.rs:10:24
+   |
+10 |     let _ = run_norm::<Chain<ToAsciiLowercase, NormalizeNfc>>(String::from("\u{212a}"));
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Chain<A, B>` requires `A: IdempotentChain<T, B>` so `normalize(normalize(x)) == normalize(x)` holds
+   |
+   = help: the trait `IdempotentChain<String, NormalizeNfc>` is not implemented for `ToAsciiLowercase`
+   = note: Unicode NFC + ASCII case-folding compositions (such as `Chain<NormalizeNfc, ToAsciiLowercase>`) change on a second pass for concrete Unicode inputs (e.g. H+U+0331, i+U+0307, U+212A); implement `IdempotentChain` only when idempotence is proved
+help: `ToAsciiLowercase` implements trait `IdempotentChain<T, B>`
+  --> crates/verin-core/src/primitive/normalize.rs
+   |
+   |                   impl IdempotentChain<String, $b> for $a {}
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                   |
+   |                   `IdempotentChain<String, ToAsciiLowercase>`
+   |                   `IdempotentChain<String, ToAsciiUppercase>`
+   |                   `IdempotentChain<String, Trim>`
+   |                   `IdempotentChain<String, TrimAscii>`
+...
+   | / impl_idempotent_string_chains!(
+   | |     Trim => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     TrimAscii => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     ToAsciiUppercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     ToAsciiLowercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | | );
+   | |_- in this macro invocation
+   = note: required for `verin::Chain<ToAsciiLowercase, NormalizeNfc>` to implement `Normalize<String>`
+note: required by a bound in `run_norm`
+  --> tests/ui/reject_non_idempotent_chain.rs:3:16
+   |
+ 3 | fn run_norm<N: Normalize<String>>(s: String) -> String {
+   |                ^^^^^^^^^^^^^^^^^ required by this bound in `run_norm`
+   = note: this error originates in the macro `impl_idempotent_string_chains` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: chaining `ToAsciiUppercase` before `NormalizeNfc` is not certified idempotent (`verin::IdempotentChain<String, NormalizeNfc>`)
+  --> tests/ui/reject_non_idempotent_chain.rs:11:24
+   |
+11 |     let _ = run_norm::<Chain<ToAsciiUppercase, NormalizeNfc>>(String::from("a"));
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Chain<A, B>` requires `A: IdempotentChain<T, B>` so `normalize(normalize(x)) == normalize(x)` holds
+   |
+   = help: the trait `IdempotentChain<String, NormalizeNfc>` is not implemented for `ToAsciiUppercase`
+   = note: Unicode NFC + ASCII case-folding compositions (such as `Chain<NormalizeNfc, ToAsciiLowercase>`) change on a second pass for concrete Unicode inputs (e.g. H+U+0331, i+U+0307, U+212A); implement `IdempotentChain` only when idempotence is proved
+help: `ToAsciiUppercase` implements trait `IdempotentChain<T, B>`
+  --> crates/verin-core/src/primitive/normalize.rs
+   |
+   |                   impl IdempotentChain<String, $b> for $a {}
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                   |
+   |                   `IdempotentChain<String, ToAsciiLowercase>`
+   |                   `IdempotentChain<String, ToAsciiUppercase>`
+   |                   `IdempotentChain<String, Trim>`
+   |                   `IdempotentChain<String, TrimAscii>`
+...
+   | / impl_idempotent_string_chains!(
+   | |     Trim => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     TrimAscii => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     ToAsciiUppercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | |     ToAsciiLowercase => [Trim, TrimAscii, ToAsciiUppercase, ToAsciiLowercase],
+   | | );
+   | |_- in this macro invocation
+   = note: required for `verin::Chain<ToAsciiUppercase, NormalizeNfc>` to implement `Normalize<String>`
+note: required by a bound in `run_norm`
+  --> tests/ui/reject_non_idempotent_chain.rs:3:16
+   |
+ 3 | fn run_norm<N: Normalize<String>>(s: String) -> String {
+   |                ^^^^^^^^^^^^^^^^^ required by this bound in `run_norm`
+   = note: this error originates in the macro `impl_idempotent_string_chains` (in Nightly builds, run with -Z macro-backtrace for more info)

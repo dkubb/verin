@@ -128,7 +128,7 @@ pub use boundary::uuid::{
     UUID_STR_LEN, UuidVersion, UuidVersionError, UuidVersionGate, check_uuid_version_bytes,
     parse_uuid_version,
 };
-pub use composition::{And, Chain, Either, Or, OrError};
+pub use composition::{And, Chain, Either, IdempotentChain, Or, OrError};
 pub use kernel::{
     AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate, Refined,
     Value, force_gate,

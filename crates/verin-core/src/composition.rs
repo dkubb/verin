@@ -95,10 +95,25 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
     }
 }
 
+/// Marker trait certifying that sequentially composing ingress normalizer
+/// `Self` followed by `B` yields an idempotent [`Chain<Self, B>`]
+/// (`B(Self(B(Self(x)))) == B(Self(x))` for all `x: T`).
+///
+/// Intentionally **not** implemented for non-idempotent Unicode compositions
+/// such as `Chain<NormalizeNfc, ToAsciiLowercase>` (`"H\u{0331}"`),
+/// `Chain<NormalizeNfc, ToAsciiUppercase>` (`"i\u{0307}"`), or
+/// `Chain<ToAsciiLowercase, NormalizeNfc>` (`"\u{212a}"`).
+#[diagnostic::on_unimplemented(
+    message = "chaining `{Self}` before `{B}` is not certified idempotent (`verin::IdempotentChain<{T}, {B}>`)",
+    label = "`Chain<A, B>` requires `A: IdempotentChain<T, B>` so `normalize(normalize(x)) == normalize(x)` holds",
+    note = "Unicode NFC + ASCII case-folding compositions (such as `Chain<NormalizeNfc, ToAsciiLowercase>`) change on a second pass for concrete Unicode inputs (e.g. H+U+0331, i+U+0307, U+212A); implement `IdempotentChain` only when idempotence is proved"
+)]
+pub trait IdempotentChain<T, B: Normalize<T>>: Normalize<T> {}
+
 /// Sequential composition of two ingress [`Normalize`] stages (`A` then `B`).
 pub struct Chain<A, B>(PhantomData<fn() -> (A, B)>);
 
-impl<T, A: Normalize<T>, B: Normalize<T>> Normalize<T> for Chain<A, B> {
+impl<T, A: IdempotentChain<T, B>, B: Normalize<T>> Normalize<T> for Chain<A, B> {
     #[inline]
     fn normalize(raw: T) -> T {
         B::normalize(A::normalize(raw))
@@ -154,19 +169,22 @@ mod tests {
         }
     }
 
-    struct AddOne;
-    impl Normalize<i32> for AddOne {
+    struct ClampAtLeast1;
+    impl Normalize<i32> for ClampAtLeast1 {
         fn normalize(raw: i32) -> i32 {
-            raw.wrapping_add(1)
+            raw.max(1)
         }
     }
 
-    struct Double;
-    impl Normalize<i32> for Double {
+    struct FloorEven;
+    impl Normalize<i32> for FloorEven {
         fn normalize(raw: i32) -> i32 {
-            raw.wrapping_mul(2)
+            raw & !1
         }
     }
+
+    impl IdempotentChain<i32, FloorEven> for ClampAtLeast1 {}
+    impl IdempotentChain<i32, ClampAtLeast1> for FloorEven {}
 
     mod and {
         mod predicate {
@@ -209,12 +227,20 @@ mod tests {
     mod chain {
         mod normalize {
             mod t {
-                use super::super::super::{AddOne, Chain, Double, Normalize};
+                use super::super::super::{Chain, ClampAtLeast1, FloorEven, Normalize};
 
                 #[test]
                 fn applies_first_stage_then_second_stage() {
-                    assert_eq!(Chain::<AddOne, Double>::normalize(3), 8);
-                    assert_eq!(Chain::<Double, AddOne>::normalize(3), 7);
+                    assert_eq!(Chain::<ClampAtLeast1, FloorEven>::normalize(0), 0);
+                    assert_eq!(Chain::<FloorEven, ClampAtLeast1>::normalize(0), 1);
+                    assert_eq!(Chain::<ClampAtLeast1, FloorEven>::normalize(5), 4);
+                    assert_eq!(Chain::<FloorEven, ClampAtLeast1>::normalize(5), 4);
+                    for x in [-3, 0, 1, 2, 5] {
+                        let a = Chain::<ClampAtLeast1, FloorEven>::normalize(x);
+                        assert_eq!(Chain::<ClampAtLeast1, FloorEven>::normalize(a), a);
+                        let b = Chain::<FloorEven, ClampAtLeast1>::normalize(x);
+                        assert_eq!(Chain::<FloorEven, ClampAtLeast1>::normalize(b), b);
+                    }
                 }
             }
         }
@@ -353,19 +379,22 @@ mod proptests {
         }
     }
 
-    struct AddOne;
-    impl Normalize<i32> for AddOne {
+    struct ClampAtLeast1;
+    impl Normalize<i32> for ClampAtLeast1 {
         fn normalize(raw: i32) -> i32 {
-            raw.wrapping_add(1)
+            raw.max(1)
         }
     }
 
-    struct Double;
-    impl Normalize<i32> for Double {
+    struct FloorEven;
+    impl Normalize<i32> for FloorEven {
         fn normalize(raw: i32) -> i32 {
-            raw.wrapping_mul(2)
+            raw & !1
         }
     }
+
+    impl IdempotentChain<i32, FloorEven> for ClampAtLeast1 {}
+    impl IdempotentChain<i32, ClampAtLeast1> for FloorEven {}
 
     mod and {
         mod predicate {
@@ -410,7 +439,7 @@ mod proptests {
             mod t {
                 use proptest::prelude::*;
 
-                use super::super::super::{AddOne, Chain, Double, Normalize};
+                use super::super::super::{Chain, ClampAtLeast1, FloorEven, Normalize};
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -421,14 +450,17 @@ mod proptests {
 
                     #[test]
                     fn equals_sequential_application(x in any::<i32>()) {
-                        prop_assert_eq!(
-                            Chain::<AddOne, Double>::normalize(x),
-                            Double::normalize(AddOne::normalize(x))
-                        );
-                        prop_assert_eq!(
-                            Chain::<Double, AddOne>::normalize(x),
-                            AddOne::normalize(Double::normalize(x))
-                        );
+                        let ab = Chain::<ClampAtLeast1, FloorEven>::normalize(x);
+                        prop_assert_eq!(ab, FloorEven::normalize(ClampAtLeast1::normalize(x)));
+                        prop_assert_eq!(Chain::<ClampAtLeast1, FloorEven>::normalize(ab), ab);
+
+                        let ba = Chain::<FloorEven, ClampAtLeast1>::normalize(x);
+                        prop_assert_eq!(ba, ClampAtLeast1::normalize(FloorEven::normalize(x)));
+                        prop_assert_eq!(Chain::<FloorEven, ClampAtLeast1>::normalize(ba), ba);
+
+                        // Order-sensitive witness distinguishing `Chain<A, B>` from `Chain<B, A>`.
+                        prop_assert_eq!(Chain::<ClampAtLeast1, FloorEven>::normalize(0), 0);
+                        prop_assert_eq!(Chain::<FloorEven, ClampAtLeast1>::normalize(0), 1);
                     }
                 }
             }
