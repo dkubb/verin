@@ -612,6 +612,86 @@ verin::verus! {
         ids.try_push(id).is_ok()
     }
 
+    /// Downstream proof exercising exact `SmallIdsError::Len` priority over `Duplicate`
+    /// on oversized duplicate inputs in both `try_new` and `try_push`.
+    pub fn small_ids_oversized_duplicate_is_len_err(ids: &mut SmallIds) -> (out: (usize, usize))
+        requires
+            old(ids)@.len() == 4,
+        ensures
+            final(ids)@ == old(ids)@,
+            out.0 == 5,
+            out.1 == 5,
+    {
+        let mut raw: Vec<u16> = Vec::new();
+        raw.push(7);
+        raw.push(7);
+        raw.push(7);
+        raw.push(7);
+        raw.push(7);
+        let new_actual = match SmallIds::try_new(raw) {
+            Ok(_) => {
+                proof {
+                    assert(false);
+                }
+                0
+            }
+            Err(SmallIdsError::Len { actual }) => actual,
+            Err(SmallIdsError::Duplicate { .. }) => {
+                proof {
+                    assert(false);
+                }
+                0
+            }
+        };
+        let dup_elem = *ids.first();
+        let push_actual = match ids.try_push(dup_elem) {
+            Ok(()) => {
+                proof {
+                    assert(false);
+                }
+                0
+            }
+            Err(SmallIdsError::Len { actual }) => actual,
+            Err(SmallIdsError::Duplicate { .. }) => {
+                proof {
+                    assert(false);
+                }
+                0
+            }
+        };
+        (new_actual, push_actual)
+    }
+
+    /// Downstream proof exercising exact `try_new_all` / `try_new_all_capped`
+    /// error count and truncation postconditions on `BoundedWindow`.
+    pub fn bounded_window_report_truncation() -> (out: (usize, bool, usize, bool))
+        ensures
+            out.0 == 2,
+            !out.1,
+            out.2 == 1,
+            out.3,
+    {
+        let (all_len, all_trunc) = match BoundedWindow::try_new_all(0, 200) {
+            Ok(_) => {
+                proof {
+                    assert(false);
+                }
+                (0, false)
+            }
+            Err(rep) => (rep.errors().len(), rep.is_truncated()),
+        };
+        let (cap_len, cap_trunc) = match BoundedWindow::try_new_all_capped(1, 0, 200) {
+            Ok(_) => {
+                proof {
+                    assert(false);
+                }
+                (0, false)
+            }
+            Err(rep) => (rep.errors().len(), rep.is_truncated()),
+        };
+        (all_len, all_trunc, cap_len, cap_trunc)
+    }
+
     /// Downstream proof exercising verified `len(1..=8)` on non-`Copy` `Vec<String>` and `Clone`.
     pub fn clone_first_tag(tags: &NonEmptyTags) -> (out: usize)
         ensures

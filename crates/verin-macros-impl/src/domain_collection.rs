@@ -570,7 +570,16 @@ fn expand_vec_domain(
         }
     };
 
-    let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
+    let err_enum_decl = quote! {
+        /// Domain validation error returned when constructing or mutating this collection.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            #(#err_variants)*
+        }
+    };
+
+    let (err_decl_plain, struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
         let verus_map_err = match spec {
             VecSpec::Len(_, _, Some(_)) => quote! {
                 match err {
@@ -597,24 +606,24 @@ fn expand_vec_domain(
             v_elem,
             &pred_ty,
             err_name,
+            &err_variants,
             vk,
             &verus_map_err,
         );
-        (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
+        (
+            quote! { ::verin::__verin_if_not_verus! { #err_enum_decl } },
+            quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } },
+            verus_tokens,
+        )
     } else {
-        (plain_struct_and_impl, TokenStream::new())
+        (err_enum_decl, plain_struct_and_impl, TokenStream::new())
     };
 
     quote! {
         #(#gates)*
         #(#helper_items)*
 
-        /// Domain validation error returned when constructing or mutating this collection.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[allow(clippy::exhaustive_enums)]
-        #vis enum #err_name {
-            #(#err_variants)*
-        }
+        #err_decl_plain
 
         impl ::core::fmt::Display for #err_name {
             fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {

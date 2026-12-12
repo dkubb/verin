@@ -201,7 +201,7 @@ const fn pinned_tcb_count(file: TcbFile, directive: TcbDirective) -> Option<Pinn
             Some(PinnedSiteCount::const_new::<47>())
         }
         (TcbFile::VerusEmit, TcbDirective::TypeSpecification) => {
-            Some(PinnedSiteCount::const_new::<5>())
+            Some(PinnedSiteCount::const_new::<4>())
         }
         _ => None,
     }

@@ -728,12 +728,23 @@ pub fn emit_model_verus(
         quote! { (#spec)(#(self.#spec_getters()),*) }
     }));
 
-    let mut inv_on_args: Vec<TokenStream> =
+    let field_inv_on_args: Vec<TokenStream> =
         field_checks.iter().map(|f| f.spec_on_arg.clone()).collect();
-    inv_on_args.extend(checks.iter().map(|c| {
-        let spec = c.spec_expr;
-        quote! { (#spec)(#(#field_idents),*) }
-    }));
+    let check_inv_on_args: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| {
+            let spec = c.spec_expr;
+            quote! { (#spec)(#(#field_idents),*) }
+        })
+        .collect();
+    let mut inv_on_args = field_inv_on_args.clone();
+    inv_on_args.extend(check_inv_on_args.iter().cloned());
+
+    let field_fail_count = quote! { (#(if !(#field_inv_on_args) { 1int } else { 0int } +)* 0int) };
+    let check_fail_count = quote! { (#(if !(#check_inv_on_args) { 1int } else { 0int } +)* 0int) };
+    let eff_fail_count = quote! {
+        (if #field_fail_count > 0 { #field_fail_count } else { #check_fail_count })
+    };
 
     let field_exec_fast: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_fast).collect();
     let field_exec_all: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_all).collect();
@@ -879,14 +890,14 @@ pub fn emit_model_verus(
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
-                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (__verin_out: Result<Self, #err_name>)
+                        #mvis fn try_new(#(#field_idents: #field_tys),*) -> (__verin_out: ::core::result::Result<Self, #err_name>)
                             ensures
-                                __verin_out matches Ok(__verin_res) #imp (
+                                __verin_out matches ::core::result::Result::Ok(__verin_res) #imp (
                                     #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                __verin_out matches Err(_) #imp !(#(#inv_on_args &&)* true),
+                                __verin_out matches ::core::result::Result::Err(_) #imp !(#(#inv_on_args &&)* true),
                         {
                             #(#field_exec_fast)*
                             #(#exec_checks)*
@@ -901,15 +912,26 @@ pub fn emit_model_verus(
                         #[inline]
                         #mvis fn try_new_all(
                             #(#field_idents: #field_tys),*
-                        ) -> (__verin_out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                        ) -> (__verin_out: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
-                                __verin_out matches Ok(__verin_res) #imp (
+                                __verin_out matches ::core::result::Result::Ok(__verin_res) #imp (
                                     #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                __verin_out matches Err(__verin_rep) #imp (
+                                __verin_out matches ::core::result::Result::Err(__verin_rep) #imp (
                                     __verin_rep@.len() >= 1
+                                    && __verin_rep@.len() <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
+                                    && __verin_rep@.len() == (
+                                        if #eff_fail_count <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int) {
+                                            #eff_fail_count
+                                        } else {
+                                            ::verin::DEFAULT_MAX_REPORT_ERRORS as int
+                                        }
+                                    )
+                                    && __verin_rep.spec_is_truncated() == (
+                                        #eff_fail_count > (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
+                                    )
                                     && !(#(#inv_on_args &&)* true)
                                 ),
                         {
@@ -924,16 +946,28 @@ pub fn emit_model_verus(
                         #mvis fn try_new_all_capped(
                             __verin_max_errors: usize,
                             #(#field_idents: #field_tys),*
-                        ) -> (__verin_out: Result<Self, ::verin::ValidationReport<#err_name>>)
+                        ) -> (__verin_out: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
-                                __verin_out matches Ok(__verin_res) #imp (
+                                __verin_out matches ::core::result::Result::Ok(__verin_res) #imp (
                                     #(__verin_res.#spec_getters() == #field_idents &&)*
                                     #(#inv_on_args &&)*
                                     true
                                 ),
-                                __verin_out matches Err(__verin_rep) #imp (
+                                __verin_out matches ::core::result::Result::Err(__verin_rep) #imp (
                                     __verin_rep@.len() >= 1
-                                    && __verin_rep@.len() <= if __verin_max_errors >= 1 { __verin_max_errors as int } else { 1int }
+                                    && __verin_rep@.len() <= (if __verin_max_errors >= 1 { __verin_max_errors as int } else { 1int })
+                                    && __verin_rep@.len() == (
+                                        if #eff_fail_count <= (if __verin_max_errors >= 1 { __verin_max_errors as int } else { 1int }) {
+                                            #eff_fail_count
+                                        } else if __verin_max_errors >= 1 {
+                                            __verin_max_errors as int
+                                        } else {
+                                            1int
+                                        }
+                                    )
+                                    && __verin_rep.spec_is_truncated() == (
+                                        #eff_fail_count > (if __verin_max_errors >= 1 { __verin_max_errors as int } else { 1int })
+                                    )
                                     && !(#(#inv_on_args &&)* true)
                                 ),
                         {
@@ -1017,7 +1051,7 @@ pub fn emit_str_verus(
         quote! {
             /// Borrowed view validation error returned when constructing this view without allocation.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-            #[allow(clippy::exhaustive_enums)]
+            #[allow(missing_docs, clippy::exhaustive_enums)]
             #vis enum #ref_err {
                 /// Borrowed input was not already in canonical normalized form.
                 NotNormalized,
@@ -1309,6 +1343,7 @@ pub fn emit_vec_verus(
     elem_ty: &Type,
     pred_ty: &TokenStream,
     err_name: &Ident,
+    err_variants: &[TokenStream],
     kind: VecVerusKind,
     map_err_expr: &TokenStream,
 ) -> TokenStream {
@@ -1317,13 +1352,27 @@ pub fn emit_vec_verus(
     let imp = verus_implies();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
 
-    let (inv_on_seq, needs_eq, is_non_empty) = match kind {
+    let (inv_on_seq, needs_eq, is_non_empty, try_new_err_ensures, try_push_err_ensures) = match kind
+    {
         VecVerusKind::Len(min, max) => (
             quote! {
                 (#min as int) <= seq.len() && seq.len() <= (#max as int)
             },
             false,
             min >= 1,
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                    (actual as int) == raw@.len()
+                    && (raw@.len() < (#min as int) || raw@.len() > (#max as int))
+                ),
+            },
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                    final(self)@ == old(self)@
+                    && old(self)@.len() == (#max as int)
+                    && (actual as int) == (if #max == usize::MAX { usize::MAX as int } else { (#max as int) + 1 })
+                ),
+            },
         ),
         VecVerusKind::Distinct => (
             quote! {
@@ -1331,6 +1380,24 @@ pub fn emit_vec_verus(
             },
             true,
             false,
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                    !::verin::__private::__verus_internal::spec_distinct(raw@)
+                    && 0 <= (index as int)
+                    && (index as int) < raw@.len()
+                    && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
+                    && (exists|j: int|
+                        0 <= j && j < (index as int)
+                        && #[trigger] raw@[j] == raw@[index as int])
+                ),
+            },
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                    final(self)@ == old(self)@
+                    && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
+                    && (index as int) == old(self)@.len()
+                ),
+            },
         ),
         VecVerusKind::LenDistinct(min, max) => (
             quote! {
@@ -1340,6 +1407,36 @@ pub fn emit_vec_verus(
             },
             true,
             min >= 1,
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                    (actual as int) == raw@.len()
+                    && (raw@.len() < (#min as int) || raw@.len() > (#max as int))
+                ),
+                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                    (#min as int) <= raw@.len()
+                    && raw@.len() <= (#max as int)
+                    && !::verin::__private::__verus_internal::spec_distinct(raw@)
+                    && 0 <= (index as int)
+                    && (index as int) < raw@.len()
+                    && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
+                    && (exists|j: int|
+                        0 <= j && j < (index as int)
+                        && #[trigger] raw@[j] == raw@[index as int])
+                ),
+            },
+            quote! {
+                out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
+                    final(self)@ == old(self)@
+                    && old(self)@.len() == (#max as int)
+                    && (actual as int) == (if #max == usize::MAX { usize::MAX as int } else { (#max as int) + 1 })
+                ),
+                out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
+                    final(self)@ == old(self)@
+                    && old(self)@.len() < (#max as int)
+                    && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
+                    && (index as int) == old(self)@.len()
+                ),
+            },
         ),
     };
 
@@ -1427,21 +1524,22 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: Result<(), #err_name>)
+            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 ensures
                     Self::spec_invariant(final(self)@),
-                    out matches Ok(()) #imp (
+                    out matches ::core::result::Result::Ok(()) #imp (
                         final(self)@ == old(self)@.push(item)
                     ),
-                    out matches Err(_) #imp (
+                    out matches ::core::result::Result::Err(_) #imp (
                         final(self)@ == old(self)@
                         && !Self::spec_invariant(old(self)@.push(item))
                     ),
+                    #try_push_err_ensures
             {
                 proof {
                     use_type_invariant(&*self);
                 }
-                match self.0.verus_try_push_cloned(item) {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -1454,10 +1552,10 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: Result<(), #err_name>)
+            #mvis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 ensures
                     Self::spec_invariant(final(self)@),
-                    out matches Ok(()) #imp (
+                    out matches ::core::result::Result::Ok(()) #imp (
                         final(self)@.len() == old(self)@.len() + 1
                         && final(self)@[old(self)@.len() as int] == item
                         && (forall|j: int| 0 <= j && j < old(self)@.len() #imp
@@ -1468,15 +1566,16 @@ pub fn emit_vec_verus(
                         && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>() #imp
                             final(self)@ == old(self)@.push(item))
                     ),
-                    out matches Err(_) #imp (
+                    out matches ::core::result::Result::Err(_) #imp (
                         final(self)@ == old(self)@
                         && !Self::spec_invariant(old(self)@.push(item))
                     ),
+                    #try_push_err_ensures
             {
                 proof {
                     use_type_invariant(&*self);
                 }
-                match self.0.verus_try_push_cloned(item) {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -1495,18 +1594,21 @@ pub fn emit_vec_verus(
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
             }
 
-            #[allow(non_snake_case, unused_imports, unreachable_pub)]
+            #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
             mod #mod_name {
                 use super::*;
                 use ::verin::__private::vstd::laws_eq::group_laws_eq;
                 use ::verin::__private::vstd::prelude::*;
 
                 ::verin::__private::verus! {
-                    #broadcast_eq
+                    /// Domain validation error returned when constructing or mutating this collection.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #mvis enum #err_name {
+                        #(#err_variants)*
+                    }
 
-                    #[verifier::external_type_specification]
-                    #[allow(missing_docs, unreachable_pub)]
-                    pub struct ExVecDomainErr(#err_name);
+                    #broadcast_eq
 
                     #verified_clone_impl
 
@@ -1532,13 +1634,14 @@ pub fn emit_vec_verus(
 
                         /// Validate `raw` against the collection invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: #inner_ty) -> (out: Result<Self, #err_name>)
+                        #mvis fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
-                                out matches Ok(res) #imp (
+                                out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == raw@
                                     && Self::spec_invariant(res@)
                                 ),
-                                out matches Err(_) #imp !Self::spec_invariant(raw@),
+                                out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
+                                #try_new_err_ensures
                         {
                             match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
@@ -1580,6 +1683,8 @@ pub fn emit_vec_verus(
                     }
                 }
             }
+
+            #vis use #mod_name::#err_name;
         }
     }
 }
@@ -2384,8 +2489,15 @@ mod tests {
             assert!(single_out.contains("doc = \"doc\""));
             assert!(!single_out.contains("derive ("));
             assert!(single_out.contains("__verin_out == self . spec_start ()"));
-            assert!(single_out.contains("__verin_out matches Ok (__verin_res) ==> ("));
-            assert!(single_out.contains("__verin_out matches Err (_) ==> ! ("));
+            assert!(single_out.contains(
+                "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
+            ));
+            assert!(
+                single_out
+                    .contains("__verin_out matches :: core :: result :: Result :: Err (_) ==> ! (")
+            );
+            assert!(single_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
+            assert!(single_out.contains("spec_is_truncated"));
 
             let multi_out = emit_model_verus(
                 &vis,
@@ -2651,6 +2763,8 @@ mod tests {
             let elem_ty: syn::Type = syn::parse_quote!(u16);
             let pred_ty = quote!(::verin::LenItems<1, 4>);
             let map_err = quote!(IdsError::Len { actual: err.actual });
+            let err_variants =
+                [quote!(Len { actual: usize },), quote!(Duplicate { index: usize },)];
             let attrs_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug, Clone)])];
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
 
@@ -2662,6 +2776,7 @@ mod tests {
                 &elem_ty,
                 &pred_ty,
                 &err_name,
+                &err_variants,
                 VecVerusKind::Len(1, 4),
                 &map_err,
             )
@@ -2670,6 +2785,7 @@ mod tests {
             assert!(len_non_empty.contains("verus_try_push_cloned"));
             assert!(len_non_empty.contains("pub fn first"));
             assert!(len_non_empty.contains("pub fn last"));
+            assert!(len_non_empty.contains("IdsError :: Len { actual }"));
             assert!(!len_non_empty.contains("broadcast use group_laws_eq"));
 
             let len_empty_ok = emit_vec_verus(
@@ -2680,6 +2796,7 @@ mod tests {
                 &elem_ty,
                 &pred_ty,
                 &err_name,
+                &err_variants,
                 VecVerusKind::Len(0, 4),
                 &map_err,
             )
@@ -2695,6 +2812,7 @@ mod tests {
                 &elem_ty,
                 &quote!(::verin::Distinct),
                 &err_name,
+                &err_variants,
                 VecVerusKind::Distinct,
                 &map_err,
             )
@@ -2702,6 +2820,7 @@ mod tests {
             assert!(distinct_only.contains("broadcast use group_laws_eq"));
             assert!(distinct_only.contains("verus_clone_eq"));
             assert!(distinct_only.contains("verus_try_push_cloned"));
+            assert!(distinct_only.contains("IdsError :: Duplicate { index }"));
             assert!(!distinct_only.contains("pub fn first"));
 
             let len_distinct_empty = emit_vec_verus(
@@ -2712,11 +2831,14 @@ mod tests {
                 &elem_ty,
                 &pred_ty,
                 &err_name,
+                &err_variants,
                 VecVerusKind::LenDistinct(0, 4),
                 &map_err,
             )
             .to_string();
             assert!(len_distinct_empty.contains("spec_distinct"));
+            assert!(len_distinct_empty.contains("IdsError :: Len { actual }"));
+            assert!(len_distinct_empty.contains("IdsError :: Duplicate { index }"));
             assert!(!len_distinct_empty.contains("pub fn first"));
 
             let len_distinct_non_empty = emit_vec_verus(
@@ -2727,6 +2849,7 @@ mod tests {
                 &elem_ty,
                 &pred_ty,
                 &err_name,
+                &err_variants,
                 VecVerusKind::LenDistinct(1, 4),
                 &map_err,
             )
@@ -2745,6 +2868,7 @@ mod tests {
             let elem_ty: syn::Type = syn::parse_quote!(u16);
             let pred_ty = quote!(::verin::LenItems<1, 4>);
             let map_err = quote!(IdsError::Len { actual: err.actual });
+            let err_variants = [quote!(Len { actual: usize },)];
             let attrs_plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
 
             let priv_vis: syn::Visibility = syn::Visibility::Inherited;
@@ -2756,6 +2880,7 @@ mod tests {
                 &elem_ty,
                 &pred_ty,
                 &err_name,
+                &err_variants,
                 VecVerusKind::Len(1, 4),
                 &map_err,
             )
@@ -3426,8 +3551,18 @@ mod proptests {
                 prop_assert!(s_out.contains("doc = \"doc\""));
                 prop_assert!(!s_out.contains("derive ("));
                 prop_assert!(s_out.contains(&expected_single_parts));
-                prop_assert!(s_out.contains("__verin_out matches Ok (__verin_res) ==> ("));
-                prop_assert!(s_out.contains("__verin_out matches Err (_) ==> ! ("));
+                prop_assert!(
+                    s_out.contains(
+                        "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
+                    )
+                );
+                prop_assert!(
+                    s_out.contains(
+                        "__verin_out matches :: core :: result :: Result :: Err (_) ==> ! ("
+                    )
+                );
+                prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
+                prop_assert!(s_out.contains("spec_is_truncated"));
 
                 let m_out = emit_model_verus(
                     &vis,
@@ -3564,6 +3699,21 @@ mod proptests {
                 prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
                 prop_assert!(with_norm.contains("verin_type_invariant"));
 
+                let with_norm_no_ref = emit_str_verus(
+                    &vis,
+                    &name,
+                    &attrs_plain,
+                    &pred_ty,
+                    Some(&post_ty),
+                    &err_name,
+                    None,
+                    &map_arms,
+                    &norm_fns,
+                    None,
+                )
+                .to_string();
+                prop_assert!(!with_norm_no_ref.contains("as_domain_ref"));
+
                 let priv_vis: syn::Visibility = syn::Visibility::Inherited;
                 let priv_s = emit_str_verus(
                     &priv_vis,
@@ -3660,11 +3810,17 @@ mod proptests {
                 let elem_ty: syn::Type = syn::parse_quote!(u16);
                 let pred_ty = quote!(::verin::LenItems<1, #hi>);
                 let map_err = quote!(#err_name::Len { actual: err.actual });
+                let err_variants = [
+                    quote!(Len { actual: usize },),
+                    quote!(Duplicate { index: usize },),
+                ];
                 let attrs_clone: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Debug, Clone)])];
                 let attrs_plain: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Debug)])];
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
+                let expected_len_err = format!("{err_name} :: Len {{ actual }}");
+                let expected_dup_err = format!("{err_name} :: Duplicate {{ index }}");
 
                 let l1 = emit_vec_verus(
                     &vis,
@@ -3674,6 +3830,7 @@ mod proptests {
                     &elem_ty,
                     &pred_ty,
                     &err_name,
+                    &err_variants,
                     VecVerusKind::Len(1, hi),
                     &map_err,
                 )
@@ -3682,6 +3839,7 @@ mod proptests {
                 prop_assert!(l1.contains("verus_clone_len"));
                 prop_assert!(l1.contains("verus_try_push_cloned"));
                 prop_assert!(l1.contains("pub fn first"));
+                prop_assert!(l1.contains(&expected_len_err));
                 prop_assert!(!l1.contains("broadcast use group_laws_eq"));
 
                 let l0 = emit_vec_verus(
@@ -3692,6 +3850,7 @@ mod proptests {
                     &elem_ty,
                     &pred_ty,
                     &err_name,
+                    &err_variants,
                     VecVerusKind::Len(0, hi),
                     &map_err,
                 )
@@ -3707,6 +3866,7 @@ mod proptests {
                     &elem_ty,
                     &quote!(::verin::Distinct),
                     &err_name,
+                    &err_variants,
                     VecVerusKind::Distinct,
                     &map_err,
                 )
@@ -3714,6 +3874,7 @@ mod proptests {
                 prop_assert!(d.contains("broadcast use group_laws_eq"));
                 prop_assert!(d.contains("verus_clone_eq"));
                 prop_assert!(d.contains("verus_try_push_cloned"));
+                prop_assert!(d.contains(&expected_dup_err));
                 prop_assert!(!d.contains("pub fn first"));
 
                 let ld0 = emit_vec_verus(
@@ -3724,11 +3885,14 @@ mod proptests {
                     &elem_ty,
                     &pred_ty,
                     &err_name,
+                    &err_variants,
                     VecVerusKind::LenDistinct(0, hi),
                     &map_err,
                 )
                 .to_string();
                 prop_assert!(ld0.contains("spec_distinct"));
+                prop_assert!(ld0.contains(&expected_len_err));
+                prop_assert!(ld0.contains(&expected_dup_err));
                 prop_assert!(!ld0.contains("pub fn first"));
 
                 let ld1 = emit_vec_verus(
@@ -3739,6 +3903,7 @@ mod proptests {
                     &elem_ty,
                     &pred_ty,
                     &err_name,
+                    &err_variants,
                     VecVerusKind::LenDistinct(1, hi),
                     &map_err,
                 )
@@ -3756,6 +3921,7 @@ mod proptests {
                     &elem_ty,
                     &pred_ty,
                     &err_name,
+                    &err_variants,
                     VecVerusKind::Len(1, hi),
                     &map_err,
                 )

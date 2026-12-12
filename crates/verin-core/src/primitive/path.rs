@@ -131,11 +131,19 @@ vstd::prelude::verus! {
                         || (bytes.len() >= 2 && spec_ascii_alpha(bytes[0]) && bytes[1] == b':'))
             }
             PathError::EmptySegment | PathError::CurrentSegment | PathError::ParentSegment => {
-                exists|s: int, e: int|
-                    #[trigger] spec_segment_bounds(bytes, s, e)
-                    && spec_segment_err(bytes, s, e, err)
+                bytes.len() > 0
+                    && exists|s: int, e: int|
+                        #[trigger] spec_segment_bounds(bytes, s, e)
+                        && spec_segment_err(bytes, s, e, err)
             }
         }
+    }
+
+    /// Empty input satisfies exclusively [`PathError::Empty`] under [`spec_path_err`].
+    pub proof fn lemma_empty_path_err_unique(err: PathError)
+        ensures
+            spec_path_err(vstd::prelude::Seq::<u8>::empty(), err) <==> (err == PathError::Empty),
+    {
     }
 
     fn check_path_segment(bytes: &[u8], start: usize, end: usize) -> (out: Result<(), PathError>)

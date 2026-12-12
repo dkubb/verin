@@ -179,7 +179,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         }
                     }
 
-                    impl VerusClosedSet for #name {
+                    impl ::verin::__private::__verus_internal::VerusClosedSet for #name {
                         #view_spec_vis spec fn spec_count() -> nat {
                             #count as nat
                         }
@@ -211,7 +211,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                     proof {
                                         assert(false);
                                     }
-                                    vstd::pervasive::unreached()
+                                    ::verin::__private::vstd::pervasive::unreached()
                                 }
                             }
                         }
@@ -241,9 +241,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified checked lookup from zero-based index to variant.
                         #[inline]
                         #[must_use]
-                        #mvis const fn verus_from_index(idx: usize) -> (out: Option<Self>)
+                        #mvis const fn verus_from_index(idx: usize) -> (out: ::core::option::Option<Self>)
                             ensures
-                                out matches Some(v) #imp (v@ == idx as int && idx < #count),
+                                out matches ::core::option::Option::Some(v) #imp (v@ == idx as int && idx < #count),
                                 out.is_none() #imp idx >= #count,
                         {
                             match idx {
@@ -257,7 +257,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         #[must_use]
                         #mvis const fn verus_as_bytes(&self) -> (out: &'static [u8])
                             ensures
-                                out@ #ext_eq self.spec_wire_bytes(),
+                                out@ #ext_eq Self::spec_wire_bytes(*self),
                         {
                             match self {
                                 #(Self::#idents => #wire_byte_lits,)*
@@ -272,7 +272,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 out.spec_inner() as nat == self.spec_index(),
                                 (out.spec_inner() as nat) < Self::spec_count(),
                         {
-                            let idx = self.verus_index();
+                            let idx = Self::verus_index(&self);
                             match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
                                 ::core::result::Result::Ok(v) => v,
                                 ::core::result::Result::Err(_) => {
@@ -287,9 +287,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire-byte parser matching [`Self::spec_wire_bytes`].
                         #[inline]
                         #[must_use]
-                        #mvis fn verus_parse_bytes(raw: &[u8]) -> (out: Option<Self>)
+                        #mvis fn verus_parse_bytes(raw: &[u8]) -> (out: ::core::option::Option<Self>)
                             ensures
-                                out matches Some(v) #imp raw@ #ext_eq v.spec_wire_bytes(),
+                                out matches ::core::option::Option::Some(v) #imp raw@ #ext_eq v.spec_wire_bytes(),
                                 out.is_none() #imp forall|v: Self| raw@ != v.spec_wire_bytes(),
                         {
                             #(
@@ -335,11 +335,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     /// Auto-generated round-trip proof: `verus_parse_bytes(v.verus_as_bytes()) == Some(v)`.
-                    fn __verin_proof_wire_roundtrip(v: #name) -> (out: Option<#name>)
+                    fn __verin_proof_wire_roundtrip(v: #name) -> (out: ::core::option::Option<#name>)
                         ensures
-                            out == Some(v),
+                            out == ::core::option::Option::Some(v),
                     {
-                        let raw = v.verus_as_bytes();
+                        let raw = #name::verus_as_bytes(&v);
                         let parsed = #name::verus_parse_bytes(raw);
                         proof {
                             match parsed {

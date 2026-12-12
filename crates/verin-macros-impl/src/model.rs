@@ -685,7 +685,7 @@ fn verus_field_spec(
         }
     };
 
-    let mk_len_bounds = |min: usize, max: usize| {
+    let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream| {
         let spec_fn = |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
         ModelVerusField {
             spec_on_self: spec_fn(&self_field),
@@ -693,7 +693,7 @@ fn verus_field_spec(
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
                 {
-                    let __verin_actual = #ident.len();
+                    let __verin_actual = #len_expr;
                     if __verin_actual < #min || __verin_actual > #max {
                         return ::core::result::Result::Err(#err_name::#variant(::verin::LenError { actual: __verin_actual }));
                     }
@@ -701,7 +701,7 @@ fn verus_field_spec(
             },
             exec_all: quote! {
                 {
-                    let __verin_actual = #ident.len();
+                    let __verin_actual = #len_expr;
                     if __verin_actual < #min || __verin_actual > #max {
                         ::verin::ValidationCollector::push(
                             &mut __verin_collector,
@@ -756,20 +756,30 @@ fn verus_field_spec(
                 _ => quote! { ::verin::NonEmpty },
             };
             Some(mk_from_check(
-                &|expr| quote! { <#str_pred as VerusStrPred>::spec_str_holds((#expr)@) },
-                quote! { <#str_pred as VerusStrPred>::verus_check_str(#ident.as_str()) },
+                &|expr| {
+                    quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds((#expr)@) }
+                },
+                quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::verus_check_str(::verin::__private::String::as_str(&#ident)) },
             ))
         }
         FieldConstraint::LenItems(range)
             if extract_vec_elem_type_opt(field_ty).is_some_and(is_verus_builtin_type) =>
         {
-            Some(mk_len_bounds(range.min(), range.max()))
+            Some(mk_len_bounds(
+                range.min(),
+                range.max(),
+                quote! { ::verin::__private::Vec::len(&#ident) },
+            ))
         }
         FieldConstraint::LenEntries(range)
             if extract_map_kv_types_opt(field_ty)
                 .is_some_and(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v)) =>
         {
-            Some(mk_len_bounds(range.min(), range.max()))
+            Some(mk_len_bounds(
+                range.min(),
+                range.max(),
+                quote! { ::verin::__private::BTreeMap::len(&#ident) },
+            ))
         }
         _ => None,
     }
