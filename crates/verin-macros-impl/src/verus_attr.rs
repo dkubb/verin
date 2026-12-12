@@ -51,15 +51,63 @@ fn unwrap_named_return(group: &Group) -> Option<Vec<TokenTree>> {
     }
 }
 
+fn is_macro_invocation(tokens: &[TokenTree], i: usize) -> bool {
+    matches!(
+        (tokens.get(i), tokens.get(i + 1), tokens.get(i + 2)),
+        (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
+            if bang.as_char() == '!'
+                && !matches!(
+                    id.to_string().as_str(),
+                    "if" | "else" | "while" | "match" | "return" | "break" | "in"
+                )
+    )
+}
+
+fn is_struct_literal_body(group: &Group) -> bool {
+    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+    match inner.as_slice() {
+        [TokenTree::Punct(a), TokenTree::Punct(b), ..] => (a.as_char(), b.as_char()) == ('.', '.'),
+        [TokenTree::Ident(_), TokenTree::Punct(p), rest @ ..] => {
+            p.as_char() == ','
+                || (p.as_char() == ':'
+                    && !matches!(rest.first(), Some(TokenTree::Punct(q)) if q.as_char() == ':'))
+        }
+        [TokenTree::Ident(_)] => true,
+        _ => false,
+    }
+}
+
+fn is_verus_proof_block(prev: Option<&TokenTree>, group: &Group) -> bool {
+    let allowed_prev = match prev {
+        None => true,
+        Some(TokenTree::Punct(p)) => p.as_char() == ';',
+        Some(TokenTree::Group(g)) => {
+            matches!(g.delimiter(), Delimiter::Brace | Delimiter::Bracket)
+        }
+        Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
+    };
+    allowed_prev && !is_struct_literal_body(group)
+}
+
 fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
+        if is_macro_invocation(&tokens, i) {
+            out.push(tokens[i].clone());
+            out.push(tokens[i + 1].clone());
+            out.push(tokens[i + 2].clone());
+            i += 3;
+            continue;
+        }
+        let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
         let is_proof_block = matches!(
             (&tokens[i], tokens.get(i + 1)),
             (TokenTree::Ident(id), Some(TokenTree::Group(g)))
-                if id == "proof" && g.delimiter() == Delimiter::Brace
+                if id == "proof"
+                    && g.delimiter() == Delimiter::Brace
+                    && is_verus_proof_block(prev, g)
         );
         if is_proof_block {
             i += 2;
@@ -76,6 +124,42 @@ fn strip_proof_blocks(stream: TokenStream) -> TokenStream {
         i += 1;
     }
     out.into_iter().collect()
+}
+
+fn is_type_prefix(tokens: &[TokenTree], i: usize) -> bool {
+    if let Some(prev2) = i.checked_sub(2) {
+        if is_arrow(tokens, prev2)
+            || matches!(
+                (tokens.get(prev2), tokens.get(prev2 + 1)),
+                (Some(TokenTree::Punct(q)), Some(TokenTree::Ident(_))) if q.as_char() == '\''
+            )
+        {
+            return true;
+        }
+    }
+    match tokens.get(i.wrapping_sub(1)) {
+        Some(TokenTree::Punct(p)) => matches!(p.as_char(), ':' | '&' | '+' | '=' | '*'),
+        Some(TokenTree::Ident(id)) => {
+            matches!(id.to_string().as_str(), "mut" | "const" | "dyn" | "impl" | "where")
+        }
+        _ => false,
+    }
+}
+
+fn update_angle_depth(tokens: &[TokenTree], i: usize, angle_depth: &mut usize) {
+    if let TokenTree::Punct(p) = &tokens[i] {
+        if p.as_char() == '<' {
+            *angle_depth += 1;
+        } else if p.as_char() == '>' && *angle_depth > 0 && !is_arrow(tokens, i - 1) {
+            *angle_depth -= 1;
+        }
+    }
+}
+
+fn is_clause_start(tokens: &[TokenTree], i: usize, angle_depth: usize) -> bool {
+    angle_depth == 0
+        && matches!(&tokens[i], TokenTree::Ident(id) if is_verus_clause(&id.to_string()))
+        && !is_type_prefix(tokens, i)
 }
 
 fn is_ghost_fn(header: &[TokenTree], fn_pos: usize) -> bool {
@@ -108,8 +192,9 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
 
     let mut plain_header: Vec<TokenTree> = header[..params_pos].to_vec();
     let mut i = params_pos;
+    let mut angle_depth = 0_usize;
     while i < header.len() {
-        if matches!(&header[i], TokenTree::Ident(id) if is_verus_clause(&id.to_string())) {
+        if is_clause_start(header, i, angle_depth) {
             break;
         }
         if is_arrow(header, i) {
@@ -124,6 +209,7 @@ fn strip_single_fn(header: &[TokenTree], body: &Group) -> syn::Result<TokenStrea
             }
             continue;
         }
+        update_angle_depth(header, i, &mut angle_depth);
         plain_header.push(header[i].clone());
         i += 1;
     }
@@ -160,9 +246,20 @@ fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
     let mut start = 0usize;
     let mut i = 0usize;
     let mut in_clause = false;
+    let mut angle_depth = 0_usize;
     while i < tokens.len() {
-        if let TokenTree::Ident(id) = &tokens[i] {
-            if is_verus_clause(&id.to_string()) {
+        update_angle_depth(tokens, i, &mut angle_depth);
+        if is_clause_start(tokens, i, angle_depth) {
+            let header = &tokens[start..i];
+            let has_fn_params = header
+                .iter()
+                .position(|t| matches!(t, TokenTree::Ident(id) if id == "fn"))
+                .is_some_and(|fn_pos| {
+                    header[fn_pos..].iter().any(|t| {
+                        matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
+                    })
+                });
+            if has_fn_params {
                 in_clause = true;
             }
         }
@@ -183,6 +280,7 @@ fn strip_items(tokens: &[TokenTree]) -> syn::Result<Vec<TokenStream>> {
                 }
                 start = i + 1;
                 in_clause = false;
+                angle_depth = 0;
             }
         }
         i += 1;
@@ -406,6 +504,80 @@ mod tests {
         }
 
         #[test]
+        fn preserves_nested_macros_ordinary_rust_proof_and_clause_named_return_types() {
+            let input = quote! {
+                fn nested_macros(flag: bool) -> u64 {
+                    if !(flag) {
+                        proof { assert(true); }
+                    }
+                    let _ = flag != (false);
+                    let a = my_mac!(proof { 7 });
+                    let b = my_mac![proof { 7 }];
+                    let c = my_mac! { proof { 7 } };
+                    a + (b) + c
+                }
+                fn ordinary_proof_syntax(proof: bool, base: proof) -> u64 {
+                    if proof {
+                        #[allow(dead_code)]
+                        proof { assert(true); }
+                    }
+                    proof { ; ; }
+                    proof { a + b; }
+                    let _ = proof { x: 1 };
+                    proof { x: !proof };
+                    proof { x };
+                    proof { x, y };
+                    proof { ..base };
+                    proof { core::mem::drop(()); }
+                    0
+                }
+                fn ret_alias_direct() -> returns { 0 }
+                fn ret_alias_with_clause() -> returns ensures true { 0 }
+                fn ret_alias_generic() -> Option<fn() -> returns> requires true { None }
+                fn ret_alias_path() -> crate::requires { 0 }
+                fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
+                fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 requires a > 0 { a }
+            };
+            let rendered = expand(&input).unwrap().to_string();
+            let (plain_part, verus_part) =
+                rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
+            let expected_plain = quote! {
+                ::verin::__verin_if_not_verus! {
+                    fn nested_macros(flag: bool) -> u64 {
+                        if !(flag) {}
+                        let _ = flag != (false);
+                        let a = my_mac!(proof { 7 });
+                        let b = my_mac![proof { 7 }];
+                        let c = my_mac! { proof { 7 } };
+                        a + (b) + c
+                    }
+                    fn ordinary_proof_syntax(proof: bool, base: proof) -> u64 {
+                        if proof {
+                            #[allow(dead_code)]
+                        }
+                        let _ = proof { x: 1 };
+                        proof { x: !proof };
+                        proof { x };
+                        proof { x, y };
+                        proof { ..base };
+                        0
+                    }
+                    fn ret_alias_direct() -> returns { 0 }
+                    fn ret_alias_with_clause() -> returns { 0 }
+                    fn ret_alias_generic() -> Option<fn() -> returns> { None }
+                    fn ret_alias_path() -> crate::requires { 0 }
+                    fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
+                    fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                    fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 { a }
+                }
+            }
+            .to_string();
+            assert_eq!(plain_part.trim(), expected_plain);
+            assert!(verus_part.contains(&input.to_string()));
+        }
+
+        #[test]
         fn rejects_empty_unsupported_and_incomplete_items() {
             for bad in [
                 quote!(),
@@ -421,6 +593,7 @@ mod tests {
                 quote!(fn missing_params_bracket<[u8; 1]> {}),
                 quote!(pub(crate) fn missing_params_after_vis {}),
                 quote!(fn trailing_no_body(x: u64)),
+                quote!(requires {}),
             ] {
                 assert!(expand(&bad).is_err());
             }
@@ -510,6 +683,33 @@ mod proptests {
                             default_ensures { out } is Some || { out } matches None,
                         { a }
                     }
+                    fn nested_mac(flag: bool) -> u64 {
+                        if !(flag) { proof { assert(true); } }
+                        let _ = flag != (false);
+                        let a = my_mac!(proof { #bound });
+                        let b = my_mac![proof { #bound }];
+                        let c = my_mac! { proof { #bound } };
+                        a + (b) + c
+                    }
+                    fn ordinary_proof(proof: bool, base: proof) -> u64 {
+                        if proof { #[allow(dead_code)] proof { assert(true); } }
+                        proof { ; ; }
+                        proof { a + b; }
+                        let _ = proof { x: 1 };
+                        proof { x: !proof };
+                        proof { x };
+                        proof { x, y };
+                        proof { ..base };
+                        proof { core::mem::drop(()); }
+                        0
+                    }
+                    fn ret_alias_direct() -> returns { 0 }
+                    fn ret_alias_with_clause() -> returns ensures true { 0 }
+                    fn ret_alias_generic() -> Option<fn() -> returns> requires true { None }
+                    fn ret_alias_path() -> crate::requires { 0 }
+                    fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
+                    fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                    fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 requires a > 0 { a }
                 };
                 let rendered = expand(&input).unwrap().to_string();
 
@@ -548,6 +748,30 @@ mod proptests {
                             pub fn clause_arith_and_cast(a: u64) -> u64 { a }
                             pub fn matches_is_returns(a: Option<u64>) -> Option<u64> { a }
                         }
+                        fn nested_mac(flag: bool) -> u64 {
+                            if !(flag) {}
+                            let _ = flag != (false);
+                            let a = my_mac!(proof { #bound });
+                            let b = my_mac![proof { #bound }];
+                            let c = my_mac! { proof { #bound } };
+                            a + (b) + c
+                        }
+                        fn ordinary_proof(proof: bool, base: proof) -> u64 {
+                            if proof { #[allow(dead_code)] }
+                            let _ = proof { x: 1 };
+                            proof { x: !proof };
+                            proof { x };
+                            proof { x, y };
+                            proof { ..base };
+                            0
+                        }
+                        fn ret_alias_direct() -> returns { 0 }
+                        fn ret_alias_with_clause() -> returns { 0 }
+                        fn ret_alias_generic() -> Option<fn() -> returns> { None }
+                        fn ret_alias_path() -> crate::requires { 0 }
+                        fn ret_alias_ref<'a>(x: &'a ensures) -> &'a ensures { x }
+                        fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
+                        fn with_bracket_clause<[u8; 1]>(a: u64) -> u64 { a }
                     }
                 }
                 .to_string();
@@ -576,6 +800,7 @@ mod proptests {
                     quote!(fn #fn_name<[u8; 1]> {}),
                     quote!(pub(crate) fn #fn_name {}),
                     quote!(fn #fn_name(x: u64)),
+                    quote!(requires {}),
                 ] {
                     prop_assert!(expand(&bad).is_err());
                 }
