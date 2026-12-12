@@ -103,9 +103,11 @@ pub mod verin_ref {
 /// Standalone idiomatic zero-`verin` Rust implementations following
 /// `skills/verin-to-rust/SKILL.md`.
 pub mod standalone {
+    use core::cmp::Ordering;
     use core::fmt::{self, Display, Formatter};
     use core::num::NonZeroU16;
     use serde::de::{self, MapAccess, SeqAccess, Visitor};
+    use serde::ser::{SerializeMap, SerializeStruct};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     // --- 1. Bounded integers + NonZeroU16 + widening ---
@@ -403,10 +405,38 @@ pub mod standalone {
 
     // --- 2b. State-space minimized binary enum for GitTreeId (0 invalid bit patterns!) ---
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum GitTreeId {
         Sha1([u8; 20]),
         Sha256([u8; 32]),
+    }
+
+    impl GitTreeId {
+        #[inline]
+        #[must_use]
+        fn as_bytes(&self) -> &[u8] {
+            match self {
+                Self::Sha1(b) => b,
+                Self::Sha256(b) => b,
+            }
+        }
+    }
+
+    impl Ord for GitTreeId {
+        #[inline]
+        fn cmp(&self, other: &Self) -> Ordering {
+            // Lowercase hex encoding is strictly order-preserving on bytes, so
+            // lexicographic octet-slice comparison matches 40- vs 64-char hex
+            // `String` ordering identically (including shared prefixes).
+            self.as_bytes().cmp(other.as_bytes())
+        }
+    }
+
+    impl PartialOrd for GitTreeId {
+        #[inline]
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -803,10 +833,26 @@ pub mod standalone {
 
     // --- 5. Multi-field model with pre-construction check + strict map-only serde ---
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct EditSpan {
         start: usize,
         end: usize,
+    }
+
+    impl Serialize for EditSpan {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if serializer.is_human_readable() {
+                let mut state = serializer.serialize_map(Some(2))?;
+                state.serialize_entry("start", &self.start)?;
+                state.serialize_entry("end", &self.end)?;
+                state.end()
+            } else {
+                let mut state = serializer.serialize_struct("EditSpan", 2)?;
+                state.serialize_field("start", &self.start)?;
+                state.serialize_field("end", &self.end)?;
+                state.end()
+            }
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1314,14 +1360,34 @@ fn parse_forbidden_byte_payload(rest: &str) -> Option<(usize, u8)> {
     Some((byte_offset, byte))
 }
 
+fn split_serde_unexpected(rest: &str) -> &str {
+    // `serde::de::Unexpected::Str(s)` renders via `Debug` (`string "<escaped>"`).
+    // Scan past escaped characters to the closing quote so `, expected ` inside
+    // a quoted payload never truncates the unexpected value.
+    if let Some(after_prefix) = rest.strip_prefix("string \"") {
+        let mut escaped = false;
+        for (idx, ch) in after_prefix.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                let end = "string \"".len() + idx + 1;
+                return &rest[..end];
+            }
+        }
+    }
+    rest.split_once(", expected ").map_or(rest, |(u, _)| u)
+}
+
 fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     if let Some(rest) = core.strip_prefix("invalid type: ") {
-        let unexpected = rest.split_once(", expected ").map_or(rest, |(u, _)| u);
-        return Some(SerdeErrorCause::InvalidType(unexpected.to_owned()));
+        return Some(SerdeErrorCause::InvalidType(split_serde_unexpected(rest).to_owned()));
     }
     if let Some(rest) = core.strip_prefix("invalid value: ") {
-        let unexpected = rest.split_once(", expected ").map_or(rest, |(u, _)| u);
-        return Some(SerdeErrorCause::InvalidValue(unexpected.to_owned()));
+        return Some(SerdeErrorCause::InvalidValue(split_serde_unexpected(rest).to_owned()));
     }
     if let Some(rest) = core.strip_prefix("invalid length ")
         && let Some((len_str, _)) = rest.split_once(',')

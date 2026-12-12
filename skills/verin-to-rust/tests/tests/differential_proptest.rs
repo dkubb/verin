@@ -7,7 +7,8 @@ use proptest::prelude::*;
 use verin_to_rust_tests::{
     SerdeErrorCause, assert_carrier_equiv, assert_discount_equiv, assert_edit_span_equiv,
     assert_fare_tier_equiv, assert_git_oid_equiv, assert_order_lines_equiv, assert_ports_equiv,
-    assert_raw_json_equiv, assert_source_path_equiv, classify_serde_error, fuzz_step, verin_ref,
+    assert_raw_json_equiv, assert_source_path_equiv, classify_serde_error, fuzz_step, standalone,
+    verin_ref,
 };
 
 fn adversarial_string() -> impl Strategy<Value = String> {
@@ -224,4 +225,311 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     .unwrap_err();
     assert_eq!(classify_serde_error(&dup1), SerdeErrorCause::CollectionDuplicate(1));
     assert_eq!(classify_serde_error(&dup2), SerdeErrorCause::CollectionDuplicate(2));
+}
+
+#[test]
+fn classifier_preserves_delimiter_bearing_unexpected_payloads() {
+    // Quote-aware `InvalidType` / `InvalidValue` preserves complete unexpected payload even
+    // when it contains `, expected `, escaped quotes, or location-like suffixes.
+    let del_a = serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":"x, expected A","end":2}"#)
+        .unwrap_err();
+    let del_b = serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":"x, expected B","end":2}"#)
+        .unwrap_err();
+    let del_nested = serde_json::from_str::<verin_ref::EditSpan>(
+        r#"{"start":"x, expected A, expected B","end":2}"#,
+    )
+    .unwrap_err();
+    let del_escaped =
+        serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":"x\" , expected A","end":2}"#)
+            .unwrap_err();
+    let del_loc =
+        serde_json::from_str::<verin_ref::EditSpan>(r#"{"start":"x at line 1 column 2","end":2}"#)
+            .unwrap_err();
+    assert_eq!(
+        classify_serde_error(&del_a),
+        SerdeErrorCause::InvalidType(r#"string "x, expected A""#.to_owned())
+    );
+    assert_eq!(
+        classify_serde_error(&del_b),
+        SerdeErrorCause::InvalidType(r#"string "x, expected B""#.to_owned())
+    );
+    assert_ne!(classify_serde_error(&del_a), classify_serde_error(&del_b));
+    assert_eq!(
+        classify_serde_error(&del_nested),
+        SerdeErrorCause::InvalidType(r#"string "x, expected A, expected B""#.to_owned())
+    );
+    assert_eq!(
+        classify_serde_error(&del_escaped),
+        SerdeErrorCause::InvalidType(r#"string "x\" , expected A""#.to_owned())
+    );
+    assert_eq!(
+        classify_serde_error(&del_loc),
+        SerdeErrorCause::InvalidType(r#"string "x at line 1 column 2""#.to_owned())
+    );
+}
+
+#[test]
+fn git_tree_id_mixed_width_ord_parity() {
+    // Mixed-width `GitTreeId` `Ord` parity across both directions and shared prefixes.
+    let sha1_high = "ff".repeat(20);
+    let sha256_low = "00".repeat(32);
+    let sha1_prefix = "a".repeat(40);
+    let sha256_prefix = "a".repeat(64);
+    let pairs = [
+        (&sha1_high, &sha256_low),
+        (&sha256_low, &sha1_high),
+        (&sha1_prefix, &sha256_prefix),
+        (&sha256_prefix, &sha1_prefix),
+    ];
+    for (lhs, rhs) in pairs {
+        let vl = verin_ref::GitTreeId::try_new((*lhs).clone()).unwrap();
+        let vr = verin_ref::GitTreeId::try_new((*rhs).clone()).unwrap();
+        let sl = standalone::GitTreeId::try_new(lhs).unwrap();
+        let sr = standalone::GitTreeId::try_new(rhs).unwrap();
+        assert_eq!(vl.cmp(&vr), sl.cmp(&sr), "Ord mismatch on ({lhs}, {rhs})");
+        assert_eq!(vl.partial_cmp(&vr), sl.partial_cmp(&sr));
+    }
+}
+
+struct ModeCheckingSerializer {
+    human_readable: bool,
+    saw_map: bool,
+    saw_struct: bool,
+}
+
+#[derive(Debug)]
+struct SerErr(String);
+impl core::fmt::Display for SerErr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl core::error::Error for SerErr {}
+impl serde::ser::Error for SerErr {
+    fn custom<T: core::fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+struct MapRec<'a>(&'a mut ModeCheckingSerializer);
+impl serde::ser::SerializeMap for MapRec<'_> {
+    type Ok = ();
+    type Error = SerErr;
+    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, _key: &T) -> Result<(), SerErr> {
+        Ok(())
+    }
+    fn serialize_value<T: ?Sized + serde::Serialize>(&mut self, _value: &T) -> Result<(), SerErr> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), SerErr> {
+        self.0.saw_map = true;
+        Ok(())
+    }
+}
+
+struct StructRec<'a>(&'a mut ModeCheckingSerializer);
+impl serde::ser::SerializeStruct for StructRec<'_> {
+    type Ok = ();
+    type Error = SerErr;
+    fn serialize_field<T: ?Sized + serde::Serialize>(
+        &mut self,
+        _key: &'static str,
+        _value: &T,
+    ) -> Result<(), SerErr> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), SerErr> {
+        self.0.saw_struct = true;
+        Ok(())
+    }
+}
+
+impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
+    type Ok = ();
+    type Error = SerErr;
+    type SerializeSeq = serde::ser::Impossible<(), SerErr>;
+    type SerializeTuple = serde::ser::Impossible<(), SerErr>;
+    type SerializeTupleStruct = serde::ser::Impossible<(), SerErr>;
+    type SerializeTupleVariant = serde::ser::Impossible<(), SerErr>;
+    type SerializeMap = MapRec<'a>;
+    type SerializeStruct = StructRec<'a>;
+    type SerializeStructVariant = serde::ser::Impossible<(), SerErr>;
+
+    fn is_human_readable(&self) -> bool {
+        self.human_readable
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, SerErr> {
+        if !self.human_readable {
+            return Err(SerErr("expected struct".to_owned()));
+        }
+        Ok(MapRec(self))
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, SerErr> {
+        if self.human_readable {
+            return Err(SerErr("expected map".to_owned()));
+        }
+        Ok(StructRec(self))
+    }
+    fn serialize_bool(self, _: bool) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_char(self, _: char) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_str(self, _: &str) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_none(self) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_some<T: ?Sized + serde::Serialize>(self, _: &T) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_unit(self) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+        self,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, SerErr> {
+        Err(SerErr("unexpected".to_owned()))
+    }
+}
+
+#[test]
+fn edit_span_map_serializer_parity() {
+    let v_span = verin_ref::EditSpan::try_new(4, 6).unwrap();
+    let s_span = standalone::EditSpan::try_new(4, 6).unwrap();
+
+    for human_readable in [true, false] {
+        let mut ser_v =
+            ModeCheckingSerializer { human_readable, saw_map: false, saw_struct: false };
+        let mut ser_s =
+            ModeCheckingSerializer { human_readable, saw_map: false, saw_struct: false };
+        serde::Serialize::serialize(&v_span, &mut ser_v).unwrap();
+        serde::Serialize::serialize(&s_span, &mut ser_s).unwrap();
+        assert_eq!(ser_v.saw_map, human_readable);
+        assert_eq!(ser_s.saw_map, human_readable);
+        assert_eq!(ser_v.saw_struct, !human_readable);
+        assert_eq!(ser_s.saw_struct, !human_readable);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn diff_git_tree_id_ord_parity(
+        a in any::<verin_ref::GitTreeId>(),
+        b in any::<verin_ref::GitTreeId>(),
+    ) {
+        let sa = standalone::GitTreeId::try_new(a.as_ref()).unwrap();
+        let sb = standalone::GitTreeId::try_new(b.as_ref()).unwrap();
+        prop_assert_eq!(a.cmp(&b), sa.cmp(&sb));
+    }
+
+    #[test]
+    fn diff_classifier_preserves_delimiter_bearing_unexpected_payloads(
+        prefix in "[a-z0-9]{1,8}",
+        suffix in "[a-z0-9]{1,8}",
+    ) {
+        let payload = format!("{prefix}, expected {suffix} at line 1 column 2");
+        let doc = serde_json::json!({"start": payload, "end": 2}).to_string();
+        let err = serde_json::from_str::<verin_ref::EditSpan>(&doc).unwrap_err();
+        let expected = format!("string {payload:?}");
+        prop_assert_eq!(classify_serde_error(&err), SerdeErrorCause::InvalidType(expected));
+    }
 }
