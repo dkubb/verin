@@ -595,18 +595,25 @@ fn field_schema_spec(
         }
         FieldConstraint::LenEntries(range) => {
             let (min, max) = (range.min(), range.max());
+            let key_schema_var = crate::hygienic_ident("__verin_key_schema");
+            let val_schema_var = crate::hygienic_ident("__verin_val_schema");
             ModelSchemaField {
                 ident,
-                schema_expr: quote! {
+                schema_expr: quote! {{
+                    let #key_schema_var = ::verin::__private::schemars::SchemaGenerator::subschema_for::<
+                        <#field_ty as ::verin::__private::MapCarrier>::Key,
+                    >(#gen_param);
+                    let #val_schema_var = ::verin::__private::schemars::SchemaGenerator::subschema_for::<
+                        <#field_ty as ::verin::__private::MapCarrier>::Value,
+                    >(#gen_param);
                     ::verin::__private::model_map_schemars(
                         #min,
                         #max,
-                        &<<#field_ty as ::verin::__private::MapCarrier>::Key as ::verin::__private::schemars::JsonSchema>::json_schema(#gen_param),
-                        ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(
-                            #gen_param,
-                        ),
+                        &#key_schema_var,
+                        ::verin::__private::schemars::SchemaGenerator::definitions(#gen_param),
+                        #val_schema_var,
                     )
-                },
+                }},
                 uses_generator: true,
             }
         }

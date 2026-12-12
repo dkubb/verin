@@ -350,24 +350,14 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(f.ident);
             let next_val = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
-                    ::core::result::Result::map_err(
-                        ::verin::__private::serde::de::MapAccess::next_value_seed(
-                            &mut #map,
-                            <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
-                        ),
-                        |#err_var| ::verin::__private::serde::de::Error::custom(
-                            ::core::format_args!("field `{}`: {}", #key, #err_var),
-                        ),
+                    ::verin::__private::serde::de::MapAccess::next_value_seed(
+                        &mut #map,
+                        ::verin::__private::RefinedFieldSeed::<#ty, #pred_ty>::with_label(#key),
                     )?
                 }
             } else {
                 quote! {
-                    ::core::result::Result::map_err(
-                        ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map),
-                        |#err_var| ::verin::__private::serde::de::Error::custom(
-                            ::core::format_args!("field `{}`: {}", #key, #err_var),
-                        ),
-                    )?
+                    ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map)?
                 }
             };
             quote! {
@@ -405,24 +395,14 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(f.ident);
             let next_elem = if let Some(pred_ty) = &f.pred_ty {
                 quote! {
-                    ::core::result::Result::map_err(
-                        ::verin::__private::serde::de::SeqAccess::next_element_seed(
-                            &mut #seq,
-                            <::verin::__private::RefinedFieldSeed<#ty, #pred_ty> as ::core::default::Default>::default(),
-                        ),
-                        |#err_var| ::verin::__private::serde::de::Error::custom(
-                            ::core::format_args!("field `{}`: {}", #key, #err_var),
-                        ),
+                    ::verin::__private::serde::de::SeqAccess::next_element_seed(
+                        &mut #seq,
+                        ::verin::__private::RefinedFieldSeed::<#ty, #pred_ty>::with_label(#key),
                     )?
                 }
             } else {
                 quote! {
-                    ::core::result::Result::map_err(
-                        ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq),
-                        |#err_var| ::verin::__private::serde::de::Error::custom(
-                            ::core::format_args!("field `{}`: {}", #key, #err_var),
-                        ),
-                    )?
+                    ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq)?
                 }
             };
             quote! {

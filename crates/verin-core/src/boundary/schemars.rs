@@ -83,53 +83,165 @@ fn json_int_i128(v: &Value) -> Option<i128> {
     v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from))
 }
 
-fn key_schema_to_property_names(key_schema: &JsonSchemaVal) -> Option<Value> {
+fn digit_char(d: u128) -> char {
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        (b'0' + d as u8) as char
+    }
+}
+
+fn push_unsigned_range_regex(mut cur: u128, hi: u128, out: &mut Vec<String>) {
+    while cur <= hi {
+        let mut pow: u128 = 1;
+        let mut wildcards: usize = 0;
+        if cur > 0 {
+            while cur % (pow * 10) == 0 && cur + (pow * 10 - 1) <= hi {
+                pow *= 10;
+                wildcards += 1;
+            }
+        }
+        let d_lo = (cur / pow) % 10;
+        let mut d_hi = d_lo;
+        while d_hi < 9 && cur + (d_hi - d_lo + 2) * pow - 1 <= hi {
+            d_hi += 1;
+        }
+        let mut part = String::new();
+        let prefix = cur / (pow * 10);
+        if prefix > 0 {
+            part.push_str(&prefix.to_string());
+        }
+        if d_lo == d_hi {
+            part.push(digit_char(d_lo));
+        } else {
+            part.push('[');
+            part.push(digit_char(d_lo));
+            part.push('-');
+            part.push(digit_char(d_hi));
+            part.push(']');
+        }
+        if wildcards == 1 {
+            part.push_str("[0-9]");
+        } else if wildcards > 1 {
+            part.push_str("[0-9]{");
+            part.push_str(&wildcards.to_string());
+            part.push('}');
+        }
+        out.push(part);
+        cur += (d_hi - d_lo + 1) * pow;
+    }
+}
+
+fn int_range_regex(lo: i128, hi: i128) -> String {
+    if hi < 0 {
+        let mut neg_parts = Vec::new();
+        push_unsigned_range_regex(hi.unsigned_abs(), lo.unsigned_abs(), &mut neg_parts);
+        return alloc::format!("^-(?:{})$", neg_parts.join("|"));
+    }
+    let mut parts = Vec::new();
+    if lo < 0 {
+        let mut neg_parts = Vec::new();
+        push_unsigned_range_regex(1, lo.unsigned_abs(), &mut neg_parts);
+        parts.push(alloc::format!("-(?:{})", neg_parts.join("|")));
+        push_unsigned_range_regex(0, hi.unsigned_abs(), &mut parts);
+    } else {
+        push_unsigned_range_regex(lo.unsigned_abs(), hi.unsigned_abs(), &mut parts);
+    }
+    alloc::format!("^(?:{})$", parts.join("|"))
+}
+
+fn is_non_string_keyable_value(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if let Some(ty) = obj.get("type").and_then(Value::as_str) {
+        return matches!(ty, "object" | "array" | "null");
+    }
+    if let Some(branches) = obj.get("anyOf").and_then(Value::as_array) {
+        return !branches.is_empty() && branches.iter().all(is_non_string_keyable_value);
+    }
+    false
+}
+
+fn resolve_key_object<'a>(
+    key_schema: &'a JsonSchemaVal,
+    defs: &'a Map<String, Value>,
+) -> Option<&'a Map<String, Value>> {
+    let obj = key_schema.as_object()?;
+    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
+        let name = ref_str.strip_prefix("#/$defs/")?;
+        return defs.get(name).and_then(Value::as_object);
+    }
+    Some(obj)
+}
+
+fn key_schema_to_property_names(
+    key_schema: &JsonSchemaVal,
+    defs: &Map<String, Value>,
+) -> Option<Value> {
     if key_schema.as_bool() == Some(false) {
         return Some(Value::Bool(false));
     }
-    let obj = key_schema.as_object()?;
-    let ty = obj.get("type").and_then(Value::as_str)?;
-    match ty {
-        "string" => Some(Value::Object(obj.clone())),
-        "boolean" => {
-            let mut pn = Map::new();
-            pn.insert(String::from("type"), Value::from("string"));
-            pn.insert(
-                String::from("enum"),
-                Value::Array(alloc::vec![Value::from("true"), Value::from("false")]),
-            );
-            Some(Value::Object(pn))
-        }
-        "integer" => {
-            let min = obj.get("minimum").and_then(json_int_i128);
-            let max = obj.get("maximum").and_then(json_int_i128);
-            let mut pn = Map::new();
-            pn.insert(String::from("type"), Value::from("string"));
-            if let (Some(lo), Some(hi)) = (min, max) {
-                if lo > hi {
-                    return Some(Value::Bool(false));
-                }
-                if hi - lo <= 64 {
-                    let mut vals = Vec::new();
-                    for step in 0..=(hi - lo) {
-                        vals.push(Value::String((lo + step).to_string()));
+    let obj = resolve_key_object(key_schema, defs)?;
+    if let Some(ty) = obj.get("type").and_then(Value::as_str) {
+        return match ty {
+            "string" => Some(Value::Object(obj.clone())),
+            "boolean" => {
+                let mut pn = Map::new();
+                pn.insert(String::from("type"), Value::from("string"));
+                pn.insert(
+                    String::from("enum"),
+                    Value::Array(alloc::vec![Value::from("true"), Value::from("false")]),
+                );
+                Some(Value::Object(pn))
+            }
+            "integer" => {
+                let min = obj.get("minimum").and_then(json_int_i128);
+                let max = obj.get("maximum").and_then(json_int_i128);
+                let mut pn = Map::new();
+                pn.insert(String::from("type"), Value::from("string"));
+                if let (Some(lo), Some(hi)) = (min, max) {
+                    if lo > hi {
+                        return Some(Value::Bool(false));
                     }
-                    pn.insert(String::from("enum"), Value::Array(vals));
+                    if hi - lo <= 64 {
+                        let mut vals = Vec::new();
+                        for step in 0..=(hi - lo) {
+                            vals.push(Value::String((lo + step).to_string()));
+                        }
+                        pn.insert(String::from("enum"), Value::Array(vals));
+                        return Some(Value::Object(pn));
+                    }
+                    pn.insert(String::from("pattern"), Value::String(int_range_regex(lo, hi)));
                     return Some(Value::Object(pn));
                 }
+                let pattern = if min.is_some_and(|lo| lo >= 0) {
+                    "^(0|[1-9][0-9]*)$"
+                } else if max.is_some_and(|hi| hi < 0) {
+                    "^-[1-9][0-9]*$"
+                } else {
+                    "^(0|-?[1-9][0-9]*)$"
+                };
+                pn.insert(String::from("pattern"), Value::from(pattern));
+                Some(Value::Object(pn))
             }
-            let pattern = if min.is_some_and(|lo| lo >= 0) {
-                "^(0|[1-9][0-9]*)$"
-            } else if max.is_some_and(|hi| hi < 0) {
-                "^-[1-9][0-9]*$"
-            } else {
-                "^(0|-?[1-9][0-9]*)$"
-            };
-            pn.insert(String::from("pattern"), Value::from(pattern));
-            Some(Value::Object(pn))
-        }
-        _ => None,
+            "object" | "array" | "null" => Some(Value::Bool(false)),
+            _ => None,
+        };
     }
+    if obj.get("anyOf").and_then(Value::as_array).is_some_and(|branches| {
+        !branches.is_empty() && branches.iter().all(is_non_string_keyable_value)
+    }) {
+        return Some(Value::Bool(false));
+    }
+    None
+}
+
+fn is_injective_json_scalar(schema: &JsonSchemaVal) -> bool {
+    schema
+        .as_object()
+        .and_then(|obj| obj.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|ty| matches!(ty, "integer" | "string" | "boolean"))
 }
 
 fn f32_wire_f64(value: f32) -> f64 {
@@ -213,7 +325,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
             }
             JsonSchemaVal::from(obj)
         }
-        Schema::ClosedSet { variants } => {
+        Schema::ClosedSet { variants, .. } => {
             let values: Vec<Value> =
                 variants.iter().map(|&v| Value::String(String::from(v))).collect();
             let mut obj = Map::new();
@@ -257,14 +369,27 @@ pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> Js
     let Value::Object(mut obj) = Value::from(base.clone()) else {
         return base;
     };
-    if allowed_lens.len() == 1 {
-        let len = allowed_lens[0];
+    let base_min = obj.get("minLength").and_then(Value::as_u64);
+    let base_max = obj.get("maxLength").and_then(Value::as_u64);
+    let filtered: Vec<usize> = allowed_lens
+        .iter()
+        .copied()
+        .filter(|&len| {
+            let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
+            base_min.is_none_or(|lo| len_u64 >= lo) && base_max.is_none_or(|hi| len_u64 <= hi)
+        })
+        .collect();
+    if filtered.is_empty() {
+        return JsonSchemaVal::from(false);
+    }
+    if filtered.len() == 1 {
+        let len = filtered[0];
         obj.insert(String::from("minLength"), Value::from(len));
         obj.insert(String::from("maxLength"), Value::from(len));
     } else {
         obj.remove("minLength");
         obj.remove("maxLength");
-        let branches: Vec<Value> = allowed_lens
+        let branches: Vec<Value> = filtered
             .iter()
             .map(|&len| {
                 let mut branch = Map::new();
@@ -480,7 +605,7 @@ pub fn domain_seq_schemars(
     if let Some(max_i) = max_items {
         obj.insert(String::from("maxItems"), Value::from(max_i));
     }
-    if unique_items {
+    if unique_items && is_injective_json_scalar(&items) {
         obj.insert(String::from("uniqueItems"), Value::from(true));
     }
     obj.insert(String::from("items"), Value::from(items));
@@ -497,28 +622,25 @@ pub fn model_seq_schemars(
     domain_seq_schemars(min_items, Some(max_items), false, items)
 }
 
-/// Narrow a resolved map JSON Schema with inclusive `minProperties` and
-/// `maxProperties` bounds while enforcing key constraints via `propertyNames`.
+/// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
+/// carrying `minProperties`, `maxProperties`, `additionalProperties` for the
+/// value schema, and `propertyNames` derived from the recursion-safe key schema.
 #[must_use]
 pub fn model_map_schemars(
     min_entries: usize,
     max_entries: usize,
     key_schema: &JsonSchemaVal,
-    base_map: JsonSchemaVal,
+    defs: &Map<String, Value>,
+    val_schema: JsonSchemaVal,
 ) -> JsonSchemaVal {
-    let mut bounds = Map::new();
-    bounds.insert(String::from("type"), Value::from("object"));
-    bounds.insert(String::from("minProperties"), Value::from(min_entries));
-    bounds.insert(String::from("maxProperties"), Value::from(max_entries));
-    if let Some(prop_names) = key_schema_to_property_names(key_schema) {
-        bounds.insert(String::from("propertyNames"), prop_names);
-    }
-
     let mut obj = Map::new();
-    obj.insert(
-        String::from("allOf"),
-        Value::Array(alloc::vec![Value::from(base_map), Value::Object(bounds)]),
-    );
+    obj.insert(String::from("type"), Value::from("object"));
+    obj.insert(String::from("minProperties"), Value::from(min_entries));
+    obj.insert(String::from("maxProperties"), Value::from(max_entries));
+    obj.insert(String::from("additionalProperties"), Value::from(val_schema));
+    if let Some(prop_names) = key_schema_to_property_names(key_schema, defs) {
+        obj.insert(String::from("propertyNames"), prop_names);
+    }
     JsonSchemaVal::from(obj)
 }
 
@@ -634,6 +756,7 @@ mod tests {
 
             let cs_obj = into_object(schema_to_schemars(&Schema::ClosedSet {
                 variants: vec!["free", "pro"],
+                opaque: false,
             }))
             .unwrap();
             assert_eq!(cs_obj.get("type"), Some(&Value::from("string")));
@@ -846,6 +969,24 @@ mod tests {
             assert_eq!(branches[0]["maxLength"], Value::from(40));
             assert_eq!(branches[1]["minLength"], Value::from(64));
             assert_eq!(branches[1]["maxLength"], Value::from(64));
+
+            // Base schema bounds filter out disallowed discrete lengths (e.g. normal_relative_path min 1).
+            let path_base = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(4),
+                min_bytes: 1,
+                max_bytes: Some(4),
+                charset: CharSet::ASCII_LOWERCASE,
+                opaque: true,
+            };
+            let narrowed = Value::from(str_discrete_lens_schemars(&path_base, &[0, 2, 10]));
+            assert_eq!(narrowed["minLength"], Value::from(2));
+            assert_eq!(narrowed["maxLength"], Value::from(2));
+            assert_eq!(narrowed.get("anyOf"), None);
+            assert_eq!(
+                str_discrete_lens_schemars(&path_base, &[0, 10]),
+                JsonSchemaVal::from(false)
+            );
         }
     }
 
@@ -1020,21 +1161,69 @@ mod tests {
     }
 
     mod domain_seq_schemars {
+        use alloc::string::String;
+
         use schemars::Schema as JsonSchemaVal;
-        use serde_json::Value;
+        use serde_json::{Map, Value};
 
         use super::super::domain_seq_schemars;
 
         #[test]
         fn builds_array_with_optional_max_unique_and_items() {
-            let bounded =
-                Value::from(domain_seq_schemars(1, Some(5), true, JsonSchemaVal::from(true)));
+            let mut int_item = Map::new();
+            int_item.insert(String::from("type"), Value::from("integer"));
+            let bounded = Value::from(domain_seq_schemars(
+                1,
+                Some(5),
+                true,
+                JsonSchemaVal::from(int_item.clone()),
+            ));
             let obj = bounded.as_object().unwrap();
             assert_eq!(obj.get("type"), Some(&Value::from("array")));
             assert_eq!(obj.get("minItems"), Some(&Value::from(1)));
             assert_eq!(obj.get("maxItems"), Some(&Value::from(5)));
             assert_eq!(obj.get("uniqueItems"), Some(&Value::from(true)));
-            assert_eq!(obj.get("items"), Some(&Value::from(true)));
+            assert_eq!(obj.get("items"), Some(&Value::Object(int_item)));
+
+            let mut str_item = Map::new();
+            str_item.insert(String::from("type"), Value::from("string"));
+            assert_eq!(
+                Value::from(domain_seq_schemars(0, None, true, JsonSchemaVal::from(str_item)))
+                    .get("uniqueItems"),
+                Some(&Value::from(true))
+            );
+
+            let mut bool_item = Map::new();
+            bool_item.insert(String::from("type"), Value::from("boolean"));
+            assert_eq!(
+                Value::from(domain_seq_schemars(0, None, true, JsonSchemaVal::from(bool_item)))
+                    .get("uniqueItems"),
+                Some(&Value::from(true))
+            );
+
+            // Non-injective / nullable / unconstrained items must omit `uniqueItems`.
+            let mut nullable_item = Map::new();
+            nullable_item.insert(
+                String::from("type"),
+                Value::Array(alloc::vec![Value::from("integer"), Value::from("null")]),
+            );
+            assert_eq!(
+                Value::from(domain_seq_schemars(0, None, true, JsonSchemaVal::from(nullable_item)))
+                    .get("uniqueItems"),
+                None
+            );
+            let mut null_item = Map::new();
+            null_item.insert(String::from("type"), Value::from("null"));
+            assert_eq!(
+                Value::from(domain_seq_schemars(0, None, true, JsonSchemaVal::from(null_item)))
+                    .get("uniqueItems"),
+                None
+            );
+            assert_eq!(
+                Value::from(domain_seq_schemars(1, Some(5), true, JsonSchemaVal::from(true)))
+                    .get("uniqueItems"),
+                None
+            );
 
             let unbounded =
                 Value::from(domain_seq_schemars(0, None, false, JsonSchemaVal::from(false)));
@@ -1106,26 +1295,26 @@ mod tests {
         use schemars::Schema as JsonSchemaVal;
         use serde_json::{Map, Value};
 
-        use super::super::{model_map_schemars, schema_to_schemars};
+        use super::super::{duration_domain_schemars, model_map_schemars, schema_to_schemars};
         use crate::algebra::{CharSet, Schema};
 
         #[test]
         #[allow(clippy::too_many_lines)]
         fn narrows_base_map_schema_with_property_count_bounds_and_property_names() {
-            // Non-key boolean/object key schemas emit no `propertyNames`.
+            let empty_defs = Map::new();
+            // Unconstrained boolean key schema emits no `propertyNames`.
             let val = Value::from(model_map_schemars(
                 0,
                 8,
                 &JsonSchemaVal::from(true),
+                &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
-            assert_eq!(all_of.len(), 2);
-            assert_eq!(all_of[0], Value::from(true));
-            let bounds = all_of[1].as_object().unwrap();
+            let bounds = val.as_object().unwrap();
             assert_eq!(bounds.get("type"), Some(&Value::from("object")));
             assert_eq!(bounds.get("minProperties"), Some(&Value::from(0)));
             assert_eq!(bounds.get("maxProperties"), Some(&Value::from(8)));
+            assert_eq!(bounds.get("additionalProperties"), Some(&Value::from(true)));
             assert_eq!(bounds.get("propertyNames"), None);
 
             // Empty key schema -> `"propertyNames": false`.
@@ -1133,11 +1322,12 @@ mod tests {
                 0,
                 4,
                 &JsonSchemaVal::from(false),
+                &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(empty_val["allOf"][1]["propertyNames"], Value::Bool(false));
+            assert_eq!(empty_val["propertyNames"], Value::Bool(false));
 
-            // Constrained string key retains minLength, maxLength, and pattern.
+            // Constrained string key (direct and via `$ref`) retains minLength, maxLength, pattern.
             let str_key = schema_to_schemars(&Schema::Str {
                 min_chars: 2,
                 max_chars: Some(2),
@@ -1146,9 +1336,50 @@ mod tests {
                 charset: CharSet::ASCII_LOWERCASE,
                 opaque: false,
             });
-            let str_map =
-                Value::from(model_map_schemars(1, 4, &str_key, JsonSchemaVal::from(true)));
-            assert_eq!(str_map["allOf"][1]["propertyNames"], Value::from(str_key));
+            let str_map = Value::from(model_map_schemars(
+                1,
+                4,
+                &str_key,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(str_map["propertyNames"], Value::from(str_key.clone()));
+
+            let mut defs = Map::new();
+            defs.insert(String::from("TwoLetter"), Value::from(str_key.clone()));
+            let mut ref_key = Map::new();
+            ref_key.insert(String::from("$ref"), Value::from("#/$defs/TwoLetter"));
+            let ref_map = Value::from(model_map_schemars(
+                1,
+                4,
+                &JsonSchemaVal::from(ref_key),
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(ref_map["propertyNames"], Value::from(str_key));
+
+            // Recursive / missing `$ref` or non-local `$ref` omits `propertyNames` without recursing.
+            let mut missing_ref = Map::new();
+            missing_ref.insert(String::from("$ref"), Value::from("#/$defs/RecursiveNode"));
+            let missing_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(missing_ref),
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(missing_map.get("propertyNames"), None);
+
+            let mut external_ref = Map::new();
+            external_ref.insert(String::from("$ref"), Value::from("https://example.com/key"));
+            let ext_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(external_ref),
+                &defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(ext_map.get("propertyNames"), None);
 
             // Boolean key -> enum ["true", "false"].
             let mut bool_key = Map::new();
@@ -1157,85 +1388,225 @@ mod tests {
                 0,
                 2,
                 &JsonSchemaVal::from(bool_key),
+                &empty_defs,
                 JsonSchemaVal::from(true),
             ));
             assert_eq!(
-                bool_map["allOf"][1]["propertyNames"]["enum"],
+                bool_map["propertyNames"]["enum"],
                 Value::Array(alloc::vec![Value::from("true"), Value::from("false")])
             );
 
             // Small integer range (span == 64 -> 65 items) emits exact enum.
             let small_int = schema_to_schemars(&Schema::IntInterval { min: 1, max: 3 });
-            let small_map =
-                Value::from(model_map_schemars(0, 3, &small_int, JsonSchemaVal::from(true)));
+            let small_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &small_int,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
             assert_eq!(
-                small_map["allOf"][1]["propertyNames"]["enum"],
+                small_map["propertyNames"]["enum"],
                 Value::Array(alloc::vec![Value::from("1"), Value::from("2"), Value::from("3")])
             );
             let edge_64 = schema_to_schemars(&Schema::IntInterval { min: 0, max: 64 });
-            let edge_64_map =
-                Value::from(model_map_schemars(0, 3, &edge_64, JsonSchemaVal::from(true)));
-            assert_eq!(
-                edge_64_map["allOf"][1]["propertyNames"]["enum"].as_array().unwrap().len(),
-                65
-            );
+            let edge_64_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &edge_64,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(edge_64_map["propertyNames"]["enum"].as_array().unwrap().len(), 65);
 
             // Inverted integer bounds -> `"propertyNames": false`.
             let inv_int = schema_to_schemars(&Schema::IntInterval { min: 5, max: 1 });
-            let inv_map =
-                Value::from(model_map_schemars(0, 3, &inv_int, JsonSchemaVal::from(true)));
-            assert_eq!(inv_map["allOf"][1]["propertyNames"], Value::Bool(false));
-
-            // Wide non-negative, negative, and signed integer ranges emit canonical decimal regexes.
-            let non_neg =
-                schema_to_schemars(&Schema::IntInterval { min: 0, max: i128::from(u64::MAX) });
-            let non_neg_map =
-                Value::from(model_map_schemars(0, 3, &non_neg, JsonSchemaVal::from(true)));
-            assert_eq!(
-                non_neg_map["allOf"][1]["propertyNames"]["pattern"],
-                Value::from("^(0|[1-9][0-9]*)$")
-            );
-            let neg_only = schema_to_schemars(&Schema::IntInterval { min: -200, max: -1 });
-            let neg_map =
-                Value::from(model_map_schemars(0, 3, &neg_only, JsonSchemaVal::from(true)));
-            assert_eq!(
-                neg_map["allOf"][1]["propertyNames"]["pattern"],
-                Value::from("^-[1-9][0-9]*$")
-            );
-            let signed = schema_to_schemars(&Schema::IntInterval { min: -100, max: 100 });
-            let signed_map =
-                Value::from(model_map_schemars(0, 3, &signed, JsonSchemaVal::from(true)));
-            assert_eq!(
-                signed_map["allOf"][1]["propertyNames"]["pattern"],
-                Value::from("^(0|-?[1-9][0-9]*)$")
-            );
-            // Wide i128 bounds emit f64 min/max (not i64/u64), falling back to signed regex.
-            let wide_i128 =
-                schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX });
-            let wide_map =
-                Value::from(model_map_schemars(0, 3, &wide_i128, JsonSchemaVal::from(true)));
-            assert_eq!(
-                wide_map["allOf"][1]["propertyNames"]["pattern"],
-                Value::from("^(0|-?[1-9][0-9]*)$")
-            );
-
-            // Unknown key type (`"object"`) or untyped `$ref` omits `propertyNames`.
-            let mut obj_key = Map::new();
-            obj_key.insert(String::from("type"), Value::from("object"));
-            let obj_map = Value::from(model_map_schemars(
+            let inv_map = Value::from(model_map_schemars(
                 0,
-                2,
-                &JsonSchemaVal::from(obj_key),
+                3,
+                &inv_int,
+                &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(obj_map["allOf"][1].get("propertyNames"), None);
+            assert_eq!(inv_map["propertyNames"], Value::Bool(false));
+
+            // Bounded integer ranges with span > 64 emit exact decimal-range regexes.
+            let u8_key = schema_to_schemars(&Schema::IntInterval { min: 0, max: 255 });
+            let u8_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &u8_key,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                u8_map["propertyNames"]["pattern"],
+                Value::from("^(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$")
+            );
+            let neg_only = schema_to_schemars(&Schema::IntInterval { min: -200, max: -1 });
+            let neg_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &neg_only,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                neg_map["propertyNames"]["pattern"],
+                Value::from("^-(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$")
+            );
+            let signed = schema_to_schemars(&Schema::IntInterval { min: -100, max: 100 });
+            let signed_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &signed,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(
+                signed_map["propertyNames"]["pattern"],
+                Value::from("^(?:-(?:[1-9]|[1-9][0-9]|100)|[0-9]|[1-9][0-9]|100)$")
+            );
+            // Half-bounded and wide i128 integer schemas fall back to canonical signed/unsigned regexes.
+            let mut min_only = Map::new();
+            min_only.insert(String::from("type"), Value::from("integer"));
+            min_only.insert(String::from("minimum"), Value::from(0));
+            let min_only_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(min_only),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(min_only_map["propertyNames"]["pattern"], Value::from("^(0|[1-9][0-9]*)$"));
+            let mut max_neg = Map::new();
+            max_neg.insert(String::from("type"), Value::from("integer"));
+            max_neg.insert(String::from("maximum"), Value::from(-1));
+            let max_neg_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &JsonSchemaVal::from(max_neg),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(max_neg_map["propertyNames"]["pattern"], Value::from("^-[1-9][0-9]*$"));
+            let wide_i128 =
+                schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX });
+            let wide_map = Value::from(model_map_schemars(
+                0,
+                3,
+                &wide_i128,
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(wide_map["propertyNames"]["pattern"], Value::from("^(0|-?[1-9][0-9]*)$"));
+
+            // Non-string-keyable types (object, array, null, Duration anyOf) emit `propertyNames: false`.
+            for ty in ["object", "array", "null"] {
+                let mut k = Map::new();
+                k.insert(String::from("type"), Value::from(ty));
+                let m = Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(k),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ));
+                assert_eq!(m["propertyNames"], Value::Bool(false));
+            }
+            let dur_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &duration_domain_schemars(),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(dur_map["propertyNames"], Value::Bool(false));
+
+            // Nested anyOf with non-object branch, empty anyOf, number key, and untyped key omit `propertyNames`.
+            let mut nested_any = Map::new();
+            nested_any.insert(
+                String::from("anyOf"),
+                Value::Array(alloc::vec![
+                    Value::from(duration_domain_schemars()),
+                    Value::Bool(true)
+                ]),
+            );
+            let nested_map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::from(nested_any),
+                &empty_defs,
+                JsonSchemaVal::from(true),
+            ));
+            assert_eq!(nested_map.get("propertyNames"), None);
+
+            let mut any_non_obj = Map::new();
+            any_non_obj.insert(
+                String::from("anyOf"),
+                Value::Array(alloc::vec![Value::Object(Map::new())]),
+            );
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(any_non_obj),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+
+            let mut empty_any = Map::new();
+            empty_any.insert(String::from("anyOf"), Value::Array(alloc::vec![]));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(empty_any.clone()),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+            let mut nested_empty_any = Map::new();
+            nested_empty_any
+                .insert(String::from("anyOf"), Value::Array(alloc::vec![Value::Object(empty_any)]));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(nested_empty_any),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
+
+            let mut num_key = Map::new();
+            num_key.insert(String::from("type"), Value::from("number"));
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(num_key),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames"),
+                None
+            );
             let untyped_map = Value::from(model_map_schemars(
                 0,
                 2,
                 &JsonSchemaVal::from(Map::new()),
+                &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(untyped_map["allOf"][1].get("propertyNames"), None);
+            assert_eq!(untyped_map.get("propertyNames"), None);
         }
     }
 
@@ -1476,7 +1847,10 @@ mod proptests {
                 }
 
                 // ClosedSet, Seq (Some + None), Map (Some + None).
-                let cs_val = Value::from(schema_to_schemars(&Schema::ClosedSet { variants: vec!["x", "y"] }));
+                let cs_val = Value::from(schema_to_schemars(&Schema::ClosedSet {
+                    variants: vec!["x", "y"],
+                    opaque: false,
+                }));
                 if let Some(obj) = cs_val.as_object() {
                     prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
                     prop_assert_eq!(obj["enum"].as_array().unwrap().len(), 2);
@@ -1569,6 +1943,15 @@ mod proptests {
                 prop_assert_eq!(&branches[0]["maxLength"], &Value::from(a));
                 prop_assert_eq!(&branches[1]["minLength"], &Value::from(b));
                 prop_assert_eq!(&branches[1]["maxLength"], &Value::from(b));
+
+                let filtered = Value::from(str_discrete_lens_schemars(&base, &[0, a, b + 5]));
+                prop_assert_eq!(filtered.get("minLength"), Some(&Value::from(a)));
+                prop_assert_eq!(filtered.get("maxLength"), Some(&Value::from(a)));
+                prop_assert_eq!(filtered.get("anyOf"), None);
+                prop_assert_eq!(
+                    str_discrete_lens_schemars(&base, &[0, b + 5]),
+                    JsonSchemaVal::from(false)
+                );
             }
         }
     }
@@ -1810,9 +2193,11 @@ mod proptests {
     }
 
     mod domain_seq_schemars {
+        use alloc::string::String;
+
         use proptest::prelude::*;
         use schemars::Schema as JsonSchemaVal;
-        use serde_json::Value;
+        use serde_json::{Map, Value};
 
         use super::super::domain_seq_schemars;
 
@@ -1829,17 +2214,41 @@ mod proptests {
                 max_opt in proptest::option::of(0_usize..=100_usize),
                 unique in any::<bool>(),
                 flag in any::<bool>(),
+                kind in 0_u8..5_u8,
             ) {
                 let max = max_opt.map(|span| min + span);
-                let val = Value::from(domain_seq_schemars(min, max, unique, JsonSchemaVal::from(flag)));
+                let (item_schema, injective) = match kind {
+                    0 => {
+                        let mut m = Map::new();
+                        m.insert(String::from("type"), Value::from("integer"));
+                        (JsonSchemaVal::from(m), true)
+                    }
+                    1 => {
+                        let mut m = Map::new();
+                        m.insert(String::from("type"), Value::from("string"));
+                        (JsonSchemaVal::from(m), true)
+                    }
+                    2 => {
+                        let mut m = Map::new();
+                        m.insert(String::from("type"), Value::from("boolean"));
+                        (JsonSchemaVal::from(m), true)
+                    }
+                    3 => {
+                        let mut m = Map::new();
+                        m.insert(String::from("type"), Value::from("null"));
+                        (JsonSchemaVal::from(m), false)
+                    }
+                    _ => (JsonSchemaVal::from(flag), false),
+                };
+                let val = Value::from(domain_seq_schemars(min, max, unique, item_schema.clone()));
                 let obj = val.as_object().unwrap();
                 prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
                 prop_assert_eq!(obj.get("minItems"), Some(&Value::from(u32::try_from(min).unwrap())));
                 let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
-                let expected_unique = unique.then(|| Value::from(true));
+                let expected_unique = (unique && injective).then(|| Value::from(true));
                 prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
                 prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
-                prop_assert_eq!(obj.get("items"), Some(&Value::from(flag)));
+                prop_assert_eq!(obj.get("items"), Some(&Value::from(item_schema)));
             }
         }
     }
@@ -1882,7 +2291,7 @@ mod proptests {
         use schemars::Schema as JsonSchemaVal;
         use serde_json::{Map, Value};
 
-        use super::super::{model_map_schemars, schema_to_schemars};
+        use super::super::{duration_domain_schemars, model_map_schemars, schema_to_schemars};
         use crate::algebra::{CharSet, Schema};
 
         proptest! {
@@ -1900,20 +2309,20 @@ mod proptests {
                 lo in -10_i128..=10_i128,
                 int_span in 0_i128..=80_i128,
             ) {
+                let empty_defs = Map::new();
                 let max = min + span;
                 let val = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(true),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                let all_of = val.as_object().unwrap().get("allOf").unwrap().as_array().unwrap();
-                prop_assert_eq!(all_of.len(), 2);
-                prop_assert_eq!(&all_of[0], &Value::from(flag));
-                let bounds = all_of[1].as_object().unwrap();
+                let bounds = val.as_object().unwrap();
                 prop_assert_eq!(bounds.get("type"), Some(&Value::from("object")));
                 prop_assert_eq!(bounds.get("minProperties"), Some(&Value::from(min)));
                 prop_assert_eq!(bounds.get("maxProperties"), Some(&Value::from(max)));
+                prop_assert_eq!(bounds.get("additionalProperties"), Some(&Value::from(flag)));
                 prop_assert_eq!(bounds.get("propertyNames"), None);
 
                 // Empty key -> `propertyNames: false`.
@@ -1921,11 +2330,12 @@ mod proptests {
                     min,
                     max,
                     &JsonSchemaVal::from(false),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&empty_v["allOf"][1]["propertyNames"], &Value::Bool(false));
+                prop_assert_eq!(&empty_v["propertyNames"], &Value::Bool(false));
 
-                // String key preserved verbatim.
+                // String key (direct & `$ref`) preserved verbatim.
                 let str_key = schema_to_schemars(&Schema::Str {
                     min_chars: 1,
                     max_chars: Some(4),
@@ -1938,9 +2348,44 @@ mod proptests {
                     min,
                     max,
                     &str_key,
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&str_v["allOf"][1]["propertyNames"], &Value::from(str_key));
+                prop_assert_eq!(&str_v["propertyNames"], &Value::from(str_key.clone()));
+
+                let mut defs = Map::new();
+                defs.insert(String::from("StrKey"), Value::from(str_key.clone()));
+                let mut ref_key = Map::new();
+                ref_key.insert(String::from("$ref"), Value::from("#/$defs/StrKey"));
+                let ref_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(ref_key),
+                    &defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&ref_v["propertyNames"], &Value::from(str_key));
+
+                let mut missing_ref = Map::new();
+                missing_ref.insert(String::from("$ref"), Value::from("#/$defs/Missing"));
+                let missing_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(missing_ref),
+                    &defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(missing_v.as_object().unwrap().get("propertyNames"), None);
+                let mut ext_ref = Map::new();
+                ext_ref.insert(String::from("$ref"), Value::from("https://example.com/k"));
+                let ext_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(ext_ref),
+                    &defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(ext_v.as_object().unwrap().get("propertyNames"), None);
 
                 // Boolean key -> enum ["true", "false"].
                 let mut bool_key = Map::new();
@@ -1949,110 +2394,218 @@ mod proptests {
                     min,
                     max,
                     &JsonSchemaVal::from(bool_key),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(
-                    &bool_v["allOf"][1]["propertyNames"]["enum"],
+                    &bool_v["propertyNames"]["enum"],
                     &Value::Array(alloc::vec![Value::from("true"), Value::from("false")])
                 );
 
-                // Integer key: exact enum for span <= 64, canonical regex otherwise.
+                // Integer key: exact enum for span <= 64, exact decimal-range regex otherwise.
                 let hi = lo + int_span;
                 let int_key = schema_to_schemars(&Schema::IntInterval { min: lo, max: hi });
                 let int_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &int_key,
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                let pn = int_v["allOf"][1]["propertyNames"].as_object().unwrap();
+                let pn = int_v["propertyNames"].as_object().unwrap();
                 prop_assert_eq!(pn.get("type"), Some(&Value::from("string")));
                 if int_span <= 64 {
                     let expected_len = usize::try_from(int_span).unwrap() + 1;
                     prop_assert_eq!(pn["enum"].as_array().unwrap().len(), expected_len);
                 } else {
-                    let exp_pat = if lo >= 0 {
-                        "^(0|[1-9][0-9]*)$"
-                    } else if hi < 0 {
-                        "^-[1-9][0-9]*$"
-                    } else {
-                        "^(0|-?[1-9][0-9]*)$"
-                    };
-                    prop_assert_eq!(pn.get("pattern"), Some(&Value::from(exp_pat)));
+                    let pat = pn.get("pattern").and_then(Value::as_str).unwrap();
+                    prop_assert!(pat.starts_with('^') && pat.ends_with('$'));
                 }
 
-                // Deterministically hit inverted bounds, span==64, u64::MAX, negative-only, and object key.
+                // Deterministically hit inverted bounds, span==64, exact regex branches, fallbacks, and non-string-keyable types.
                 let inv_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &schema_to_schemars(&Schema::IntInterval { min: 5, max: 2 }),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&inv_v["allOf"][1]["propertyNames"], &Value::Bool(false));
+                prop_assert_eq!(&inv_v["propertyNames"], &Value::Bool(false));
 
                 let edge_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &schema_to_schemars(&Schema::IntInterval { min: 0, max: 64 }),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(
-                    edge_v["allOf"][1]["propertyNames"]["enum"].as_array().unwrap().len(),
-                    65
-                );
+                prop_assert_eq!(edge_v["propertyNames"]["enum"].as_array().unwrap().len(), 65);
 
-                let u64_v = Value::from(model_map_schemars(
+                let u8_v = Value::from(model_map_schemars(
                     min,
                     max,
-                    &schema_to_schemars(&Schema::IntInterval { min: 0, max: i128::from(u64::MAX) }),
+                    &schema_to_schemars(&Schema::IntInterval { min: 0, max: 255 }),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(
-                    &u64_v["allOf"][1]["propertyNames"]["pattern"],
-                    &Value::from("^(0|[1-9][0-9]*)$")
+                    &u8_v["propertyNames"]["pattern"],
+                    &Value::from("^(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$")
                 );
 
                 let neg_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &schema_to_schemars(&Schema::IntInterval { min: -200, max: -1 }),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(
-                    &neg_v["allOf"][1]["propertyNames"]["pattern"],
-                    &Value::from("^-[1-9][0-9]*$")
+                    &neg_v["propertyNames"]["pattern"],
+                    &Value::from("^-(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$")
                 );
 
+                let signed_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &schema_to_schemars(&Schema::IntInterval { min: -100, max: 100 }),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    &signed_v["propertyNames"]["pattern"],
+                    &Value::from("^(?:-(?:[1-9]|[1-9][0-9]|100)|[0-9]|[1-9][0-9]|100)$")
+                );
+
+                let mut min_only = Map::new();
+                min_only.insert(String::from("type"), Value::from("integer"));
+                min_only.insert(String::from("minimum"), Value::from(0));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(min_only),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["pattern"],
+                    &Value::from("^(0|[1-9][0-9]*)$")
+                );
+                let mut max_neg = Map::new();
+                max_neg.insert(String::from("type"), Value::from("integer"));
+                max_neg.insert(String::from("maximum"), Value::from(-1));
+                prop_assert_eq!(
+                    &Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(max_neg),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ))["propertyNames"]["pattern"],
+                    &Value::from("^-[1-9][0-9]*$")
+                );
                 let wide_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX }),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
                 prop_assert_eq!(
-                    &wide_v["allOf"][1]["propertyNames"]["pattern"],
+                    &wide_v["propertyNames"]["pattern"],
                     &Value::from("^(0|-?[1-9][0-9]*)$")
                 );
 
-                let mut obj_key = Map::new();
-                obj_key.insert(String::from("type"), Value::from("object"));
-                let obj_v = Value::from(model_map_schemars(
+                for ty in ["object", "array", "null"] {
+                    let mut k = Map::new();
+                    k.insert(String::from("type"), Value::from(ty));
+                    let v = Value::from(model_map_schemars(
+                        min,
+                        max,
+                        &JsonSchemaVal::from(k),
+                        &empty_defs,
+                        JsonSchemaVal::from(flag),
+                    ));
+                    prop_assert_eq!(&v["propertyNames"], &Value::Bool(false));
+                }
+                let dur_v = Value::from(model_map_schemars(
                     min,
                     max,
-                    &JsonSchemaVal::from(obj_key),
+                    &duration_domain_schemars(),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(obj_v["allOf"][1].as_object().unwrap().get("propertyNames"), None);
+                prop_assert_eq!(&dur_v["propertyNames"], &Value::Bool(false));
+
+                let mut nested_any = Map::new();
+                nested_any.insert(
+                    String::from("anyOf"),
+                    Value::Array(alloc::vec![Value::from(duration_domain_schemars()), Value::Bool(true)]),
+                );
+                let nested_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(nested_any),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(nested_v.as_object().unwrap().get("propertyNames"), None);
+                let mut any_non_obj = Map::new();
+                any_non_obj.insert(
+                    String::from("anyOf"),
+                    Value::Array(alloc::vec![Value::Object(Map::new())]),
+                );
+                let any_non_obj_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(any_non_obj),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(any_non_obj_v.as_object().unwrap().get("propertyNames"), None);
+                let mut empty_any = Map::new();
+                empty_any.insert(String::from("anyOf"), Value::Array(alloc::vec![]));
+                let empty_any_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(empty_any.clone()),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(empty_any_v.as_object().unwrap().get("propertyNames"), None);
+                let mut nested_empty_any = Map::new();
+                nested_empty_any.insert(
+                    String::from("anyOf"),
+                    Value::Array(alloc::vec![Value::Object(empty_any)]),
+                );
+                let nested_empty_any_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(nested_empty_any),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(
+                    nested_empty_any_v.as_object().unwrap().get("propertyNames"),
+                    None
+                );
+                let mut num_key = Map::new();
+                num_key.insert(String::from("type"), Value::from("number"));
+                let num_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(num_key),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(num_v.as_object().unwrap().get("propertyNames"), None);
                 let untyped_v = Value::from(model_map_schemars(
                     min,
                     max,
                     &JsonSchemaVal::from(Map::new()),
+                    &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(
-                    untyped_v["allOf"][1].as_object().unwrap().get("propertyNames"),
-                    None
-                );
+                prop_assert_eq!(untyped_v.as_object().unwrap().get("propertyNames"), None);
             }
         }
     }

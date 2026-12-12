@@ -447,10 +447,7 @@ mod tests {
             let paren = Group::new(Delimiter::Parenthesis, quote!(1));
             let unchanged = peel_outer_none_groups(TokenStream::from(TokenTree::Group(paren)));
             assert_eq!(unchanged.to_string(), "(1)");
-            assert!(matches!(
-                unchanged.into_iter().next(),
-                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-            ));
+            assert!(format!("{unchanged:?}").contains("delimiter: Parenthesis"));
         }
     }
 

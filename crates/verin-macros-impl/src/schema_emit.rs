@@ -223,15 +223,24 @@ pub fn emit_map_json_schema(
     max_entries: usize,
 ) -> TokenStream {
     let gen_param = crate::hygienic_ident("__verin_generator");
+    let key_schema_var = crate::hygienic_ident("__verin_key_schema");
+    let val_schema_var = crate::hygienic_ident("__verin_val_schema");
     emit_json_schema_impl(
         name,
         Some(&gen_param),
         &quote! {
+            let #key_schema_var = ::verin::__private::schemars::SchemaGenerator::subschema_for::<
+                <#map_ty as ::verin::__private::MapCarrier>::Key,
+            >(#gen_param);
+            let #val_schema_var = ::verin::__private::schemars::SchemaGenerator::subschema_for::<
+                <#map_ty as ::verin::__private::MapCarrier>::Value,
+            >(#gen_param);
             ::verin::__private::model_map_schemars(
                 #min_entries,
                 #max_entries,
-                &<<#map_ty as ::verin::__private::MapCarrier>::Key as ::verin::__private::schemars::JsonSchema>::json_schema(#gen_param),
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#map_ty>(#gen_param),
+                &#key_schema_var,
+                ::verin::__private::schemars::SchemaGenerator::definitions(#gen_param),
+                #val_schema_var,
             )
         },
         false,
@@ -954,8 +963,9 @@ mod tests {
                 assert!(rendered.contains("model_map_schemars"));
                 assert!(rendered.contains("1usize , 8usize"));
                 assert!(rendered.contains("MapCarrier > :: Key"));
-                assert!(rendered.contains("JsonSchema > :: json_schema"));
-                assert!(rendered.contains("subschema_for :: < BTreeMap < String , u16 > >"));
+                assert!(rendered.contains("MapCarrier > :: Value"));
+                assert!(rendered.contains("subschema_for :: < < BTreeMap < String , u16 >"));
+                assert!(rendered.contains("SchemaGenerator :: definitions"));
             }
             #[cfg(not(feature = "schemars"))]
             assert_eq!(rendered, "");
@@ -1561,8 +1571,9 @@ mod proptests {
                     prop_assert!(rendered.contains("model_map_schemars"));
                     prop_assert!(rendered.contains(&bounds_frag));
                     prop_assert!(rendered.contains("MapCarrier > :: Key"));
-                    prop_assert!(rendered.contains("JsonSchema > :: json_schema"));
-                    prop_assert!(rendered.contains("subschema_for :: < BTreeMap < String , u16 > >"));
+                    prop_assert!(rendered.contains("MapCarrier > :: Value"));
+                    prop_assert!(rendered.contains("subschema_for :: < < BTreeMap < String , u16 >"));
+                    prop_assert!(rendered.contains("SchemaGenerator :: definitions"));
                 }
                 #[cfg(not(feature = "schemars"))]
                 prop_assert!(rendered.is_empty());

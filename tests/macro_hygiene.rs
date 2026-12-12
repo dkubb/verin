@@ -1297,6 +1297,12 @@ mod error_and_codec_regressions {
 
         #[cfg(feature = "serde")]
         {
+            // Multi-interval disjunction `([1..=2] ∪ [8..=9]) ∩ {1, 7} = {1}` caps at 1 + 64 = 65 bytes:
+            type MultiIntervalDisj = verin::And<
+                verin::Or<verin::LenBytes<1, 2>, verin::LenBytes<8, 9>>,
+                verin::LenBytesEither<1, 7>,
+            >;
+
             // Eliminated byte alternatives `{1, 128} ∩ {130, 1} = {1}` cap at 1 + 64 = 65 bytes:
             let ok_65 = serde_json::to_string(&format!("{}q", " ".repeat(64))).unwrap();
             let decoded: EliminatedAltTrim = serde_json::from_str(&ok_65).unwrap();
@@ -1304,7 +1310,18 @@ mod error_and_codec_regressions {
             let bad_66 = serde_json::to_string(&format!("{}q", " ".repeat(65))).unwrap();
             assert!(serde_json::from_str::<EliminatedAltTrim>(&bad_66).is_err());
 
-            // Model serde errors identify the exact failing field on map, Value, and compact layouts:
+            assert_eq!(
+                <MultiIntervalDisj as verin::StrCapPolicy>::CAP_POLICY.with_normalization_slack(),
+                verin::StrCap::Bytes(65)
+            );
+
+            // Model serde errors preserve native Serde EOF/syntax categories while labeling
+            // domain validation failures on map, Value, and compact layouts:
+            let eof_err = serde_json::from_str::<BoundsPair>(r#"{"lo""#).unwrap_err();
+            assert!(eof_err.is_eof(), "expected EOF category, got: {eof_err:?}");
+            let syntax_err = serde_json::from_str::<BoundsPair>(r#"{"lo":!}"#).unwrap_err();
+            assert!(syntax_err.is_syntax(), "expected syntax category, got: {syntax_err:?}");
+
             let err_lo = serde_json::from_str::<BoundsPair>(r#"{"lo":0,"hi":5}"#).unwrap_err();
             let err_hi = serde_json::from_str::<BoundsPair>(r#"{"lo":5,"hi":0}"#).unwrap_err();
             assert!(err_lo.to_string().contains("field `lo`"), "got: {err_lo}");

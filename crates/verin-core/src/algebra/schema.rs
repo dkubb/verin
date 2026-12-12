@@ -575,6 +575,9 @@ pub enum Schema {
     ClosedSet {
         /// Canonical wire strings in declaration order.
         variants: Vec<&'static str>,
+        /// `true` when an additional opaque predicate further restricts
+        /// membership beyond the listed finite candidates.
+        opaque: bool,
     },
     /// Bounded sequence length and optional item uniqueness.
     Seq {
@@ -1074,38 +1077,18 @@ vstd::prelude::verus! {
     }
 }
 
-fn intersect_str_closed_set(str_s: &Schema, opaque: bool, variants: &[&'static str]) -> Schema {
+fn intersect_str_closed_set(
+    str_s: &Schema,
+    str_opaque: bool,
+    variants: &[&'static str],
+    cs_opaque: bool,
+) -> Schema {
     let common: Vec<&'static str> =
         variants.iter().copied().filter(|v| str_s.denotes_str(v)).collect();
     if common.is_empty() {
         Schema::Empty
-    } else if opaque {
-        let mut min_chars = usize::MAX;
-        let mut max_chars = 0_usize;
-        let mut min_bytes = usize::MAX;
-        let mut max_bytes = 0_usize;
-        let mut charset = CharSet::EMPTY;
-        for &s in &common {
-            let nc = s.chars().count();
-            let nb = s.len();
-            min_chars = min_chars.min(nc);
-            max_chars = max_chars.max(nc);
-            min_bytes = min_bytes.min(nb);
-            max_bytes = max_bytes.max(nb);
-            for ch in s.chars() {
-                charset = charset.union(CharSet::literal(ch));
-            }
-        }
-        Schema::Str {
-            min_chars,
-            max_chars: Some(max_chars),
-            min_bytes,
-            max_bytes: Some(max_bytes),
-            charset,
-            opaque: true,
-        }
     } else {
-        Schema::ClosedSet { variants: common }
+        Schema::ClosedSet { variants: common, opaque: str_opaque || cs_opaque }
     }
 }
 
@@ -1165,15 +1148,26 @@ impl Schema {
                 },
                 None => Self::Empty,
             },
-            (Self::ClosedSet { variants: v1 }, Self::ClosedSet { variants: v2 }) => {
+            (
+                Self::ClosedSet { variants: v1, opaque: op1 },
+                Self::ClosedSet { variants: v2, opaque: op2 },
+            ) => {
                 let common: Vec<&'static str> =
                     v1.iter().copied().filter(|v| v2.contains(v)).collect();
-                if common.is_empty() { Self::Empty } else { Self::ClosedSet { variants: common } }
+                if common.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::ClosedSet { variants: common, opaque: *op1 || *op2 }
+                }
             }
-            (str_s @ Self::Str { opaque, .. }, Self::ClosedSet { variants })
-            | (Self::ClosedSet { variants }, str_s @ Self::Str { opaque, .. }) => {
-                intersect_str_closed_set(str_s, *opaque, variants)
-            }
+            (
+                str_s @ Self::Str { opaque: str_op, .. },
+                Self::ClosedSet { variants, opaque: cs_op },
+            )
+            | (
+                Self::ClosedSet { variants, opaque: cs_op },
+                str_s @ Self::Str { opaque: str_op, .. },
+            ) => intersect_str_closed_set(str_s, *str_op, variants, *cs_op),
             (
                 Self::Seq { min_items: a1, max_items: b1, unique_items: u1 },
                 Self::Seq { min_items: a2, max_items: b2, unique_items: u2 },
@@ -1222,7 +1216,7 @@ impl Schema {
                 }
                 value.chars().all(|ch| charset.contains(ch))
             }
-            Self::ClosedSet { variants } => variants.contains(&value),
+            Self::ClosedSet { variants, .. } => variants.contains(&value),
             _ => false,
         }
     }
@@ -1230,7 +1224,10 @@ impl Schema {
     /// Build a canonical [`Schema::ClosedSet`] from any [`ClosedSet`] enum.
     #[must_use]
     pub fn of_closed_set<C: ClosedSet>() -> Self {
-        Self::ClosedSet { variants: C::members().iter().map(|m| m.as_str()).collect() }
+        Self::ClosedSet {
+            variants: C::members().iter().map(|m| m.as_str()).collect(),
+            opaque: false,
+        }
     }
 }
 
@@ -2194,14 +2191,18 @@ mod tests {
                     Schema::Empty
                 );
 
-                let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"] };
-                let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"] };
-                let cs3 = Schema::ClosedSet { variants: vec!["z"] };
-                assert_eq!(cs1.intersect(&cs2), Schema::ClosedSet { variants: vec!["b", "c"] });
+                let cs1 = Schema::ClosedSet { variants: vec!["a", "b", "c"], opaque: false };
+                let cs2 = Schema::ClosedSet { variants: vec!["c", "b", "d"], opaque: false };
+                let cs3 = Schema::ClosedSet { variants: vec!["z"], opaque: false };
+                assert_eq!(
+                    cs1.intersect(&cs2),
+                    Schema::ClosedSet { variants: vec!["b", "c"], opaque: false }
+                );
                 assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
                 // Str ∩ ClosedSet and ClosedSet ∩ Str preserve declaration order and exact membership.
-                let tiers = Schema::ClosedSet { variants: vec!["free", "pro", "vip"] };
+                let tiers =
+                    Schema::ClosedSet { variants: vec!["free", "pro", "vip"], opaque: false };
                 let three_lower = Schema::Str {
                     min_chars: 3,
                     max_chars: Some(3),
@@ -2218,25 +2219,38 @@ mod tests {
                     charset: CharSet::ASCII_LOWERCASE,
                     opaque: false,
                 };
-                let expected = Schema::ClosedSet { variants: vec!["pro", "vip"] };
+                let expected = Schema::ClosedSet { variants: vec!["pro", "vip"], opaque: false };
                 assert_eq!(three_lower.intersect(&tiers), expected);
                 assert_eq!(tiers.intersect(&three_lower), expected);
                 assert_eq!(one_lower.intersect(&tiers), Schema::Empty);
                 assert_eq!(tiers.intersect(&one_lower), Schema::Empty);
 
-                // Opaque Str ∩ ClosedSet preserves `opaque: true` with tight bounds and charset.
+                // Opaque Str ∩ ClosedSet preserves BOTH exact finite membership AND `opaque: true`,
+                // keeping intersection associative: `(opaque ∩ {"aa", "bb"}) ∩ {"ab"} == Empty`.
                 let opaque_str = mk_str(1, Some(3), 1, Some(4), CharSet::ANY, true);
-                let mixed_cs = Schema::ClosedSet { variants: vec!["a", "éa", "too_long"] };
-                let expected_opaque = Schema::Str {
-                    min_chars: 1,
-                    max_chars: Some(2),
-                    min_bytes: 1,
-                    max_bytes: Some(3),
-                    charset: CharSet::literal('a').union(CharSet::literal('é')),
-                    opaque: true,
-                };
+                let mixed_cs =
+                    Schema::ClosedSet { variants: vec!["aa", "bb", "too_long"], opaque: false };
+                let ab_cs = Schema::ClosedSet { variants: vec!["ab"], opaque: false };
+                let expected_opaque =
+                    Schema::ClosedSet { variants: vec!["aa", "bb"], opaque: true };
                 assert_eq!(opaque_str.intersect(&mixed_cs), expected_opaque);
                 assert_eq!(mixed_cs.intersect(&opaque_str), expected_opaque);
+                assert_eq!(expected_opaque.intersect(&ab_cs), Schema::Empty);
+                assert_eq!(opaque_str.intersect(&mixed_cs.intersect(&ab_cs)), Schema::Empty);
+                let cs_op_left = Schema::ClosedSet { variants: vec!["a", "b"], opaque: true };
+                let cs_op_right = Schema::ClosedSet { variants: vec!["b", "c"], opaque: true };
+                assert_eq!(
+                    cs_op_left.intersect(&cs2),
+                    Schema::ClosedSet { variants: vec!["b"], opaque: true }
+                );
+                assert_eq!(
+                    cs1.intersect(&cs_op_right),
+                    Schema::ClosedSet { variants: vec!["b", "c"], opaque: true }
+                );
+                assert_eq!(
+                    mk_str(1, Some(3), 1, Some(4), CharSet::ANY, false).intersect(&cs_op_left),
+                    Schema::ClosedSet { variants: vec!["a", "b"], opaque: true }
+                );
                 assert_eq!(
                     mk_str(5, Some(6), 5, Some(6), CharSet::ANY, true).intersect(&mixed_cs),
                     Schema::Empty
@@ -2620,7 +2634,7 @@ mod tests {
                 assert!(unbounded.denotes_str("123456"));
                 assert!(!unbounded.denotes_str("12a"));
 
-                let cs = Schema::ClosedSet { variants: vec!["red", "blue"] };
+                let cs = Schema::ClosedSet { variants: vec!["red", "blue"], opaque: false };
                 assert!(cs.denotes_str("red"));
                 assert!(cs.denotes_str("blue"));
                 assert!(!cs.denotes_str("green"));
@@ -2667,7 +2681,7 @@ mod tests {
                 assert_eq!(Color::Blue.index(), 1);
                 assert_eq!(
                     Schema::of_closed_set::<Color>(),
-                    Schema::ClosedSet { variants: vec!["red", "blue"] }
+                    Schema::ClosedSet { variants: vec!["red", "blue"], opaque: false }
                 );
             }
         }
@@ -4268,10 +4282,10 @@ mod proptests {
                     a_max in proptest::option::of(0usize..=8),
                     b_max in proptest::option::of(0usize..=8),
                 ) {
-                    let cs1 = Schema::ClosedSet { variants: vec!["a", "b"] };
-                    let cs2 = Schema::ClosedSet { variants: vec!["b", "c"] };
-                    let cs3 = Schema::ClosedSet { variants: vec!["z"] };
-                    let tiers = Schema::ClosedSet { variants: vec!["free", "pro", "vip"] };
+                    let cs1 = Schema::ClosedSet { variants: vec!["a", "b"], opaque: false };
+                    let cs2 = Schema::ClosedSet { variants: vec!["b", "c"], opaque: false };
+                    let cs3 = Schema::ClosedSet { variants: vec!["z"], opaque: false };
+                    let tiers = Schema::ClosedSet { variants: vec!["free", "pro", "vip"], opaque: false };
                     let str_s = Schema::Str {
                         min_chars: a_min,
                         max_chars: a_max.map(|d| a_min + d),
@@ -4297,17 +4311,35 @@ mod proptests {
                         charset: CharSet::ANY,
                         opaque: true,
                     };
-                    let mixed_cs = Schema::ClosedSet { variants: vec!["a", "éa", "toolong"] };
-                    let expected_opaque = Schema::Str {
-                        min_chars: 1,
-                        max_chars: Some(2),
-                        min_bytes: 1,
-                        max_bytes: Some(3),
-                        charset: CharSet::literal('a').union(CharSet::literal('é')),
-                        opaque: true,
-                    };
+                    let mixed_cs = Schema::ClosedSet { variants: vec!["aa", "bb", "toolong"], opaque: false };
+                    let ab_cs = Schema::ClosedSet { variants: vec!["ab"], opaque: false };
+                    let expected_opaque =
+                        Schema::ClosedSet { variants: vec!["aa", "bb"], opaque: true };
                     proptest::prop_assert_eq!(opaque_str.intersect(&mixed_cs), expected_opaque.clone());
-                    proptest::prop_assert_eq!(mixed_cs.intersect(&opaque_str), expected_opaque);
+                    proptest::prop_assert_eq!(mixed_cs.intersect(&opaque_str), expected_opaque.clone());
+                    proptest::prop_assert_eq!(expected_opaque.intersect(&ab_cs), Schema::Empty);
+                    let cs_op_left = Schema::ClosedSet { variants: vec!["a", "b"], opaque: true };
+                    let cs_op_right = Schema::ClosedSet { variants: vec!["b", "c"], opaque: true };
+                    proptest::prop_assert_eq!(
+                        cs_op_left.intersect(&cs2),
+                        Schema::ClosedSet { variants: vec!["b"], opaque: true }
+                    );
+                    proptest::prop_assert_eq!(
+                        cs1.intersect(&cs_op_right),
+                        Schema::ClosedSet { variants: vec!["b"], opaque: true }
+                    );
+                    proptest::prop_assert_eq!(
+                        Schema::Str {
+                            min_chars: 1,
+                            max_chars: Some(3),
+                            min_bytes: 1,
+                            max_bytes: Some(4),
+                            charset: CharSet::ANY,
+                            opaque: false,
+                        }
+                        .intersect(&cs_op_left),
+                        Schema::ClosedSet { variants: vec!["a", "b"], opaque: true }
+                    );
                     proptest::prop_assert_eq!(
                         Schema::Str {
                             min_chars: 5,
@@ -4322,7 +4354,7 @@ mod proptests {
                     );
                     proptest::prop_assert_eq!(
                         cs1.intersect(&cs2),
-                        Schema::ClosedSet { variants: vec!["b"] }
+                        Schema::ClosedSet { variants: vec!["b"], opaque: false }
                     );
                     proptest::prop_assert_eq!(cs1.intersect(&cs3), Schema::Empty);
 
@@ -4545,7 +4577,7 @@ mod proptests {
                     proptest::prop_assert!(unbounded.denotes_str(&one));
                     proptest::prop_assert!(!unbounded.denotes_str("a"));
 
-                    let cs = Schema::ClosedSet { variants: vec!["alpha", "beta"] };
+                    let cs = Schema::ClosedSet { variants: vec!["alpha", "beta"], opaque: false };
                     proptest::prop_assert_eq!(
                         cs.denotes_str(&s),
                         s == "alpha" || s == "beta"
@@ -4608,7 +4640,7 @@ mod proptests {
                     proptest::prop_assert!(schema.denotes_str(member.as_str()));
                     proptest::prop_assert_eq!(
                         schema,
-                        Schema::ClosedSet { variants: vec!["free", "pro", "enterprise"] }
+                        Schema::ClosedSet { variants: vec!["free", "pro", "enterprise"], opaque: false }
                     );
                 }
             }

@@ -1005,7 +1005,7 @@ pub fn expand_string_domain(
                             StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
                                 len >= lo && len <= hi
                             }
-                            StrPredSpec::NonEmpty => len >= 1,
+                            StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => len >= 1,
                             _ => true,
                         })
                 })
@@ -1334,16 +1334,19 @@ pub fn expand_string_domain(
             (plain_struct_and_impl, TokenStream::new())
         };
 
-    let sample_hint_method = if cfg!(feature = "proptest") && !has_custom {
+    #[cfg(feature = "proptest")]
+    let sample_hint_method = if has_custom {
+        TokenStream::new()
+    } else {
         quote! {
             #[inline]
             fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
                 <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
             }
         }
-    } else {
-        TokenStream::new()
     };
+    #[cfg(not(feature = "proptest"))]
+    let sample_hint_method = TokenStream::new();
 
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
@@ -2601,6 +2604,62 @@ mod tests {
                 )
                 .to_string();
                 assert!(!valid_band_path.contains("compile_error"));
+            }
+
+            // `normal_relative_path` alone filters out length 0 from discrete ASCII byte lengths:
+            let path_zero_or_two = expand_string_domain(
+                &vis,
+                &format_ident!("PathZeroOrTwo"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NormalRelativePath,
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),
+                        ),
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!path_zero_or_two.contains("compile_error"));
+            #[cfg(feature = "schemars")]
+            {
+                assert!(path_zero_or_two.contains("str_discrete_lens_schemars"));
+                assert!(path_zero_or_two.contains("& [2usize]"));
+            }
+
+            // `bytes(1..=3)` alone filters out length 0 and 4 from discrete ASCII byte lengths:
+            let bytes_zero_or_two = expand_string_domain(
+                &vis,
+                &format_ident!("BytesZeroOrTwo"),
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Bytes(1, 3),
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),
+                        ),
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(!bytes_zero_or_two.contains("compile_error"));
+            #[cfg(feature = "schemars")]
+            {
+                assert!(bytes_zero_or_two.contains("str_discrete_lens_schemars"));
+                assert!(bytes_zero_or_two.contains("& [2usize]"));
             }
         }
 
@@ -3981,6 +4040,60 @@ mod proptests {
                     )
                     .to_string();
                     prop_assert!(!valid_band_path.contains("compile_error"));
+                }
+
+                let path_zero_or_two = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds: vec![
+                            StrPredSpec::BytesEither(
+                                crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),
+                            ),
+                            StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!path_zero_or_two.contains("compile_error"));
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(path_zero_or_two.contains("str_discrete_lens_schemars"));
+                    prop_assert!(path_zero_or_two.contains("& [2usize]"));
+                }
+
+                let bytes_zero_or_two = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::Bytes(1, 3),
+                        rest_preds: vec![
+                            StrPredSpec::BytesEither(
+                                crate::domain_str::DistinctPair::try_new(0, 2).unwrap(),
+                            ),
+                            StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                        ],
+                        borrowed: None,
+                        no_proptest: false,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(!bytes_zero_or_two.contains("compile_error"));
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(bytes_zero_or_two.contains("str_discrete_lens_schemars"));
+                    prop_assert!(bytes_zero_or_two.contains("& [2usize]"));
                 }
             }
         }

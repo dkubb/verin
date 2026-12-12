@@ -1517,7 +1517,7 @@ impl Arbitrary for Schema {
             proptest::sample::select(alloc::vec!["a", "b", "c", "free", "pro", "enterprise"]),
             1..=4,
         )
-        .prop_map(|variants| Self::ClosedSet { variants });
+        .prop_map(|variants| Self::ClosedSet { variants, opaque: false });
         let seq = (
             0_usize..=16_usize,
             proptest::option::of(0_usize..=16_usize),
