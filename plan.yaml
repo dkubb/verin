@@ -77,11 +77,12 @@ tasks:
     - L245 | Generated names and proof consumers after the S15–S21 plan | Generic collection Clone bounds can change which method runs after verification.
 
     Acceptance: Plain Rust and Verus agree on Clone dispatch for generic collections and composites; derive-alias scope documented; S16 sibling sweep clean; full gates pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-D2
   - S16-D3
+  evidence: commit b1d3123; verus 1814 verified/0 err; verify 67 TCB/0 violations; coverage 100.00% (34361R/2397F/31836L/3162B); RTI PASS (emit_vec_verus, emit_map_verus); consumers+msrv+feature-matrix PASS
 - id: S17-A
   title: Harden macro binder, local helper, lifetime, wire-marker, and Serde hygiene
   description: |-
