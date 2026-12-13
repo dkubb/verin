@@ -117,11 +117,11 @@ All open work is externalized here and worked strictly in order.
 
 ### S16 — verin::verus! Parser, Erasure & Proof Consumers
 
-- [ ] **S16-1 (L27):** The lower bound on successful into_report results repeats
+- [x] **S16-1 (L27):** The lower bound on successful into_report results repeats
   two public facts.
 - [ ] **S16-2 (L28):** Moving a public enum into the verified module changes a
   macro argument and the returned value.
-- [ ] **S16-3 (L29):** TotalMap::map requires a callback to accept values the
+- [x] **S16-3 (L29):** TotalMap::map requires a callback to accept values the
   map does not contain.
 - [ ] **S16-4 (L30):** An inert tool attribute can invent Clone or suppress a
   needed implementation in the verified build.
@@ -149,7 +149,7 @@ All open work is externalized here and worked strictly in order.
   semicolon.
 - [ ] **S16-16 (L49):** A generated public-enum module can collide with an
   existing type.
-- [ ] **S16-17 (L50):** Plain and verified APIs disagree on three const calls
+- [x] **S16-17 (L50):** Plain and verified APIs disagree on three const calls
   and two closure bounds.
 - [ ] **S16-18 (L55):** A free callback can rename a proof getter.
 - [ ] **S16-19 (L56):** Three former proof methods disappeared.

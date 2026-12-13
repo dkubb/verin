@@ -601,10 +601,14 @@ vstd::prelude::verus! {
         }
 
         /// Construct a verified total map by evaluating `f` once for every member of `K`.
+        ///
+        /// Under `--features verus`, `f` requires `Fn(K) -> V` (rather than plain Rust's
+        /// `FnMut(K) -> V`) so the loop invariant can preserve `f.requires`/`f.ensures`
+        /// across every member of `K`.
         #[must_use]
         pub fn from_fn<F: Fn(K) -> V>(f: F) -> (out: Self)
             requires
-                forall|k: K| f.requires((k,)),
+                forall|i: nat| i < K::spec_count() ==> f.requires((#[trigger] K::spec_member(i),)),
             ensures
                 out@.len() == K::spec_count() as int,
                 forall|i: int| 0 <= i && i < out@.len() ==>
@@ -618,7 +622,7 @@ vstd::prelude::verus! {
                     0 <= i <= count,
                     count as nat == K::spec_count(),
                     values@.len() == i as int,
-                    forall|k: K| f.requires((k,)),
+                    forall|k: nat| k < K::spec_count() ==> f.requires((#[trigger] K::spec_member(k),)),
                     forall|j: int| 0 <= j && j < i ==>
                         f.ensures((K::spec_member(j as nat),), #[trigger] values@[j]),
                 decreases count - i,
@@ -631,10 +635,14 @@ vstd::prelude::verus! {
         }
 
         /// Map every stored value while preserving totality and key order.
+        ///
+        /// Under `--features verus`, `f` requires `Fn(V) -> U` (rather than plain Rust's
+        /// `FnMut(V) -> U`) and need only satisfy `f.requires` on the stored values
+        /// `self@[0..self@.len()]`.
         #[must_use]
         pub fn map<U, F: Fn(V) -> U>(self, f: F) -> (out: TotalMap<K, U>)
             requires
-                forall|v: V| f.requires((v,)),
+                forall|k: int| 0 <= k && k < self@.len() ==> f.requires((#[trigger] self@[k],)),
             ensures
                 out@.len() == K::spec_count() as int,
                 forall|i: int| 0 <= i && i < out@.len() ==>
@@ -650,6 +658,7 @@ vstd::prelude::verus! {
             while i < count
                 invariant
                     0 <= i <= count,
+                    self@.len() == count,
                     count as nat == K::spec_count(),
                     src@.len() == (count - i) as int,
                     rev@.len() == i as int,
@@ -666,10 +675,11 @@ vstd::prelude::verus! {
             while j < count
                 invariant
                     0 <= j <= count,
+                    self@.len() == count,
                     count as nat == K::spec_count(),
                     rev@.len() == (count - j) as int,
                     out_vals@.len() == j as int,
-                    forall|v: V| f.requires((v,)),
+                    forall|k: int| 0 <= k && k < self@.len() ==> f.requires((#[trigger] self@[k],)),
                     forall|k: int| 0 <= k && k < rev@.len() ==>
                         #[trigger] rev@[k] == self@[count - 1 - k],
                     forall|k: int| 0 <= k && k < j ==>

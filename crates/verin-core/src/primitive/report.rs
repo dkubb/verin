@@ -334,7 +334,6 @@ vstd::prelude::verus! {
                 out.is_none() <==> (self@.len() == 0),
                 out matches Some(r) ==> (
                     r@ == self@
-                    && r@.len() >= 1
                     && r@.len() <= self.spec_limit()
                     && r.spec_is_truncated() == self.spec_truncated()
                 ),

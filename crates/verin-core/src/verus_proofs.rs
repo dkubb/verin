@@ -1621,7 +1621,7 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
     #[inline]
     #[must_use]
-    pub fn get_mut_from<'a, T>(&self, array: &'a mut [T; N]) -> &'a mut T {
+    pub const fn get_mut_from<'a, T>(&self, array: &'a mut [T; N]) -> &'a mut T {
         &mut array[*self.as_inner()]
     }
 }

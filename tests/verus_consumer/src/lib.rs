@@ -1938,4 +1938,94 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// Regression coverage for S16-A (`ValidationCollector::into_report` non-redundant
+    /// postcondition, `TotalMap::map` value-scoped callback precondition, and `const fn`
+    /// parity on `refined_index` / `get_mut_from`).
+    pub mod s16_a_report_total_map_const_parity {
+        use crate::{CabinClass, LedgerBucket};
+
+        /// Compile-time `const` call to `#[verin::closed_set]` `refined_index`.
+        pub const ECONOMY_INDEX: verin::Refined<usize, verin::IndexBelow<3>> =
+            CabinClass::Economy.refined_index();
+
+        /// `const fn` mutating an array slot via `Refined::<usize, IndexBelow<4>>::get_mut_from`.
+        pub const fn bump_refined_slot(
+            idx: &verin::Refined<usize, verin::IndexBelow<4>>,
+            arr: &mut [u32; 4],
+        ) -> u32 {
+            let slot = idx.get_mut_from(arr);
+            *slot = slot.wrapping_add(1);
+            *slot
+        }
+
+        /// `const fn` mutating an array slot via `#[verin::domain(index_below(4))]` `get_mut_from`.
+        pub const fn bump_bucket_slot(idx: &LedgerBucket, arr: &mut [u32; 4]) -> u32 {
+            let slot = idx.get_mut_from(arr);
+            *slot = slot.wrapping_add(1);
+            *slot
+        }
+
+        verin::verus! {
+            /// Proves `ValidationCollector::into_report` implies non-empty report length
+            /// without repeating `r@.len() >= 1` in its postcondition.
+            pub fn prove_into_report_nonempty(err: u8) -> (out: usize)
+                ensures
+                    out == 1,
+            {
+                let cap = verin::Refined::<usize, verin::AtLeast<1>>::const_try_new(4).unwrap();
+                let mut collector = verin::ValidationCollector::<u8>::with_refined_limit(cap);
+                collector.push(err);
+                match collector.into_report() {
+                    Some(report) => {
+                        proof {
+                            assert(report@.len() >= 1);
+                            assert(report@.len() <= 4);
+                        }
+                        report.errors().len()
+                    }
+                    None => 0,
+                }
+            }
+
+            /// Helper mapping each [`CabinClass`] to a value in `1..=3`.
+            fn cabin_seed(cabin: CabinClass) -> (v: u8)
+                ensures
+                    v == match cabin {
+                        CabinClass::Economy => 1u8,
+                        CabinClass::Business => 2u8,
+                        CabinClass::First => 3u8,
+                    },
+            {
+                match cabin {
+                    CabinClass::Economy => 1u8,
+                    CabinClass::Business => 2u8,
+                    CabinClass::First => 3u8,
+                }
+            }
+
+            /// Callback requiring only `v < 255` (proper subset of `u8`).
+            fn increment_lt_255(v: u8) -> (next: u8)
+                requires
+                    v < 255,
+                ensures
+                    next == v + 1,
+            {
+                v + 1
+            }
+
+            /// Proves `TotalMap::map` accepts a callback whose `requires` only holds for
+            /// values actually stored in the map (`v < 255`), not for all `u8` values.
+            pub fn prove_total_map_scoped_callback() -> (out: verin::TotalMap<CabinClass, u8>)
+                ensures
+                    out@.len() == 3,
+                    out@[0] == 2,
+                    out@[1] == 3,
+                    out@[2] == 4,
+            {
+                let base = verin::TotalMap::<CabinClass, u8>::from_fn(cabin_seed);
+                base.map(increment_lt_255)
+            }
+        }
+    }
 }

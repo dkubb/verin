@@ -284,7 +284,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified proof-carrying zero-based index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #mvis fn refined_index(self) -> (out: ::verin::Refined<usize, ::verin::IndexBelow<#count>>)
+                        #mvis const fn refined_index(self) -> (out: ::verin::Refined<usize, ::verin::IndexBelow<#count>>)
                             ensures
                                 out.spec_inner() as nat == <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(self),
                                 (out.spec_inner() as nat) < <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
@@ -296,7 +296,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                     proof {
                                         assert(false);
                                     }
-                                    ::verin::__private::vstd::pervasive::unreached()
+                                    loop
+                                        invariant
+                                            false,
+                                        decreases 0int,
+                                    {}
                                 }
                             }
                         }
@@ -608,6 +612,7 @@ mod tests {
             assert!(pub_out.contains("\"red\""));
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));
+            assert!(pub_out.contains("pub const fn refined_index"));
 
             let priv_out = expand(
                 &quote!(),
@@ -953,8 +958,10 @@ mod proptests {
                 prop_assert!(distinct_out.contains(&expected_impl));
                 if is_pub {
                     prop_assert!(distinct_out.contains("open spec fn view"));
+                    prop_assert!(distinct_out.contains("pub const fn refined_index"));
                 } else {
                     prop_assert!(distinct_out.contains("closed spec fn view"));
+                    prop_assert!(distinct_out.contains("const fn refined_index"));
                 }
 
                 let gated_out = expand(

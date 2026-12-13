@@ -616,7 +616,7 @@ pub fn emit_numeric_verus(
                 /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
                 #[inline]
                 #[must_use]
-                #vis fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
+                #vis const fn get_mut_from<'a, T>(&self, array: &'a mut [T; #n]) -> &'a mut T {
                     ::verin::Refined::get_mut_from(&self.0, array)
                 }
             }
@@ -3251,7 +3251,7 @@ mod tests {
             )
             .to_string();
             assert!(crate_out.contains("pub (crate) const fn get_from"));
-            assert!(crate_out.contains("pub (crate) fn get_mut_from"));
+            assert!(crate_out.contains("pub (crate) const fn get_mut_from"));
             assert!(crate_out.contains("pub (crate) fn set_in"));
             assert!(crate_out.contains("pub (crate) const fn checked_add"));
             assert!(crate_out.contains("pub (crate) const fn checked_sub"));
@@ -4599,7 +4599,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(idx.contains("pub const fn get_from"));
-                prop_assert!(idx.contains("pub fn get_mut_from"));
+                prop_assert!(idx.contains("pub const fn get_mut_from"));
                 prop_assert!(idx.contains("pub const fn checked_add"));
                 prop_assert!(idx.contains("pub const fn checked_sub"));
                 prop_assert!(
