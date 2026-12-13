@@ -4160,30 +4160,38 @@ fn s14_3_proptest_shrink_and_schema_ref_refinements() {
             lower_only: chrono::NaiveDate,
         }
 
-        let mut date_runner = TestRunner::new_with_rng(
-            Config {
-                cases: 16,
-                max_local_rejects: 64,
-                failure_persistence: None,
-                ..Config::default()
-            },
-            proptest::test_runner::TestRng::from_seed(
-                proptest::test_runner::RngAlgorithm::ChaCha,
-                &[11; 32],
-            ),
-        );
-        date_runner
+        let make_date_runner = || {
+            TestRunner::new_with_rng(
+                Config {
+                    cases: 16,
+                    max_local_rejects: 64,
+                    failure_persistence: None,
+                    ..Config::default()
+                },
+                proptest::test_runner::TestRng::from_seed(
+                    proptest::test_runner::RngAlgorithm::ChaCha,
+                    &[11; 32],
+                ),
+            )
+        };
+        let future_calls = core::cell::Cell::new(0_usize);
+        make_date_runner()
             .run(&any::<DistantFutureModel>(), |m| {
+                future_calls.set(future_calls.get() + 1);
                 prop_assert!(m.when().year() >= 2200);
                 Ok(())
             })
             .unwrap();
-        date_runner
+        assert_eq!(future_calls.get(), 16);
+        let past_calls = core::cell::Cell::new(0_usize);
+        make_date_runner()
             .run(&any::<DistantPastModel>(), |m| {
+                past_calls.set(past_calls.get() + 1);
                 prop_assert!(m.when().year() <= 1800);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(past_calls.get(), 16);
         let y2001 = chrono::NaiveDate::from_ymd_opt(2001, 1, 1).unwrap();
         let y1999 = chrono::NaiveDate::from_ymd_opt(1999, 1, 1).unwrap();
         let err_upper = EndpointPrunedDates::try_new(y2001, y2001).unwrap_err();
@@ -4573,5 +4581,186 @@ fn s15_3_to_10_schemars_ref_scope_type_and_generator_isolation() {
             assert!(v.is_valid(&json!({"3": 1})));
             assert!(!v.is_valid(&json!({"4": 1})));
         }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn s15_11_to_14_shrinking_monotonicity_and_child_setup_reuse() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRng, TestRunner};
+
+    fn seeded_runner(seed: u8, budget: u32) -> TestRunner {
+        TestRunner::new_with_rng(
+            Config {
+                cases: 1,
+                failure_persistence: None,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                max_shrink_iters: budget,
+                max_shrink_time: 0,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]),
+        )
+    }
+
+    // S15-11 (L134) & S15-12 (L135): direct string pool shrinking and fixed-length
+    // string fields reach `'a'` monotonically with 0 regrowth across all 64 seeds.
+    {
+        #[verin::domain(chars(1..=1), each_char(ascii_lowercase))]
+        #[derive(Debug)]
+        struct Letter(String);
+
+        #[verin::domain(chars(1..=1), each_char(ascii_lowercase), normal_relative_path)]
+        #[derive(Debug)]
+        struct PathLetter(String);
+
+        #[verin::model]
+        #[derive(Debug)]
+        struct FixedCharModel {
+            #[verin(chars(1..=1))]
+            text: String,
+        }
+
+        #[verin::model]
+        #[derive(Debug)]
+        struct FixedByteModel {
+            #[verin(bytes(1..=1))]
+            text: String,
+        }
+
+        for seed in 0_u8..64_u8 {
+            assert!(matches!(
+                seeded_runner(seed, 9).run(&any::<Letter>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref l)) if l.as_inner() == "a"
+            ));
+            assert!(matches!(
+                seeded_runner(seed, 9)
+                    .run(&any::<PathLetter>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref p)) if p.as_inner() == "a"
+            ));
+            assert!(matches!(
+                seeded_runner(seed, 6)
+                    .run(&any::<FixedCharModel>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref cm)) if cm.text() == "a"
+            ));
+            assert!(matches!(
+                seeded_runner(seed, 6)
+                    .run(&any::<FixedByteModel>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref bm)) if bm.text() == "a"
+            ));
+        }
+    }
+
+    // S15-13 (L136): fixed-length vectors & distinct/model vectors shrink monotonically
+    // to `[0]` within budget 9 without length-selector regrowth.
+    {
+        #[verin::domain(len(1..=1))]
+        #[derive(Debug)]
+        struct OneVec(Vec<u8>);
+
+        #[verin::domain(len(1..=1), distinct)]
+        #[derive(Debug)]
+        struct OneDistinct(Vec<u8>);
+
+        fn u8_key(v: &u8) -> &u8 {
+            v
+        }
+
+        #[verin::domain(len(1..=1), distinct_by(u8_key))]
+        #[derive(Debug)]
+        struct OneDistinctBy(Vec<u8>);
+
+        #[verin::model]
+        #[derive(Debug)]
+        struct OneVecModel {
+            #[verin(len(1..=1))]
+            bytes: Vec<u8>,
+        }
+
+        for seed in 0_u8..64_u8 {
+            let mut tree = any::<OneVec>().new_tree(&mut seeded_runner(seed, 9)).unwrap();
+            let mut trace = vec![tree.current().as_inner()[0]];
+            while tree.simplify() {
+                trace.push(tree.current().as_inner()[0]);
+            }
+            assert_eq!(trace.last(), Some(&0));
+            assert!(trace.windows(2).all(|w| w[0] > w[1]));
+            assert!(trace.len() <= 9);
+
+            assert!(matches!(
+                seeded_runner(seed, 9)
+                    .run(&any::<OneDistinct>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref d)) if d.as_inner().as_slice() == [0]
+            ));
+            assert!(matches!(
+                seeded_runner(seed, 9)
+                    .run(&any::<OneDistinctBy>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref db)) if db.as_inner().as_slice() == [0]
+            ));
+            assert!(matches!(
+                seeded_runner(seed, 9)
+                    .run(&any::<OneVecModel>(), |_| Err(TestCaseError::fail("fail"))),
+                Err(TestError::Fail(_, ref m)) if m.bytes().as_slice() == [0]
+            ));
+        }
+    }
+
+    // S15-14 (L149): cap-1 distinct/distinct_by vectors build their child strategy ONCE.
+    {
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct CountedChild(u8);
+        impl verin::Value for CountedChild {}
+        impl Arbitrary for CountedChild {
+            type Parameters = ();
+            type Strategy = Just<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                BUILDS.fetch_add(1, Ordering::SeqCst);
+                Just(Self(1))
+            }
+        }
+
+        fn child_key(c: &CountedChild) -> &u8 {
+            &c.0
+        }
+
+        #[verin::domain(len(0..=1), distinct, no_serde, no_schemars)]
+        #[derive(Debug)]
+        struct CapOneOrd(Vec<CountedChild>);
+
+        #[verin::domain(len(1..=1), distinct, no_serde, no_schemars)]
+        #[derive(Debug)]
+        struct FixedOneOrd(Vec<CountedChild>);
+
+        #[verin::domain(len(0..=1), distinct_by(child_key), no_serde, no_schemars)]
+        #[derive(Debug)]
+        struct CapOneBy(Vec<CountedChild>);
+
+        #[verin::domain(len(1..=1), distinct_by(child_key), no_serde, no_schemars)]
+        #[derive(Debug)]
+        struct FixedOneBy(Vec<CountedChild>);
+
+        let mut r = seeded_runner(7, 8);
+        for strat in [
+            any::<CapOneOrd>().prop_map(|v| v.as_inner().len()).boxed(),
+            any::<FixedOneOrd>().prop_map(|v| v.as_inner().len()).boxed(),
+            any::<CapOneBy>().prop_map(|v| v.as_inner().len()).boxed(),
+            any::<FixedOneBy>().prop_map(|v| v.as_inner().len()).boxed(),
+        ] {
+            let before = BUILDS.load(Ordering::SeqCst);
+            for _ in 0..32 {
+                let t = strat.new_tree(&mut r).unwrap();
+                assert!(t.current() <= 1);
+            }
+            assert_eq!(BUILDS.load(Ordering::SeqCst), before);
+        }
+        assert_eq!(BUILDS.load(Ordering::SeqCst), 4);
     }
 }

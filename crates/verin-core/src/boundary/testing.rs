@@ -36,7 +36,14 @@ const MAX_STR_EXACT_UPPER: usize = 256;
 enum CollectionLenPlan {
     Reject,
     Zero,
+    Fixed(usize),
     Bounded(BoxedStrategy<usize>),
+}
+
+enum DistinctLenPlan {
+    Reject,
+    Zero,
+    Len(BoxedStrategy<usize>),
 }
 
 fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
@@ -45,6 +52,9 @@ fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     }
     if max_len == 0 {
         return CollectionLenPlan::Zero;
+    }
+    if min_len == max_len {
+        return CollectionLenPlan::Fixed(min_len);
     }
     let span_hi = max_len.min(min_len.saturating_add(MAX_COLLECTION_SAMPLE_SPAN));
     let mid = min_len.midpoint(span_hi);
@@ -59,6 +69,17 @@ fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
         ]
         .boxed(),
     )
+}
+
+fn distinct_len_plan(min_len: usize, max_len: usize) -> DistinctLenPlan {
+    match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => DistinctLenPlan::Reject,
+        CollectionLenPlan::Zero => DistinctLenPlan::Zero,
+        CollectionLenPlan::Fixed(len) => {
+            DistinctLenPlan::Len(proptest::strategy::Just(len).boxed())
+        }
+        CollectionLenPlan::Bounded(len_strat) => DistinctLenPlan::Len(len_strat),
+    }
 }
 
 fn nanos_to_duration(nanos: u128) -> Duration {
@@ -241,28 +262,30 @@ fn is_path_bad_char(ch: char, nc: usize, idx: usize, out: &str, next_forced_dot:
     ch == ':' && idx == 1 && out.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
 }
 
-fn pick_pool_char(
+fn pick_pool_char_clamped(
     pool: &[char],
-    ch_pick: u16,
+    ch_idx: usize,
     is_path: bool,
     nc: usize,
     idx: usize,
     out: &str,
     next_forced_dot: bool,
-) -> char {
-    let fallback = pool[usize::from(ch_pick) % pool.len()];
+) -> (char, usize) {
     if !is_path {
-        return fallback;
+        let len = pool.len();
+        return (pool[ch_idx.min(len - 1)], len);
     }
-    let safe: Vec<char> = pool
-        .iter()
-        .copied()
-        .filter(|&ch| !is_path_bad_char(ch, nc, idx, out, next_forced_dot))
-        .collect();
-    usize::from(ch_pick)
-        .checked_rem(safe.len())
-        .and_then(|i| safe.get(i).copied())
-        .unwrap_or(fallback)
+    let mut count = 0_usize;
+    let mut chosen = pool[ch_idx.min(pool.len() - 1)];
+    for &ch in pool {
+        if !is_path_bad_char(ch, nc, idx, out, next_forced_dot) {
+            if count <= ch_idx {
+                chosen = ch;
+            }
+            count += 1;
+        }
+    }
+    (chosen, count.max(1))
 }
 
 fn collect_dp_transitions(
@@ -342,37 +365,196 @@ fn try_unique_dp_string(nc: usize, nb: usize, plan: &Utf8Pools, dp: &[u8]) -> Op
     Some(out)
 }
 
-fn synthesize_dp(
+fn draw_bounded_index(runner: &mut TestRunner, len: usize) -> proptest::num::usize::BinarySearch {
+    let zero = proptest::num::usize::BinarySearch::new(0);
+    (0..len).new_tree(runner).unwrap_or(zero)
+}
+
+struct DpStringStrategy {
     nc: usize,
     nb: usize,
-    plan: &Utf8Pools,
-    dp: &[u8],
-    choices: &[(u8, u16)],
-) -> String {
-    let stride = nb + 1;
-    let mut out = String::with_capacity(nb);
-    let mut rem_c = nc;
-    let mut rem_b = nb;
-    let mut prev_was_slash = false;
-    let edge_w1_only_dot = !plan.edge_pools[0].iter().any(|&c| c != '.');
-    for (idx, &(t_pick, ch_pick)) in choices.iter().take(nc).enumerate() {
-        rem_c -= 1;
-        let is_edge = idx == 0 || idx + 1 == nc;
-        let (all, all_len) =
-            collect_dp_transitions(plan, dp, stride, is_edge, (rem_c, rem_b), prev_was_slash, &out);
-        let (is_slash, w) = all[usize::from(t_pick) % all_len];
-        if is_slash {
-            out.push('/');
-            prev_was_slash = true;
-        } else {
-            let pool = if is_edge { &plan.edge_pools[w - 1] } else { &plan.mid_pools[w - 1] };
-            let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
-            out.push(pick_pool_char(pool, ch_pick, plan.is_path, nc, idx, &out, next_forced_dot));
-            prev_was_slash = false;
-        }
-        rem_b -= w;
+    plan: Utf8Pools,
+    dp: Vec<u8>,
+}
+
+impl core::fmt::Debug for DpStringStrategy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DpStringStrategy")
     }
-    out
+}
+
+struct DpStringTree {
+    nc: usize,
+    nb: usize,
+    plan: Utf8Pools,
+    dp: Vec<u8>,
+    t_trees: Vec<proptest::num::usize::BinarySearch>,
+    c_trees: Vec<proptest::num::usize::BinarySearch>,
+    cursor: usize,
+    last_step: Option<usize>,
+}
+
+impl Strategy for DpStringStrategy {
+    type Tree = DpStringTree;
+    type Value = String;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let stride = self.nb + 1;
+        let mut out = String::with_capacity(self.nb);
+        let mut rem_c = self.nc;
+        let mut rem_b = self.nb;
+        let mut prev_was_slash = false;
+        let edge_w1_only_dot = !self.plan.edge_pools[0].iter().any(|&c| c != '.');
+        let mut t_trees = Vec::with_capacity(self.nc);
+        let mut c_trees = Vec::with_capacity(self.nc);
+        for idx in 0..self.nc {
+            rem_c -= 1;
+            let is_edge = idx == 0 || idx + 1 == self.nc;
+            let (all, all_len) = collect_dp_transitions(
+                &self.plan,
+                &self.dp,
+                stride,
+                is_edge,
+                (rem_c, rem_b),
+                prev_was_slash,
+                &out,
+            );
+            let t_tree = draw_bounded_index(runner, all_len);
+            let (is_slash, w) = all[t_tree.current()];
+            let c_tree = if is_slash {
+                out.push('/');
+                prev_was_slash = true;
+                proptest::num::usize::BinarySearch::new(0)
+            } else {
+                let pool = if is_edge {
+                    &self.plan.edge_pools[w - 1]
+                } else {
+                    &self.plan.mid_pools[w - 1]
+                };
+                let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
+                let (_, pool_len) = pick_pool_char_clamped(
+                    pool,
+                    0,
+                    self.plan.is_path,
+                    self.nc,
+                    idx,
+                    &out,
+                    next_forced_dot,
+                );
+                let ct = draw_bounded_index(runner, pool_len);
+                let (ch, _) = pick_pool_char_clamped(
+                    pool,
+                    ct.current(),
+                    self.plan.is_path,
+                    self.nc,
+                    idx,
+                    &out,
+                    next_forced_dot,
+                );
+                out.push(ch);
+                prev_was_slash = false;
+                ct
+            };
+            t_trees.push(t_tree);
+            c_trees.push(c_tree);
+            rem_b -= w;
+        }
+        Ok(DpStringTree {
+            nc: self.nc,
+            nb: self.nb,
+            plan: self.plan.clone(),
+            dp: self.dp.clone(),
+            t_trees,
+            c_trees,
+            cursor: 0,
+            last_step: None,
+        })
+    }
+}
+
+impl ValueTree for DpStringTree {
+    type Value = String;
+
+    fn current(&self) -> Self::Value {
+        let stride = self.nb + 1;
+        let mut out = String::with_capacity(self.nb);
+        let mut rem_c = self.nc;
+        let mut rem_b = self.nb;
+        let mut prev_was_slash = false;
+        let edge_w1_only_dot = !self.plan.edge_pools[0].iter().any(|&c| c != '.');
+        for idx in 0..self.nc {
+            rem_c -= 1;
+            let is_edge = idx == 0 || idx + 1 == self.nc;
+            let (all, all_len) = collect_dp_transitions(
+                &self.plan,
+                &self.dp,
+                stride,
+                is_edge,
+                (rem_c, rem_b),
+                prev_was_slash,
+                &out,
+            );
+            let (is_slash, w) = all[self.t_trees[idx].current().min(all_len - 1)];
+            if is_slash {
+                out.push('/');
+                prev_was_slash = true;
+            } else {
+                let pool = if is_edge {
+                    &self.plan.edge_pools[w - 1]
+                } else {
+                    &self.plan.mid_pools[w - 1]
+                };
+                let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
+                let (ch, _) = pick_pool_char_clamped(
+                    pool,
+                    self.c_trees[idx].current(),
+                    self.plan.is_path,
+                    self.nc,
+                    idx,
+                    &out,
+                    next_forced_dot,
+                );
+                out.push(ch);
+                prev_was_slash = false;
+            }
+            rem_b -= w;
+        }
+        out
+    }
+
+    fn simplify(&mut self) -> bool {
+        let total = self.nc * 2;
+        while self.cursor < total {
+            let slot = self.cursor;
+            let changed = if slot % 2 == 0 {
+                self.t_trees[slot / 2].simplify()
+            } else {
+                self.c_trees[slot / 2].simplify()
+            };
+            if changed {
+                self.last_step = Some(slot);
+                return true;
+            }
+            self.cursor += 1;
+        }
+        self.last_step = None;
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        let Some(slot) = self.last_step else {
+            return false;
+        };
+        let changed = if slot % 2 == 0 {
+            self.t_trees[slot / 2].complicate()
+        } else {
+            self.c_trees[slot / 2].complicate()
+        };
+        if !changed {
+            self.last_step = None;
+        }
+        changed
+    }
 }
 
 fn collect_discrete_dp_groups(
@@ -491,12 +673,7 @@ fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Utf8Pools) -> BoxedStrategy
     if let Some(unique) = try_unique_dp_string(nc, nb, &plan, &dp) {
         return proptest::strategy::Just(unique).boxed();
     }
-    proptest::collection::vec(
-        (proptest::arbitrary::any::<u8>(), proptest::arbitrary::any::<u16>()),
-        nc..=nc,
-    )
-    .prop_map(move |choices| synthesize_dp(nc, nb, &plan, &dp, &choices))
-    .boxed()
+    DpStringStrategy { nc, nb, plan, dp }.boxed()
 }
 
 fn dp_str_strategy(
@@ -696,13 +873,18 @@ pub fn bounded_str_strategy(
     if raw_hi == 0 {
         return proptest::strategy::Just(String::new()).boxed();
     }
+    let pool: Vec<char> = ('a'..='z').collect();
+    if lo == raw_hi {
+        return proptest::collection::vec(proptest::sample::select(pool), lo..=lo)
+            .prop_map(|chars| chars.into_iter().collect::<String>())
+            .boxed();
+    }
     let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
     let mid = lo.midpoint(hi);
     let mut edges = alloc::vec![lo, hi, mid];
     if raw_hi > hi && raw_hi <= MAX_STR_EXACT_UPPER {
         edges.push(raw_hi);
     }
-    let pool: Vec<char> = ('a'..='z').collect();
     let len_strat = proptest::prop_oneof![
         2 => proptest::sample::select(edges),
         6 => lo..=hi,
@@ -1216,11 +1398,17 @@ where
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
         CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Bounded(len_strat) => len_strat
-            .prop_flat_map(|len| {
-                proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len)
-            })
-            .boxed(),
+        CollectionLenPlan::Fixed(len) => {
+            proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len).boxed()
+        }
+        CollectionLenPlan::Bounded(len_strat) => {
+            let elem_strat = alloc::sync::Arc::new(proptest::arbitrary::any::<T>());
+            len_strat
+                .prop_flat_map(move |len| {
+                    proptest::collection::vec(alloc::sync::Arc::clone(&elem_strat), len..=len)
+                })
+                .boxed()
+        }
     }
 }
 
@@ -1591,12 +1779,12 @@ where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
-    let raw_strat: BoxedStrategy<Vec<T>> = match collection_len_plan(min_len, max_len) {
-        CollectionLenPlan::Reject => {
+    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len) {
+        DistinctLenPlan::Reject => {
             return rejecting_strategy("empty distinct vec length interval");
         }
-        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Bounded(len_strat) => DistinctVecStrategy {
+        DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
+        DistinctLenPlan::Len(len_strat) => DistinctVecStrategy {
             len_strat,
             elem_strat: proptest::arbitrary::any::<T>().boxed(),
             min_len,
@@ -1622,12 +1810,12 @@ where
     K: Ord + ?Sized + 'static,
     F: Fn(&T) -> &K + Clone + 'static,
 {
-    let raw_strat: BoxedStrategy<Vec<T>> = match collection_len_plan(min_len, max_len) {
-        CollectionLenPlan::Reject => {
+    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len) {
+        DistinctLenPlan::Reject => {
             return rejecting_strategy("empty distinct-by vec length interval");
         }
-        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Bounded(len_strat) => DistinctByVecStrategy {
+        DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
+        DistinctLenPlan::Len(len_strat) => DistinctByVecStrategy {
             len_strat,
             elem_strat: proptest::arbitrary::any::<T>().boxed(),
             min_len,
@@ -1646,10 +1834,10 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    match collection_len_plan(min_len, max_len) {
-        CollectionLenPlan::Reject => rejecting_strategy("empty map length interval"),
-        CollectionLenPlan::Zero => empty_map_strategy::<K, V>(),
-        CollectionLenPlan::Bounded(len_strat) => DistinctMapStrategy {
+    match distinct_len_plan(min_len, max_len) {
+        DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
+        DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
+        DistinctLenPlan::Len(len_strat) => DistinctMapStrategy {
             len_strat,
             key_strat: proptest::arbitrary::any::<K>().boxed(),
             val_strat: proptest::arbitrary::any::<V>().boxed(),
@@ -1937,10 +2125,10 @@ where
         return rejecting_strategy("empty vec length interval");
     };
     if requires_distinct {
-        match collection_len_plan(min_len, max_len) {
-            CollectionLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
-            CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-            CollectionLenPlan::Bounded(len_strat) => DistinctPredVecStrategy::<T> {
+        match distinct_len_plan(min_len, max_len) {
+            DistinctLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
+            DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
+            DistinctLenPlan::Len(len_strat) => DistinctPredVecStrategy::<T> {
                 len_strat,
                 elem_strat: proptest::arbitrary::any::<T>().boxed(),
                 min_len,
@@ -2730,6 +2918,84 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+        }
+
+        #[test]
+        fn dp_string_shrinks_monotonically_without_modulo_wraparound() {
+            // S15-11 (L134): `DpStringStrategy` shrinks monotonically without modulo wraparound,
+            // formats via `Debug`, and rolls back cleanly across both transition and char slots.
+            let letter_plan = super::super::utf8_pools(
+                crate::algebra::CharSet::ASCII_LOWERCASE,
+                None,
+                false,
+                crate::algebra::schema::StrTrimMode::None,
+            );
+            let letter_strat = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
+            assert!(alloc::format!("{letter_strat:?}").contains("DpStringStrategy"));
+            for seed in 0_u8..32_u8 {
+                let mut r = TestRunner::new_with_rng(
+                    Config { cases: 1, failure_persistence: None, ..Config::default() },
+                    proptest::test_runner::TestRng::from_seed(
+                        proptest::test_runner::RngAlgorithm::ChaCha,
+                        &[seed; 32],
+                    ),
+                );
+                let mut tree =
+                    proptest::strategy::Strategy::new_tree(&letter_strat, &mut r).unwrap();
+                assert!(!proptest::strategy::ValueTree::complicate(&mut tree));
+                let start = proptest::strategy::ValueTree::current(&tree);
+                let mut trace = alloc::vec![start.as_bytes()[0]];
+                while proptest::strategy::ValueTree::simplify(&mut tree) {
+                    trace.push(proptest::strategy::ValueTree::current(&tree).as_bytes()[0]);
+                }
+                assert_eq!(trace.last(), Some(&b'a'));
+                assert!(trace.windows(2).all(|w| w[0] > w[1]));
+                assert!(trace.len() <= 6);
+            }
+            // Multi-width `chars=2, bytes=3`: exercises both `t_trees` and `c_trees` in
+            // `simplify` and `complicate` (rollback).
+            let mw_plan = super::super::utf8_pools(
+                crate::algebra::CharSet::ASCII_LOWERCASE
+                    .union(crate::algebra::CharSet { ascii_mask: 0, allow_non_ascii: true }),
+                None,
+                false,
+                crate::algebra::schema::StrTrimMode::None,
+            );
+            let mw_strat = super::super::dp_fixed_len_strategy(2, 3, mw_plan);
+            let mut saw_width_rollback = false;
+            let mut saw_char_rollback = false;
+            for seed in 0_u8..64_u8 {
+                let mut r = TestRunner::new_with_rng(
+                    Config { cases: 1, failure_persistence: None, ..Config::default() },
+                    proptest::test_runner::TestRng::from_seed(
+                        proptest::test_runner::RngAlgorithm::ChaCha,
+                        &[seed; 32],
+                    ),
+                );
+                let mut tree = proptest::strategy::Strategy::new_tree(&mw_strat, &mut r).unwrap();
+                let start = proptest::strategy::ValueTree::current(&tree);
+                let first_is_wide = start.chars().next().unwrap().len_utf8() > 1;
+                if proptest::strategy::ValueTree::simplify(&mut tree) {
+                    let after_first = proptest::strategy::ValueTree::current(&tree);
+                    let mut rolled = false;
+                    while proptest::strategy::ValueTree::complicate(&mut tree) {
+                        rolled = true;
+                    }
+                    assert!(rolled);
+                    assert_eq!(proptest::strategy::ValueTree::current(&tree), start);
+                    if first_is_wide {
+                        assert_eq!(after_first.chars().next().unwrap().len_utf8(), 1);
+                        saw_width_rollback = true;
+                    } else {
+                        saw_char_rollback = true;
+                    }
+                }
+                let mut t2 = proptest::strategy::Strategy::new_tree(&mw_strat, &mut r).unwrap();
+                while proptest::strategy::ValueTree::simplify(&mut t2) {}
+                assert_eq!(proptest::strategy::ValueTree::current(&t2), "aé");
+            }
+            assert!(saw_width_rollback);
+            assert!(saw_char_rollback);
         }
     }
 
@@ -4668,6 +4934,26 @@ mod tests {
                 )
                 .is_err()
             );
+            // S15-12 (L135): fixed-length ASCII string shrinks monotonically without regrowth.
+            let fixed = bounded_str_strategy(1, Some(1), 0, None);
+            for seed in 0_u8..32_u8 {
+                let mut r = TestRunner::new_with_rng(
+                    Config { cases: 1, failure_persistence: None, ..Config::default() },
+                    proptest::test_runner::TestRng::from_seed(
+                        proptest::test_runner::RngAlgorithm::ChaCha,
+                        &[seed; 32],
+                    ),
+                );
+                let mut tree = proptest::strategy::Strategy::new_tree(&fixed, &mut r).unwrap();
+                let mut trace =
+                    alloc::vec![proptest::strategy::ValueTree::current(&tree).as_bytes()[0]];
+                while proptest::strategy::ValueTree::simplify(&mut tree) {
+                    trace.push(proptest::strategy::ValueTree::current(&tree).as_bytes()[0]);
+                }
+                assert_eq!(trace.last(), Some(&b'a'));
+                assert!(trace.windows(2).all(|w| w[0] > w[1]));
+                assert!(trace.len() <= 6);
+            }
         }
     }
 
@@ -5269,9 +5555,28 @@ mod tests {
     }
 
     mod bounded_vec_strategy {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use proptest::arbitrary::Arbitrary;
+        use proptest::strategy::Just;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_vec_strategy;
+
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Debug, Clone, Copy)]
+        struct CountedUnit;
+
+        impl Arbitrary for CountedUnit {
+            type Parameters = ();
+            type Strategy = Just<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                BUILDS.fetch_add(1, Ordering::SeqCst);
+                Just(Self)
+            }
+        }
 
         #[test]
         fn generates_vecs_within_bounded_and_capped_lengths() {
@@ -5312,6 +5617,34 @@ mod tests {
                 )
                 .is_err()
             );
+            // S15-13 (L136) & S15-14 (L149): fixed-length vec shrinks monotonically without
+            // length-selector regrowth, and `Bounded` builds child strategy only once.
+            let fixed = bounded_vec_strategy::<u8>(1, 1);
+            for seed in 0_u8..32_u8 {
+                let mut r = TestRunner::new_with_rng(
+                    Config { cases: 1, failure_persistence: None, ..Config::default() },
+                    proptest::test_runner::TestRng::from_seed(
+                        proptest::test_runner::RngAlgorithm::ChaCha,
+                        &[seed; 32],
+                    ),
+                );
+                let mut tree = proptest::strategy::Strategy::new_tree(&fixed, &mut r).unwrap();
+                let mut trace = alloc::vec![proptest::strategy::ValueTree::current(&tree)[0]];
+                while proptest::strategy::ValueTree::simplify(&mut tree) {
+                    trace.push(proptest::strategy::ValueTree::current(&tree)[0]);
+                }
+                assert_eq!(trace.last(), Some(&0));
+                assert!(trace.windows(2).all(|w| w[0] > w[1]));
+                assert!(trace.len() <= 9);
+            }
+            BUILDS.store(0, Ordering::SeqCst);
+            let cap_one = bounded_vec_strategy::<CountedUnit>(0, 1);
+            assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+            let mut r = TestRunner::new(cfg());
+            for _ in 0..16 {
+                drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut r).unwrap());
+            }
+            assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
         }
     }
 
@@ -6486,6 +6819,22 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
+                // S15-11: direct index shrinking without modulo wraparound.
+                let letter_plan = super::super::utf8_pools(
+                    crate::algebra::CharSet::ASCII_LOWERCASE,
+                    None,
+                    false,
+                    crate::algebra::schema::StrTrimMode::None,
+                );
+                let letter_strat = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
+                let mut lr = TestRunner::new(cfg());
+                let mut ltree = proptest::strategy::Strategy::new_tree(&letter_strat, &mut lr).unwrap();
+                let mut ltrace = alloc::vec![proptest::strategy::ValueTree::current(&ltree).as_bytes()[0]];
+                while proptest::strategy::ValueTree::simplify(&mut ltree) {
+                    ltrace.push(proptest::strategy::ValueTree::current(&ltree).as_bytes()[0]);
+                }
+                prop_assert_eq!(ltrace.last(), Some(&b'a'));
+                prop_assert!(ltrace.windows(2).all(|w| w[0] > w[1]));
             }
         }
     }
@@ -7401,6 +7750,15 @@ mod proptests {
                     )
                     .is_err()
                 );
+                // S15-12: fixed-length ASCII string shrinks strictly monotonically.
+                let fixed_s = bounded_str_strategy(1, Some(1), 0, None);
+                let mut ft = proptest::strategy::Strategy::new_tree(&fixed_s, &mut runner).unwrap();
+                let mut ftrace = alloc::vec![proptest::strategy::ValueTree::current(&ft).as_bytes()[0]];
+                while proptest::strategy::ValueTree::simplify(&mut ft) {
+                    ftrace.push(proptest::strategy::ValueTree::current(&ft).as_bytes()[0]);
+                }
+                prop_assert_eq!(ftrace.last(), Some(&b'a'));
+                prop_assert!(ftrace.windows(2).all(|w| w[0] > w[1]));
             }
         }
     }
@@ -7983,10 +8341,27 @@ mod proptests {
     }
 
     mod bounded_vec_strategy {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
         use proptest::prelude::*;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_vec_strategy;
+
+        static PROP_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Debug, Clone, Copy)]
+        struct PropCounted;
+
+        impl Arbitrary for PropCounted {
+            type Parameters = ();
+            type Strategy = Just<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                PROP_BUILDS.fetch_add(1, Ordering::SeqCst);
+                Just(Self)
+            }
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -8022,6 +8397,22 @@ mod proptests {
                     )
                     .is_err()
                 );
+                // S15-13: fixed-length vec shrinks strictly monotonically without length regrowth.
+                let fixed_v = bounded_vec_strategy::<u8>(1, 1);
+                let mut vt = proptest::strategy::Strategy::new_tree(&fixed_v, &mut runner).unwrap();
+                let mut vtrace = alloc::vec![proptest::strategy::ValueTree::current(&vt)[0]];
+                while proptest::strategy::ValueTree::simplify(&mut vt) {
+                    vtrace.push(proptest::strategy::ValueTree::current(&vt)[0]);
+                }
+                prop_assert_eq!(vtrace.last(), Some(&0));
+                prop_assert!(vtrace.windows(2).all(|w| w[0] > w[1]));
+                PROP_BUILDS.store(0, Ordering::SeqCst);
+                let cap_one = bounded_vec_strategy::<PropCounted>(0, 1);
+                prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
+                for _ in 0..4 {
+                    drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut runner).unwrap());
+                }
+                prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
             }
         }
     }

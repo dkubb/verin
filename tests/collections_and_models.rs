@@ -1567,33 +1567,44 @@ fn generic_bounded_collections_work_end_to_end() {
         use proptest::prelude::*;
         use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
-        let mut runner = TestRunner::new_with_rng(
-            Config {
-                cases: 32,
-                max_local_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            },
-            TestRng::from_seed(RngAlgorithm::ChaCha, &[9; 32]),
-        );
-        runner
+        let make_runner = || {
+            TestRunner::new_with_rng(
+                Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                },
+                TestRng::from_seed(RngAlgorithm::ChaCha, &[9; 32]),
+            )
+        };
+        let ctx_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<Context<u8>>(), |c| {
+                ctx_calls.set(ctx_calls.get() + 1);
                 prop_assert!(c.as_inner().len() <= 4);
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(ctx_calls.get(), 32);
+        let uniq_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<UniqueItems<u8>>(), |u| {
+                uniq_calls.set(uniq_calls.get() + 1);
                 prop_assert!(!u.as_inner().is_empty() && u.as_inner().len() <= 4);
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(uniq_calls.get(), 32);
+        let tbl_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<BoundedTable<u8, u16>>(), |t| {
+                tbl_calls.set(tbl_calls.get() + 1);
                 prop_assert!(t.len() <= 3);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(tbl_calls.get(), 32);
     }
 }
 
@@ -1696,28 +1707,36 @@ fn named_const_bounds_work_for_collections_and_strings() {
         use proptest::prelude::*;
         use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
-        let mut runner = TestRunner::new_with_rng(
-            Config {
-                cases: 32,
-                max_local_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            },
-            TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]),
-        );
-        runner
+        let make_runner = || {
+            TestRunner::new_with_rng(
+                Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                },
+                TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]),
+            )
+        };
+        let vec_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<ConstVec<u8>>(), |cv| {
+                vec_calls.set(vec_calls.get() + 1);
                 prop_assert!((1..=MAX_ITEMS).contains(&cv.as_inner().len()));
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(vec_calls.get(), 32);
+        let str_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<ConstStr>(), |cs| {
+                str_calls.set(str_calls.get() + 1);
                 prop_assert!((1..=MAX_CHARS).contains(&cs.as_str().chars().count()));
                 prop_assert!((1..=MAX_BYTES).contains(&cs.as_str().len()));
                 Ok(())
             })
             .unwrap();
+        assert_eq!(str_calls.get(), 32);
     }
 }
 

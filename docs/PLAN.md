@@ -21,8 +21,8 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S12** | Done | Upstream `symbiote` ergonomics + `NonZero<T>` carriers + structural-first `SKILL.md`: `verin::verus!` items/loops, composite models, generic collections + capped serde exports, per-type serde/schemars controls, named `const` bounds, `NonZero{U,I}*` | New consumer & Verus regressions | `plain_consumer`, `no_std_consumer`, `verus_consumer`, 100.00% 4-axis coverage, Verus 0 errors |
 | **S13** | Done | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
 | **S14** | Done | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
-| **S15** | In Progress | Urgent `symbiote` consumer blocker & `ab849fe` regressions: `verin::verus!` `impl` items (`type V`, `#![...]`, item macros), `FromStr` check-before-alloc, `schemars` per-generator/resource isolation, `testing` shrinking & `TestRunner` fixes | `symbiote-context`, schema & shrink regressions | 100.00% 4-axis coverage, RTI 0 survivors, Verus 0 errors |
-| **S16** | Planned | `verin::verus!` parser, proof erasure, and proof-consumer soundness (26 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
+| **S15** | Done | Urgent `symbiote` consumer blocker & `ab849fe` regressions: `verin::verus!` `impl` items (`type V`, `#![...]`, item macros), `FromStr` check-before-alloc, `schemars` per-generator/resource isolation, `testing` shrinking & `TestRunner` fixes | `symbiote-context`, schema & shrink regressions | 100.00% 4-axis coverage, RTI 0 survivors, Verus 0 errors |
+| **S16** | In Progress | `verin::verus!` parser, proof erasure, and proof-consumer soundness (28 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
 | **S17** | Planned | Macro hygiene, `Self` scoping, and generic collection/domain soundness (38 ledger items) | Hygiene & generic collection regressions | 100.00% 4-axis coverage, RTI 0 survivors, MSRV 1.85.0 |
 | **S18** | Planned | Serialization, wire injectivity, and schema/carrier boundary soundness (22 ledger items) | Serde & schema boundary regressions | 100.00% 4-axis coverage, 3-way `jsonschema` oracle |
 | **S19** | Planned | Constructive generators, shrinking monotonicity, and numeric bounds (28 ledger items) | Generator & shrink regressions | 100.00% 4-axis coverage, zero-rejection proptest suite |
@@ -104,15 +104,15 @@ All open work is externalized here and worked strictly in order.
   every valid map key.
 - [x] **S15-10 (L128):** Independent schema generators on one thread can
   overwrite a sibling definition.
-- [ ] **S15-11 (L134):** Shrinking a string selector through modulo can move
+- [x] **S15-11 (L134):** Shrinking a string selector through modulo can move
   away from the first letter.
-- [ ] **S15-12 (L135):** Fixed string lengths can replace a failing minimum with
+- [x] **S15-12 (L135):** Fixed string lengths can replace a failing minimum with
   a larger character.
-- [ ] **S15-13 (L136):** A fixed-length vector can lose a minimal failure while
+- [x] **S15-13 (L136):** A fixed-length vector can lose a minimal failure while
   shrinking its length.
-- [ ] **S15-14 (L149):** One-cap distinct vectors rebuild their child strategy
+- [x] **S15-14 (L149):** One-cap distinct vectors rebuild their child strategy
   on every draw.
-- [ ] **S15-15 (L166):** Reusing a successful TestRunner silently skips seven
+- [x] **S15-15 (L166):** Reusing a successful TestRunner silently skips seven
   later properties.
 
 ### S16 — verin::verus! Parser, Erasure & Proof Consumers
@@ -333,6 +333,19 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S19-26 (L210):** Fixed-width hex generation rebuilds a general planner.
 - [ ] **S19-27 (L212):** The public string boundary helper omits the midpoint.
 - [ ] **S19-28 (L219):** Boundary checks can miss both string dimensions.
+- [ ] **S19-29:** Add `lo == hi` singleton fast paths and deduplicate narrow
+  `prop_oneof!` branches in `duration_domain_strategy`,
+  `decimal_range_raw_strategy` (plus `inhabited.len() == 1` & zero-gated
+  `neg_zero`), `date_range_strategy`, and 2-element ranges (`hi == lo + 1`).
+- [ ] **S19-30:** Fix `DistinctVecTree::simplify()` so a duplicate collision
+  complicates back to the first valid smaller candidate instead of exhausting
+  `complicate()` and aborting element shrinking (plus clear `last` on
+  `DistinctMapTree::complicate()` exhaustion).
+- [ ] **S19-31:** Eliminate clamped no-op shrink steps in `DpStringTree` after
+  cross-width shifts and drop redundant `groups.len() == 1` `prop_flat_map`
+  and per-draw `Utf8Pools`/`build_utf8_dp` clones in `dp_str_strategy`.
+- [ ] **S19-32:** Add a shared singleton & fixed-length shrink-monotonicity
+  test matrix across all public strategies in `testing.rs`.
 
 ### S20 — Documentation, Skill, Examples & Migration Accuracy
 
@@ -473,3 +486,5 @@ All open work is externalized here and worked strictly in order.
   their arguments.
 - [ ] **S21-59 (L234):** The seven-character path test accepts incomplete
   support.
+- [ ] **S21-60:** Add a single-shot `TestRunner` helper or `xtask verify` guard
+  preventing reused `TestRunner::run` calls from silently skipping properties.

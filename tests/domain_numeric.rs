@@ -502,27 +502,35 @@ fn named_const_bounds_work_across_numeric_and_index_domains() {
         use proptest::prelude::*;
         use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
-        let mut runner = TestRunner::new_with_rng(
-            Config {
-                cases: 32,
-                max_local_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            },
-            TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
-        );
-        runner
+        let make_runner = || {
+            TestRunner::new_with_rng(
+                Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                },
+                TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
+            )
+        };
+        let place_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<PlaceId>(), |p| {
+                place_calls.set(place_calls.get() + 1);
                 prop_assert!((1..=MAX_PLACES).contains(p.as_inner()));
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(place_calls.get(), 32);
+        let slot_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<SlotIdx>(), |s| {
+                slot_calls.set(slot_calls.get() + 1);
                 prop_assert!(*s.as_inner() < MAX_SLOTS);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(slot_calls.get(), 32);
     }
 }
 
@@ -651,34 +659,45 @@ fn nonzero_carriers_preserve_niche_and_exclude_zero_across_all_surfaces() {
         verin::testing::assert_boundaries::<NonZeroSignedAtMost>();
         verin::testing::assert_boundaries::<NonZeroSignedAtLeast>();
 
-        let mut runner = TestRunner::new_with_rng(
-            Config {
-                cases: 64,
-                max_local_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            },
-            TestRng::from_seed(RngAlgorithm::ChaCha, &[13; 32]),
-        );
-        runner
+        let make_runner = || {
+            TestRunner::new_with_rng(
+                Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                },
+                TestRng::from_seed(RngAlgorithm::ChaCha, &[13; 32]),
+            )
+        };
+        let pct_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<NonZeroPercent>(), |p| {
+                pct_calls.set(pct_calls.get() + 1);
                 prop_assert!((1..=100).contains(&p.as_inner().get()));
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(pct_calls.get(), 64);
+        let delta_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<NonZeroDelta>(), |d| {
+                delta_calls.set(delta_calls.get() + 1);
                 let v = d.as_inner().get();
                 prop_assert!((-5..=5).contains(&v) && v != 0);
                 Ok(())
             })
             .unwrap();
-        runner
+        assert_eq!(delta_calls.get(), 64);
+        let at_most_calls = core::cell::Cell::new(0_usize);
+        make_runner()
             .run(&any::<NonZeroSignedAtMost>(), |v| {
+                at_most_calls.set(at_most_calls.get() + 1);
                 let n = v.as_inner().get();
                 prop_assert!(n <= 10 && n != 0);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(at_most_calls.get(), 64);
     }
 }
