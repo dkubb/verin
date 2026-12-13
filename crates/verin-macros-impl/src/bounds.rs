@@ -107,27 +107,15 @@ impl IntBound {
     }
 
     pub(crate) fn verus_const_i128_arg(&self, owner: &Ident) -> TokenStream {
-        match self {
-            Self::Lit(v) => quote!(#v),
-            Self::Const(path) => {
-                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-                    quote!(#path),
-                    owner,
-                ));
-                quote!({ #lifted as ::core::primitive::i128 })
-            }
-        }
+        self.const_i128_arg(owner)
     }
 
     pub(crate) fn verus_int_expr(&self, owner: &Ident) -> TokenStream {
         match self {
-            Self::Lit(v) => quote!((#v as int)),
+            Self::Lit(v) => quote!((#v as ::verin::__private::vstd::prelude::int)),
             Self::Const(path) => {
-                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-                    quote!(#path),
-                    owner,
-                ));
-                quote!(((#lifted as ::core::primitive::i128) as int))
+                let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                quote!(((#resolved as ::core::primitive::i128) as ::verin::__private::vstd::prelude::int))
             }
         }
     }
@@ -174,25 +162,11 @@ impl UsizeBound {
     }
 
     pub(crate) fn verus_usize_expr(&self, owner: &Ident) -> TokenStream {
-        match self {
-            Self::Lit(v) => quote!(#v),
-            Self::Const(path) => crate::lift_relative_paths_for_child_mod(
-                crate::replace_self_tokens(quote!(#path), owner),
-            ),
-        }
+        self.runtime_usize_expr(owner)
     }
 
     pub(crate) fn verus_const_usize_arg(&self, owner: &Ident) -> TokenStream {
-        match self {
-            Self::Lit(v) => quote!(#v),
-            Self::Const(path) => {
-                let lifted = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-                    quote!(#path),
-                    owner,
-                ));
-                quote!({ #lifted })
-            }
-        }
+        self.const_usize_arg(owner)
     }
 }
 
@@ -481,9 +455,14 @@ mod proptests {
                         .replace(' ', "")
                         .contains(&v.to_string())
                 );
-                prop_assert!(ib_const.verus_const_i128_arg(&owner).to_string().contains("super :: super :: MAX_VAL"));
-                prop_assert!(ib_lit.verus_int_expr(&owner).to_string().contains("as int"));
-                prop_assert!(ib_const.verus_int_expr(&owner).to_string().contains("super :: super :: MAX_VAL"));
+                prop_assert!(ib_const.verus_const_i128_arg(&owner).to_string().contains("super :: MAX_VAL"));
+                prop_assert!(
+                    ib_lit
+                        .verus_int_expr(&owner)
+                        .to_string()
+                        .contains("as :: verin :: __private :: vstd :: prelude :: int")
+                );
+                prop_assert!(ib_const.verus_int_expr(&owner).to_string().contains("super :: MAX_VAL"));
 
                 let ub_lit = UsizeBound::Lit(lo);
                 let ub_hi = UsizeBound::Lit(lo + span);
@@ -495,9 +474,9 @@ mod proptests {
                 prop_assert!(ub_lit.runtime_usize_expr(&owner).to_string().contains(&lo.to_string()));
                 prop_assert!(ub_const.runtime_usize_expr(&owner).to_string().contains("super :: MAX_VAL"));
                 prop_assert!(ub_lit.verus_usize_expr(&owner).to_string().contains(&lo.to_string()));
-                prop_assert!(ub_const.verus_usize_expr(&owner).to_string().contains("super :: super :: MAX_VAL"));
+                prop_assert!(ub_const.verus_usize_expr(&owner).to_string().contains("super :: MAX_VAL"));
                 prop_assert!(ub_lit.verus_const_usize_arg(&owner).to_string().contains(&lo.to_string()));
-                prop_assert!(ub_const.verus_const_usize_arg(&owner).to_string().contains("super :: super :: MAX_VAL"));
+                prop_assert!(ub_const.verus_const_usize_arg(&owner).to_string().contains("super :: MAX_VAL"));
 
                 let r = UsizeRange::try_new(ub_lit.clone(), ub_hi).unwrap();
                 prop_assert_eq!(r.min().lit_value(), Some(lo));

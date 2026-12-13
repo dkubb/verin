@@ -3037,7 +3037,8 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(eligible.contains("__verin_verus_str_Token"));
+            assert!(eligible.contains(":: verin :: __private :: verus !"));
+            assert!(!eligible.contains("mod __verin_verus_"));
             assert!(eligible.contains("verus_trim_ascii_string"));
             assert!(!eligible.contains("verus_ascii_uppercase_string"));
             assert!(eligible.contains("verus_ascii_lowercase_string"));
@@ -3119,7 +3120,7 @@ mod tests {
             ] {
                 let rendered =
                     expand_string_domain(&vis, &name, &[], &str_ty, &ineligible_args).to_string();
-                assert!(!rendered.contains("__verin_verus_str_Token"));
+                assert!(!rendered.contains(":: verin :: __private :: verus !"));
             }
         }
     }
@@ -4205,7 +4206,7 @@ mod proptests {
                 #[cfg(feature = "schemars")]
                 prop_assert!(plain.contains(&expected_json_schema));
 
-                let expected_verus_mod = format!("__verin_verus_str_{name}");
+                let expected_verus_block = ":: verin :: __private :: verus !";
                 let verus_ok = expand_string_domain(
                     &vis,
                     &name,
@@ -4229,7 +4230,8 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(verus_ok.contains(&expected_verus_mod));
+                prop_assert!(verus_ok.contains(expected_verus_block));
+                prop_assert!(!verus_ok.contains("mod __verin_verus_"));
 
                 let normalized_verus = expand_string_domain(
                     &vis,
@@ -4256,7 +4258,7 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(normalized_verus.contains(&expected_verus_mod));
+                prop_assert!(normalized_verus.contains(expected_verus_block));
                 prop_assert!(normalized_verus.contains(":: verin :: TrimAscii"));
 
                 for ineligible in [
@@ -4290,7 +4292,7 @@ mod proptests {
                 ] {
                     let out =
                         expand_string_domain(&vis, &name, &[], &str_ty, &ineligible).to_string();
-                    prop_assert!(!out.contains(&expected_verus_mod));
+                    prop_assert!(!out.contains(expected_verus_block));
                 }
 
                 for bad_uninhabited in [

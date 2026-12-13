@@ -766,7 +766,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 let max_arg = max.const_i128_arg(name);
                 let v_min_arg = min.verus_const_i128_arg(name);
                 let v_max_arg = max.verus_const_i128_arg(name);
-                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
                 (
                     quote! { ::verin::Within<#min_arg, #max_arg> },
                     quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
@@ -818,7 +817,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         }
                     },
                     quote! {
-                        match ::verin::Refined::<#mod_inner_ty, ::verin::Within<#v_min_arg, #v_max_arg>>::const_try_new(raw) {
+                        match ::verin::Refined::<#inner_ty, ::verin::Within<#v_min_arg, #v_max_arg>>::const_try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
                                 ::core::result::Result::Err(#err_name::BelowMin { value })
@@ -834,7 +833,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             NumericConstraint::AtLeast(min) => {
                 let min_arg = min.const_i128_arg(name);
                 let v_min_arg = min.verus_const_i128_arg(name);
-                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
                 (
                     quote! { ::verin::AtLeast<#min_arg> },
                     quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
@@ -875,7 +873,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         }
                     },
                     quote! {
-                        match ::verin::Refined::<#mod_inner_ty, ::verin::AtLeast<#v_min_arg>>::const_try_new(raw) {
+                        match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#v_min_arg>>::const_try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::BelowMin { value }) => {
                                 ::core::result::Result::Err(#err_name::BelowMin { value })
@@ -888,7 +886,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             NumericConstraint::AtMost(max) => {
                 let max_arg = max.const_i128_arg(name);
                 let v_max_arg = max.verus_const_i128_arg(name);
-                let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
                 (
                     quote! { ::verin::AtMost<#max_arg> },
                     quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
@@ -929,7 +926,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         }
                     },
                     quote! {
-                        match ::verin::Refined::<#mod_inner_ty, ::verin::AtMost<#v_max_arg>>::const_try_new(raw) {
+                        match ::verin::Refined::<#inner_ty, ::verin::AtMost<#v_max_arg>>::const_try_new(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(::verin::AboveMax { value }) => {
                                 ::core::result::Result::Err(#err_name::AboveMax { value })

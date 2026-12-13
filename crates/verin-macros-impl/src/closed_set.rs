@@ -9,7 +9,7 @@ use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
 use crate::serde_emit::emit_closed_set_serde;
-use crate::verus_emit::{child_mod_vis, verus_ext_eq, verus_implies};
+use crate::verus_emit::{verus_anon_trait_imports, verus_ext_eq, verus_implies};
 
 /// Expand `#[verin::closed_set]` on a unit-variant enum.
 ///
@@ -142,8 +142,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .into_iter()
         .map(|pos| {
             quote! {
-                if (#pos as int) < sa.len() {
-                    assert(sa[#pos as int] == sb[#pos as int]);
+                if (#pos as ::verin::__private::vstd::prelude::int) < sa.len() {
+                    assert(sa[#pos as ::verin::__private::vstd::prelude::int] == sb[#pos as ::verin::__private::vstd::prelude::int]);
                 }
             }
         })
@@ -151,16 +151,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let indices: Vec<usize> = (0..count).collect();
     let spec_member_body = idents.iter().zip(indices.iter()).rev().fold(
         quote!(Self::#first_ident),
-        |acc, (id, idx)| quote!(if idx == (#idx as nat) { Self::#id } else { #acc }),
+        |acc, (id, idx)| {
+            quote!(if idx == (#idx as ::verin::__private::vstd::prelude::nat) { Self::#id } else { #acc })
+        },
     );
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
     let serde_impls = emit.serde.apply(emit_closed_set_serde(name, max_wire_bytes));
     let schema_impls = emit.schemars.apply(emit_closed_set_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
-    let verus_mod = quote::format_ident!("__verin_verus_closed_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
+    let anon_traits = verus_anon_trait_imports();
     let view_spec_vis =
         if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
     let has_spec_wire_bytes_variant =
@@ -170,7 +171,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     } else {
         quote! {
             /// Canonical wire bytes for this variant in Verus specifications.
-            #mvis #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
+            #vis #view_spec_vis spec fn spec_wire_bytes(self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
                 match self {
                     #(Self::#idents => #wire_seq_exprs,)*
                 }
@@ -195,54 +196,52 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #item_enum
             }
 
-            #[allow(non_snake_case, unused_imports, unreachable_pub)]
-            mod #verus_mod {
-                use super::*;
-                use ::verin::__private::vstd::prelude::*;
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
-                    impl View for #name {
-                        type V = int;
+                    impl ::verin::__private::vstd::view::View for #name {
+                        type V = ::verin::__private::vstd::prelude::int;
 
-                        #view_spec_vis spec fn view(&self) -> int {
+                        #view_spec_vis spec fn view(&self) -> ::verin::__private::vstd::prelude::int {
                             match self {
-                                #(Self::#idents => #indices as int,)*
+                                #(Self::#idents => #indices as ::verin::__private::vstd::prelude::int,)*
                             }
                         }
                     }
 
                     impl ::verin::__private::__verus_internal::VerusClosedSet for #name {
-                        #view_spec_vis spec fn spec_count() -> nat {
-                            #count as nat
+                        #view_spec_vis spec fn spec_count() -> ::verin::__private::vstd::prelude::nat {
+                            #count as ::verin::__private::vstd::prelude::nat
                         }
 
-                        #view_spec_vis spec fn spec_index(self) -> nat {
+                        #view_spec_vis spec fn spec_index(self) -> ::verin::__private::vstd::prelude::nat {
                             match self {
-                                #(Self::#idents => #indices as nat,)*
+                                #(Self::#idents => #indices as ::verin::__private::vstd::prelude::nat,)*
                             }
                         }
 
-                        #view_spec_vis spec fn spec_member(idx: nat) -> Self {
+                        #view_spec_vis spec fn spec_member(idx: ::verin::__private::vstd::prelude::nat) -> Self {
                             #spec_member_body
                         }
 
-                        #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
+                        #view_spec_vis spec fn spec_wire_bytes(self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
                             match self {
                                 #(Self::#idents => #wire_seq_exprs,)*
                             }
                         }
 
-                        fn verus_count() -> (out: usize) {
+                        fn verus_count() -> (out: ::core::primitive::usize) {
                             #count
                         }
 
-                        fn verus_index(self) -> (out: usize) {
+                        fn verus_index(self) -> (out: ::core::primitive::usize) {
                             match self {
                                 #(Self::#idents => #indices,)*
                             }
                         }
 
-                        fn verus_member(idx: usize) -> (out: Self) {
+                        fn verus_member(idx: ::core::primitive::usize) -> (out: Self) {
                             match idx {
                                 #(#indices => Self::#idents,)*
                                 _ => {
@@ -261,10 +260,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #mvis const fn verus_index(&self) -> (out: usize)
+                        #vis const fn verus_index(&self) -> (out: ::core::primitive::usize)
                             ensures
-                                (out as int) == self@,
-                                0 <= (out as int) && (out as int) < (#count as int),
+                                (out as ::verin::__private::vstd::prelude::int) == self@,
+                                0 <= (out as ::verin::__private::vstd::prelude::int)
+                                    && (out as ::verin::__private::vstd::prelude::int) < (#count as ::verin::__private::vstd::prelude::int),
                         {
                             match self {
                                 #(Self::#idents => #indices,)*
@@ -274,9 +274,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified checked lookup from zero-based index to variant.
                         #[inline]
                         #[must_use]
-                        #mvis const fn verus_from_index(idx: usize) -> (out: ::core::option::Option<Self>)
+                        #vis const fn verus_from_index(idx: ::core::primitive::usize) -> (out: ::core::option::Option<Self>)
                             ensures
-                                out matches ::core::option::Option::Some(v) #imp (v@ == idx as int && idx < #count),
+                                out matches ::core::option::Option::Some(v) #imp (v@ == idx as ::verin::__private::vstd::prelude::int && idx < #count),
                                 out.is_none() #imp idx >= #count,
                         {
                             match idx {
@@ -288,7 +288,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire bytes for this variant.
                         #[inline]
                         #[must_use]
-                        #mvis const fn verus_as_bytes(&self) -> (out: &'static [u8])
+                        #vis const fn verus_as_bytes(&self) -> (out: &'static [::core::primitive::u8])
                             ensures
                                 out@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(*self),
                         {
@@ -300,13 +300,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified proof-carrying zero-based index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #mvis const fn refined_index(self) -> (out: ::verin::Refined<usize, ::verin::IndexBelow<#count>>)
+                        #vis const fn refined_index(self) -> (out: ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>>)
                             ensures
-                                out.spec_inner() as nat == <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(self),
-                                (out.spec_inner() as nat) < <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
+                                out.spec_inner() as ::verin::__private::vstd::prelude::nat
+                                    == <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(self),
+                                (out.spec_inner() as ::verin::__private::vstd::prelude::nat)
+                                    < <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
                         {
                             let idx = Self::verus_index(&self);
-                            match ::verin::Refined::<usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
+                            match ::verin::Refined::<::core::primitive::usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
                                 ::core::result::Result::Ok(v) => v,
                                 ::core::result::Result::Err(_) => {
                                     proof {
@@ -324,7 +326,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire-byte parser matching `VerusClosedSet::spec_wire_bytes`.
                         #[inline]
                         #[must_use]
-                        #mvis fn verus_parse_bytes(raw: &[u8]) -> (out: ::core::option::Option<Self>)
+                        #vis fn verus_parse_bytes(raw: &[::core::primitive::u8]) -> (out: ::core::option::Option<Self>)
                             ensures
                                 out matches ::core::option::Option::Some(v) #imp raw@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
                                 out.is_none() #imp forall|v: Self| raw@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
@@ -391,7 +393,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         parsed
                     }
                 }
-            }
+            };
         }
 
         impl ::verin::Value for #name {}
@@ -608,15 +610,16 @@ mod tests {
         use super::super::expand;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn expands_public_and_private_closed_sets() {
             let pub_out = expand(
                 &quote!(),
                 quote!(
                     #[derive(Clone, Copy, Default)]
-                    #[rustfmt::cfg_attr(all(), derive(Deserialize))]
+                    #[clippy::cfg_attr(all(), derive(Deserialize))]
                     pub enum Color {
                         /// Documented variant exercising retained attributes.
-                        #[rustfmt::cfg_attr(all(), cfg(any()))]
+                        #[clippy::cfg_attr(all(), cfg(any()))]
                         #[verin(wire = "red")]
                         Red,
                         Blue,
@@ -697,8 +700,14 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(shared_out.contains("assert (sa [1usize as int] == sb [1usize as int])"));
-            assert!(!shared_out.contains("assert (sa [0usize as int] == sb [0usize as int])"));
+            assert!(shared_out.contains(
+                "assert (sa [1usize as :: verin :: __private :: vstd :: prelude :: int] == sb [1usize as :: verin :: __private :: vstd :: prelude :: int])"
+            ));
+            assert!(!shared_out.contains(
+                "assert (sa [0usize as :: verin :: __private :: vstd :: prelude :: int] == sb [0usize as :: verin :: __private :: vstd :: prelude :: int])"
+            ));
+            assert!(!shared_out.contains("mod __verin_verus_"));
+            assert!(!shared_out.contains("use vstd :: prelude :: *"));
 
             let gated = expand(
                 &quote!(no_proptest, serde_cfg(feature = "s"), no_schemars),
@@ -1065,9 +1074,11 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                let expected_last =
-                    format!("assert (sa [{last_idx}usize as int] == sb [{last_idx}usize as int])");
+                let expected_last = format!(
+                    "assert (sa [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int] == sb [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                );
                 prop_assert!(same_len_out.contains(&expected_last));
+                prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
                 // Variant literally named `spec_wire_bytes` omits the inherent forwarding shim.
                 let wire_coll_out = expand(

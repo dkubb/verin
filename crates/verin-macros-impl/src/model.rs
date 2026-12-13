@@ -705,18 +705,23 @@ fn verus_field_spec(
             },
             exec_all: quote! {
                 if let ::core::result::Result::Err(#err_ident) = #check_expr {
-                    #tags_ident = self::#push_step_fn(
+                    #tags_ident = #push_step_fn(
                         &mut #collector_ident,
                         #err_name::#variant(#err_ident),
                         #tags_ident,
-                        Ghost(#tag_idx as int),
+                        #tag_idx,
                     );
                 }
             },
         };
 
     let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream| {
-        let spec_fn = |expr: &TokenStream| quote! { (#min as int) <= (#expr)@.len() && (#expr)@.len() <= (#max as int) };
+        let spec_fn = |expr: &TokenStream| {
+            quote! {
+                (#min as ::verin::__private::vstd::prelude::int) <= (#expr)@.len()
+                    && (#expr)@.len() <= (#max as ::verin::__private::vstd::prelude::int)
+            }
+        };
         ModelVerusField {
             variant: variant.clone(),
             spec_on_self: spec_fn(&self_field),
@@ -734,11 +739,11 @@ fn verus_field_spec(
                 {
                     let #actual_ident = #len_expr;
                     if #actual_ident < #min || #actual_ident > #max {
-                        #tags_ident = self::#push_step_fn(
+                        #tags_ident = #push_step_fn(
                             &mut #collector_ident,
                             #err_name::#variant(::verin::LenError { actual: #actual_ident }),
                             #tags_ident,
-                            Ghost(#tag_idx as int),
+                            #tag_idx,
                         );
                     }
                 }
@@ -758,15 +763,32 @@ fn verus_field_spec(
         }
         return Some(match bound {
             IntBound::Within(min, max) => mk_from_check(
-                &|expr| quote! { (#min as int) <= (#expr as int) && (#expr as int) <= (#max as int) },
+                &|expr| {
+                    quote! {
+                        (#min as ::verin::__private::vstd::prelude::int)
+                            <= (#expr as ::verin::__private::vstd::prelude::int)
+                            && (#expr as ::verin::__private::vstd::prelude::int)
+                                <= (#max as ::verin::__private::vstd::prelude::int)
+                    }
+                },
                 quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(#verus_arg_ident) },
             ),
             IntBound::AtLeast(min) => mk_from_check(
-                &|expr| quote! { (#min as int) <= (#expr as int) },
+                &|expr| {
+                    quote! {
+                        (#min as ::verin::__private::vstd::prelude::int)
+                            <= (#expr as ::verin::__private::vstd::prelude::int)
+                    }
+                },
                 quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#verus_arg_ident) },
             ),
             IntBound::AtMost(max) => mk_from_check(
-                &|expr| quote! { (#expr as int) <= (#max as int) },
+                &|expr| {
+                    quote! {
+                        (#expr as ::verin::__private::vstd::prelude::int)
+                            <= (#max as ::verin::__private::vstd::prelude::int)
+                    }
+                },
                 quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(#verus_arg_ident) },
             ),
         });
@@ -2276,7 +2298,7 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(!non_path.contains("__verin_verus_model_NonPathField"));
+            assert!(!non_path.contains(":: verin :: __private :: verus !"));
 
             let mixed_unconstrained = expand(
                 &quote!(no_proptest),
@@ -2290,7 +2312,7 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(!mixed_unconstrained.contains("__verin_verus_model_MixedUnconstrained"));
+            assert!(!mixed_unconstrained.contains(":: verin :: __private :: verus !"));
 
             let explicit_spec_custom_field = expand(
                 &quote!(no_proptest),
@@ -2304,9 +2326,8 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(
-                explicit_spec_custom_field.contains("__verin_verus_model_ExplicitSpecCustomField")
-            );
+            assert!(explicit_spec_custom_field.contains(":: verin :: __private :: verus !"));
+            assert!(!explicit_spec_custom_field.contains("mod __verin_verus_"));
             let singleton_dates = expand(
                 &quote!(no_proptest),
                 quote!(
@@ -3531,8 +3552,8 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                let expected_verus_mod = format!("__verin_verus_model_{name}");
-                prop_assert!(!ok_non_path.contains(&expected_verus_mod));
+                let expected_verus_block = ":: verin :: __private :: verus !";
+                prop_assert!(!ok_non_path.contains(expected_verus_block));
 
                 let ok_mixed_unconstrained = expand(
                     &quote!(no_proptest),
@@ -3546,7 +3567,7 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(!ok_mixed_unconstrained.contains(&expected_verus_mod));
+                prop_assert!(!ok_mixed_unconstrained.contains(expected_verus_block));
 
                 let ok_explicit_custom = expand(
                     &quote!(no_proptest),
@@ -3564,7 +3585,8 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(ok_explicit_custom.contains(&expected_verus_mod));
+                prop_assert!(ok_explicit_custom.contains(expected_verus_block));
+                prop_assert!(!ok_explicit_custom.contains("mod __verin_verus_"));
                 prop_assert!(ok_explicit_custom.contains("__verin_model_seal"));
 
                 let ok_hygiene = expand(

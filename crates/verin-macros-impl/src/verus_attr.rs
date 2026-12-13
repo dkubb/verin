@@ -1315,8 +1315,7 @@ enum ItemContext {
 
 struct ParsedItems {
     plain: Vec<TokenStream>,
-    verus_enum_mods: Vec<TokenStream>,
-    verus_rest: Vec<TokenStream>,
+    verus_items: Vec<TokenStream>,
 }
 
 fn slice_consumed(start: &syn::parse::ParseBuffer<'_>, end: ParseStream<'_>) -> TokenStream {
@@ -1978,8 +1977,7 @@ fn try_parse_impl_header(input: ParseStream<'_>) -> Option<(Vec<TokenStream>, To
 
 fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<ParsedItems> {
     let mut plain = Vec::new();
-    let mut verus_enum_mods = Vec::new();
-    let mut verus_rest = Vec::new();
+    let mut verus_items = Vec::new();
     while !input.is_empty() {
         let item_start = input.fork();
         let attrs = filter_plain_attrs(&input.call(syn::Attribute::parse_outer)?);
@@ -2005,35 +2003,17 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
         };
         if ctx == ItemContext::TopLevel {
             let raw_item = slice_consumed(&item_start, input);
-            if let Some(enum_ident) = pub_enum_ident {
-                let cfg_attrs: Vec<&syn::Attribute> = attrs
-                    .iter()
-                    .filter(|a| {
-                        crate::parse_util::classify_builtin_attr(a.path())
-                            == crate::parse_util::BuiltinAttr::Cfg
-                    })
-                    .collect();
-                let mod_ident =
-                    quote::format_ident!("__verin_verus_enum_{}", crate::unraw_ident(&enum_ident));
-                let lifted_item = crate::lift_relative_paths_for_child_mod(raw_item);
-                verus_enum_mods.push(quote! {
-                    #(#cfg_attrs)*
-                    #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
-                    mod #mod_ident {
-                        use super::*;
-                        ::verin::__private::verus! {
-                            #lifted_item
-                        }
-                    }
-                    #(#cfg_attrs)*
-                    pub use #mod_ident::#enum_ident;
+            if pub_enum_ident.is_some() {
+                verus_items.push(quote! {
+                    #[doc(hidden)]
+                    #raw_item
                 });
             } else {
-                verus_rest.push(raw_item);
+                verus_items.push(raw_item);
             }
         }
     }
-    Ok(ParsedItems { plain, verus_enum_mods, verus_rest })
+    Ok(ParsedItems { plain, verus_items })
 }
 
 /// Expand `verin::verus! { ... }` into dual plain-Rust and Verus-verified items.
@@ -2055,15 +2035,7 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
         input.clone(),
     )?;
     let plain_items = parsed.plain;
-    let verus_enum_mods = parsed.verus_enum_mods;
-    let verus_rest_block = (!parsed.verus_rest.is_empty()).then(|| {
-        let rest = &parsed.verus_rest;
-        quote! {
-            ::verin::__private::verus! {
-                #(#rest)*
-            }
-        }
-    });
+    let verus_items = parsed.verus_items;
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -2080,8 +2052,9 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
                 SpecOrd as _, SpecSub as _, View as _,
             };
 
-            #(#verus_enum_mods)*
-            #verus_rest_block
+            ::verin::__private::verus! {
+                #(#verus_items)*
+            }
         }
     })
 }
@@ -3004,13 +2977,14 @@ mod tests {
             assert!(!plain_part.contains("invariant_ensures"));
             assert!(!plain_part.contains("it . index"));
 
-            // Verus side wraps `pub enum` items in `#[allow(missing_docs, ...)]` modules.
-            assert!(verus_part.contains("mod __verin_verus_enum_Action"));
-            assert!(verus_part.contains("pub use __verin_verus_enum_Action :: Action ;"));
-            assert!(verus_part.contains("mod __verin_verus_enum_GhostEnum"));
-            assert!(!verus_part.contains("mod __verin_verus_enum_PrivateEnum"));
+            // Verus side keeps `pub enum` at caller scope with `#[doc(hidden)]` (no child module).
+            assert!(verus_part.contains("# [doc (hidden)]"));
+            assert!(verus_part.contains("pub enum Action"));
+            assert!(verus_part.contains("# [doc (hidden)] pub ghost enum GhostEnum"));
+            assert!(!verus_part.contains("mod __verin_verus_enum_"));
+            assert!(!verus_part.contains("# [doc (hidden)] enum PrivateEnum"));
 
-            // Standalone `pub enum` (empty `verus_rest`) omits empty `verus! {}` block.
+            // Standalone `pub enum` stays inside a single `verus! { ... }` block at caller scope.
             let enum_only = quote! {
                 pub enum OnlyEnum {
                     A,
@@ -3019,7 +2993,8 @@ mod tests {
             let enum_only_out = expand(&enum_only).unwrap().to_string();
             let (_, enum_only_verus) =
                 enum_only_out.split_once(":: verin :: __verin_if_verus !").unwrap();
-            assert!(enum_only_verus.contains("mod __verin_verus_enum_OnlyEnum"));
+            assert!(enum_only_verus.contains("# [doc (hidden)] pub enum OnlyEnum"));
+            assert!(!enum_only_verus.contains("mod __verin_verus_enum_"));
             assert_eq!(enum_only_verus.matches("__private :: verus !").count(), 1);
         }
 
@@ -3152,15 +3127,12 @@ mod tests {
             assert!(plain_part.contains("for i in 0 .. invariant { n += i ; }"));
             assert!(plain_part.contains("for i in 0 .. { if i == 1 { break ; } }"));
             assert!(plain_part.contains("foo (loop { break ; } , { 1 }) ;"));
-            assert!(verus_part.contains("mod __verin_verus_enum_type"));
-            assert!(verus_part.contains("pub use __verin_verus_enum_type :: r#type ;"));
-            assert!(verus_part.contains("super :: super :: CAP"));
-            assert!(verus_part.contains("super :: super :: Payload"));
-            assert!(verus_part.contains("# [cfg (false)] # [allow (missing_docs"));
-            assert!(
-                verus_part
-                    .contains("# [cfg (false)] pub use __verin_verus_enum_Disabled :: Disabled ;")
-            );
+            assert!(!verus_part.contains("mod __verin_verus_enum_"));
+            assert!(verus_part.contains("pub enum r#type"));
+            assert!(verus_part.contains("super :: CAP"));
+            assert!(verus_part.contains("super :: Payload"));
+            assert!(!verus_part.contains("super :: super :: CAP"));
+            assert!(verus_part.contains("# [doc (hidden)] # [cfg (false)] pub enum Disabled"));
 
             // Missing `;` or malformed ghost `const` errors cleanly.
             for bad_const in [
@@ -4179,9 +4151,9 @@ mod proptests {
                 prop_assert!(!s12_plain.contains("invariant_except_break"));
                 prop_assert!(!s12_plain.contains("invariant_ensures"));
                 prop_assert!(!s12_plain.contains("it . index"));
-                prop_assert!(s12_verus.contains("mod __verin_verus_enum_Act"));
-                prop_assert!(s12_verus.contains("pub use __verin_verus_enum_Act :: Act ;"));
-                prop_assert!(!s12_verus.contains("mod __verin_verus_enum_PrivAct"));
+                prop_assert!(s12_verus.contains("# [doc (hidden)] pub enum Act"));
+                prop_assert!(!s12_verus.contains("mod __verin_verus_enum_"));
+                prop_assert!(!s12_verus.contains("# [doc (hidden)] enum PrivAct"));
 
                 let only_enum = quote!(pub enum #ty_name { A });
                 let only_enum_out = expand(&only_enum).unwrap().to_string();

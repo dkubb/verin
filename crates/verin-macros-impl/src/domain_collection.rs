@@ -1100,7 +1100,9 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(scalar_map_out.contains("__verin_verus_map_Items"));
+            assert!(scalar_map_out.contains(":: verin :: __private :: verus !"));
+            assert!(scalar_map_out.contains("verus_try_new"));
+            assert!(!scalar_map_out.contains("mod __verin_verus_"));
 
             let map_bad_val_out = expand_collection_domain(
                 &vis,
@@ -1114,7 +1116,7 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!map_bad_val_out.contains("__verin_verus_map_Items"));
+            assert!(!map_bad_val_out.contains(":: verin :: __private :: verus !"));
 
             let map_out = expand_collection_domain(
                 &vis,
@@ -1129,7 +1131,7 @@ mod tests {
             )
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
-            assert!(!map_out.contains("__verin_verus_map_Items"));
+            assert!(!map_out.contains(":: verin :: __private :: verus !"));
 
             let map_no_prop = expand_collection_domain(
                 &vis,
@@ -1332,7 +1334,7 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!vec_non_builtin.contains("__verin_verus_vec_Items"));
+            assert!(!vec_non_builtin.contains(":: verin :: __private :: verus !"));
 
             let str_vec_len_distinct = expand_collection_domain(
                 &vis,
@@ -1346,7 +1348,7 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!str_vec_len_distinct.contains("__verin_verus_vec_Items"));
+            assert!(!str_vec_len_distinct.contains(":: verin :: __private :: verus !"));
 
             let str_vec_distinct_only = expand_collection_domain(
                 &vis,
@@ -1360,7 +1362,7 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!str_vec_distinct_only.contains("__verin_verus_vec_Items"));
+            assert!(!str_vec_distinct_only.contains(":: verin :: __private :: verus !"));
 
             // Generic Vec<Item>, Vec<T> + distinct/distinct_by, and BTreeMap<K, V> / BTreeMap<u32, V>.
             let gen_item: syn::Generics = syn::parse_quote!(<Item>);
@@ -1385,7 +1387,8 @@ mod tests {
             )
             .to_string();
             assert!(gen_vec_out.contains("struct Items < Item >"));
-            assert!(gen_vec_out.contains("__verin_verus_vec_Items"));
+            assert!(gen_vec_out.contains(":: verin :: __private :: verus !"));
+            assert!(!gen_vec_out.contains("mod __verin_verus_"));
             assert!(gen_vec_out.contains("reject_recursive_types (Item)"));
 
             let gen_vec_ord = expand_collection_domain(
@@ -1402,7 +1405,7 @@ mod tests {
             .to_string();
             assert!(gen_vec_ord.contains("Item : Copy"));
             assert!(gen_vec_ord.contains("Item : :: core :: cmp :: Ord"));
-            assert!(!gen_vec_ord.contains("__verin_verus_vec_Items"));
+            assert!(!gen_vec_ord.contains(":: verin :: __private :: verus !"));
 
             let gen_vec_distinct_only_ord = expand_collection_domain(
                 &vis,
@@ -1417,7 +1420,7 @@ mod tests {
             )
             .to_string();
             assert!(gen_vec_distinct_only_ord.contains("Item : :: core :: cmp :: Ord"));
-            assert!(!gen_vec_distinct_only_ord.contains("__verin_verus_vec_Items"));
+            assert!(!gen_vec_distinct_only_ord.contains(":: verin :: __private :: verus !"));
 
             let gen_vec_distinct_by = expand_collection_domain(
                 &vis,
@@ -1448,7 +1451,8 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(gen_int_map_out.contains("__verin_verus_map_Items"));
+            assert!(gen_int_map_out.contains(":: verin :: __private :: verus !"));
+            assert!(!gen_int_map_out.contains("mod __verin_verus_"));
             assert!(gen_int_map_out.contains("reject_recursive_types (Item)"));
 
             let gen_kv_map_out = expand_collection_domain(
@@ -1464,7 +1468,7 @@ mod tests {
             )
             .to_string();
             assert!(gen_kv_map_out.contains("struct Items < K , V >"));
-            assert!(!gen_kv_map_out.contains("__verin_verus_map_Items"));
+            assert!(!gen_kv_map_out.contains(":: verin :: __private :: verus !"));
         }
 
         #[test]

@@ -1500,3 +1500,78 @@ fn verus_s16_b2_warning_free_loops_and_proof_erasure() {
 
     assert_eq!(m::guarded_match_generic_and_macro(m::proof {}, m::proof {}, true), (1, 2));
 }
+
+mod verus_s16_c2_caller_scope {
+    pub const CAP: usize = 3;
+
+    pub mod child {
+        #[allow(dead_code)]
+        pub const CAP: usize = 9;
+        #[allow(dead_code)]
+        pub const LEN: usize = 1;
+
+        macro_rules! choose {
+            (self::LEN) => {
+                1usize
+            };
+            (super::LEN) => {
+                2usize
+            };
+        }
+
+        pub const SUPER_LEN_CONTROL: usize = choose!(super::LEN);
+
+        verin::verus! {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Count {
+                A([u8; choose!(self::LEN)]),
+            }
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Packet {
+                Buf([u8; super::CAP]),
+            }
+
+            #[cfg_attr(all(), cfg(any()))]
+            pub enum DisabledCondEnum {
+                Never,
+            }
+
+            #[cfg_attr(all(), cfg(all()))]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum CondAltEnum {
+                Active,
+            }
+
+            #[cfg_attr(all(), cfg(any()))]
+            pub enum CondAltEnum {
+                Inactive,
+            }
+
+            pub fn count_width() -> usize {
+                let c = Count::A([0u8; choose!(self::LEN)]);
+                match c {
+                    Count::A(buf) => buf.len(),
+                }
+            }
+
+            pub fn packet_size() -> usize {
+                let p = Packet::Buf([0u8; super::CAP]);
+                match p {
+                    Packet::Buf(buf) => buf.len(),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn verus_s16_c2_caller_scope_matches_plain_rust() {
+    assert_eq!(verus_s16_c2_caller_scope::child::SUPER_LEN_CONTROL, 2);
+    assert_eq!(verus_s16_c2_caller_scope::child::count_width(), 1);
+    assert_eq!(verus_s16_c2_caller_scope::child::packet_size(), 3);
+    assert_eq!(
+        verus_s16_c2_caller_scope::child::CondAltEnum::Active,
+        verus_s16_c2_caller_scope::child::CondAltEnum::Active,
+    );
+}

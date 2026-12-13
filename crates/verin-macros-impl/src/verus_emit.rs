@@ -12,32 +12,38 @@ use syn::{Attribute, Ident, Type, Visibility};
 use crate::bounds::UsizeBound;
 use crate::domain::NumericConstraint;
 
-/// Compute visibility for items declared inside a private child module
-/// (`mod __verin_verus_*`) so they match the enclosing item's visibility
-/// without violating `unreachable_pub` or Verus visibility rules.
-pub fn child_mod_vis(vis: &Visibility) -> TokenStream {
+/// Visibility prefix for an open specification function at caller scope:
+/// non-private items emit `#vis open`, while private items emit empty tokens
+/// because Verus private `spec fn` items are already transparent within their
+/// defining module and reject `open` without a visibility qualifier.
+pub(crate) fn open_spec_vis(vis: &Visibility) -> TokenStream {
     match vis {
-        Visibility::Public(_) => quote!(pub),
-        Visibility::Inherited => quote!(pub(super)),
+        Visibility::Public(_) => quote! { pub open },
+        Visibility::Inherited => quote! {},
+        Visibility::Restricted(r) if r.path.is_ident("self") => quote! {},
         Visibility::Restricted(r) => {
-            if r.path.is_ident("crate") {
-                quote!(pub(crate))
-            } else if r.path.is_ident("self") {
-                quote!(pub(super))
-            } else if r.path.is_ident("super") {
-                quote!(pub(in super::super))
+            let path = &r.path;
+            if r.in_token.is_some() {
+                quote! { #[allow(unreachable_pub)] pub open(in #path) }
             } else {
-                let path = &r.path;
-                match r.path.segments.first().map(|seg| seg.ident.to_string()).as_deref() {
-                    Some("crate") => quote!(pub(in #path)),
-                    Some("self") => {
-                        let rest = r.path.segments.iter().skip(1);
-                        quote!(pub(in super #(::#rest)*))
-                    }
-                    _ => quote!(pub(in super::#path)),
-                }
+                quote! { #[allow(unreachable_pub)] pub open(#path) }
             }
         }
+    }
+}
+
+/// Anonymous trait imports bringing Verus specification operators (`@`, `<`,
+/// `<=`, `+`, `-`, `*`, `/`, `%`, `[]`, etc.) into an anonymous `const _: ()`
+/// proof block without binding any type, trait, or value names in scope.
+pub(crate) fn verus_anon_trait_imports() -> TokenStream {
+    quote! {
+        #[allow(unused_imports)]
+        use ::verin::__private::vstd::prelude::{
+            ArrayAdditionalSpecFns as _, SliceAdditionalSpecFns as _, SpecAdd as _,
+            SpecBitAnd as _, SpecBitOr as _, SpecBitXor as _, SpecEuclideanMod as _,
+            SpecEuclideanOrRealDiv as _, SpecMul as _, SpecNeg as _, SpecOrd as _, SpecShl as _,
+            SpecShr as _, SpecSub as _, View as _,
+        };
     }
 }
 
@@ -249,30 +255,34 @@ fn bounds_expr(
             let min_e = min.verus_int_expr(owner);
             let max_e = max.verus_int_expr(owner);
             quote! {
-                #min_e <= (#expr as int) && (#expr as int) <= #max_e
+                #min_e <= (#expr as ::verin::__private::vstd::prelude::int)
+                    && (#expr as ::verin::__private::vstd::prelude::int) <= #max_e
             }
         }
         NumericConstraint::AtLeast(min) => {
             let min_e = min.verus_int_expr(owner);
             quote! {
-                #min_e <= (#expr as int)
+                #min_e <= (#expr as ::verin::__private::vstd::prelude::int)
             }
         }
         NumericConstraint::AtMost(max) => {
             let max_e = max.verus_int_expr(owner);
             match signedness {
                 IntSignedness::Unsigned => quote! {
-                    0 <= (#expr as int) && (#expr as int) <= #max_e
+                    0 <= (#expr as ::verin::__private::vstd::prelude::int)
+                        && (#expr as ::verin::__private::vstd::prelude::int) <= #max_e
                 },
                 IntSignedness::Signed => quote! {
-                    (#expr as int) <= #max_e
+                    (#expr as ::verin::__private::vstd::prelude::int) <= #max_e
                 },
             }
         }
         NumericConstraint::IndexBelow(n) => {
             let n_e = n.verus_usize_expr(owner);
             quote! {
-                0 <= (#expr as int) && (#expr as int) < (#n_e as int)
+                0 <= (#expr as ::verin::__private::vstd::prelude::int)
+                    && (#expr as ::verin::__private::vstd::prelude::int)
+                        < (#n_e as ::verin::__private::vstd::prelude::int)
             }
         }
     }
@@ -318,10 +328,8 @@ fn const_value_gate_stmt(
                     quote!(#m)
                 }
                 UsizeBound::Const(path) => {
-                    let lifted = crate::lift_relative_paths_for_child_mod(
-                        crate::replace_self_tokens(quote!(#path), owner),
-                    );
-                    quote!({ (#lifted as ::core::primitive::i128) - 1 })
+                    let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                    quote!({ (#resolved as ::core::primitive::i128) - 1 })
                 }
             };
             (quote!(#zero), hi)
@@ -390,9 +398,8 @@ pub fn emit_numeric_verus(
     try_new_map: &TokenStream,
     widens_to: &[Type],
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
+    let anon_traits = verus_anon_trait_imports();
     let nonzero_prim = extract_nonzero_primitive(inner_ty);
     let (
         spec_inner_val,
@@ -425,12 +432,12 @@ pub fn emit_numeric_verus(
     let base_inv_on_inner = bounds_expr(name, constraint, signedness, &spec_inner_val);
     let base_inv_on_refined = bounds_expr(name, constraint, signedness, &spec_refined_val);
     let inv_on_inner = if nonzero_prim.is_some() {
-        quote! { (#base_inv_on_inner) && ((#spec_inner_val as int) != 0) }
+        quote! { (#base_inv_on_inner) && ((#spec_inner_val as ::verin::__private::vstd::prelude::int) != 0) }
     } else {
         base_inv_on_inner
     };
     let inv_on_refined = if nonzero_prim.is_some() {
-        quote! { (#base_inv_on_refined) && ((#spec_refined_val as int) != 0) }
+        quote! { (#base_inv_on_refined) && ((#spec_refined_val as ::verin::__private::vstd::prelude::int) != 0) }
     } else {
         base_inv_on_refined
     };
@@ -455,34 +462,31 @@ pub fn emit_numeric_verus(
     let base_bounds_on_ref_out = bounds_expr(name, constraint, signedness, &spec_ref_out_val);
     let base_bounds_on_val_out = bounds_expr(name, constraint, signedness, &spec_val_out_val);
     let bounds_on_ref_out = if nonzero_prim.is_some() {
-        quote! { (#base_bounds_on_ref_out) && ((#spec_ref_out_val as int) != 0) }
+        quote! { (#base_bounds_on_ref_out) && ((#spec_ref_out_val as ::verin::__private::vstd::prelude::int) != 0) }
     } else {
         base_bounds_on_ref_out
     };
     let bounds_on_val_out = if nonzero_prim.is_some() {
-        quote! { (#base_bounds_on_val_out) && ((#spec_val_out_val as int) != 0) }
+        quote! { (#base_bounds_on_val_out) && ((#spec_val_out_val as ::verin::__private::vstd::prelude::int) != 0) }
     } else {
         base_bounds_on_val_out
     };
 
-    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
-    let mod_pred_ty = crate::lift_relative_paths_for_child_mod(pred_ty.clone());
     let verus_widen = match widens_to {
         [] => quote! {},
         [single] => {
-            let mod_single = crate::lift_relative_paths_for_child_mod(quote!(#single));
             quote! {
                 /// Verified zero-cost widening into the declared target domain type.
                 #[inline]
                 #[must_use]
-                #mvis fn widen(self) -> (out: #mod_single)
+                #vis fn widen(self) -> (out: #single)
                     ensures
                         out@ == self@,
                 {
                     proof {
-                        use_type_invariant(&self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(&self);
                     }
-                    <#mod_single>::__verin_from_refined(::verin::Refined::weaken(self.0))
+                    <#single>::__verin_from_refined(::verin::Refined::weaken(self.0))
                 }
             }
         }
@@ -490,19 +494,18 @@ pub fn emit_numeric_verus(
             let mut methods = Vec::new();
             for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
                 if let Some(fn_name) = fn_name {
-                    let mod_target = crate::lift_relative_paths_for_child_mod(quote!(#target));
                     methods.push(quote! {
                         /// Verified zero-cost widening into a declared target domain type.
                         #[inline]
                         #[must_use]
-                        #mvis fn #fn_name(self) -> (out: #mod_target)
+                        #vis fn #fn_name(self) -> (out: #target)
                             ensures
                                 out@ == self@,
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
-                            <#mod_target>::__verin_from_refined(::verin::Refined::weaken(self.0))
+                            <#target>::__verin_from_refined(::verin::Refined::weaken(self.0))
                         }
                     });
                 }
@@ -519,26 +522,26 @@ pub fn emit_numeric_verus(
                 /// Verified panic-free shared indexing into `[T; N]`.
                 #[inline]
                 #[must_use]
-                #mvis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
+                #vis const fn get_from<'a, T>(&self, array: &'a [T; #n]) -> (out: &'a T)
                     ensures
-                        0 <= self@ && self@ < (#n_expr as int),
+                        0 <= self@ && self@ < (#n_expr as ::verin::__private::vstd::prelude::int),
                         *out == array[self@],
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     ::verin::Refined::get_from(&self.0, array)
                 }
 
                 /// Verified panic-free in-place element update in `[T; N]`.
                 #[inline]
-                #mvis fn set_in<T>(&self, array: &mut [T; #n], value: T)
+                #vis fn set_in<T>(&self, array: &mut [T; #n], value: T)
                     ensures
-                        0 <= self@ && self@ < (#n_expr as int),
-                        final(array)@ == old(array)@.update(self@, value),
+                        0 <= self@ && self@ < (#n_expr as ::verin::__private::vstd::prelude::int),
+                        final(array)@ == ::verin::__private::vstd::prelude::old(array)@.update(self@, value),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     ::verin::Refined::set_in(&self.0, array, value);
                 }
@@ -546,19 +549,20 @@ pub fn emit_numeric_verus(
                 /// Verified checked addition preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #mvis const fn checked_add(self, rhs: usize) -> (out: ::core::option::Option<Self>)
+                #vis const fn checked_add(self, rhs: ::core::primitive::usize) -> (out: ::core::option::Option<Self>)
                     ensures
                         out matches ::core::option::Option::Some(res) #imp (
-                            res@ == self@ + (rhs as int)
+                            res@ == self@ + (rhs as ::verin::__private::vstd::prelude::int)
                             && 0 <= res@
-                            && res@ < (#n_expr as int)
+                            && res@ < (#n_expr as ::verin::__private::vstd::prelude::int)
                         ),
                         out matches ::core::option::Option::None #imp (
-                            self@ + (rhs as int) >= (#n_expr as int)
+                            self@ + (rhs as ::verin::__private::vstd::prelude::int)
+                                >= (#n_expr as ::verin::__private::vstd::prelude::int)
                         ),
                 {
                     proof {
-                        use_type_invariant(&self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(&self);
                     }
                     match ::verin::Refined::checked_add(self.0, rhs) {
                         ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
@@ -569,19 +573,19 @@ pub fn emit_numeric_verus(
                 /// Verified checked subtraction preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #mvis const fn checked_sub(self, rhs: usize) -> (out: ::core::option::Option<Self>)
+                #vis const fn checked_sub(self, rhs: ::core::primitive::usize) -> (out: ::core::option::Option<Self>)
                     ensures
                         out matches ::core::option::Option::Some(res) #imp (
-                            res@ == self@ - (rhs as int)
+                            res@ == self@ - (rhs as ::verin::__private::vstd::prelude::int)
                             && 0 <= res@
-                            && res@ < (#n_expr as int)
+                            && res@ < (#n_expr as ::verin::__private::vstd::prelude::int)
                         ),
                         out matches ::core::option::Option::None #imp (
-                            self@ < (rhs as int)
+                            self@ < (rhs as ::verin::__private::vstd::prelude::int)
                         ),
                 {
                     proof {
-                        use_type_invariant(&self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(&self);
                     }
                     match ::verin::Refined::checked_sub(self.0, rhs) {
                         ::core::option::Option::Some(idx) => ::core::option::Option::Some(Self(idx)),
@@ -645,7 +649,7 @@ pub fn emit_numeric_verus(
                         out@ == self@,
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self(self.0)
                 }
@@ -664,17 +668,18 @@ pub fn emit_numeric_verus(
                     /// be non-zero and satisfy the domain invariant at the call site.
                     #[inline]
                     #[must_use]
-                    #mvis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> (out: Self)
+                    #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> (out: Self)
                         requires
-                            (#const_param as int) != 0,
+                            (#const_param as ::verin::__private::vstd::prelude::int) != 0,
                             #bounds_on_n,
                         ensures
-                            out@ == (#const_param as int),
-                            (#const_param as int) != 0,
+                            out@ == (#const_param as ::verin::__private::vstd::prelude::int),
+                            (#const_param as ::verin::__private::vstd::prelude::int) != 0,
                             #bounds_on_n,
                     {
+                        #nonzero_broadcast
                         #const_gate_stmt
-                        let nz: #mod_inner_ty =
+                        let nz: #inner_ty =
                             match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
                                 ::core::option::Option::Some(v) => v,
                                 ::core::option::Option::None => {
@@ -688,7 +693,7 @@ pub fn emit_numeric_verus(
                                     {}
                                 }
                             };
-                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(nz) {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(nz) {
                             ::core::result::Result::Ok(refined) => Self(refined),
                             ::core::result::Result::Err(_) => {
                                 proof {
@@ -709,15 +714,15 @@ pub fn emit_numeric_verus(
                     /// satisfy the domain invariant at the call site.
                     #[inline]
                     #[must_use]
-                    #mvis const fn const_new<const #const_param: #mod_inner_ty>() -> (out: Self)
+                    #vis const fn const_new<const #const_param: #inner_ty>() -> (out: Self)
                         requires
                             #bounds_on_n,
                         ensures
-                            out@ == (#const_param as int),
+                            out@ == (#const_param as ::verin::__private::vstd::prelude::int),
                             #bounds_on_n,
                     {
                         #const_gate_stmt
-                        match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::const_try_new(#const_param) {
+                        match ::verin::Refined::<#inner_ty, #pred_ty>::const_try_new(#const_param) {
                             ::core::result::Result::Ok(refined) => Self(refined),
                             ::core::result::Result::Err(_) => {
                                 proof {
@@ -736,7 +741,7 @@ pub fn emit_numeric_verus(
         });
 
     let try_new_nonzero_ensures = if nonzero_prim.is_some() {
-        quote! { && ((#spec_raw_val as int) != 0) }
+        quote! { && ((#spec_raw_val as ::verin::__private::vstd::prelude::int) != 0) }
     } else {
         quote! {}
     };
@@ -749,61 +754,58 @@ pub fn emit_numeric_verus(
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
             }
 
-            #[allow(non_snake_case, unused_imports, unreachable_pub)]
-            mod #mod_name {
-                use super::*;
-                use ::verin::__private::vstd::laws_eq::group_laws_eq;
-                use ::verin::__private::vstd::prelude::*;
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
-                    #nonzero_broadcast
-
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExDomainErr(#err_name);
 
                     #verified_clone_impl
 
-                    impl View for #name {
-                        type V = int;
+                    impl ::verin::__private::vstd::view::View for #name {
+                        type V = ::verin::__private::vstd::prelude::int;
 
-                        closed spec fn view(&self) -> int {
-                            #spec_inner_val as int
+                        closed spec fn view(&self) -> ::verin::__private::vstd::prelude::int {
+                            #spec_inner_val as ::verin::__private::vstd::prelude::int
                         }
                     }
 
                     #[allow(clippy::same_name_method)]
                     impl #name {
                         #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
+                        spec fn verin_type_invariant(self) -> ::core::primitive::bool {
                             #inv_on_inner
                         }
 
                         /// Internal Z3-checked constructor for zero-cost `widens_to`.
                         #[doc(hidden)]
                         #[inline]
-                        #mvis fn __verin_from_refined(
-                            refined: ::verin::Refined<#mod_inner_ty, #mod_pred_ty>,
+                        #vis fn __verin_from_refined(
+                            refined: ::verin::Refined<#inner_ty, #pred_ty>,
                         ) -> (out: Self)
                             requires
                                 #inv_on_refined,
                             ensures
-                                out@ == (#spec_refined_val as int),
+                                out@ == (#spec_refined_val as ::verin::__private::vstd::prelude::int),
                         {
+                            #nonzero_broadcast
                             Self(refined)
                         }
 
                         /// Validate `raw` against the domain invariant and construct `Self`.
                         #[inline]
-                        #mvis const fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #vis const fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
-                                    res@ == (#spec_raw_val as int)
+                                    res@ == (#spec_raw_val as ::verin::__private::vstd::prelude::int)
                                     && (#bounds_on_raw)
                                     #try_new_nonzero_ensures
                                 ),
                                 out matches ::core::result::Result::Err(_) #imp !(#bounds_on_raw),
                         {
+                            #nonzero_broadcast
                             #try_new_map
                         }
 
@@ -813,13 +815,14 @@ pub fn emit_numeric_verus(
                         /// the carried `#[verifier::type_invariant]` bounds to Z3.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
+                        #vis const fn as_inner(&self) -> (out: &#inner_ty)
                             ensures
-                                (#spec_ref_out_val as int) == self@,
+                                (#spec_ref_out_val as ::verin::__private::vstd::prelude::int) == self@,
                                 #bounds_on_ref_out,
                         {
                             proof {
-                                use_type_invariant(self);
+                                #nonzero_broadcast
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             ::verin::Refined::as_inner(&self.0)
                         }
@@ -827,13 +830,14 @@ pub fn emit_numeric_verus(
                         /// Consume this domain value and return the underlying carrier.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
+                        #vis fn into_inner(self) -> (out: #inner_ty)
                             ensures
-                                (#spec_val_out_val as int) == self@,
+                                (#spec_val_out_val as ::verin::__private::vstd::prelude::int) == self@,
                                 #bounds_on_val_out,
                         {
                             proof {
-                                use_type_invariant(&self);
+                                #nonzero_broadcast
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             ::verin::Refined::into_inner(self.0)
                         }
@@ -842,7 +846,7 @@ pub fn emit_numeric_verus(
                         #extra_verus_methods
                     }
                 }
-            }
+            };
 
             #extra_plain_verus_companion
         }
@@ -854,7 +858,8 @@ fn derive_ends_with(path: &syn::Path, target: &str) -> bool {
 }
 
 fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
-    if crate::parse_util::classify_builtin_attr(attr.path()) != crate::parse_util::BuiltinAttr::Derive
+    if crate::parse_util::classify_builtin_attr(attr.path())
+        != crate::parse_util::BuiltinAttr::Derive
     {
         return None;
     }
@@ -1002,9 +1007,8 @@ pub fn emit_model_verus(
     into_parts_ret: &TokenStream,
     into_parts_body: &TokenStream,
 ) -> TokenStream {
-    let verus_mod = format_ident!("__verin_verus_model_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
+    let anon_traits = verus_anon_trait_imports();
     let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
     let mut reserved = field_names.clone();
@@ -1034,45 +1038,28 @@ pub fn emit_model_verus(
     let spec_inv_ident = crate::model::fresh_local("spec_invariant", &method_reserved);
     method_reserved.insert(crate::unraw_ident(&spec_inv_ident));
     let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &method_reserved);
-    let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &reserved);
-    let expected_tags_fn = crate::model::fresh_local("__verin_spec_expected_err_tags", &reserved);
+    method_reserved.insert(crate::unraw_ident(&type_inv_ident));
+    let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &method_reserved);
+    method_reserved.insert(crate::unraw_ident(&err_tag_fn));
+    let expected_tags_fn =
+        crate::model::fresh_local("__verin_spec_expected_err_tags", &method_reserved);
     let matches_fn = crate::model::fresh_local("__verin_matches", &reserved);
     let push_step_fn = crate::model::fresh_local("__verin_push_step", &reserved);
 
-    let mod_field_tys: Vec<TokenStream> = field_tys
-        .iter()
-        .map(|ty| {
-            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(quote!(#ty), name))
-        })
-        .collect();
-    let mod_into_parts_ret = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-        into_parts_ret.clone(),
-        name,
-    ));
-    let mod_exec_exprs: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-                c.exec_expr.clone(),
-                name,
-            ))
-        })
-        .collect();
-    let mod_spec_exprs: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| {
-            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-                c.spec_expr.clone(),
-                name,
-            ))
-        })
-        .collect();
+    let mod_field_tys: Vec<TokenStream> =
+        field_tys.iter().map(|ty| crate::replace_self_tokens(quote!(#ty), name)).collect();
+    let mod_into_parts_ret = crate::replace_self_tokens(into_parts_ret.clone(), name);
+    let mod_exec_exprs: Vec<TokenStream> =
+        checks.iter().map(|c| crate::replace_self_tokens(c.exec_expr.clone(), name)).collect();
+    let mod_spec_exprs: Vec<TokenStream> =
+        checks.iter().map(|c| crate::replace_self_tokens(c.spec_expr.clone(), name)).collect();
 
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let open_vis = open_spec_vis(vis);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
     } else {
-        mvis.clone()
+        quote! { #vis }
     };
 
     let spec_getter_fns: Vec<TokenStream> = field_idents
@@ -1115,12 +1102,12 @@ pub fn emit_model_verus(
         .enumerate()
         .map(|(idx, f)| {
             let variant = &f.variant;
-            quote! { #err_name::#variant(_) => #idx as int, }
+            quote! { #err_name::#variant(_) => #idx as ::verin::__private::vstd::prelude::int, }
         })
         .collect();
     err_tag_arms.extend((field_tag_base..).zip(checks.iter()).map(|(tag, c)| {
         let variant = c.variant;
-        quote! { #err_name::#variant => #tag as int, }
+        quote! { #err_name::#variant => #tag as ::verin::__private::vstd::prelude::int, }
     }));
 
     let spec_field_tag_steps: Vec<TokenStream> = field_inv_on_args
@@ -1128,7 +1115,11 @@ pub fn emit_model_verus(
         .enumerate()
         .map(|(idx, inv)| {
             quote! {
-                let #tags_ident = if !(#inv) { #tags_ident.push(#idx as int) } else { #tags_ident };
+                let #tags_ident = if !(#inv) {
+                    #tags_ident.push(#idx as ::verin::__private::vstd::prelude::int)
+                } else {
+                    #tags_ident
+                };
             }
         })
         .collect();
@@ -1136,33 +1127,42 @@ pub fn emit_model_verus(
         .zip(check_inv_on_args.iter())
         .map(|(tag, inv)| {
             quote! {
-                let #tags_ident = if !(#inv) { #tags_ident.push(#tag as int) } else { #tags_ident };
+                let #tags_ident = if !(#inv) {
+                    #tags_ident.push(#tag as ::verin::__private::vstd::prelude::int)
+                } else {
+                    #tags_ident
+                };
             }
         })
         .collect();
-    let spec_expected_tags_body =
-        match (spec_field_tag_steps.is_empty(), spec_check_tag_steps.is_empty()) {
-            (false, false) => quote! {
-                let #tags_ident: Seq<int> = Seq::empty();
-                #(#spec_field_tag_steps)*
-                if #tags_ident.len() > 0 {
-                    #tags_ident
-                } else {
-                    #(#spec_check_tag_steps)*
-                    #tags_ident
-                }
-            },
-            (false, true) => quote! {
-                let #tags_ident: Seq<int> = Seq::empty();
-                #(#spec_field_tag_steps)*
+    let spec_expected_tags_body = match (
+        spec_field_tag_steps.is_empty(),
+        spec_check_tag_steps.is_empty(),
+    ) {
+        (false, false) => quote! {
+            let #tags_ident: ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int> =
+                ::verin::__private::vstd::seq::Seq::empty();
+            #(#spec_field_tag_steps)*
+            if #tags_ident.len() > 0 {
                 #tags_ident
-            },
-            (true, _) => quote! {
-                let #tags_ident: Seq<int> = Seq::empty();
+            } else {
                 #(#spec_check_tag_steps)*
                 #tags_ident
-            },
-        };
+            }
+        },
+        (false, true) => quote! {
+            let #tags_ident: ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int> =
+                ::verin::__private::vstd::seq::Seq::empty();
+            #(#spec_field_tag_steps)*
+            #tags_ident
+        },
+        (true, _) => quote! {
+            let #tags_ident: ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int> =
+                ::verin::__private::vstd::seq::Seq::empty();
+            #(#spec_check_tag_steps)*
+            #tags_ident
+        },
+    };
 
     let err_item_ident = crate::fresh_hygienic_ident("__verin_err", &reserved);
     let field_exec_fast: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_fast).collect();
@@ -1187,11 +1187,11 @@ pub fn emit_model_verus(
             let variant = c.variant;
             quote! {
                 if !(#exec)(#(&#arg_idents),*) {
-                    #tags_ident = self::#push_step_fn(
+                    #tags_ident = #push_step_fn(
                         &mut #collector_ident,
                         #err_name::#variant,
                         #tags_ident,
-                        Ghost(#tag as int),
+                        #tag,
                     );
                 }
             }
@@ -1225,13 +1225,13 @@ pub fn emit_model_verus(
                 #[doc = #doc]
                 #[inline]
                 #[must_use]
-                #mvis const fn #ident(&self) -> (#out_ident: &#ty)
+                #vis const fn #ident(&self) -> (#out_ident: &#ty)
                     ensures
                         *#out_ident == self.#spec_fn(),
                         self.#spec_inv_ident(),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     &self.#ident
                 }
@@ -1248,8 +1248,8 @@ pub fn emit_model_verus(
     } else {
         quote! {
             /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
-            #mvis open spec fn spec_err_tag(err: Self) -> int {
-                self::#err_tag_fn(err)
+            #open_vis spec fn spec_err_tag(err: Self) -> ::verin::__private::vstd::prelude::int {
+                #name::#err_tag_fn(err)
             }
         }
     };
@@ -1258,8 +1258,10 @@ pub fn emit_model_verus(
     } else {
         quote! {
             /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
-            #mvis open spec fn spec_expected_err_tags(#(#arg_idents: #mod_field_tys),*) -> Seq<int> {
-                self::#expected_tags_fn(#(#arg_idents),*)
+            #open_vis spec fn spec_expected_err_tags(
+                #(#arg_idents: #mod_field_tys),*
+            ) -> ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int> {
+                #name::#expected_tags_fn(#(#arg_idents),*)
             }
         }
     };
@@ -1292,7 +1294,11 @@ pub fn emit_model_verus(
                         ),)*
                 {
                     proof {
-                        use_type_invariant(self);
+                        broadcast use {
+                            ::verin::__private::vstd::laws_eq::group_laws_eq,
+                            ::verin::__private::vstd::std_specs::btree::group_btree_axioms,
+                        };
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self {
                         #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
@@ -1315,77 +1321,61 @@ pub fn emit_model_verus(
                     #[doc(hidden)]
                     #seal_ident: ::verin::__private::ModelSeal,
                 }
+
+                /// Domain validation error returned when constructing this model.
+                #[doc(hidden)]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
+                #vis enum #err_name {
+                    #(#err_variants)*
+                }
             }
 
-            #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
-            mod #verus_mod {
-                use super::*;
-                use ::verin::__private::vstd::laws_eq::group_laws_eq;
-                use ::verin::__private::vstd::prelude::*;
-                use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
-                    broadcast use {
-                        group_laws_eq,
-                        group_btree_axioms,
-                    };
-
-                    /// Domain validation error returned when constructing this model.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                    #[allow(clippy::exhaustive_enums)]
-                    #mvis enum #err_name {
-                        #(#err_variants)*
-                    }
-
-                    /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
-                    #mvis open spec fn #err_tag_fn(err: #err_name) -> int {
-                        match err {
-                            #(#err_tag_arms)*
-                        }
-                    }
-
-                    /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
-                    #mvis open spec fn #expected_tags_fn(#(#arg_idents: #mod_field_tys),*) -> Seq<int> {
-                        #spec_expected_tags_body
-                    }
-
-                    #err_spec_impl
-
                     #[verifier::opaque]
                     spec fn #matches_fn(
-                        c: Seq<#err_name>,
-                        trunc: bool,
-                        limit: int,
-                        tags: Seq<int>,
-                    ) -> bool {
-                        c.len() == (if tags.len() <= limit { tags.len() as int } else { limit })
+                        c: ::verin::__private::vstd::seq::Seq<#err_name>,
+                        trunc: ::core::primitive::bool,
+                        limit: ::verin::__private::vstd::prelude::int,
+                        tags: ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>,
+                    ) -> ::core::primitive::bool {
+                        c.len() == (if tags.len() <= limit {
+                            tags.len() as ::verin::__private::vstd::prelude::int
+                        } else {
+                            limit
+                        })
                         && trunc == (tags.len() > limit)
-                        && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < c.len() #imp (
-                            self::#err_tag_fn(#[trigger] c[#k_ident]) == tags[#k_ident]
-                        ))
+                        && (forall|#k_ident: ::verin::__private::vstd::prelude::int|
+                            0 <= #k_ident && #k_ident < c.len() #imp (
+                                #name::#err_tag_fn(#[trigger] c[#k_ident]) == tags[#k_ident]
+                            )
+                        )
                     }
 
                     #[inline]
                     fn #push_step_fn(
                         collector: &mut ::verin::ValidationCollector<#err_name>,
                         err: #err_name,
-                        tags: Ghost<Seq<int>>,
-                        tag: Ghost<int>,
-                    ) -> (out: Ghost<Seq<int>>)
+                        tags: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>>,
+                        tag: ::core::primitive::usize,
+                    ) -> (out: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>>)
                         requires
-                            old(collector).spec_wf(),
-                            self::#err_tag_fn(err) == tag@,
-                            self::#matches_fn(
-                                old(collector)@,
-                                old(collector).spec_truncated(),
-                                old(collector).spec_limit(),
+                            ::verin::__private::vstd::prelude::old(collector).spec_wf(),
+                            #name::#err_tag_fn(err) == (tag as ::verin::__private::vstd::prelude::int),
+                            #matches_fn(
+                                ::verin::__private::vstd::prelude::old(collector)@,
+                                ::verin::__private::vstd::prelude::old(collector).spec_truncated(),
+                                ::verin::__private::vstd::prelude::old(collector).spec_limit(),
                                 tags@,
                             ),
                         ensures
                             final(collector).spec_wf(),
-                            final(collector).spec_limit() == old(collector).spec_limit(),
-                            out@ == tags@.push(tag@),
-                            self::#matches_fn(
+                            final(collector).spec_limit() == ::verin::__private::vstd::prelude::old(collector).spec_limit(),
+                            out@ == tags@.push(tag as ::verin::__private::vstd::prelude::int),
+                            #matches_fn(
                                 final(collector)@,
                                 final(collector).spec_truncated(),
                                 final(collector).spec_limit(),
@@ -1396,28 +1386,49 @@ pub fn emit_model_verus(
                         proof {
                             reveal(#matches_fn);
                         }
-                        Ghost(tags@.push(tag@))
+                        {
+                            use ::verin::__private::vstd::prelude::Ghost;
+                            Ghost(tags@.push(tag as ::verin::__private::vstd::prelude::int))
+                        }
                     }
+
+                    #err_spec_impl
 
                     #verified_clone_impl
 
                     impl #name {
                         #(#spec_getter_fns)*
 
+                        /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
+                        #[doc(hidden)]
+                        #open_vis spec fn #err_tag_fn(err: #err_name) -> ::verin::__private::vstd::prelude::int {
+                            match err {
+                                #(#err_tag_arms)*
+                            }
+                        }
+
+                        /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
+                        #[doc(hidden)]
+                        #open_vis spec fn #expected_tags_fn(
+                            #(#arg_idents: #mod_field_tys),*
+                        ) -> ::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int> {
+                            #spec_expected_tags_body
+                        }
+
                         /// Combined field and cross-field specification invariant for this model.
-                        #mvis open spec fn #spec_inv_ident(&self) -> bool {
+                        #open_vis spec fn #spec_inv_ident(&self) -> ::core::primitive::bool {
                             #(#inv_on_self_spec_getters &&)* true
                         }
 
                         #[verifier::type_invariant]
-                        spec fn #type_inv_ident(self) -> bool {
+                        spec fn #type_inv_ident(self) -> ::core::primitive::bool {
                             #(#inv_on_self_fields &&)* true
                         }
 
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
-                        #mvis fn try_new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
+                        #vis fn try_new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
                             ensures
                                 #out_ident matches ::core::result::Result::Ok(#res_ident) #imp (
                                     #(#res_ident.#spec_getters() == #arg_idents &&)*
@@ -1426,9 +1437,9 @@ pub fn emit_model_verus(
                                 ),
                                 #out_ident matches ::core::result::Result::Err(#err_item_ident) #imp (
                                     !(#(#inv_on_args &&)* true)
-                                    && self::#expected_tags_fn(#(#arg_idents),*).len() > 0
-                                    && self::#err_tag_fn(#err_item_ident)
-                                        == self::#expected_tags_fn(#(#arg_idents),*)[0]
+                                    && Self::#expected_tags_fn(#(#arg_idents),*).len() > 0
+                                    && Self::#err_tag_fn(#err_item_ident)
+                                        == Self::#expected_tags_fn(#(#arg_idents),*)[0]
                                 ),
                         {
                             #(#field_exec_fast)*
@@ -1442,7 +1453,7 @@ pub fn emit_model_verus(
                         /// Exhaustive Z3-verified constructor collecting all failing
                         /// field constraints or cross-field invariants into a non-empty bounded [`::verin::ValidationReport`].
                         #[inline]
-                        #mvis fn try_new_all(
+                        #vis fn try_new_all(
                             #(#arg_idents: #mod_field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
@@ -1453,25 +1464,27 @@ pub fn emit_model_verus(
                                 ),
                                 #out_ident matches ::core::result::Result::Err(#err_rep_ident) #imp (
                                     #err_rep_ident@.len() >= 1
-                                    && #err_rep_ident@.len() <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
+                                    && #err_rep_ident@.len() <= (::verin::DEFAULT_MAX_REPORT_ERRORS as ::verin::__private::vstd::prelude::int)
                                     && #err_rep_ident@.len() == (
-                                        if self::#expected_tags_fn(#(#arg_idents),*).len()
-                                            <= (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
+                                        if Self::#expected_tags_fn(#(#arg_idents),*).len()
+                                            <= (::verin::DEFAULT_MAX_REPORT_ERRORS as ::verin::__private::vstd::prelude::int)
                                         {
-                                            self::#expected_tags_fn(#(#arg_idents),*).len() as int
+                                            Self::#expected_tags_fn(#(#arg_idents),*).len() as ::verin::__private::vstd::prelude::int
                                         } else {
-                                            ::verin::DEFAULT_MAX_REPORT_ERRORS as int
+                                            ::verin::DEFAULT_MAX_REPORT_ERRORS as ::verin::__private::vstd::prelude::int
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        self::#expected_tags_fn(#(#arg_idents),*).len()
-                                            > (::verin::DEFAULT_MAX_REPORT_ERRORS as int)
+                                        Self::#expected_tags_fn(#(#arg_idents),*).len()
+                                            > (::verin::DEFAULT_MAX_REPORT_ERRORS as ::verin::__private::vstd::prelude::int)
                                     )
                                     && !(#(#inv_on_args &&)* true)
-                                    && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
-                                            == self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
-                                    ))
+                                    && (forall|#k_ident: ::verin::__private::vstd::prelude::int|
+                                        0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
+                                            Self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
+                                                == Self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
+                                        )
+                                    )
                                 ),
                         {
                             Self::try_new_all_capped(
@@ -1482,8 +1495,8 @@ pub fn emit_model_verus(
 
                         /// Exhaustive Z3-verified constructor with an explicit error cap.
                         #[inline]
-                        #mvis fn try_new_all_capped(
-                            #max_errors_ident: usize,
+                        #vis fn try_new_all_capped(
+                            #max_errors_ident: ::core::primitive::usize,
                             #(#arg_idents: #mod_field_tys),*
                         ) -> (#out_ident: ::core::result::Result<Self, ::verin::ValidationReport<#err_name>>)
                             ensures
@@ -1494,35 +1507,54 @@ pub fn emit_model_verus(
                                 ),
                                 #out_ident matches ::core::result::Result::Err(#err_rep_ident) #imp (
                                     #err_rep_ident@.len() >= 1
-                                    && #err_rep_ident@.len() <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
+                                    && #err_rep_ident@.len() <= (
+                                        if #max_errors_ident >= 1 {
+                                            #max_errors_ident as ::verin::__private::vstd::prelude::int
+                                        } else {
+                                            1int
+                                        }
+                                    )
                                     && #err_rep_ident@.len() == (
-                                        if self::#expected_tags_fn(#(#arg_idents),*).len()
-                                            <= (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
+                                        if Self::#expected_tags_fn(#(#arg_idents),*).len()
+                                            <= (if #max_errors_ident >= 1 {
+                                                #max_errors_ident as ::verin::__private::vstd::prelude::int
+                                            } else {
+                                                1int
+                                            })
                                         {
-                                            self::#expected_tags_fn(#(#arg_idents),*).len() as int
+                                            Self::#expected_tags_fn(#(#arg_idents),*).len() as ::verin::__private::vstd::prelude::int
                                         } else if #max_errors_ident >= 1 {
-                                            #max_errors_ident as int
+                                            #max_errors_ident as ::verin::__private::vstd::prelude::int
                                         } else {
                                             1int
                                         }
                                     )
                                     && #err_rep_ident.spec_is_truncated() == (
-                                        self::#expected_tags_fn(#(#arg_idents),*).len()
-                                            > (if #max_errors_ident >= 1 { #max_errors_ident as int } else { 1int })
+                                        Self::#expected_tags_fn(#(#arg_idents),*).len()
+                                            > (if #max_errors_ident >= 1 {
+                                                #max_errors_ident as ::verin::__private::vstd::prelude::int
+                                            } else {
+                                                1int
+                                            })
                                     )
                                     && !(#(#inv_on_args &&)* true)
-                                    && (forall|#k_ident: int| 0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
-                                        self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
-                                            == self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
-                                    ))
+                                    && (forall|#k_ident: ::verin::__private::vstd::prelude::int|
+                                        0 <= #k_ident && #k_ident < #err_rep_ident@.len() #imp (
+                                            Self::#err_tag_fn(#[trigger] #err_rep_ident@[#k_ident])
+                                                == Self::#expected_tags_fn(#(#arg_idents),*)[#k_ident]
+                                        )
+                                    )
                                 ),
                         {
                             let mut #collector_ident = ::verin::ValidationCollector::<#err_name>::with_limit(
                                 #max_errors_ident,
                             );
-                            let mut #tags_ident: Ghost<Seq<int>> = Ghost(Seq::empty());
+                            let mut #tags_ident: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>> = {
+                                use ::verin::__private::vstd::prelude::Ghost;
+                                Ghost(::verin::__private::vstd::seq::Seq::empty())
+                            };
                             proof {
-                                assert(self::#matches_fn(
+                                assert(#matches_fn(
                                     #collector_ident@,
                                     #collector_ident.spec_truncated(),
                                     #collector_ident.spec_limit(),
@@ -1551,21 +1583,19 @@ pub fn emit_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
+                        #vis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,
                                 self.#spec_inv_ident(),
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             #into_parts_body
                         }
                     }
                 }
-            }
-
-            #vis use #verus_mod::#err_name;
+            };
         }
     }
 }
@@ -1585,18 +1615,10 @@ pub fn emit_composite_model_verus(
     into_parts_ret: &TokenStream,
     into_parts_body: &TokenStream,
 ) -> TokenStream {
-    let verus_mod = format_ident!("__verin_verus_model_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
-    let mod_field_tys: Vec<TokenStream> = field_tys
-        .iter()
-        .map(|ty| {
-            crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(quote!(#ty), name))
-        })
-        .collect();
-    let mod_into_parts_ret = crate::lift_relative_paths_for_child_mod(crate::replace_self_tokens(
-        into_parts_ret.clone(),
-        name,
-    ));
+    let anon_traits = verus_anon_trait_imports();
+    let mod_field_tys: Vec<TokenStream> =
+        field_tys.iter().map(|ty| crate::replace_self_tokens(quote!(#ty), name)).collect();
+    let mod_into_parts_ret = crate::replace_self_tokens(into_parts_ret.clone(), name);
 
     let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
@@ -1618,7 +1640,7 @@ pub fn emit_composite_model_verus(
     let spec_vis = if emit_verified_clone {
         quote! { pub }
     } else {
-        mvis.clone()
+        quote! { #vis }
     };
 
     let spec_getter_fns: Vec<TokenStream> = field_idents
@@ -1646,12 +1668,12 @@ pub fn emit_composite_model_verus(
                 #[doc = #doc]
                 #[inline]
                 #[must_use]
-                #mvis const fn #ident(&self) -> (#out_ident: &#ty)
+                #vis const fn #ident(&self) -> (#out_ident: &#ty)
                     ensures
                         *#out_ident == self.#spec_fn(),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     &self.#ident
                 }
@@ -1677,7 +1699,11 @@ pub fn emit_composite_model_verus(
                         ),)*
                 {
                     proof {
-                        use_type_invariant(self);
+                        broadcast use {
+                            ::verin::__private::vstd::laws_eq::group_laws_eq,
+                            ::verin::__private::vstd::std_specs::btree::group_btree_axioms,
+                        };
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self {
                         #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
@@ -1702,26 +1728,17 @@ pub fn emit_composite_model_verus(
                 }
             }
 
-            #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
-            mod #verus_mod {
-                use super::*;
-                use ::verin::__private::vstd::laws_eq::group_laws_eq;
-                use ::verin::__private::vstd::prelude::*;
-                use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
-                    broadcast use {
-                        group_laws_eq,
-                        group_btree_axioms,
-                    };
-
                     #verified_clone_impl
 
                     impl #name {
                         #(#spec_getter_fns)*
 
                         #[verifier::type_invariant]
-                        spec fn #type_inv_ident(self) -> bool {
+                        spec fn #type_inv_ident(self) -> ::core::primitive::bool {
                             true
                         }
 
@@ -1730,7 +1747,7 @@ pub fn emit_composite_model_verus(
                         #[inline]
                         #[must_use]
                         #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-                        #mvis const fn new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: Self)
+                        #vis const fn new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: Self)
                             ensures
                                 #(#out_ident.#spec_getters() == #arg_idents &&)*
                                 true,
@@ -1746,18 +1763,18 @@ pub fn emit_composite_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
+                        #vis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             #into_parts_body
                         }
                     }
                 }
-            }
+            };
         }
     }
 }
@@ -1788,25 +1805,24 @@ pub fn emit_str_verus(
     verus_norm_fns: &[(TokenStream, TokenStream)],
     borrowed: Option<&Ident>,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_str_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
+    let anon_traits = verus_anon_trait_imports();
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
     let inner_pred_ty = match post_pred_ty {
         Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
         None => user_pred_ty.clone(),
     };
-    let mod_inner_pred_ty = crate::lift_relative_paths_for_child_mod(inner_pred_ty.clone());
     let verus_try_new_call = if post_pred_ty.is_some() {
-        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new_post(raw))
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_post(raw))
     } else {
-        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new(raw))
+        quote!(::verin::Refined::<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>::verus_try_new(raw))
     };
     let verus_ref_err_def = ref_err_name.map(|ref_err| {
         quote! {
             /// Borrowed view validation error returned when constructing this view without allocation.
+            #[doc(hidden)]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-            #[allow(missing_docs, clippy::exhaustive_enums)]
+            #[allow(clippy::exhaustive_enums)]
             #vis enum #ref_err {
                 /// Borrowed input was not already in canonical normalized form.
                 NotNormalized,
@@ -1826,7 +1842,7 @@ pub fn emit_str_verus(
                         out.spec_chars() == self.spec_chars(),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self(self.0.verus_clone())
                 }
@@ -1843,10 +1859,10 @@ pub fn emit_str_verus(
     let try_new_ensures = quote! {
         out matches ::core::result::Result::Ok(res) #imp (
             res.spec_chars() == #norm_spec_expr
-            && res@ == encode_utf8(#norm_spec_expr)
-            && <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
+            && res@ == ::verin::__private::vstd::utf8::encode_utf8(#norm_spec_expr)
+            && <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
         ),
-        out matches ::core::result::Result::Err(_) #imp !<#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+        out matches ::core::result::Result::Err(_) #imp !<#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
             #norm_spec_expr
         ),
     };
@@ -1885,46 +1901,46 @@ pub fn emit_str_verus(
                 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
                 #[repr(transparent)]
                 #vis struct #ref_name<'a>(
-                    ::verin::Refined<&'a str, ::verin::StrRule<#inner_pred_ty>>,
+                    ::verin::Refined<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>,
                 );
             },
             quote! {
-                impl View for #ref_name<'_> {
-                    type V = Seq<u8>;
+                impl ::verin::__private::vstd::view::View for #ref_name<'_> {
+                    type V = ::verin::__private::vstd::seq::Seq<::core::primitive::u8>;
 
-                    closed spec fn view(&self) -> Seq<u8> {
-                        encode_utf8(self.0.spec_inner()@)
+                    closed spec fn view(&self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
+                        ::verin::__private::vstd::utf8::encode_utf8(self.0.spec_inner()@)
                     }
                 }
 
                 #[allow(clippy::same_name_method)]
                 impl<'a> #ref_name<'a> {
                     /// Mathematical sequence of Unicode scalar values carried by this borrowed view.
-                    #mvis closed spec fn spec_chars(&self) -> Seq<char> {
+                    #vis closed spec fn spec_chars(&self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::char> {
                         self.0.spec_inner()@
                     }
 
                     #[verifier::type_invariant]
-                    spec fn verin_type_invariant(self) -> bool {
-                        <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                    spec fn verin_type_invariant(self) -> ::core::primitive::bool {
+                        <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                             self.0.spec_inner()@
                         )
                     }
 
                     /// Validate a borrowed `&str` directly with zero heap allocation.
                     #[inline]
-                    #mvis fn try_new(raw: &'a str) -> (out: ::core::result::Result<Self, #borrowed_err_ty>)
+                    #vis fn try_new(raw: &'a ::core::primitive::str) -> (out: ::core::result::Result<Self, #borrowed_err_ty>)
                         ensures
                             out matches ::core::result::Result::Ok(res) #imp (
                                 res.spec_chars() == raw@
-                                && res@ == encode_utf8(raw@)
-                                && <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
+                                && res@ == ::verin::__private::vstd::utf8::encode_utf8(raw@)
+                                && <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(res.spec_chars())
                             ),
-                            out matches ::core::result::Result::Err(_) #imp !<#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                            out matches ::core::result::Result::Err(_) #imp !<#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                                 raw@
                             ),
                     {
-                        match ::verin::Refined::<&'a str, ::verin::StrRule<#mod_inner_pred_ty>>::verus_try_new_ref(raw) {
+                        match ::verin::Refined::<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(raw) {
                             ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                             ::core::result::Result::Err(err) => ::core::result::Result::Err(#borrowed_err_match),
                         }
@@ -1933,14 +1949,14 @@ pub fn emit_str_verus(
                     /// Borrow the validated string slice, exposing the carried invariant to Z3.
                     #[inline]
                     #[must_use]
-                    #mvis const fn as_str(&self) -> (out: &'a str)
+                    #vis const fn as_str(&self) -> (out: &'a ::core::primitive::str)
                         ensures
                             out@ == self.spec_chars(),
                             out.spec_bytes() == self@,
-                            <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                            <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                     {
                         proof {
-                            use_type_invariant(self);
+                            ::verin::__private::vstd::prelude::use_type_invariant(self);
                         }
                         self.0.verus_as_str_ref()
                     }
@@ -1950,13 +1966,13 @@ pub fn emit_str_verus(
                 /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
                 #[inline]
                 #[must_use]
-                #mvis fn as_domain_ref(&self) -> (out: #ref_name<'_>)
+                #vis fn as_domain_ref(&self) -> (out: #ref_name<'_>)
                     ensures
                         out@ == self@,
                         out.spec_chars() == self.spec_chars(),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     #ref_name(self.0.verus_as_str_refined())
                 }
@@ -1977,13 +1993,10 @@ pub fn emit_str_verus(
                 #borrowed_struct_def
             }
 
-            #[allow(non_snake_case, unused_imports, unreachable_pub)]
-            mod #mod_name {
-                use super::*;
-                use ::verin::__private::vstd::laws_eq::group_laws_eq;
-                use ::verin::__private::vstd::prelude::*;
+            const _: () = {
+                #anon_traits
+                #[allow(unused_imports)]
                 use ::verin::__private::vstd::string::StringSliceAdditionalSpecFns as _;
-                use ::verin::__private::vstd::utf8::encode_utf8;
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
@@ -1993,11 +2006,11 @@ pub fn emit_str_verus(
                     #verified_clone_impl
                     #borrowed_verus_impl
 
-                    impl View for #name {
-                        type V = Seq<u8>;
+                    impl ::verin::__private::vstd::view::View for #name {
+                        type V = ::verin::__private::vstd::seq::Seq<::core::primitive::u8>;
 
-                        closed spec fn view(&self) -> Seq<u8> {
-                            encode_utf8(self.0.spec_inner()@)
+                        closed spec fn view(&self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
+                            ::verin::__private::vstd::utf8::encode_utf8(self.0.spec_inner()@)
                         }
                     }
 
@@ -2007,20 +2020,20 @@ pub fn emit_str_verus(
                         ///
                         /// Kept `pub` (inherent to `#name`, ghost-only) because `Clone::clone`
                         /// is a public trait method whose `ensures` clause cites `spec_chars`.
-                        pub closed spec fn spec_chars(&self) -> Seq<char> {
+                        pub closed spec fn spec_chars(&self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::char> {
                             self.0.spec_inner()@
                         }
 
                         #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
-                            <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
+                        spec fn verin_type_invariant(self) -> ::core::primitive::bool {
+                            <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                                 self.0.spec_inner()@
                             )
                         }
 
                         /// Validate `raw` against the string domain invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: ::verin::__private::String) -> (out: ::core::result::Result<Self, #err_name>)
+                        #vis fn try_new(raw: ::verin::__private::String) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 #try_new_ensures
                         {
@@ -2036,14 +2049,14 @@ pub fn emit_str_verus(
                         /// Zero-cost shared `&str` borrow exposing the carried string invariant to Z3.
                         #[inline]
                         #[must_use]
-                        #mvis fn as_str(&self) -> (out: &str)
+                        #vis fn as_str(&self) -> (out: &::core::primitive::str)
                             ensures
                                 out@ == self.spec_chars(),
                                 out.spec_bytes() == self@,
-                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             self.0.verus_as_str()
                         }
@@ -2051,14 +2064,14 @@ pub fn emit_str_verus(
                         /// Zero-cost shared borrow of the underlying `String`.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &::verin::__private::String)
+                        #vis const fn as_inner(&self) -> (out: &::verin::__private::String)
                             ensures
                                 out@ == self.spec_chars(),
-                                encode_utf8(out@) == self@,
-                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                ::verin::__private::vstd::utf8::encode_utf8(out@) == self@,
+                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             ::verin::Refined::as_inner(&self.0)
                         }
@@ -2066,14 +2079,14 @@ pub fn emit_str_verus(
                         /// Consume this domain value and return the underlying `String`.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: ::verin::__private::String)
+                        #vis fn into_inner(self) -> (out: ::verin::__private::String)
                             ensures
                                 out@ == self.spec_chars(),
-                                encode_utf8(out@) == self@,
-                                <#mod_inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
+                                ::verin::__private::vstd::utf8::encode_utf8(out@) == self@,
+                                <#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(out@),
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             ::verin::Refined::into_inner(self.0)
                         }
@@ -2081,7 +2094,7 @@ pub fn emit_str_verus(
                         #as_domain_ref_method
                     }
                 }
-            }
+            };
         }
     }
 }
@@ -2102,13 +2115,10 @@ pub fn emit_vec_verus(
     kind: VecVerusKind<'_>,
     map_err_expr: &TokenStream,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_vec_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
+    let anon_traits = verus_anon_trait_imports();
+    let open_vis = open_spec_vis(vis);
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
-    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
-    let mod_elem_ty = crate::lift_relative_paths_for_child_mod(quote!(#elem_ty));
-    let mod_pred_ty = crate::lift_relative_paths_for_child_mod(pred_ty.clone());
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let struct_where = if is_generic {
@@ -2119,27 +2129,19 @@ pub fn emit_vec_verus(
     } else {
         TokenStream::new()
     };
-    let mod_struct_where = if is_generic {
-        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
-            base_where,
-            &[quote!(#elem_ty: ::verin::Value), quote!(#inner_ty: ::verin::Value)],
-        ))
-    } else {
-        TokenStream::new()
-    };
-    let mod_clone_where = if is_generic {
-        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+    let clone_where = if is_generic {
+        crate::extend_where_clause(
             base_where,
             &[
                 quote!(#elem_ty: ::verin::Value + ::core::clone::Clone),
                 quote!(#inner_ty: ::verin::Value),
             ],
-        ))
+        )
     } else {
         TokenStream::new()
     };
     let push_where = if is_generic {
-        quote! { where #mod_elem_ty: ::core::clone::Clone }
+        quote! { where #elem_ty: ::core::clone::Clone }
     } else {
         TokenStream::new()
     };
@@ -2158,21 +2160,29 @@ pub fn emit_vec_verus(
             let max_e = max.verus_usize_expr(name);
             (
                 quote! {
-                    (#min_e as int) <= seq.len() && seq.len() <= (#max_e as int)
+                    (#min_e as ::verin::__private::vstd::prelude::int) <= seq.len()
+                        && seq.len() <= (#max_e as ::verin::__private::vstd::prelude::int)
                 },
                 false,
                 min.lit_value().is_some_and(|m| m >= 1),
                 quote! {
                     out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                        (actual as int) == raw@.len()
-                        && (raw@.len() < (#min_e as int) || raw@.len() > (#max_e as int))
+                        (actual as ::verin::__private::vstd::prelude::int) == raw@.len()
+                        && (raw@.len() < (#min_e as ::verin::__private::vstd::prelude::int)
+                            || raw@.len() > (#max_e as ::verin::__private::vstd::prelude::int))
                     ),
                 },
                 quote! {
                     out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                        final(self)@ == old(self)@
-                        && old(self)@.len() == (#max_e as int)
-                        && (actual as int) == (if #max_e == usize::MAX { usize::MAX as int } else { (#max_e as int) + 1 })
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                        && ::verin::__private::vstd::prelude::old(self)@.len() == (#max_e as ::verin::__private::vstd::prelude::int)
+                        && (actual as ::verin::__private::vstd::prelude::int) == (
+                            if #max_e == ::core::primitive::usize::MAX {
+                                ::core::primitive::usize::MAX as ::verin::__private::vstd::prelude::int
+                            } else {
+                                (#max_e as ::verin::__private::vstd::prelude::int) + 1
+                            }
+                        )
                     ),
                 },
             )
@@ -2186,19 +2196,21 @@ pub fn emit_vec_verus(
             quote! {
                 out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
                     !::verin::__private::__verus_internal::spec_distinct(raw@)
-                    && 0 <= (index as int)
-                    && (index as int) < raw@.len()
-                    && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
-                    && (exists|j: int|
-                        0 <= j && j < (index as int)
-                        && #[trigger] raw@[j] == raw@[index as int])
+                    && 0 <= (index as ::verin::__private::vstd::prelude::int)
+                    && (index as ::verin::__private::vstd::prelude::int) < raw@.len()
+                    && ::verin::__private::__verus_internal::spec_distinct(
+                        raw@.subrange(0, index as ::verin::__private::vstd::prelude::int)
+                    )
+                    && (exists|j: ::verin::__private::vstd::prelude::int|
+                        0 <= j && j < (index as ::verin::__private::vstd::prelude::int)
+                        && #[trigger] raw@[j] == raw@[index as ::verin::__private::vstd::prelude::int])
                 ),
             },
             quote! {
                 out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
-                    final(self)@ == old(self)@
-                    && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
-                    && (index as int) == old(self)@.len()
+                    final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                    && !::verin::__private::__verus_internal::spec_distinct(::verin::__private::vstd::prelude::old(self)@.push(item))
+                    && (index as ::verin::__private::vstd::prelude::int) == ::verin::__private::vstd::prelude::old(self)@.len()
                 ),
             },
         ),
@@ -2207,40 +2219,49 @@ pub fn emit_vec_verus(
             let max_e = max.verus_usize_expr(name);
             (
                 quote! {
-                    (#min_e as int) <= seq.len()
-                        && seq.len() <= (#max_e as int)
+                    (#min_e as ::verin::__private::vstd::prelude::int) <= seq.len()
+                        && seq.len() <= (#max_e as ::verin::__private::vstd::prelude::int)
                         && ::verin::__private::__verus_internal::spec_distinct(seq)
                 },
                 true,
                 min.lit_value().is_some_and(|m| m >= 1),
                 quote! {
                     out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                        (actual as int) == raw@.len()
-                        && (raw@.len() < (#min_e as int) || raw@.len() > (#max_e as int))
+                        (actual as ::verin::__private::vstd::prelude::int) == raw@.len()
+                        && (raw@.len() < (#min_e as ::verin::__private::vstd::prelude::int)
+                            || raw@.len() > (#max_e as ::verin::__private::vstd::prelude::int))
                     ),
                     out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
-                        (#min_e as int) <= raw@.len()
-                        && raw@.len() <= (#max_e as int)
+                        (#min_e as ::verin::__private::vstd::prelude::int) <= raw@.len()
+                        && raw@.len() <= (#max_e as ::verin::__private::vstd::prelude::int)
                         && !::verin::__private::__verus_internal::spec_distinct(raw@)
-                        && 0 <= (index as int)
-                        && (index as int) < raw@.len()
-                        && ::verin::__private::__verus_internal::spec_distinct(raw@.subrange(0, index as int))
-                        && (exists|j: int|
-                            0 <= j && j < (index as int)
-                            && #[trigger] raw@[j] == raw@[index as int])
+                        && 0 <= (index as ::verin::__private::vstd::prelude::int)
+                        && (index as ::verin::__private::vstd::prelude::int) < raw@.len()
+                        && ::verin::__private::__verus_internal::spec_distinct(
+                            raw@.subrange(0, index as ::verin::__private::vstd::prelude::int)
+                        )
+                        && (exists|j: ::verin::__private::vstd::prelude::int|
+                            0 <= j && j < (index as ::verin::__private::vstd::prelude::int)
+                            && #[trigger] raw@[j] == raw@[index as ::verin::__private::vstd::prelude::int])
                     ),
                 },
                 quote! {
                     out matches ::core::result::Result::Err(#err_name::Len { actual }) #imp (
-                        final(self)@ == old(self)@
-                        && old(self)@.len() == (#max_e as int)
-                        && (actual as int) == (if #max_e == usize::MAX { usize::MAX as int } else { (#max_e as int) + 1 })
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                        && ::verin::__private::vstd::prelude::old(self)@.len() == (#max_e as ::verin::__private::vstd::prelude::int)
+                        && (actual as ::verin::__private::vstd::prelude::int) == (
+                            if #max_e == ::core::primitive::usize::MAX {
+                                ::core::primitive::usize::MAX as ::verin::__private::vstd::prelude::int
+                            } else {
+                                (#max_e as ::verin::__private::vstd::prelude::int) + 1
+                            }
+                        )
                     ),
                     out matches ::core::result::Result::Err(#err_name::Duplicate { index }) #imp (
-                        final(self)@ == old(self)@
-                        && old(self)@.len() < (#max_e as int)
-                        && !::verin::__private::__verus_internal::spec_distinct(old(self)@.push(item))
-                        && (index as int) == old(self)@.len()
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                        && ::verin::__private::vstd::prelude::old(self)@.len() < (#max_e as ::verin::__private::vstd::prelude::int)
+                        && !::verin::__private::__verus_internal::spec_distinct(::verin::__private::vstd::prelude::old(self)@.push(item))
+                        && (index as ::verin::__private::vstd::prelude::int) == ::verin::__private::vstd::prelude::old(self)@.len()
                     ),
                 },
             )
@@ -2249,7 +2270,7 @@ pub fn emit_vec_verus(
 
     let broadcast_eq = if needs_eq {
         quote! {
-            broadcast use group_laws_eq;
+            broadcast use ::verin::__private::vstd::laws_eq::group_laws_eq;
         }
     } else {
         quote! {}
@@ -2258,14 +2279,15 @@ pub fn emit_vec_verus(
     let verified_clone_impl = if emit_verified_clone {
         if needs_eq {
             quote! {
-                impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
+                impl #impl_generics ::core::clone::Clone for #name #ty_generics #clone_where {
                     #[inline]
                     fn clone(&self) -> (out: Self)
                         ensures
                             out@ == self@,
                     {
                         proof {
-                            use_type_invariant(self);
+                            #broadcast_eq
+                            ::verin::__private::vstd::prelude::use_type_invariant(self);
                         }
                         Self(self.0.verus_clone_eq())
                     }
@@ -2273,14 +2295,14 @@ pub fn emit_vec_verus(
             }
         } else {
             quote! {
-                impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
+                impl #impl_generics ::core::clone::Clone for #name #ty_generics #clone_where {
                     #[inline]
                     fn clone(&self) -> (out: Self)
                         ensures
                             out@.len() == self@.len(),
                     {
                         proof {
-                            use_type_invariant(self);
+                            ::verin::__private::vstd::prelude::use_type_invariant(self);
                         }
                         Self(self.0.verus_clone_len())
                     }
@@ -2296,14 +2318,14 @@ pub fn emit_vec_verus(
             /// Verified panic-free borrow of the first item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            #mvis fn first(&self) -> (out: &#mod_elem_ty)
+            #vis fn first(&self) -> (out: &#elem_ty)
                 ensures
                     self@.len() >= 1,
                     Self::spec_invariant(self@),
                     *out == self@[0],
             {
                 proof {
-                    use_type_invariant(self);
+                    ::verin::__private::vstd::prelude::use_type_invariant(self);
                 }
                 self.0.verus_first()
             }
@@ -2311,14 +2333,14 @@ pub fn emit_vec_verus(
             /// Verified panic-free borrow of the last item (`len >= 1` is guaranteed).
             #[inline]
             #[must_use]
-            #mvis fn last(&self) -> (out: &#mod_elem_ty)
+            #vis fn last(&self) -> (out: &#elem_ty)
                 ensures
                     self@.len() >= 1,
                     Self::spec_invariant(self@),
                     *out == self@[self@.len() - 1],
             {
                 proof {
-                    use_type_invariant(self);
+                    ::verin::__private::vstd::prelude::use_type_invariant(self);
                 }
                 self.0.verus_last()
             }
@@ -2331,22 +2353,23 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #mod_elem_ty) -> (out: ::core::result::Result<(), #err_name>)
+            #vis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 ensures
                     Self::spec_invariant(final(self)@),
                     out matches ::core::result::Result::Ok(()) #imp (
-                        final(self)@ == old(self)@.push(item)
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@.push(item)
                     ),
                     out matches ::core::result::Result::Err(_) #imp (
-                        final(self)@ == old(self)@
-                        && !Self::spec_invariant(old(self)@.push(item))
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                        && !Self::spec_invariant(::verin::__private::vstd::prelude::old(self)@.push(item))
                     ),
                     #try_push_err_ensures
             {
                 proof {
-                    use_type_invariant(&*self);
+                    #broadcast_eq
+                    ::verin::__private::vstd::prelude::use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -2359,31 +2382,33 @@ pub fn emit_vec_verus(
         quote! {
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
-            #mvis fn try_push(&mut self, item: #mod_elem_ty) -> (out: ::core::result::Result<(), #err_name>)
+            #vis fn try_push(&mut self, item: #elem_ty) -> (out: ::core::result::Result<(), #err_name>)
                 #push_where
                 ensures
                     Self::spec_invariant(final(self)@),
                     out matches ::core::result::Result::Ok(()) #imp (
-                        final(self)@.len() == old(self)@.len() + 1
-                        && final(self)@[old(self)@.len() as int] == item
-                        && (forall|j: int| 0 <= j && j < old(self)@.len() #imp
+                        final(self)@.len() == ::verin::__private::vstd::prelude::old(self)@.len() + 1
+                        && final(self)@[::verin::__private::vstd::prelude::old(self)@.len() as ::verin::__private::vstd::prelude::int] == item
+                        && (forall|j: ::verin::__private::vstd::prelude::int|
+                            0 <= j && j < ::verin::__private::vstd::prelude::old(self)@.len() #imp
                             ::verin::__private::vstd::pervasive::cloned(
-                                old(self)@[j],
+                                ::verin::__private::vstd::prelude::old(self)@[j],
                                 #[trigger] final(self)@[j],
                             ))
-                        && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#mod_elem_ty>() #imp
-                            final(self)@ == old(self)@.push(item))
+                        && (::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>() #imp
+                            final(self)@ == ::verin::__private::vstd::prelude::old(self)@.push(item))
                     ),
                     out matches ::core::result::Result::Err(_) #imp (
-                        final(self)@ == old(self)@
-                        && !Self::spec_invariant(old(self)@.push(item))
+                        final(self)@ == ::verin::__private::vstd::prelude::old(self)@
+                        && !Self::spec_invariant(::verin::__private::vstd::prelude::old(self)@.push(item))
                     ),
                     #try_push_err_ensures
             {
                 proof {
-                    use_type_invariant(&*self);
+                    #broadcast_eq
+                    ::verin::__private::vstd::prelude::use_type_invariant(&*self);
                 }
-                match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_push_cloned(&self.0, item) {
+                match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_push_cloned(&self.0, item) {
                     ::core::result::Result::Ok(next) => {
                         *self = Self(next);
                         ::core::result::Result::Ok(())
@@ -2405,49 +2430,45 @@ pub fn emit_vec_verus(
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
                 #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+
+                /// Domain validation error returned when constructing or mutating this collection.
+                #[doc(hidden)]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[allow(clippy::exhaustive_enums)]
+                #vis enum #err_name {
+                    #(#err_variants)*
+                }
             }
 
-            #[allow(missing_docs, non_snake_case, unused_imports, unreachable_pub)]
-            mod #mod_name {
-                use super::*;
-                use ::verin::__private::vstd::laws_eq::group_laws_eq;
-                use ::verin::__private::vstd::prelude::*;
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
-                    /// Domain validation error returned when constructing or mutating this collection.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                    #[allow(clippy::exhaustive_enums)]
-                    #mvis enum #err_name {
-                        #(#err_variants)*
-                    }
-
-                    #broadcast_eq
-
                     #verified_clone_impl
 
-                    impl #impl_generics View for #name #ty_generics #mod_struct_where {
-                        type V = Seq<#mod_elem_ty>;
+                    impl #impl_generics ::verin::__private::vstd::view::View for #name #ty_generics #struct_where {
+                        type V = ::verin::__private::vstd::seq::Seq<#elem_ty>;
 
-                        closed spec fn view(&self) -> Seq<#mod_elem_ty> {
+                        closed spec fn view(&self) -> ::verin::__private::vstd::seq::Seq<#elem_ty> {
                             self.0.spec_inner()@
                         }
                     }
 
                     #[allow(clippy::same_name_method)]
-                    impl #impl_generics #name #ty_generics #mod_struct_where {
+                    impl #impl_generics #name #ty_generics #struct_where {
                         /// Specification predicate defining the collection domain invariant.
-                        #mvis open spec fn spec_invariant(seq: Seq<#mod_elem_ty>) -> bool {
+                        #open_vis spec fn spec_invariant(seq: ::verin::__private::vstd::seq::Seq<#elem_ty>) -> ::core::primitive::bool {
                             #inv_on_seq
                         }
 
                         #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
+                        spec fn verin_type_invariant(self) -> ::core::primitive::bool {
                             Self::spec_invariant(self.0.spec_inner()@)
                         }
 
                         /// Validate `raw` against the collection invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #vis fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == raw@
@@ -2456,7 +2477,8 @@ pub fn emit_vec_verus(
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                                 #try_new_err_ensures
                         {
-                            match ::verin::Refined::<#mod_inner_ty, #mod_pred_ty>::verus_try_new(raw) {
+                            #broadcast_eq
+                            match ::verin::Refined::<#inner_ty, #pred_ty>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(err) => ::core::result::Result::Err(#map_err_expr),
                             }
@@ -2467,13 +2489,13 @@ pub fn emit_vec_verus(
                         /// Zero-cost shared borrow of the underlying vector.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
+                        #vis const fn as_inner(&self) -> (out: &#inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             ::verin::Refined::as_inner(&self.0)
                         }
@@ -2481,13 +2503,13 @@ pub fn emit_vec_verus(
                         /// Consume this domain value and return the underlying vector.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
+                        #vis fn into_inner(self) -> (out: #inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             ::verin::Refined::into_inner(self.0)
                         }
@@ -2495,9 +2517,7 @@ pub fn emit_vec_verus(
                         #non_empty_methods
                     }
                 }
-            }
-
-            #vis use #mod_name::#err_name;
+            };
         }
     }
 }
@@ -2517,19 +2537,14 @@ pub fn emit_map_verus(
     max: &UsizeBound,
     err_name: &Ident,
 ) -> TokenStream {
-    let mod_name = format_ident!("__verin_verus_map_{}", crate::unraw_ident(name));
-    let mvis = child_mod_vis(vis);
     let imp = verus_implies();
+    let anon_traits = verus_anon_trait_imports();
+    let open_vis = open_spec_vis(vis);
     let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
-    let mod_inner_ty = crate::lift_relative_paths_for_child_mod(quote!(#inner_ty));
-    let mod_key_ty = crate::lift_relative_paths_for_child_mod(quote!(#key_ty));
-    let mod_val_ty = crate::lift_relative_paths_for_child_mod(quote!(#val_ty));
     let min_const = min.const_usize_arg(name);
     let max_const = max.const_usize_arg(name);
-    let mod_min_const = min.verus_const_usize_arg(name);
-    let mod_max_const = max.verus_const_usize_arg(name);
-    let mod_min_expr = min.verus_usize_expr(name);
-    let mod_max_expr = max.verus_usize_expr(name);
+    let min_expr = min.verus_usize_expr(name);
+    let max_expr = max.verus_usize_expr(name);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let struct_where = if is_generic {
@@ -2544,27 +2559,15 @@ pub fn emit_map_verus(
     } else {
         TokenStream::new()
     };
-    let mod_struct_where = if is_generic {
-        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
-            base_where,
-            &[
-                quote!(#key_ty: ::verin::Value),
-                quote!(#val_ty: ::verin::Value),
-                quote!(#inner_ty: ::verin::Value),
-            ],
-        ))
-    } else {
-        TokenStream::new()
-    };
-    let mod_clone_where = if is_generic {
-        crate::lift_relative_paths_for_child_mod(crate::extend_where_clause(
+    let clone_where = if is_generic {
+        crate::extend_where_clause(
             base_where,
             &[
                 quote!(#key_ty: ::verin::Value + ::core::clone::Clone),
                 quote!(#val_ty: ::verin::Value + ::core::clone::Clone),
                 quote!(#inner_ty: ::verin::Value),
             ],
-        ))
+        )
     } else {
         TokenStream::new()
     };
@@ -2579,7 +2582,7 @@ pub fn emit_map_verus(
 
     let verified_clone_impl = if emit_verified_clone {
         quote! {
-            impl #impl_generics ::core::clone::Clone for #name #ty_generics #mod_clone_where {
+            impl #impl_generics ::core::clone::Clone for #name #ty_generics #clone_where {
                 #[inline]
                 fn clone(&self) -> (out: Self)
                     ensures
@@ -2587,7 +2590,7 @@ pub fn emit_map_verus(
                         out@.len() == self@.len(),
                 {
                     proof {
-                        use_type_invariant(self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self(self.0.verus_clone_map())
                 }
@@ -2610,23 +2613,18 @@ pub fn emit_map_verus(
                 #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>) #struct_where;
             }
 
-            #[allow(non_snake_case, unused_imports, unreachable_pub)]
-            mod #mod_name {
-                use super::*;
-                use ::verin::__private::vstd::prelude::*;
-                use ::verin::__private::vstd::std_specs::btree::{
-                    group_btree_axioms, key_obeys_cmp_spec,
-                };
+            const _: () = {
+                #anon_traits
 
                 ::verin::__private::verus! {
                     #[verifier::external_type_specification]
                     #[allow(missing_docs, unreachable_pub)]
                     pub struct ExMapDomainErr(#err_name);
 
-                    impl #impl_generics View for #name #ty_generics #mod_struct_where {
-                        type V = Map<#mod_key_ty, #mod_val_ty>;
+                    impl #impl_generics ::verin::__private::vstd::view::View for #name #ty_generics #struct_where {
+                        type V = ::verin::__private::vstd::map::Map<#key_ty, #val_ty>;
 
-                        closed spec fn view(&self) -> Map<#mod_key_ty, #mod_val_ty> {
+                        closed spec fn view(&self) -> ::verin::__private::vstd::map::Map<#key_ty, #val_ty> {
                             self.0.spec_inner()@
                         }
                     }
@@ -2634,22 +2632,25 @@ pub fn emit_map_verus(
                     #verified_clone_impl
 
                     #[allow(clippy::same_name_method)]
-                    impl #impl_generics #name #ty_generics #mod_struct_where {
+                    impl #impl_generics #name #ty_generics #struct_where {
                         /// Mathematical invariant carried by this map domain type.
-                        #mvis open spec fn spec_invariant(m: Map<#mod_key_ty, #mod_val_ty>) -> bool {
-                            (#mod_min_expr as nat) <= m.len() && m.len() <= (#mod_max_expr as nat)
+                        #open_vis spec fn spec_invariant(
+                            m: ::verin::__private::vstd::map::Map<#key_ty, #val_ty>,
+                        ) -> ::core::primitive::bool {
+                            (#min_expr as ::verin::__private::vstd::prelude::nat) <= m.len()
+                                && m.len() <= (#max_expr as ::verin::__private::vstd::prelude::nat)
                         }
 
                         #[verifier::type_invariant]
-                        spec fn verin_type_invariant(self) -> bool {
+                        spec fn verin_type_invariant(self) -> ::core::primitive::bool {
                             Self::spec_invariant(self.0.spec_inner()@)
                         }
 
                         /// Validate `raw` against the map entry-count invariant and construct `Self`.
                         #[inline]
-                        #mvis fn try_new(raw: #mod_inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
+                        #vis fn try_new(raw: #inner_ty) -> (out: ::core::result::Result<Self, #err_name>)
                             requires
-                                key_obeys_cmp_spec::<#mod_key_ty>(),
+                                ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#key_ty>(),
                             ensures
                                 out matches ::core::result::Result::Ok(res) #imp (
                                     res@ == raw@
@@ -2657,8 +2658,8 @@ pub fn emit_map_verus(
                                 ),
                                 out matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(raw@),
                         {
-                            broadcast use group_btree_axioms;
-                            match ::verin::Refined::<#mod_inner_ty, ::verin::LenEntries<#mod_min_const, #mod_max_const>>::verus_try_new(raw) {
+                            broadcast use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
+                            match ::verin::Refined::<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>::verus_try_new(raw) {
                                 ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
                                 ::core::result::Result::Err(::verin::LenError { actual }) => {
                                     ::core::result::Result::Err(#err_name::Len { actual })
@@ -2669,15 +2670,15 @@ pub fn emit_map_verus(
                         /// Entry count exposing the carried `min..=max` invariant to Z3.
                         #[inline]
                         #[must_use]
-                        #mvis fn len(&self) -> (out: usize)
+                        #vis fn len(&self) -> (out: ::core::primitive::usize)
                             requires
-                                key_obeys_cmp_spec::<#mod_key_ty>(),
+                                ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#key_ty>(),
                             ensures
-                                (out as nat) == self@.len(),
+                                (out as ::verin::__private::vstd::prelude::nat) == self@.len(),
                                 Self::spec_invariant(self@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             self.0.verus_len()
                         }
@@ -2685,15 +2686,15 @@ pub fn emit_map_verus(
                         /// Returns `true` when the map has zero entries.
                         #[inline]
                         #[must_use]
-                        #mvis fn is_empty(&self) -> (out: bool)
+                        #vis fn is_empty(&self) -> (out: ::core::primitive::bool)
                             requires
-                                key_obeys_cmp_spec::<#mod_key_ty>(),
+                                ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#key_ty>(),
                             ensures
                                 out == (self@.len() == 0),
                                 Self::spec_invariant(self@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             self.0.verus_is_empty()
                         }
@@ -2701,13 +2702,13 @@ pub fn emit_map_verus(
                         /// Zero-cost shared borrow of the underlying map.
                         #[inline]
                         #[must_use]
-                        #mvis const fn as_inner(&self) -> (out: &#mod_inner_ty)
+                        #vis const fn as_inner(&self) -> (out: &#inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
                         {
                             proof {
-                                use_type_invariant(self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(self);
                             }
                             ::verin::Refined::as_inner(&self.0)
                         }
@@ -2715,19 +2716,19 @@ pub fn emit_map_verus(
                         /// Consume this domain value and return the underlying map.
                         #[inline]
                         #[must_use]
-                        #mvis fn into_inner(self) -> (out: #mod_inner_ty)
+                        #vis fn into_inner(self) -> (out: #inner_ty)
                             ensures
                                 out@ == self@,
                                 Self::spec_invariant(out@),
                         {
                             proof {
-                                use_type_invariant(&self);
+                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
                             }
                             ::verin::Refined::into_inner(self.0)
                         }
                     }
                 }
-            }
+            };
         }
     }
 }
@@ -2821,11 +2822,8 @@ mod tests {
                 assert!(!reserved.contains(name));
             }
 
-            let expected_map: BTreeMap<String, String> = fields
-                .iter()
-                .map(crate::unraw_ident)
-                .zip(names)
-                .collect();
+            let expected_map: BTreeMap<String, String> =
+                fields.iter().map(crate::unraw_ident).zip(names).collect();
             let reversed: Vec<_> = fields.iter().rev().cloned().collect();
             let rev_getters = allocate_model_spec_getters(&reversed, &reserved);
             let rev_map: BTreeMap<String, String> = reversed
@@ -3016,27 +3014,27 @@ mod tests {
         }
     }
 
-    mod child_mod_vis {
+    mod open_spec_vis {
         use quote::quote;
 
-        use super::super::child_mod_vis;
+        use super::super::open_spec_vis;
 
         #[test]
-        fn maps_all_visibility_variants_for_child_module() {
+        fn maps_all_visibility_variants_for_caller_scope_open_spec() {
             let cases = [
-                (quote!(pub), "pub"),
-                (quote!(), "pub (super)"),
-                (quote!(pub(crate)), "pub (crate)"),
-                (quote!(pub(self)), "pub (super)"),
-                (quote!(pub(super)), "pub (in super :: super)"),
-                (quote!(pub(in crate::foo)), "pub (in crate :: foo)"),
-                (quote!(pub(in self::foo)), "pub (in super :: foo)"),
-                (quote!(pub(in super::foo)), "pub (in super :: super :: foo)"),
-                (quote!(pub(in sibling)), "pub (in super :: sibling)"),
+                (quote!(pub), "pub open"),
+                (quote!(), ""),
+                (quote!(pub(self)), ""),
+                (quote!(pub(crate)), "# [allow (unreachable_pub)] pub open (crate)"),
+                (quote!(pub(super)), "# [allow (unreachable_pub)] pub open (super)"),
+                (
+                    quote!(pub(in crate::foo)),
+                    "# [allow (unreachable_pub)] pub open (in crate :: foo)",
+                ),
             ];
             for (vis_ts, expected) in cases {
                 let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
-                assert_eq!(child_mod_vis(&vis).to_string(), expected);
+                assert_eq!(open_spec_vis(&vis).to_string(), expected);
             }
         }
     }
@@ -3277,7 +3275,11 @@ mod tests {
             assert!(!at_most_signed_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(at_most_signed_out.contains("derive (123)"));
             assert!(!at_most_signed_out.contains("0 <="));
-            assert!(at_most_signed_out.contains("as int) <= (0i128 as int)"));
+            assert!(at_most_signed_out.contains(
+                "as :: verin :: __private :: vstd :: prelude :: int) <= (0i128 as :: verin :: __private :: vstd :: prelude :: int)"
+            ));
+            assert!(!at_most_signed_out.contains("mod __verin_verus_"));
+            assert!(!at_most_signed_out.contains("use vstd :: prelude :: *"));
         }
 
         #[test]
@@ -3370,11 +3372,12 @@ mod tests {
                 std::slice::from_ref(&target_a),
             )
             .to_string();
-            assert!(priv_out.contains("pub (super) fn widen"));
-            assert!(priv_out.contains("pub (super) const fn try_new"));
-            assert!(priv_out.contains("pub (super) const fn const_new"));
-            assert!(priv_out.contains("pub (super) const fn as_inner"));
-            assert!(priv_out.contains("pub (super) fn into_inner"));
+            assert!(priv_out.contains("fn widen"));
+            assert!(priv_out.contains("const fn try_new"));
+            assert!(priv_out.contains("const fn const_new"));
+            assert!(priv_out.contains("const fn as_inner"));
+            assert!(priv_out.contains("fn into_inner"));
+            assert!(!priv_out.contains("pub (super)"));
             assert!(!priv_out.contains("pub fn widen"));
             assert!(!priv_out.contains("pub const fn try_new"));
 
@@ -3600,12 +3603,14 @@ mod tests {
                 "__verin_out matches :: core :: result :: Result :: Err (__verin_err) ==> (! ("
             ));
             assert!(single_out.contains(
-                "self :: __verin_spec_err_tag (__verin_err) == self :: __verin_spec_expected_err_tags"
+                "Self :: __verin_spec_err_tag (__verin_err) == Self :: __verin_spec_expected_err_tags"
             ));
             assert!(single_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
             assert!(single_out.contains("spec_is_truncated"));
             assert!(single_out.contains("SpanError :: Empty"));
-            assert!(single_out.contains("pub use __verin_verus_model_Span :: SpanError"));
+            assert!(single_out.contains("# [doc (hidden)]"));
+            assert!(single_out.contains("pub enum SpanError"));
+            assert!(!single_out.contains("mod __verin_verus_"));
 
             let multi_out = emit_model_verus(
                 &vis,
@@ -3634,9 +3639,16 @@ mod tests {
                     "if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"
                 )
             );
-            assert!(multi_out.contains("SpanError :: Start (_) => 0usize as int"));
-            assert!(multi_out.contains("SpanError :: Empty => 1usize as int"));
-            assert!(multi_out.contains("Ghost (1usize as int)"));
+            assert!(
+                multi_out.contains(
+                    "SpanError :: Start (_) => 0usize as :: verin :: __private :: vstd :: prelude :: int"
+                )
+            );
+            assert!(multi_out.contains(
+                "SpanError :: Empty => 1usize as :: verin :: __private :: vstd :: prelude :: int"
+            ));
+            assert!(multi_out.contains("__verin_push_step (& mut __verin_collector ,"));
+            assert!(multi_out.contains("1usize ,"));
 
             let copy_out = emit_model_verus(
                 &vis,
@@ -3698,7 +3710,9 @@ mod tests {
                 &quote!(self.start),
             )
             .to_string();
-            assert!(priv_no_clone.contains("pub (super) closed spec fn spec_start"));
+            assert!(priv_no_clone.contains("closed spec fn spec_start"));
+            assert!(!priv_no_clone.contains("pub (super)"));
+            assert!(!priv_no_clone.contains("pub closed spec fn spec_start"));
 
             let priv_clone = emit_model_verus(
                 &priv_vis,
@@ -3746,7 +3760,7 @@ mod tests {
             assert!(colliding_out.contains("spec fn __verin_spec_err_tag"));
             assert!(colliding_out.contains("spec fn __verin_spec_expected_err_tags"));
             assert!(!colliding_out.contains("Self :: __verin_push_step"));
-            assert!(colliding_out.contains("self :: __verin_push_step"));
+            assert!(colliding_out.contains("__verin_push_step (& mut __verin_collector_ ,"));
 
             // Error variants literally named `spec_err_tag` and `spec_expected_err_tags` omit
             // the colliding inherent forwarding shim(s) while keeping module-level helpers.
@@ -3780,11 +3794,8 @@ mod tests {
             assert!(both_out.contains("spec fn __verin_spec_err_tag"));
             assert!(both_out.contains("spec fn __verin_spec_expected_err_tags"));
 
-            let one_check = [ModelVerusCheck {
-                variant: &tag_v,
-                exec_expr: &exec_expr,
-                spec_expr: &spec_expr,
-            }];
+            let one_check =
+                [ModelVerusCheck { variant: &tag_v, exec_expr: &exec_expr, spec_expr: &spec_expr }];
             let one_out = emit_model_verus(
                 &vis,
                 &name,
@@ -3955,7 +3966,10 @@ mod tests {
             let d1 = t16 - t8;
             let d2 = t32 - t16;
             // Linear scaling gives d2 / d1 == 2.0; quadratic scaling gives >= 3.0.
-            assert!(d2 * 10 <= d1 * 23, "expected linear token growth, got t8={t8}, t16={t16}, t32={t32}");
+            assert!(
+                d2 * 10 <= d1 * 23,
+                "expected linear token growth, got t8={t8}, t16={t16}, t32={t32}"
+            );
             assert!(cb_out.contains("(__verin_arg_0_)"));
             assert!(!cb_out.contains("(& check)"));
         }
@@ -4058,8 +4072,9 @@ mod tests {
                 Some(&ref_name),
             )
             .to_string();
-            assert!(priv_str.contains("pub (super) closed spec fn spec_chars"));
-            assert!(priv_str.contains("pub (super) fn as_domain_ref"));
+            assert!(priv_str.contains("closed spec fn spec_chars"));
+            assert!(priv_str.contains("fn as_domain_ref"));
+            assert!(!priv_str.contains("pub (super)"));
             assert!(!priv_str.contains("pub fn as_domain_ref"));
         }
     }
@@ -4092,7 +4107,10 @@ mod tests {
             )
             .to_string();
             assert!(out.contains("verin_type_invariant"));
-            assert!(out.contains("type V = Map < u32 , u64 >"));
+            assert!(
+                out.contains("type V = :: verin :: __private :: vstd :: map :: Map < u32 , u64 >")
+            );
+            assert!(!out.contains("mod __verin_verus_"));
             assert!(out.contains("pub fn try_new"));
             assert!(out.contains("pub fn len"));
             assert!(out.contains("pub fn is_empty"));
@@ -4222,7 +4240,7 @@ mod tests {
                 &map_err,
             )
             .to_string();
-            assert!(distinct_only.contains("broadcast use group_laws_eq"));
+            assert!(distinct_only.contains("group_laws_eq"));
             assert!(distinct_only.contains("verus_clone_eq"));
             assert!(distinct_only.contains("verus_try_push_cloned"));
             assert!(distinct_only.contains("IdsError :: Duplicate { index }"));
@@ -4296,7 +4314,8 @@ mod tests {
                 &map_err,
             )
             .to_string();
-            assert!(priv_vec.contains("pub (super) open spec fn spec_invariant"));
+            assert!(priv_vec.contains("spec fn spec_invariant"));
+            assert!(!priv_vec.contains("pub (super)"));
             assert!(!priv_vec.contains("pub open spec fn spec_invariant"));
         }
     }
@@ -4599,11 +4618,11 @@ mod proptests {
         }
     }
 
-    mod child_mod_vis {
+    mod open_spec_vis {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::child_mod_vis;
+        use super::super::open_spec_vis;
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -4613,22 +4632,22 @@ mod proptests {
             })]
 
             #[test]
-            fn always_produces_nonempty_child_visibility(suffix in 1u32..500u32) {
+            fn maps_all_visibilities_for_arbitrary_submodules(suffix in 1u32..500u32) {
                 let sub = format_ident!("m_{suffix}");
                 let cases = [
-                    (quote!(pub), "pub".to_owned()),
-                    (quote!(), "pub (super)".to_owned()),
-                    (quote!(pub(crate)), "pub (crate)".to_owned()),
-                    (quote!(pub(self)), "pub (super)".to_owned()),
-                    (quote!(pub(super)), "pub (in super :: super)".to_owned()),
-                    (quote!(pub(in crate::#sub)), format!("pub (in crate :: {sub})")),
-                    (quote!(pub(in self::#sub)), format!("pub (in super :: {sub})")),
-                    (quote!(pub(in super::#sub)), format!("pub (in super :: super :: {sub})")),
-                    (quote!(pub(in #sub)), format!("pub (in super :: {sub})")),
+                    (quote!(pub), "pub open".to_owned()),
+                    (quote!(), String::new()),
+                    (quote!(pub(self)), String::new()),
+                    (quote!(pub(crate)), "# [allow (unreachable_pub)] pub open (crate)".to_owned()),
+                    (quote!(pub(super)), "# [allow (unreachable_pub)] pub open (super)".to_owned()),
+                    (
+                        quote!(pub(in crate::#sub)),
+                        format!("# [allow (unreachable_pub)] pub open (in crate :: {sub})"),
+                    ),
                 ];
                 for (vis_ts, expected) in cases {
                     let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
-                    prop_assert_eq!(child_mod_vis(&vis).to_string(), expected);
+                    prop_assert_eq!(open_spec_vis(&vis).to_string(), expected);
                 }
             }
         }
@@ -4977,8 +4996,9 @@ mod proptests {
                     std::slice::from_ref(&target_a),
                 )
                 .to_string();
-                prop_assert!(priv_w.contains("pub (super) fn widen"));
-                prop_assert!(priv_w.contains("pub (super) const fn try_new"));
+                prop_assert!(priv_w.contains("fn widen"));
+                prop_assert!(priv_w.contains("const fn try_new"));
+                prop_assert!(!priv_w.contains("pub (super)"));
                 prop_assert!(!priv_w.contains("pub fn widen"));
             }
         }
@@ -5140,7 +5160,7 @@ mod proptests {
                     "__verin_out matches :: core :: result :: Result :: Err (__verin_err) ==> (! ("
                 ));
                 prop_assert!(s_out.contains(
-                    "self :: __verin_spec_err_tag (__verin_err) == self :: __verin_spec_expected_err_tags"
+                    "Self :: __verin_spec_err_tag (__verin_err) == Self :: __verin_spec_expected_err_tags"
                 ));
                 let expected_err_impl = format!("impl {err_name}");
                 prop_assert!(s_out.contains(&expected_err_impl));
@@ -5201,7 +5221,7 @@ mod proptests {
                 prop_assert!(one_coll_out.contains(&expected_err_impl));
                 prop_assert!(!one_coll_out.contains("open spec fn spec_err_tag"));
                 prop_assert!(one_coll_out.contains("open spec fn spec_expected_err_tags"));
-                prop_assert!(s_out.contains("self :: __verin_push_step"));
+                prop_assert!(s_out.contains("__verin_push_step (& mut __verin_collector ,"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
                 prop_assert!(s_out.contains("fn try_new (__verin_arg_0_ : usize)"));
@@ -5222,18 +5242,22 @@ mod proptests {
                     &quote!((self.#f1, self.#f2)),
                 )
                 .to_string();
-                let expected_mod = format!("__verin_verus_model_{name}");
                 let expected_multi_parts =
                     format!("__verin_out == (self . spec_{f1} () , self . spec_{f2} ())");
-                prop_assert!(m_out.contains(&expected_mod));
+                prop_assert!(m_out.contains(":: verin :: __private :: verus !"));
+                prop_assert!(!m_out.contains("mod __verin_verus_"));
                 prop_assert!(m_out.contains(&expected_clone));
                 prop_assert!(m_out.contains("derive (Debug)"));
                 prop_assert!(!m_out.contains("derive (Debug , Clone)"));
                 prop_assert!(m_out.contains(&expected_multi_parts));
                 prop_assert!(m_out.contains("if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"));
-                prop_assert!(m_out.contains("=> 0usize as int"));
-                prop_assert!(m_out.contains("=> 1usize as int"));
-                prop_assert!(m_out.contains("Ghost (1usize as int)"));
+                prop_assert!(
+                    m_out.contains("=> 0usize as :: verin :: __private :: vstd :: prelude :: int")
+                );
+                prop_assert!(
+                    m_out.contains("=> 1usize as :: verin :: __private :: vstd :: prelude :: int")
+                );
+                prop_assert!(m_out.contains("__verin_push_step (& mut __verin_collector ,"));
 
                 let c_out = emit_model_verus(
                     &vis,
@@ -5378,8 +5402,9 @@ mod proptests {
                     Some(&ref_name),
                 )
                 .to_string();
-                prop_assert!(priv_s.contains("pub (super) closed spec fn spec_chars"));
-                prop_assert!(priv_s.contains("pub (super) fn as_domain_ref"));
+                prop_assert!(priv_s.contains("closed spec fn spec_chars"));
+                prop_assert!(priv_s.contains("fn as_domain_ref"));
+                prop_assert!(!priv_s.contains("pub (super)"));
                 prop_assert!(!priv_s.contains("pub fn as_domain_ref"));
             }
         }
@@ -5427,7 +5452,8 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(out.contains("verin_type_invariant"));
-                prop_assert!(out.contains("type V = Map < u32 , u64 >"));
+                prop_assert!(out.contains("type V = :: verin :: __private :: vstd :: map :: Map < u32 , u64 >"));
+                prop_assert!(!out.contains("mod __verin_verus_"));
                 prop_assert!(out.contains("pub fn try_new"));
                 prop_assert!(out.contains("pub fn len"));
                 prop_assert!(out.contains("pub fn is_empty"));
@@ -5565,7 +5591,7 @@ mod proptests {
                     &map_err,
                 )
                 .to_string();
-                prop_assert!(d.contains("broadcast use group_laws_eq"));
+                prop_assert!(d.contains("group_laws_eq"));
                 prop_assert!(d.contains("verus_clone_eq"));
                 prop_assert!(d.contains("verus_try_push_cloned"));
                 prop_assert!(d.contains(&expected_dup_err));
@@ -5623,7 +5649,8 @@ mod proptests {
                     &map_err,
                 )
                 .to_string();
-                prop_assert!(priv_v.contains("pub (super) open spec fn spec_invariant"));
+                prop_assert!(priv_v.contains("spec fn spec_invariant"));
+                prop_assert!(!priv_v.contains("pub (super)"));
                 prop_assert!(!priv_v.contains("pub open spec fn spec_invariant"));
             }
         }

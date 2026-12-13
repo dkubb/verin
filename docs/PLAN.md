@@ -22,12 +22,12 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S13** | Done | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
 | **S14** | Done | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
 | **S15** | Done | Urgent `symbiote` consumer blocker & `ab849fe` regressions: `verin::verus!` `impl` items (`type V`, `#![...]`, item macros), `FromStr` check-before-alloc, `schemars` per-generator/resource isolation, `testing` shrinking & `TestRunner` fixes | `symbiote-context`, schema & shrink regressions | 100.00% 4-axis coverage, RTI 0 survivors, Verus 0 errors |
-| **S16** | In Progress | `verin::verus!` parser, proof erasure, and proof-consumer soundness (28 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
+| **S16** | In Progress | `verin::verus!` parser, proof erasure, and proof-consumer soundness (47 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
 | **S17** | Planned | Macro hygiene, `Self` scoping, and generic collection/domain soundness (38 ledger items) | Hygiene & generic collection regressions | 100.00% 4-axis coverage, RTI 0 survivors, MSRV 1.85.0 |
-| **S18** | Planned | Serialization, wire injectivity, and schema/carrier boundary soundness (22 ledger items) | Serde & schema boundary regressions | 100.00% 4-axis coverage, 3-way `jsonschema` oracle |
-| **S19** | Planned | Constructive generators, shrinking monotonicity, and numeric bounds (28 ledger items) | Generator & shrink regressions | 100.00% 4-axis coverage, zero-rejection proptest suite |
-| **S20** | Planned | Documentation, skill, examples, and migration accuracy (23 ledger items) | Compiled doc/skill examples & `llms-full` | `cargo xtask lint`, `examples`, `llms-full --check` |
-| **S21** | Planned | Tooling (`xtask`), standalone ports, and mutation-killing test hardening (59 ledger items) | Hardened unit, property & `xtask` suites | 100.00% 4-axis coverage, RTI 0 survivors, mutant witnesses |
+| **S18** | Planned | Serialization, wire injectivity, and schema/carrier boundary soundness (25 items) | Serde & schema boundary regressions | 100.00% 4-axis coverage, 3-way `jsonschema` oracle |
+| **S19** | Planned | Constructive generators, shrinking monotonicity, and numeric bounds (36 items) | Generator & shrink regressions | 100.00% 4-axis coverage, zero-rejection proptest suite |
+| **S20** | Planned | Documentation, skill, examples, and migration accuracy (26 ledger items) | Compiled doc/skill examples & `llms-full` | `cargo xtask lint`, `examples`, `llms-full --check` |
+| **S21** | Planned | Tooling (`xtask`), standalone ports, and mutation-killing test hardening (78 items) | Hardened unit, property & `xtask` suites | 100.00% 4-axis coverage, RTI 0 survivors, mutant witnesses |
 
 ## Active Task Backlog
 
@@ -119,7 +119,7 @@ All open work is externalized here and worked strictly in order.
 
 - [x] **S16-1 (L27):** The lower bound on successful into_report results repeats
   two public facts.
-- [ ] **S16-2 (L28):** Moving a public enum into the verified module changes a
+- [x] **S16-2 (L28):** Moving a public enum into the verified module changes a
   macro argument and the returned value.
 - [x] **S16-3 (L29):** TotalMap::map requires a callback to accept values the
   map does not contain.
@@ -133,7 +133,7 @@ All open work is externalized here and worked strictly in order.
   another item.
 - [x] **S16-8 (L36):** Parsing a specification constant as a Rust type rejects
   valid spec_fn types.
-- [ ] **S16-9 (L37):** Conditional cfg attributes can leave a disabled enum’s
+- [x] **S16-9 (L37):** Conditional cfg attributes can leave a disabled enum’s
   export active in verification.
 - [x] **S16-10 (L38):** Changing only the first invariant operand can break an
   open-ended for loop.
@@ -147,15 +147,15 @@ All open work is externalized here and worked strictly in order.
   function can prevent compilation.
 - [x] **S16-15 (L43):** Erasing a nonempty proof block can leave a redundant
   semicolon.
-- [ ] **S16-16 (L49):** A generated public-enum module can collide with an
+- [x] **S16-16 (L49):** A generated public-enum module can collide with an
   existing type.
 - [x] **S16-17 (L50):** Plain and verified APIs disagree on three const calls
   and two closure bounds.
 - [x] **S16-18 (L55):** A free callback can rename a proof getter.
 - [x] **S16-19 (L56):** Three former proof methods disappeared.
-- [ ] **S16-20 (L57):** Moving types into proof modules still changes path
+- [x] **S16-20 (L57):** Moving types into proof modules still changes path
   resolution.
-- [ ] **S16-21 (L58):** Proof imports make legal type names ambiguous.
+- [x] **S16-21 (L58):** Proof imports make legal type names ambiguous.
 - [x] **S16-22 (L85):** Forwarding an expression into Verus item fields or
   discriminants changes its value.
 - [x] **S16-23 (L96):** Proof erasure can change a method receiver.
@@ -170,6 +170,43 @@ All open work is externalized here and worked strictly in order.
   `verin::verus!` (bodyless `uninterp spec fn ...;`, `open(crate)`/`open(in)`,
   `const ... ensures`, `const exec fn`, `broadcast group`, leading `::verifier`
   in fn bodies).
+- [ ] **S16-29 (L27):** Empty proofs can survive in explicit unit positions.
+- [ ] **S16-30 (L29):** An adjacent block can replace a bounded loop body and
+  execute repeatedly.
+- [ ] **S16-31 (L31):** A qualified callback can collide with the new shared
+  invariant.
+- [ ] **S16-32 (L33):** Some string declarations cannot fall back to ordinary
+  Rust during verification.
+- [ ] **S16-33 (L35):** Raw Verin helper names escape into the expanded
+  declaration.
+- [ ] **S16-34 (L37):** An alias for a derive or Clone can prevent verification
+  of an ordinary model.
+- [ ] **S16-35 (L39):** A comparison before a missing terminator can hide the
+  next constant.
+- [ ] **S16-36 (L41):** Restricted closed sets cannot prove the wire shim equals
+  the returned bytes.
+- [ ] **S16-37 (L43):** Qualified associated callbacks can collide with
+  generated proof getters.
+- [ ] **S16-38 (L45):** A free callback inside a module named like its model can
+  still rename a getter.
+- [ ] **S16-39 (L47):** A constant named open is mistaken for a function
+  modifier.
+- [ ] **S16-40 (L49):** Calls named like Verus modifiers can end a specification
+  prematurely.
+- [ ] **S16-41 (L51):** A specification type path starting with Self can fail in
+  the wrapper.
+- [ ] **S16-42 (L53):** A no-else if can retain an empty proof when its closing
+  brace is followed by a semicolon.
+- [ ] **S16-43 (L55):** A bare invariant operand named matches can replace the
+  loop body with a following if body.
+- [ ] **S16-44 (L57):** A guarded Rust pattern named proof disappears after a
+  compound scrutinee.
+- [ ] **S16-45 (L59):** Nonempty proof blocks in type-level constants can fail
+  before erasure.
+- [ ] **S16-46 (L61):** A bounded iterator can lose its upper bound during proof
+  erasure.
+- [ ] **S16-47 (L241):** Generic collection Clone bounds can change which method
+  runs after verification.
 
 ### S17 — Macro Hygiene, Self Scoping & Generic Collections
 
@@ -346,6 +383,14 @@ All open work is externalized here and worked strictly in order.
   and per-draw `Utf8Pools`/`build_utf8_dp` clones in `dp_str_strategy`.
 - [ ] **S19-32:** Add a shared singleton & fixed-length shrink-monotonicity
   test matrix across all public strategies in `testing.rs`.
+- [ ] **S19-33 (L273):** A distinct vector shrinker never retries a key freed by
+  a later edit.
+- [ ] **S19-34 (L274):** Collision rollback can skip a smaller valid
+  counterexample.
+- [ ] **S19-35 (L275):** Weighted selection can lose a failing minimum even when
+  shrinking finishes.
+- [ ] **S19-36 (L276):** The string planner omits legal lengths just before a
+  distant maximum.
 
 ### S20 — Documentation, Skill, Examples & Migration Accuracy
 
@@ -390,6 +435,11 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S20-22 (L181):** The example introductions overstate what runs.
 - [ ] **S20-23 (L205):** Installing rust-src changes expected diagnostics in the
   UI suite.
+- [ ] **S20-24 (L280):** The design guide overstates the reporting limit at
+  zero.
+- [ ] **S20-25 (L281):** The duration conversion guide omits the method
+  receiver.
+- [ ] **S20-26 (L282):** The design guide names three unavailable string APIs.
 
 ### S21 — Tooling, Standalone Ports & Mutation-Killing Tests
 
@@ -488,3 +538,37 @@ All open work is externalized here and worked strictly in order.
   support.
 - [ ] **S21-60:** Add a single-shot `TestRunner` helper or `xtask verify` guard
   preventing reused `TestRunner::run` calls from silently skipping properties.
+- [ ] **S21-61 (L245):** A cfg flag named coverage triggers a false coverage
+  diagnostic.
+- [ ] **S21-62 (L247):** The verifier counts inert tool metadata as Verus
+  directives.
+- [ ] **S21-63 (L249):** The verifier reports inert metadata as a coverage
+  attribute.
+- [ ] **S21-64 (L251):** A tool path can make the verifier treat a plain struct
+  as a Verin model.
+- [x] **S21-65 (L253):** Four proof emitter hunks fail the formatting check.
+- [x] **S21-66 (L255):** The formatting gate rejects a tool attribute inside a
+  quoted enum.
+- [ ] **S21-67 (L257):** The repository verifier treats inert tool attributes as
+  forbidden derives.
+- [ ] **S21-68 (L259):** Rejecting a legal scale silently skips decimal proof
+  comparisons.
+- [ ] **S21-69 (L260):** The fake command runner discards output fixture write
+  failures.
+- [ ] **S21-70 (L261):** The verifier can miss doc(hidden) after an alias.
+- [ ] **S21-71 (L262):** The help command reports success after its writer
+  fails.
+- [ ] **S21-72 (L263):** The standalone JSON comparison can pass after no JSON
+  was written.
+- [ ] **S21-73 (L264):** Length and uniqueness checks can miss reordered values
+  and replaced payloads.
+- [ ] **S21-74 (L265):** The distinct-prefix property never tests unsorted
+  inputs.
+- [ ] **S21-75 (L266):** The distinct vector tail regression passes without
+  shrinking a pair.
+- [ ] **S21-76 (L267):** Reversing the discrete byte-length shrink order escapes
+  the current tests.
+- [ ] **S21-77 (L268):** The new one-sided date tests miss a one-day loss at
+  either carrier endpoint.
+- [ ] **S21-78 (L269):** The new map key regression never constructs the
+  intended sibling reference.

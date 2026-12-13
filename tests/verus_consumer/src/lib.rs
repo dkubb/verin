@@ -2102,41 +2102,41 @@ pub mod s14_scope {
             SpecGetterPermutationA, SpecGetterPermutationB,
         };
 
-        /// Numeric domain carrying an inert `rustfmt::derive(Default)` tool attribute.
+        /// Numeric domain carrying an inert `clippy::derive(Default)` tool attribute.
         #[verin::domain(1..=5)]
-        #[rustfmt::derive(Default)]
+        #[clippy::derive(Default)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct InertDefaultDomain(u8);
 
-        /// Model carrying an inert `rustfmt::r#derive(r#Deserialize)` and `rustfmt::r#cfg`
+        /// Model carrying an inert `clippy::r#derive(r#Deserialize)` and `clippy::r#cfg`
         /// plus a genuine qualified `core::prelude::v1::derive(Debug, Clone)` alongside an
-        /// inert `rustfmt::derive(Copy)`.
+        /// inert `clippy::derive(Copy)`.
         #[verin::model]
-        #[rustfmt::r#derive(r#Deserialize)]
-        #[rustfmt::derive(Copy)]
+        #[clippy::r#derive(r#Deserialize)]
+        #[clippy::derive(Copy)]
         #[core::prelude::v1::derive(Debug, Clone, PartialEq, Eq)]
         pub struct InertAttrVerifiedClone {
-            #[rustfmt::r#cfg(any())]
+            #[clippy::r#cfg(any())]
             #[verin(1..=10)]
             a: u8,
         }
 
-        /// Model carrying only an inert `rustfmt::derive(Clone)` (does not invent `Clone`).
+        /// Model carrying only an inert `clippy::derive(Clone)` (does not invent `Clone`).
         #[verin::model]
-        #[rustfmt::derive(Clone)]
+        #[clippy::derive(Clone)]
         #[derive(Debug, PartialEq, Eq)]
         pub struct InertCloneOnlyModel {
             #[verin(1..=10)]
             a: u8,
         }
 
-        /// Closed set carrying inert `rustfmt::cfg_attr` attributes on item and variant.
+        /// Closed set carrying inert `clippy::cfg_attr` attributes on item and variant.
         #[verin::closed_set]
-        #[rustfmt::cfg_attr(all(), derive(Deserialize))]
+        #[clippy::cfg_attr(all(), derive(Deserialize))]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum InertAttrClosedSet {
             /// First variant.
-            #[rustfmt::cfg_attr(all(), cfg(any()))]
+            #[clippy::cfg_attr(all(), cfg(any()))]
             Yes,
             /// Second variant.
             No,
@@ -2257,12 +2257,419 @@ pub mod s14_scope {
             }
 
             /// Proves verified `Clone` is emitted when `core::prelude::v1::derive(Clone)`
-            /// appears alongside an inert `rustfmt::derive(Copy)`.
+            /// appears alongside an inert `clippy::derive(Copy)`.
             pub fn prove_inert_copy_verified_clone(m: &InertAttrVerifiedClone) -> (out: InertAttrVerifiedClone)
                 ensures
                     out.spec_a() == m.spec_a(),
             {
                 m.clone()
+            }
+        }
+    }
+
+    /// S16-C2 regressions: caller-scope proof emission without child modules or prelude globs.
+    #[allow(non_camel_case_types, non_upper_case_globals)]
+    pub mod s16_c2_caller_scope_regressions {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        verin::verus! {
+            /// Outer constant shadowed inside [`child_scope`].
+            pub const CAP: usize = 3;
+            /// Constant literally named `arbitrary` (must not collide with `vstd::prelude::arbitrary`).
+            pub const arbitrary: usize = 4;
+        }
+        /// Outer marker trait shadowed inside [`child_scope`].
+        pub use verin::Value as Bound;
+        /// Outer payload type referenced via `super::Payload`.
+        pub type Payload = u16;
+
+        /// Numeric domain using `arbitrary` as its upper bound.
+        #[verin::domain(1..=arbitrary)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ArbitraryBoundNum(usize);
+
+        /// Vec domain using `arbitrary` as its length bound.
+        #[verin::domain(len(0..=arbitrary))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ArbitraryBoundVec(Vec<u8>);
+
+        /// Map domain using `arbitrary` as its entry-count bound.
+        #[verin::domain(len_entries(0..=arbitrary))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ArbitraryBoundMap(BTreeMap<u32, u64>);
+
+        /// String domain using `arbitrary` as its byte bound.
+        #[verin::domain(bytes(1..=arbitrary))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ArbitraryBoundStr(String);
+
+        /// Child scope testing S16-2, S16-9, S16-16, and S16-20.
+        pub mod child_scope {
+            use alloc::collections::BTreeMap;
+            use alloc::string::String;
+            use alloc::vec::Vec;
+            /// Competing local constant (must NOT be selected by `super::CAP`).
+            pub const CAP: usize = 9;
+            /// Local constant selected by `self::LEN` inside `choose!`.
+            pub const LEN: usize = 1;
+            /// Competing local trait (must NOT be selected by `super::Bound`).
+            pub trait Bound {}
+
+            macro_rules! choose {
+                (self::LEN) => {
+                    1usize
+                };
+                (super::LEN) => {
+                    2usize
+                };
+            }
+
+            macro_rules! pick {
+                ($ty:ty) => {
+                    $ty
+                };
+            }
+
+            /// Numeric domain using `super::Payload` alias.
+            #[verin::domain(1..=10)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct SuperAliasNum(super::Payload);
+
+            /// Composite model using an opaque macro payload referencing `super::Payload`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct OpaqueMacroModel {
+                x: pick!(super::Payload),
+            }
+
+            /// Generic Vec with inline `super::Bound` and named `super::CAP`.
+            #[verin::domain(len(0..=super::CAP))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct InlineBoundVec<T: super::Bound>(Vec<T>);
+
+            /// Generic Map with inline `super::Bound` and named `super::CAP`.
+            #[verin::domain(len_entries(0..=super::CAP))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct InlineBoundMap<T: super::Bound>(BTreeMap<u32, T>);
+
+            /// Generic Vec with colliding generic parameter names (`View`, `Seq`, `Map`, `int`, `nat`, `usize`, `bool`).
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamViewVec<View>(Vec<View>);
+
+            /// Generic Vec with parameter named `Seq`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamSeqVec<Seq>(Vec<Seq>);
+
+            /// Generic Map with parameter named `Map`.
+            #[verin::domain(len_entries(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamMapMap<Map>(BTreeMap<u32, Map>);
+
+            /// Generic Vec with parameter named `int`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamIntVec<int>(Vec<int>);
+
+            /// Generic Vec with parameter named `nat`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamNatVec<nat>(Vec<nat>);
+
+            /// Generic Vec with parameter named `usize`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamUsizeVec<usize>(Vec<usize>);
+
+            /// Generic Vec with parameter named `bool`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct ParamBoolVec<bool>(Vec<bool>);
+
+            /// S16-16: sibling declarations sharing legacy module prefixes.
+            pub struct __verin_verus_enum_ColEnum(pub u8);
+            /// Domain sharing `enum_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct enum_Action(u8);
+            /// Domain sharing `model_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct model_Entry(u8);
+            /// Model paired with `model_Entry`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Entry {
+                #[verin(1..=5)]
+                x: u8,
+            }
+            /// Domain sharing `closed_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct closed_Flag(u8);
+            /// Closed set paired with `closed_Flag`.
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Flag {
+                /// On state.
+                On,
+                /// Off state.
+                Off,
+            }
+            /// Domain sharing `str_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct str_Label(u8);
+            /// String domain paired with `str_Label`.
+            #[verin::domain(bytes(1..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Label(String);
+            /// Domain sharing `vec_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct vec_Bag(u8);
+            /// Vec domain paired with `vec_Bag`.
+            #[verin::domain(len(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Bag(Vec<u8>);
+            /// Domain sharing `map_` prefix.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct map_Dict(u8);
+            /// Map domain paired with `map_Dict`.
+            #[verin::domain(len_entries(0..=4))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Dict(BTreeMap<u32, u64>);
+
+            verin::verus! {
+                /// S16-2: `choose!(self::LEN)` must remain `self::LEN` (1), not `super::LEN` (2).
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub enum Count {
+                    /// Fixed-width array sized by `choose!(self::LEN)`.
+                    A([u8; choose!(self::LEN)]),
+                }
+
+                /// S16-2 / S16-20: `super::CAP` must remain `super::CAP` (3), not local `CAP` (9).
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub enum Packet {
+                    /// Fixed-width array sized by `super::CAP`.
+                    Buf([u8; super::CAP]),
+                    /// Payload referencing `super::Payload`.
+                    Val(super::Payload),
+                }
+
+                /// S16-9: conditionally disabled `pub enum` via `cfg_attr`.
+                #[cfg_attr(all(), cfg(any()))]
+                pub enum DisabledCondEnum {
+                    /// Never enabled.
+                    Never,
+                }
+
+                /// S16-9: nested `cfg_attr` disabling a `pub enum`.
+                #[cfg_attr(all(), cfg_attr(all(), cfg(any())))]
+                pub enum NestedDisabledCondEnum {
+                    /// Never enabled.
+                    Never,
+                }
+
+                /// S16-9: active branch of mutually exclusive `cfg_attr` enum pair.
+                #[cfg_attr(all(), cfg(all()))]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub enum CondAltEnum {
+                    /// Active branch.
+                    Active,
+                }
+
+                /// S16-9: inactive branch of mutually exclusive `cfg_attr` enum pair.
+                #[cfg_attr(all(), cfg(any()))]
+                pub enum CondAltEnum {
+                    /// Inactive branch.
+                    Inactive,
+                }
+
+                /// S16-16: `pub enum` paired with `struct __verin_verus_enum_ColEnum`.
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub enum ColEnum {
+                    /// Variant A.
+                    A,
+                }
+
+                /// S16-16: `pub enum Action` paired with domain `enum_Action`.
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub enum Action {
+                    /// Go variant.
+                    Go,
+                }
+
+                /// Proves `choose!(self::LEN)` evaluates to 1 (matching plain Rust).
+                pub fn prove_count_width() -> (out: usize)
+                    ensures
+                        out == 1,
+                {
+                    let c = Count::A([0u8; choose!(self::LEN)]);
+                    match c {
+                        Count::A(buf) => buf.len(),
+                    }
+                }
+
+                /// Proves `super::CAP` evaluates to 3 (not local `CAP == 9`).
+                pub fn prove_packet_size() -> (out: usize)
+                    ensures
+                        out == 3,
+                {
+                    let p = Packet::Buf([0u8; super::CAP]);
+                    match p {
+                        Packet::Buf(buf) => buf.len(),
+                        Packet::Val(_) => 0,
+                    }
+                }
+
+                /// Proves `InlineBoundVec::try_push` uses `super::CAP` (3) and `super::Bound`.
+                pub fn prove_inline_bound_vec_push() -> (out: bool)
+                    ensures
+                        out,
+                {
+                    let v0: Result<InlineBoundVec<u8>, _> = InlineBoundVec::try_new(Vec::new());
+                    match v0 {
+                        Ok(mut v) => {
+                            let r = v.try_push(1u8);
+                            r.is_ok() && v.as_inner().len() == 1
+                        }
+                        Err(_) => false,
+                    }
+                }
+
+                /// Proves `OpaqueMacroModel` verifies with `pick!(super::Payload)`.
+                pub fn prove_opaque_macro_model() -> (out: bool)
+                    ensures
+                        out,
+                {
+                    let m = OpaqueMacroModel::new(5u16);
+                    *m.x() == 5u16
+                }
+            }
+        }
+
+        /// S16-21: user types literally named `Map`, `Seq`, `Set`, and `View` across families.
+        pub mod prelude_name_domains {
+            /// Numeric domain named `Map`.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Map(u8);
+            /// Numeric domain named `Seq`.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Seq(u8);
+            /// Numeric domain named `Set`.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Set(u8);
+            /// Numeric domain named `View`.
+            #[verin::domain(1..=5)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct View(u8);
+        }
+
+        /// S16-21: checked models named `Map`, `Seq`, `Set`, and `View`.
+        pub mod prelude_name_models {
+            /// Checked model named `Map`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Map {
+                #[verin(1..=5)]
+                x: u8,
+            }
+            /// Checked model named `Seq`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Seq {
+                #[verin(1..=5)]
+                x: u8,
+            }
+            /// Checked model named `Set`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Set {
+                #[verin(1..=5)]
+                x: u8,
+            }
+            /// Checked model named `View`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct View {
+                #[verin(1..=5)]
+                x: u8,
+            }
+        }
+
+        /// S16-21: composite models named `Map`, `Seq`, `Set`, and `View`.
+        pub mod prelude_name_composites {
+            /// Composite model named `Map`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Map {
+                x: u8,
+            }
+            /// Composite model named `Seq`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Seq {
+                x: u8,
+            }
+            /// Composite model named `Set`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Set {
+                x: u8,
+            }
+            /// Composite model named `View`.
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct View {
+                x: u8,
+            }
+        }
+
+        /// S16-21: closed sets named `Map`, `Seq`, `Set`, and `View`.
+        pub mod prelude_name_closed_sets {
+            /// Closed set named `Map`.
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Map {
+                /// Variant A.
+                A,
+                /// Variant B.
+                B,
+            }
+            /// Closed set named `Seq`.
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Seq {
+                /// Variant A.
+                A,
+                /// Variant B.
+                B,
+            }
+            /// Closed set named `Set`.
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum Set {
+                /// Variant A.
+                A,
+                /// Variant B.
+                B,
+            }
+            /// Closed set named `View`.
+            #[verin::closed_set]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum View {
+                /// Variant A.
+                A,
+                /// Variant B.
+                B,
             }
         }
     }
