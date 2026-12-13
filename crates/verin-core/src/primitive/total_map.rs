@@ -602,8 +602,9 @@ vstd::prelude::verus! {
 
         /// Construct a verified total map by evaluating `f` once for every member of `K`.
         ///
-        /// Under `--features verus`, `f` requires `Fn(K) -> V` (rather than plain Rust's
-        /// `FnMut(K) -> V`) so the loop invariant can preserve `f.requires`/`f.ensures`
+        /// Under Verus verification (`cfg(verus_keep_ghost)`), `f` requires `Fn(K) -> V`
+        /// (rather than plain Rust's `FnMut(K) -> V`, including plain builds with
+        /// `--features verus`) so the loop invariant can preserve `f.requires`/`f.ensures`
         /// across every member of `K`.
         #[must_use]
         pub fn from_fn<F: Fn(K) -> V>(f: F) -> (out: Self)
@@ -636,8 +637,9 @@ vstd::prelude::verus! {
 
         /// Map every stored value while preserving totality and key order.
         ///
-        /// Under `--features verus`, `f` requires `Fn(V) -> U` (rather than plain Rust's
-        /// `FnMut(V) -> U`) and need only satisfy `f.requires` on the stored values
+        /// Under Verus verification (`cfg(verus_keep_ghost)`), `f` requires `Fn(V) -> U`
+        /// (rather than plain Rust's `FnMut(V) -> U`, including plain builds with
+        /// `--features verus`) and need only satisfy `f.requires` on the stored values
         /// `self@[0..self@.len()]`.
         #[must_use]
         pub fn map<U, F: Fn(V) -> U>(self, f: F) -> (out: TotalMap<K, U>)

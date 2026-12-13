@@ -319,18 +319,17 @@ fn reject_forbidden_meta(
     let syn::Meta::List(list) = meta else {
         return Ok(());
     };
-    let last_ident = list.path.segments.last().map(|seg| crate::unraw_ident(&seg.ident));
-    match last_ident.as_deref() {
-        Some("derive") => {
+    match crate::parse_util::classify_builtin_attr(&list.path) {
+        crate::parse_util::BuiltinAttr::Derive => {
             reject_forbidden_derive_tokens(list.tokens.clone(), default_policy, target_macro)
         }
-        Some("cfg_attr") => {
+        crate::parse_util::BuiltinAttr::CfgAttr => {
             for nested in crate::parse_cfg_attr_metas(list.tokens.clone()) {
                 reject_forbidden_meta(&nested, default_policy, target_macro)?;
             }
             Ok(())
         }
-        _ => Ok(()),
+        crate::parse_util::BuiltinAttr::Cfg | crate::parse_util::BuiltinAttr::Other => Ok(()),
     }
 }
 
@@ -889,6 +888,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let field_names_set: std::collections::BTreeSet<String> =
         all_field_idents.iter().map(crate::unraw_ident).collect();
     let mut verus_reserved = field_names_set.clone();
+    let mut verus_method_reserved = field_names_set.clone();
     let mut plain_reserved = field_names_set.clone();
     plain_reserved.insert(crate::unraw_ident(name));
     for field in &named.named {
@@ -902,13 +902,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
                 crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut verus_reserved);
                 crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
+                crate::verus_emit::collect_self_method_idents(
+                    exec_expr.clone(),
+                    name,
+                    &mut verus_method_reserved,
+                );
+                crate::verus_emit::collect_self_method_idents(
+                    spec_expr.clone(),
+                    name,
+                    &mut verus_method_reserved,
+                );
                 crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut plain_reserved);
                 crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut plain_reserved);
             }
         }
     }
     let verus_spec_getters =
-        crate::verus_emit::allocate_model_spec_getters(&all_field_idents, &verus_reserved);
+        crate::verus_emit::allocate_model_spec_getters(&all_field_idents, &verus_method_reserved);
     let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
     let verus_collector_ident = fresh_local("__verin_collector", &verus_reserved);
     let verus_tags_ident = fresh_local("__verin_tags", &verus_reserved);
@@ -2787,6 +2797,10 @@ mod tests {
                 syn::parse_quote!(#[derive(1 + 2)]),
                 syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
                 syn::parse_quote!(#[cfg_attr(1 + 2)]),
+                syn::parse_quote!(#[cfg(test)]),
+                syn::parse_quote!(#[rustfmt::derive(Default)]),
+                syn::parse_quote!(#[rustfmt::r#derive(r#Deserialize)]),
+                syn::parse_quote!(#[rustfmt::cfg_attr(all(), derive(Deserialize))]),
                 syn::parse_quote!(#[allow(dead_code)]),
                 syn::parse_quote!(#[doc = "note"]),
             ] {

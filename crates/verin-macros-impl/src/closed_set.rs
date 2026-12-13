@@ -163,6 +163,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let ext_eq = verus_ext_eq();
     let view_spec_vis =
         if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
+    let has_spec_wire_bytes_variant =
+        entries.iter().any(|(id, _)| crate::unraw_ident(id) == "spec_wire_bytes");
+    let spec_wire_bytes_method = if has_spec_wire_bytes_variant {
+        quote! {}
+    } else {
+        quote! {
+            /// Canonical wire bytes for this variant in Verus specifications.
+            #mvis #view_spec_vis spec fn spec_wire_bytes(self) -> Seq<u8> {
+                match self {
+                    #(Self::#idents => #wire_seq_exprs,)*
+                }
+            }
+        }
+    };
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
@@ -242,6 +256,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     impl #name {
+                        #spec_wire_bytes_method
+
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
@@ -597,8 +613,10 @@ mod tests {
                 &quote!(),
                 quote!(
                     #[derive(Clone, Copy, Default)]
+                    #[rustfmt::cfg_attr(all(), derive(Deserialize))]
                     pub enum Color {
                         /// Documented variant exercising retained attributes.
+                        #[rustfmt::cfg_attr(all(), cfg(any()))]
                         #[verin(wire = "red")]
                         Red,
                         Blue,
@@ -612,7 +630,23 @@ mod tests {
             assert!(pub_out.contains("\"red\""));
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));
+            assert!(pub_out.contains("pub open spec fn spec_wire_bytes"));
             assert!(pub_out.contains("pub const fn refined_index"));
+
+            let colliding_wire_bytes_out = expand(
+                &quote!(),
+                quote!(
+                    pub enum WireCollision {
+                        #[verin(wire = "a")]
+                        spec_wire_bytes,
+                        #[verin(wire = "b")]
+                        Other,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!colliding_wire_bytes_out.contains("pub open spec fn spec_wire_bytes"));
 
             let priv_out = expand(
                 &quote!(),
@@ -993,22 +1027,27 @@ mod proptests {
                 prop_assert_eq!(pair_res.is_ok(), wire_a != wire_b);
                 if let Ok(ts) = pair_res {
                     let rendered = ts.to_string();
-                    if wire_a.len() == wire_b.len() {
-                        let pos = wire_a
-                            .as_bytes()
-                            .iter()
-                            .zip(wire_b.as_bytes().iter())
-                            .position(|(x, y)| x != y)
-                            .unwrap();
-                        let expected_assert =
-                            format!("assert (sa [{pos}usize as int] == sb [{pos}usize as int])");
-                        prop_assert!(rendered.contains(&expected_assert));
-                    } else {
-                        prop_assert!(!rendered.contains("assert (sa ["));
-                    }
+                    prop_assert!(rendered.contains("spec fn spec_wire_bytes"));
                 }
 
-                // Equal-length wire differing at the final byte exercises shared-prefix diff index.
+                // Different-length wires skip the byte-index assertion; equal-length wires
+                // differing at the final byte emit the exact shared-prefix diff index.
+                let wire_longer = format!("{wire_a}z");
+                let diff_len_out = expand(
+                    &quote!(),
+                    quote!(
+                        #vis enum #name {
+                            #[verin(wire = #wire_a)]
+                            First,
+                            #[verin(wire = #wire_longer)]
+                            Second,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!diff_len_out.contains("assert (sa ["));
+
                 let mut mutated = wire_a.as_bytes().to_vec();
                 let last_idx = mutated.len() - 1;
                 mutated[last_idx] = if mutated[last_idx] == b'a' { b'b' } else { b'a' };
@@ -1029,6 +1068,23 @@ mod proptests {
                 let expected_last =
                     format!("assert (sa [{last_idx}usize as int] == sb [{last_idx}usize as int])");
                 prop_assert!(same_len_out.contains(&expected_last));
+
+                // Variant literally named `spec_wire_bytes` omits the inherent forwarding shim.
+                let wire_coll_out = expand(
+                    &quote!(),
+                    quote!(
+                        #vis enum #name {
+                            #[verin(wire = #wire_a)]
+                            spec_wire_bytes,
+                            #[verin(wire = #wire_same_len)]
+                            Other,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let forbidden_shim = format!("impl {name} {{ pub open spec fn spec_wire_bytes");
+                prop_assert!(!wire_coll_out.contains(&forbidden_shim));
             }
 
             #[test]

@@ -2089,4 +2089,181 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// Regression coverage for S16-C1 (inert tool attributes, permutation-invariant
+    /// proof getters, restored `spec_wire_bytes`/`spec_err_tag`/`spec_expected_err_tags`
+    /// shims, and shared `spec_invariant` predicates).
+    pub mod s16_c1_attrs_getters_and_shims {
+        #[cfg(verus_keep_ghost)]
+        use vstd::prelude::{Seq, int};
+
+        use crate::CabinClass;
+        use crate::proof_consumer_hygiene_regressions::{
+            SpecGetterPermutationA, SpecGetterPermutationB,
+        };
+
+        /// Numeric domain carrying an inert `rustfmt::derive(Default)` tool attribute.
+        #[verin::domain(1..=5)]
+        #[rustfmt::derive(Default)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct InertDefaultDomain(u8);
+
+        /// Model carrying an inert `rustfmt::r#derive(r#Deserialize)` and `rustfmt::r#cfg`
+        /// plus a genuine qualified `core::prelude::v1::derive(Debug, Clone)` alongside an
+        /// inert `rustfmt::derive(Copy)`.
+        #[verin::model]
+        #[rustfmt::r#derive(r#Deserialize)]
+        #[rustfmt::derive(Copy)]
+        #[core::prelude::v1::derive(Debug, Clone, PartialEq, Eq)]
+        pub struct InertAttrVerifiedClone {
+            #[rustfmt::r#cfg(any())]
+            #[verin(1..=10)]
+            a: u8,
+        }
+
+        /// Model carrying only an inert `rustfmt::derive(Clone)` (does not invent `Clone`).
+        #[verin::model]
+        #[rustfmt::derive(Clone)]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct InertCloneOnlyModel {
+            #[verin(1..=10)]
+            a: u8,
+        }
+
+        /// Closed set carrying inert `rustfmt::cfg_attr` attributes on item and variant.
+        #[verin::closed_set]
+        #[rustfmt::cfg_attr(all(), derive(Deserialize))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum InertAttrClosedSet {
+            /// First variant.
+            #[rustfmt::cfg_attr(all(), cfg(any()))]
+            Yes,
+            /// Second variant.
+            No,
+        }
+
+        verin::verus! {
+            /// Free specification callback whose name matches `spec_<field>`.
+            pub open spec fn spec_nz(v: u8) -> bool {
+                v != 0
+            }
+
+            /// Free executable callback matching [`spec_nz`].
+            pub fn check_nz(v: &u8) -> (out: bool)
+                ensures
+                    out == spec_nz(*v),
+            {
+                *v != 0
+            }
+        }
+
+        /// Model whose field `nz` uses free callback `spec_nz` without renaming `spec_nz()`.
+        #[verin::model]
+        #[verin::check(Zero, "must be non-zero", exec = check_nz, spec = spec_nz)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct FreeCallbackModel {
+            #[verin(0..=10)]
+            nz: u8,
+        }
+
+        /// Type alias whose name matches `spec_<field>` on a composite model.
+        #[allow(non_camel_case_types)]
+        pub type spec_value = u16;
+
+        /// Composite model whose field type alias is named `spec_value`.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct AliasTypedComposite {
+            value: spec_value,
+        }
+
+        verin::verus! {
+            /// Proves `FreeCallbackModel` retains `spec_nz()` and exposes `spec_err_tag` /
+            /// `spec_expected_err_tags` shims plus shared `spec_invariant()`.
+            pub fn prove_free_callback_and_error_shims(raw: u8) -> (out: Option<u8>)
+                ensures
+                    raw == 0 ==> out.is_none(),
+                    1 <= raw && raw <= 10 ==> out == Some(raw),
+            {
+                match FreeCallbackModel::try_new(raw) {
+                    Ok(m) => {
+                        let v = *m.nz();
+                        proof {
+                            assert(m.spec_invariant());
+                            assert(m.spec_nz() == raw);
+                            assert(v == raw);
+                            assert(1 <= raw && raw <= 10);
+                        }
+                        Some(v)
+                    }
+                    Err(_e) => {
+                        proof {
+                            let expected: Seq<int> = FreeCallbackModelError::spec_expected_err_tags(raw);
+                            assert(expected.len() > 0);
+                            assert(FreeCallbackModelError::spec_err_tag(_e) == expected[0]);
+                        }
+                        None
+                    }
+                }
+            }
+
+            /// Proves `AliasTypedComposite` retains `spec_value()` even when its field type
+            /// is aliased to `spec_value`.
+            pub fn prove_alias_composite_getter(v: spec_value) -> (out: spec_value)
+                ensures
+                    out == v,
+            {
+                let m = AliasTypedComposite::new(v);
+                proof {
+                    assert(m.spec_value() == v);
+                }
+                *m.value()
+            }
+
+            /// Proves `SpecGetterPermutationA` and `SpecGetterPermutationB` allocate
+            /// identical spec getter names for each field regardless of field order.
+            pub(crate) fn prove_permutation_invariant_getters(
+                a: SpecGetterPermutationA,
+                b: SpecGetterPermutationB,
+            ) -> (out: (u8, u8))
+                ensures
+                    1 <= out.0 && out.0 <= 9,
+                    1 <= out.1 && out.1 <= 9,
+                    out.0 == a.spec_x__(),
+                    out.1 == b.spec_x__(),
+            {
+                let ax = *a.x();
+                let _ax_ = *a.x_();
+                let _aspec_x = *a.spec_x();
+                let bx = *b.x();
+                let _bx_ = *b.x_();
+                let _bspec_x = *b.spec_x();
+                proof {
+                    assert(a.spec_x_() == _ax_);
+                    assert(a.spec_spec_x() == _aspec_x);
+                    assert(b.spec_x_() == _bx_);
+                    assert(b.spec_spec_x() == _bspec_x);
+                }
+                (ax, bx)
+            }
+
+            /// Proves `CabinClass::spec_wire_bytes` inherent forwarding method matches
+            /// `verus_as_bytes`.
+            pub fn prove_closed_set_spec_wire_bytes(c: CabinClass) -> (out: &'static [u8])
+                ensures
+                    out@ =~= c.spec_wire_bytes(),
+            {
+                c.verus_as_bytes()
+            }
+
+            /// Proves verified `Clone` is emitted when `core::prelude::v1::derive(Clone)`
+            /// appears alongside an inert `rustfmt::derive(Copy)`.
+            pub fn prove_inert_copy_verified_clone(m: &InertAttrVerifiedClone) -> (out: InertAttrVerifiedClone)
+                ensures
+                    out.spec_a() == m.spec_a(),
+            {
+                m.clone()
+            }
+        }
+    }
 }

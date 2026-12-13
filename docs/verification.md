@@ -91,11 +91,12 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
     - `primitive::total_map`: `TotalMap<K: VerusClosedSet, V>` with
       `#[verifier::type_invariant]` `values@.len() == K::spec_count()`,
       executable duplicate/missing-key rejection with pigeonhole cardinality
-      proof (`verus_try_from_pairs`), and O(1) panic-free `get`. Under
-      `--features verus`, `TotalMap::from_fn` and `TotalMap::map` require
-      `F: Fn(...)` (rather than plain Rust's `F: FnMut(...)`) because `vstd`
-      cannot preserve loop-invariant `f.requires`/`f.ensures` across mutated
-      `FnMut` states.
+      proof (`verus_try_from_pairs`), and O(1) panic-free `get`. Under Verus
+      verification (`cfg(verus_keep_ghost)`), `TotalMap::from_fn` and
+      `TotalMap::map` require `F: Fn(...)` (rather than plain Rust's
+      `F: FnMut(...)`, including plain builds with `--features verus`) because
+      `vstd` cannot preserve loop-invariant `f.requires`/`f.ensures` across
+      mutated `FnMut` states.
 1. **Algebraic & Widening Soundness (`verin-core/src/verus_proofs.rs`):**
     Soundness of all sealed numeric and index `Implies` widening edges (plus an
     arithmetic duration interval-inclusion lemma; runtime duration widening

@@ -854,7 +854,8 @@ fn derive_ends_with(path: &syn::Path, target: &str) -> bool {
 }
 
 fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
-    if attr.path().segments.last().is_none_or(|seg| crate::unraw_ident(&seg.ident) != "derive") {
+    if crate::parse_util::classify_builtin_attr(attr.path()) != crate::parse_util::BuiltinAttr::Derive
+    {
         return None;
     }
     attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
@@ -889,7 +890,8 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
             let kept: Vec<syn::Path> =
                 paths.into_iter().filter(|p| !derive_ends_with(p, "Clone")).collect();
             if !kept.is_empty() {
-                out.push(syn::parse_quote!(#[derive(#(#kept),*)]));
+                let derive_path = attr.path();
+                out.push(syn::parse_quote!(#[#derive_path(#(#kept),*)]));
             }
         } else {
             out.push(attr.clone());
@@ -930,16 +932,56 @@ pub(crate) fn collect_token_idents(
     }
 }
 
+pub(crate) fn collect_self_method_idents(
+    tokens: TokenStream,
+    self_name: &Ident,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let self_raw = crate::unraw_ident(self_name);
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut i = 0;
+    while i < items.len() {
+        if let (
+            Some(TokenTree::Ident(head)),
+            Some(TokenTree::Punct(c1)),
+            Some(TokenTree::Punct(c2)),
+            Some(TokenTree::Ident(method)),
+        ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
+        {
+            if c1.as_char() == ':' && c2.as_char() == ':' {
+                let head_raw = crate::unraw_ident(head);
+                if head_raw == "Self" || head_raw == self_raw {
+                    out.insert(crate::unraw_ident(method));
+                }
+            }
+        }
+        if let TokenTree::Group(g) = &items[i] {
+            collect_self_method_idents(g.stream(), self_name, out);
+        }
+        i += 1;
+    }
+}
+
 pub(crate) fn allocate_model_spec_getters(
     field_idents: &[Ident],
     reserved: &std::collections::BTreeSet<String>,
 ) -> Vec<Ident> {
+    let mut out: Vec<Ident> =
+        field_idents.iter().map(|id| format_ident!("spec_{}", crate::unraw_ident(id))).collect();
     let mut used = reserved.clone();
-    let mut out = Vec::with_capacity(field_idents.len());
-    for id in field_idents {
-        let getter = crate::model::fresh_local(&format!("spec_{}", crate::unraw_ident(id)), &used);
+    let mut collided: Vec<(String, usize)> = Vec::new();
+    for (idx, id) in field_idents.iter().enumerate() {
+        let raw = crate::unraw_ident(id);
+        let natural = format!("spec_{raw}");
+        if !used.insert(natural) {
+            collided.push((raw, idx));
+        }
+    }
+    collided.sort();
+    for (raw, idx) in collided {
+        let getter = crate::model::fresh_local(&format!("spec_{raw}"), &used);
         used.insert(crate::unraw_ident(&getter));
-        out.push(getter);
+        out[idx] = getter;
     }
     out
 }
@@ -965,13 +1007,16 @@ pub fn emit_model_verus(
     let imp = verus_implies();
     let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
-    let mut reserved = field_names;
+    let mut reserved = field_names.clone();
+    let mut spec_getter_reserved = field_names;
     for c in checks {
         collect_token_idents(c.exec_expr.clone(), &mut reserved);
         collect_token_idents(c.spec_expr.clone(), &mut reserved);
+        collect_self_method_idents(c.exec_expr.clone(), name, &mut spec_getter_reserved);
+        collect_self_method_idents(c.spec_expr.clone(), name, &mut spec_getter_reserved);
     }
-    let spec_getters = allocate_model_spec_getters(field_idents, &reserved);
-    let mut method_reserved = reserved.clone();
+    let spec_getters = allocate_model_spec_getters(field_idents, &spec_getter_reserved);
+    let mut method_reserved = spec_getter_reserved;
     for g in &spec_getters {
         method_reserved.insert(crate::unraw_ident(g));
     }
@@ -986,6 +1031,8 @@ pub fn emit_model_verus(
     let report_ident = crate::model::fresh_local("__verin_report", &reserved);
     let tags_ident = crate::model::fresh_local("__verin_tags", &reserved);
     let k_ident = crate::model::fresh_local("__verin_k", &reserved);
+    let spec_inv_ident = crate::model::fresh_local("spec_invariant", &method_reserved);
+    method_reserved.insert(crate::unraw_ident(&spec_inv_ident));
     let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &method_reserved);
     let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &reserved);
     let expected_tags_fn = crate::model::fresh_local("__verin_spec_expected_err_tags", &reserved);
@@ -1181,7 +1228,7 @@ pub fn emit_model_verus(
                 #mvis const fn #ident(&self) -> (#out_ident: &#ty)
                     ensures
                         *#out_ident == self.#spec_fn(),
-                        #(#inv_on_self_spec_getters,)*
+                        self.#spec_inv_ident(),
                 {
                     proof {
                         use_type_invariant(self);
@@ -1191,6 +1238,41 @@ pub fn emit_model_verus(
             }
         })
         .collect();
+
+    let has_err_tag_variant =
+        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_err_tag");
+    let has_expected_tags_variant =
+        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_expected_err_tags");
+    let err_tag_shim = if has_err_tag_variant {
+        quote! {}
+    } else {
+        quote! {
+            /// Deterministic declaration-order tag identifying each error variant of [`#err_name`].
+            #mvis open spec fn spec_err_tag(err: Self) -> int {
+                self::#err_tag_fn(err)
+            }
+        }
+    };
+    let expected_tags_shim = if has_expected_tags_variant {
+        quote! {}
+    } else {
+        quote! {
+            /// Exact declaration-order sequence of failing variant tags for `try_new_all`.
+            #mvis open spec fn spec_expected_err_tags(#(#arg_idents: #mod_field_tys),*) -> Seq<int> {
+                self::#expected_tags_fn(#(#arg_idents),*)
+            }
+        }
+    };
+    let err_spec_impl = if has_err_tag_variant && has_expected_tags_variant {
+        quote! {}
+    } else {
+        quote! {
+            impl #err_name {
+                #err_tag_shim
+                #expected_tags_shim
+            }
+        }
+    };
 
     let into_parts_ensures = if let [sg] = spec_getters.as_slice() {
         quote! { #out_ident == self.#sg() }
@@ -1267,6 +1349,8 @@ pub fn emit_model_verus(
                         #spec_expected_tags_body
                     }
 
+                    #err_spec_impl
+
                     #[verifier::opaque]
                     spec fn #matches_fn(
                         c: Seq<#err_name>,
@@ -1319,6 +1403,11 @@ pub fn emit_model_verus(
 
                     impl #name {
                         #(#spec_getter_fns)*
+
+                        /// Combined field and cross-field specification invariant for this model.
+                        #mvis open spec fn #spec_inv_ident(&self) -> bool {
+                            #(#inv_on_self_spec_getters &&)* true
+                        }
 
                         #[verifier::type_invariant]
                         spec fn #type_inv_ident(self) -> bool {
@@ -1465,7 +1554,7 @@ pub fn emit_model_verus(
                         #mvis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,
-                                #(#inv_on_self_spec_getters,)*
+                                self.#spec_inv_ident(),
                         {
                             proof {
                                 use_type_invariant(&self);
@@ -1509,12 +1598,11 @@ pub fn emit_composite_model_verus(
         name,
     ));
 
-    let mut reserved = std::collections::BTreeSet::new();
+    let field_names: std::collections::BTreeSet<String> =
+        field_idents.iter().map(crate::unraw_ident).collect();
+    let mut reserved = field_names.clone();
     reserved.insert(crate::unraw_ident(name));
     reserved.insert(crate::unraw_ident(seal_ident));
-    for ident in field_idents {
-        reserved.insert(crate::unraw_ident(ident));
-    }
     for ty in &mod_field_tys {
         collect_token_idents(ty.clone(), &mut reserved);
     }
@@ -1525,7 +1613,7 @@ pub fn emit_composite_model_verus(
     let out_ident = crate::fresh_hygienic_ident("__verin_out", &reserved);
     let type_inv_ident = crate::fresh_hygienic_ident("__verin_type_invariant", &reserved);
 
-    let spec_getters = allocate_model_spec_getters(field_idents, &reserved);
+    let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
     let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
@@ -2667,15 +2755,55 @@ mod tests {
         }
     }
 
-    mod allocate_model_spec_getters {
+    mod collect_self_method_idents {
         use std::collections::BTreeSet;
+
+        use quote::{format_ident, quote};
+
+        use super::super::collect_self_method_idents;
+
+        #[test]
+        fn collects_only_self_and_owner_associated_methods() {
+            let owner = format_ident!("Order");
+            let mut out = BTreeSet::new();
+            collect_self_method_idents(
+                quote!(
+                    free_spec(
+                        Self::spec_a,
+                        Order::spec_b,
+                        crate::Order::r#spec_c,
+                        crate::spec_free,
+                        super::spec_parent,
+                        Other::spec_other,
+                        Order : + spec_plus,
+                        Order -> spec_arrow,
+                        (Self::spec_nested)
+                    )
+                ),
+                &owner,
+                &mut out,
+            );
+            assert!(out.contains("spec_a"));
+            assert!(out.contains("spec_b"));
+            assert!(out.contains("spec_c"));
+            assert!(out.contains("spec_nested"));
+            assert!(!out.contains("free_spec"));
+            assert!(!out.contains("spec_free"));
+            assert!(!out.contains("spec_parent"));
+            assert!(!out.contains("spec_other"));
+            assert_eq!(out.len(), 4);
+        }
+    }
+
+    mod allocate_model_spec_getters {
+        use std::collections::{BTreeMap, BTreeSet};
 
         use quote::format_ident;
 
         use super::super::allocate_model_spec_getters;
 
         #[test]
-        fn produces_unique_getters_avoiding_fields_callbacks_and_prior_getters() {
+        fn produces_unique_permutation_invariant_getters() {
             let fields = [
                 format_ident!("x"),
                 format_ident!("x_"),
@@ -2688,10 +2816,24 @@ mod tests {
             let names: Vec<String> = getters.iter().map(ToString::to_string).collect();
             let unique: BTreeSet<&String> = names.iter().collect();
             assert_eq!(unique.len(), fields.len());
-            assert_eq!(names, vec!["spec_x_", "spec_x__", "spec_spec_x", "spec_check_"]);
+            assert_eq!(names, vec!["spec_x__", "spec_x_", "spec_spec_x", "spec_check_"]);
             for name in &names {
                 assert!(!reserved.contains(name));
             }
+
+            let expected_map: BTreeMap<String, String> = fields
+                .iter()
+                .map(crate::unraw_ident)
+                .zip(names)
+                .collect();
+            let reversed: Vec<_> = fields.iter().rev().cloned().collect();
+            let rev_getters = allocate_model_spec_getters(&reversed, &reserved);
+            let rev_map: BTreeMap<String, String> = reversed
+                .iter()
+                .map(crate::unraw_ident)
+                .zip(rev_getters.iter().map(ToString::to_string))
+                .collect();
+            assert_eq!(rev_map, expected_map);
         }
     }
 
@@ -3598,14 +3740,118 @@ mod tests {
             )
             .to_string();
             assert!(colliding_out.contains("let mut __verin_collector_ ="));
-            assert!(!colliding_out.contains("impl SpanError"));
+            assert!(colliding_out.contains("impl SpanError"));
+            assert!(colliding_out.contains("pub open spec fn spec_err_tag"));
+            assert!(colliding_out.contains("pub open spec fn spec_expected_err_tags"));
             assert!(colliding_out.contains("spec fn __verin_spec_err_tag"));
             assert!(colliding_out.contains("spec fn __verin_spec_expected_err_tags"));
             assert!(!colliding_out.contains("Self :: __verin_push_step"));
             assert!(colliding_out.contains("self :: __verin_push_step"));
 
-            // Field named `check` with `exec = check` uses fresh parameter `__verin_arg_0`,
-            // and callback tokens like `__verin_arg_0` inside groups force parameter freshening.
+            // Error variants literally named `spec_err_tag` and `spec_expected_err_tags` omit
+            // the colliding inherent forwarding shim(s) while keeping module-level helpers.
+            let tag_v = format_ident!("spec_err_tag");
+            let expected_v = format_ident!("spec_expected_err_tags");
+            let both_checks = [
+                ModelVerusCheck { variant: &tag_v, exec_expr: &exec_expr, spec_expr: &spec_expr },
+                ModelVerusCheck {
+                    variant: &expected_v,
+                    exec_expr: &exec_expr,
+                    spec_expr: &spec_expr,
+                },
+            ];
+            let both_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &colliding_clean,
+                std::slice::from_ref(&colliding_ident),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &[],
+                &both_checks,
+                &quote!(usize),
+                &quote!(self.__verin_collector),
+            )
+            .to_string();
+            assert!(!both_out.contains("impl SpanError"));
+            assert!(both_out.contains("spec fn __verin_spec_err_tag"));
+            assert!(both_out.contains("spec fn __verin_spec_expected_err_tags"));
+
+            let one_check = [ModelVerusCheck {
+                variant: &tag_v,
+                exec_expr: &exec_expr,
+                spec_expr: &spec_expr,
+            }];
+            let one_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &colliding_clean,
+                std::slice::from_ref(&colliding_ident),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &[],
+                &one_check,
+                &quote!(usize),
+                &quote!(self.__verin_collector),
+            )
+            .to_string();
+            assert!(one_out.contains("impl SpanError"));
+            assert!(!one_out.contains("pub open spec fn spec_err_tag"));
+            assert!(one_out.contains("pub open spec fn spec_expected_err_tags"));
+
+            // Inert tool attributes (`rustfmt::derive(Clone)`, `rustfmt::derive(Copy)`) never
+            // invent or suppress verified `Clone`, while qualified `core::prelude::v1::derive` does.
+            let inert_clone_attrs: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[rustfmt::derive(Clone)])];
+            let inert_clone_out = emit_model_verus(
+                &vis,
+                &name,
+                &inert_clone_attrs,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(!inert_clone_out.contains("impl :: core :: clone :: Clone for Span"));
+
+            let qual_clone_attrs: Vec<syn::Attribute> = vec![
+                syn::parse_quote!(#[rustfmt::derive(Copy)]),
+                syn::parse_quote!(#[core::prelude::v1::derive(Debug, Clone)]),
+            ];
+            let qual_clone_out = emit_model_verus(
+                &vis,
+                &name,
+                &qual_clone_attrs,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(qual_clone_out.contains("impl :: core :: clone :: Clone for Span"));
+            assert!(qual_clone_out.contains("core :: prelude :: v1 :: derive (Debug)"));
+
+            // Free callback `spec_check` does not rename field getter `spec_check` on `check`,
+            // while `Self::spec_check` reserves it and renames to `spec_check_`.
             let cb_field = format_ident!("check");
             let cb_clean = [quote!(check: usize)];
             let cb_exec = quote!((|v: &usize| __verin_arg_0(v)));
@@ -3630,6 +3876,86 @@ mod tests {
             .to_string();
             assert!(cb_out.contains("fn try_new (__verin_arg_0_ : usize)"));
             assert!(cb_out.contains("(& __verin_arg_0_)"));
+            assert!(cb_out.contains("closed spec fn spec_check (& self)"));
+
+            let self_cb_spec = quote!(Self::spec_check);
+            let self_cb_checks = [ModelVerusCheck {
+                variant: &variant,
+                exec_expr: &cb_exec,
+                spec_expr: &self_cb_spec,
+            }];
+            let self_cb_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &cb_clean,
+                std::slice::from_ref(&cb_field),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &[],
+                &self_cb_checks,
+                &quote!(usize),
+                &quote!(self.check),
+            )
+            .to_string();
+            assert!(self_cb_out.contains("closed spec fn spec_check_ (& self)"));
+
+            // Shared `spec_invariant` keeps expansion token growth linear (O(N)) rather than O(N^2).
+            let measure_tokens = |n: usize| -> usize {
+                let ids: Vec<syn::Ident> = (0..n).map(|i| format_ident!("f{i}")).collect();
+                let tys: Vec<syn::Type> = vec![usize_ty.clone(); n];
+                let field_decls: Vec<proc_macro2::TokenStream> =
+                    ids.iter().map(|id| quote!(#id: usize)).collect();
+                let errs: Vec<proc_macro2::TokenStream> = (0..n)
+                    .map(|i| {
+                        let v = format_ident!("F{i}");
+                        quote!(#v(::verin::RangeError<usize>),)
+                    })
+                    .collect();
+                let fchecks: Vec<ModelVerusField> = (0..n)
+                    .map(|i| {
+                        let id = &ids[i];
+                        let sg = format_ident!("spec_f{i}");
+                        let arg = format_ident!("__verin_arg_{i}");
+                        let v = format_ident!("F{i}");
+                        ModelVerusField {
+                            variant: v,
+                            spec_on_self: quote!(1 <= (self.#id as int) && (self.#id as int) <= 10),
+                            spec_on_getter: quote!(1 <= (self.#sg() as int) && (self.#sg() as int) <= 10),
+                            spec_on_arg: quote!(1 <= (#arg as int) && (#arg as int) <= 10),
+                            exec_fast: quote!(),
+                            exec_all: quote!(),
+                        }
+                    })
+                    .collect();
+                emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_copy_clone,
+                    &field_decls,
+                    &ids,
+                    &tys,
+                    &seal_ident,
+                    &err_name,
+                    &errs,
+                    &fchecks,
+                    &[],
+                    &quote!((#(#tys),*)),
+                    &quote!((#(self.#ids),*)),
+                )
+                .to_string()
+                .split_whitespace()
+                .count()
+            };
+            let t8 = measure_tokens(8);
+            let t16 = measure_tokens(16);
+            let t32 = measure_tokens(32);
+            let d1 = t16 - t8;
+            let d2 = t32 - t16;
+            // Linear scaling gives d2 / d1 == 2.0; quadratic scaling gives >= 3.0.
+            assert!(d2 * 10 <= d1 * 23, "expected linear token growth, got t8={t8}, t16={t16}, t32={t32}");
             assert!(cb_out.contains("(__verin_arg_0_)"));
             assert!(!cb_out.contains("(& check)"));
         }
@@ -4040,6 +4366,19 @@ mod proptests {
                 for name in &names {
                     prop_assert!(!reserved.contains(name));
                 }
+                let reversed: Vec<_> = fields.iter().rev().cloned().collect();
+                let rev_getters = allocate_model_spec_getters(&reversed, &reserved);
+                let fwd_map: std::collections::BTreeMap<String, String> = fields
+                    .iter()
+                    .map(crate::unraw_ident)
+                    .zip(names)
+                    .collect();
+                let rev_map: std::collections::BTreeMap<String, String> = reversed
+                    .iter()
+                    .map(crate::unraw_ident)
+                    .zip(rev_getters.iter().map(ToString::to_string))
+                    .collect();
+                prop_assert_eq!(rev_map, fwd_map);
             }
         }
     }
@@ -4803,10 +5142,65 @@ mod proptests {
                 prop_assert!(s_out.contains(
                     "self :: __verin_spec_err_tag (__verin_err) == self :: __verin_spec_expected_err_tags"
                 ));
-                let unexpected_err_impl = format!("impl {err_name}");
-                prop_assert!(!s_out.contains(&unexpected_err_impl));
+                let expected_err_impl = format!("impl {err_name}");
+                prop_assert!(s_out.contains(&expected_err_impl));
+                prop_assert!(s_out.contains("open spec fn spec_err_tag"));
+                prop_assert!(s_out.contains("open spec fn spec_expected_err_tags"));
+                prop_assert!(s_out.contains("open spec fn spec_invariant"));
                 prop_assert!(s_out.contains("spec fn __verin_spec_err_tag"));
                 prop_assert!(s_out.contains("spec fn __verin_spec_expected_err_tags"));
+
+                // Colliding check variant names omit the matching inherent error shims.
+                let tag_v = format_ident!("spec_err_tag");
+                let expected_v = format_ident!("spec_expected_err_tags");
+                let both_coll_checks = [
+                    ModelVerusCheck {
+                        variant: &tag_v,
+                        exec_expr: &exec_expr,
+                        spec_expr: &spec_expr,
+                    },
+                    ModelVerusCheck {
+                        variant: &expected_v,
+                        exec_expr: &exec_expr,
+                        spec_expr: &spec_expr,
+                    },
+                ];
+                let both_coll_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &err_variants,
+                    &[],
+                    &both_coll_checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(!both_coll_out.contains(&expected_err_impl));
+                let one_coll_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &err_variants,
+                    &[],
+                    &both_coll_checks[..1],
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(one_coll_out.contains(&expected_err_impl));
+                prop_assert!(!one_coll_out.contains("open spec fn spec_err_tag"));
+                prop_assert!(one_coll_out.contains("open spec fn spec_expected_err_tags"));
                 prop_assert!(s_out.contains("self :: __verin_push_step"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));

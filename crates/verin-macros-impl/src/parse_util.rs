@@ -500,37 +500,85 @@ pub fn reject_where_clause(generics: &syn::Generics, macro_name: &str) -> syn::R
     Ok(())
 }
 
+/// Classification of built-in Rust attribute paths (`derive`, `cfg`, `cfg_attr`),
+/// distinguishing real built-ins from inert tool attributes such as
+/// `#[rustfmt::derive(...)]`, `#[rustfmt::cfg(...)]`, or `#[rustfmt::cfg_attr(...)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuiltinAttr {
+    Derive,
+    Cfg,
+    CfgAttr,
+    Other,
+}
+
+/// Classify a Rust attribute path as a built-in `derive`, `cfg`, `cfg_attr`, or
+/// other (tool/user) attribute.
+///
+/// Built-in `cfg` and `cfg_attr` are valid only as single-segment paths without
+/// a leading `::` (`cfg`, `r#cfg`, `cfg_attr`, `r#cfg_attr`). Built-in `derive`
+/// may be bare (`derive`, `r#derive`) or qualified through `core`/`std`
+/// (`core::derive`, `::std::prelude::v1::derive`, `core::prelude::rust_2021::derive`,
+/// etc.).
+pub(crate) fn classify_builtin_attr(path: &syn::Path) -> BuiltinAttr {
+    let segs: Vec<String> = path.segments.iter().map(|s| crate::unraw_ident(&s.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => match only.as_str() {
+            "derive" => BuiltinAttr::Derive,
+            "cfg" => BuiltinAttr::Cfg,
+            "cfg_attr" => BuiltinAttr::CfgAttr,
+            _ => BuiltinAttr::Other,
+        },
+        [root, leaf] if matches!(root.as_str(), "core" | "std") && leaf == "derive" => {
+            BuiltinAttr::Derive
+        }
+        [root, prelude, edition, leaf]
+            if matches!(root.as_str(), "core" | "std")
+                && prelude == "prelude"
+                && matches!(
+                    edition.as_str(),
+                    "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024"
+                )
+                && leaf == "derive" =>
+        {
+            BuiltinAttr::Derive
+        }
+        _ => BuiltinAttr::Other,
+    }
+}
+
 fn reject_conditional_member_meta(
     meta: &syn::Meta,
     member_kind: &str,
     inside_cfg_attr: bool,
 ) -> syn::Result<()> {
-    let first_ident = meta.path().segments.first().map(|s| crate::unraw_ident(&s.ident));
-    let last_ident = meta.path().segments.last().map(|s| crate::unraw_ident(&s.ident));
-    if last_ident.as_deref() == Some("cfg") {
-        return Err(syn::Error::new(
+    match classify_builtin_attr(meta.path()) {
+        BuiltinAttr::Cfg => Err(syn::Error::new(
             meta.span(),
             format!(
                 "`#[cfg(...)]` on {member_kind} is unsupported; apply `#[cfg(...)]` to the whole item instead"
             ),
-        ));
-    }
-    if inside_cfg_attr && first_ident.as_deref() == Some("verin") {
-        return Err(syn::Error::new(
-            meta.span(),
-            format!(
-                "conditional `verin` attributes inside `#[cfg_attr(...)]` on {member_kind} are unsupported; apply `#[cfg(...)]` to the whole item instead"
-            ),
-        ));
-    }
-    if last_ident.as_deref() == Some("cfg_attr") {
-        if let syn::Meta::List(list) = meta {
-            for nested in parse_cfg_attr_metas(list.tokens.clone()) {
-                reject_conditional_member_meta(&nested, member_kind, true)?;
+        )),
+        BuiltinAttr::CfgAttr => {
+            if let syn::Meta::List(list) = meta {
+                for nested in parse_cfg_attr_metas(list.tokens.clone()) {
+                    reject_conditional_member_meta(&nested, member_kind, true)?;
+                }
             }
+            Ok(())
+        }
+        BuiltinAttr::Derive | BuiltinAttr::Other => {
+            let first_ident = meta.path().segments.first().map(|s| crate::unraw_ident(&s.ident));
+            if inside_cfg_attr && first_ident.as_deref() == Some("verin") {
+                return Err(syn::Error::new(
+                    meta.span(),
+                    format!(
+                        "conditional `verin` attributes inside `#[cfg_attr(...)]` on {member_kind} are unsupported; apply `#[cfg(...)]` to the whole item instead"
+                    ),
+                ));
+            }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 /// Recursively reject `#[cfg(...)]` and `#[cfg_attr(..., cfg(...)|verin(...))]`
@@ -1179,13 +1227,41 @@ mod tests {
     mod reject_conditional_member_attr {
         use syn::Attribute;
 
-        use super::super::reject_conditional_member_attr;
+        use super::super::{BuiltinAttr, classify_builtin_attr, reject_conditional_member_attr};
 
         #[test]
         fn rejects_direct_cfg_and_nested_cfg_attr_and_allows_benign_attrs() {
+            for (path, expected) in [
+                (syn::parse_quote!(derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(r#derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(core::derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(::std::derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(core::prelude::v1::derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(::std::prelude::rust_2024::derive), BuiltinAttr::Derive),
+                (syn::parse_quote!(cfg), BuiltinAttr::Cfg),
+                (syn::parse_quote!(r#cfg), BuiltinAttr::Cfg),
+                (syn::parse_quote!(cfg_attr), BuiltinAttr::CfgAttr),
+                (syn::parse_quote!(r#cfg_attr), BuiltinAttr::CfgAttr),
+                (syn::parse_quote!(::derive), BuiltinAttr::Other),
+                (syn::parse_quote!(::cfg), BuiltinAttr::Other),
+                (syn::parse_quote!(::cfg_attr), BuiltinAttr::Other),
+                (syn::parse_quote!(rustfmt::derive), BuiltinAttr::Other),
+                (syn::parse_quote!(rustfmt::r#cfg), BuiltinAttr::Other),
+                (syn::parse_quote!(rustfmt::cfg_attr), BuiltinAttr::Other),
+                (syn::parse_quote!(core::prelude::v2::derive), BuiltinAttr::Other),
+                (syn::parse_quote!(core::prelude::v1::other), BuiltinAttr::Other),
+                (syn::parse_quote!(core::other::v1::derive), BuiltinAttr::Other),
+                (syn::parse_quote!(core::other), BuiltinAttr::Other),
+            ] {
+                let p: syn::Path = path;
+                assert_eq!(classify_builtin_attr(&p), expected);
+            }
+
             for bad in [
                 syn::parse_quote!(#[cfg(test)]),
+                syn::parse_quote!(#[r#cfg(test)]),
                 syn::parse_quote!(#[cfg_attr(all(), cfg(test))]),
+                syn::parse_quote!(#[r#cfg_attr(all(), r#cfg(test))]),
                 syn::parse_quote!(#[cfg_attr(all(), cfg_attr(any(), cfg(test)))]),
                 syn::parse_quote!(#[cfg_attr(all(), verin(1..=5))]),
                 syn::parse_quote!(#[cfg_attr(all(), verin::check(A, "a", Self::ok))]),
@@ -1195,10 +1271,14 @@ mod tests {
             }
             for ok in [
                 syn::parse_quote!(#[doc = "hi"]),
+                syn::parse_quote!(#[derive(Clone)]),
                 syn::parse_quote!(#[allow(dead_code)]),
                 syn::parse_quote!(#[cfg_attr(all(), allow(dead_code))]),
                 syn::parse_quote!(#[cfg_attr]),
                 syn::parse_quote!(#[cfg_attr(all(), 1 + 2)]),
+                syn::parse_quote!(#[rustfmt::r#cfg(any())]),
+                syn::parse_quote!(#[rustfmt::cfg_attr(all(), cfg(any()))]),
+                syn::parse_quote!(#[rustfmt::cfg_attr(all(), verin(1..=5))]),
             ] {
                 let attr: Attribute = ok;
                 assert!(reject_conditional_member_attr(&attr, "fields").is_ok());
@@ -2005,12 +2085,17 @@ mod proptests {
                 let nested_cfg: Attribute = syn::parse_quote!(#[cfg_attr(#flag, cfg(test))]);
                 let nested_verin: Attribute = syn::parse_quote!(#[cfg_attr(#flag, verin(1..=5))]);
                 let benign: Attribute = syn::parse_quote!(#[cfg_attr(#flag, allow(dead_code))]);
+                let inert_cfg: Attribute = syn::parse_quote!(#[rustfmt::r#cfg(#flag)]);
+                let inert_cfg_attr: Attribute =
+                    syn::parse_quote!(#[rustfmt::cfg_attr(#flag, cfg(test))]);
                 let bare_cfg_attr: Attribute = syn::parse_quote!(#[cfg_attr]);
                 let bad_tokens: Attribute = syn::parse_quote!(#[cfg_attr(#flag, 1 + 2)]);
                 prop_assert!(reject_conditional_member_attr(&direct, "fields").is_err());
                 prop_assert!(reject_conditional_member_attr(&nested_cfg, "fields").is_err());
                 prop_assert!(reject_conditional_member_attr(&nested_verin, "fields").is_err());
                 prop_assert!(reject_conditional_member_attr(&benign, "fields").is_ok());
+                prop_assert!(reject_conditional_member_attr(&inert_cfg, "fields").is_ok());
+                prop_assert!(reject_conditional_member_attr(&inert_cfg_attr, "fields").is_ok());
                 prop_assert!(reject_conditional_member_attr(&bare_cfg_attr, "fields").is_ok());
                 prop_assert!(reject_conditional_member_attr(&bad_tokens, "fields").is_ok());
             }

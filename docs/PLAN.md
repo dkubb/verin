@@ -123,7 +123,7 @@ All open work is externalized here and worked strictly in order.
   macro argument and the returned value.
 - [x] **S16-3 (L29):** TotalMap::map requires a callback to accept values the
   map does not contain.
-- [ ] **S16-4 (L30):** An inert tool attribute can invent Clone or suppress a
+- [x] **S16-4 (L30):** An inert tool attribute can invent Clone or suppress a
   needed implementation in the verified build.
 - [x] **S16-5 (L33):** Proof statements survive inside type-level constant
   expressions.
@@ -151,8 +151,8 @@ All open work is externalized here and worked strictly in order.
   existing type.
 - [x] **S16-17 (L50):** Plain and verified APIs disagree on three const calls
   and two closure bounds.
-- [ ] **S16-18 (L55):** A free callback can rename a proof getter.
-- [ ] **S16-19 (L56):** Three former proof methods disappeared.
+- [x] **S16-18 (L55):** A free callback can rename a proof getter.
+- [x] **S16-19 (L56):** Three former proof methods disappeared.
 - [ ] **S16-20 (L57):** Moving types into proof modules still changes path
   resolution.
 - [ ] **S16-21 (L58):** Proof imports make legal type names ambiguous.
@@ -162,7 +162,7 @@ All open work is externalized here and worked strictly in order.
 - [x] **S16-24 (L102):** Proof erasure can discard an ordinary returned value.
 - [x] **S16-25 (L103):** A ghost header can still consume a following
   implementation.
-- [ ] **S16-26 (L206):** Verified getters repeat every field condition.
+- [x] **S16-26 (L206):** Verified getters repeat every field condition.
 - [x] **S16-27 (S15-1 sibling):** Support remaining Rust impl forms in
   `verin::verus!` (`default fn`/`const`, pre-`=` `where` on assoc `type`,
   `unsafe`/`default impl`, qualified inherent `impl`, `unsafe fn`).

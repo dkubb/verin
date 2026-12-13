@@ -50,9 +50,7 @@ fn is_verifier_path(path: &syn::Path) -> bool {
 }
 
 fn is_cfg_attr_path(path: &syn::Path) -> bool {
-    path.leading_colon.is_none()
-        && path.segments.len() == 1
-        && crate::unraw_ident(&path.segments[0].ident) == "cfg_attr"
+    crate::parse_util::classify_builtin_attr(path) == crate::parse_util::BuiltinAttr::CfgAttr
 }
 
 fn unwrap_none_group_stream(mut stream: TokenStream) -> TokenStream {
@@ -2011,7 +2009,8 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
                 let cfg_attrs: Vec<&syn::Attribute> = attrs
                     .iter()
                     .filter(|a| {
-                        a.path().get_ident().is_some_and(|id| crate::unraw_ident(id) == "cfg")
+                        crate::parse_util::classify_builtin_attr(a.path())
+                            == crate::parse_util::BuiltinAttr::Cfg
                     })
                     .collect();
                 let mod_ident =
