@@ -1,0 +1,483 @@
+tasks:
+- id: S16-C2
+  title: Replace child proof modules with caller-scope const blocks and fix fmt-check
+  description: |-
+    LEDGER.md items:
+    - L67  | Generated names and proof consumers | Moving a public enum into the verified module changes a macro argument and the returned value.
+    - L69  | Generated names and proof consumers | Conditional cfg attributes can leave a disabled enum’s export active in verification.
+    - L75  | Generated names and proof consumers | A generated public-enum module can collide with an existing type.
+    - L80  | Generated names and proof consumers | Moving types into proof modules still changes path resolution.
+    - L81  | Generated names and proof consumers | Proof imports make legal type names ambiguous.
+    - L257 | Tests and execution costs after the S15–S21 plan | Four proof emitter hunks fail the formatting check.
+    - L259 | Tests and execution costs after the S15–S21 plan | The formatting gate rejects a tool attribute inside a quoted enum.
+
+    Acceptance: Zero mod __verin_verus_* or vstd::prelude::* globs; Verus consumer regressions, fmt-check, lint, verify, 100% 4-axis coverage, RTI 0 survivors, consumers, msrv, feature-matrix pass.
+  status: completed
+  assignee: antigravity://primary/1
+  evidence: 'commit e94f4c2: fmt-check, lint, verify (67 TCB, 0 violations), verus (1648 verified, 0 errors), coverage (100.00% 4-axis: 33734 regions, 2377 functions, 31307 lines, 2988 branches), 10/10 RTI PASS, consumers, msrv 1.85.0, feature-matrix all passed'
+- id: S16-D1
+  title: Fix verus! loop boundary and proof-erasure regressions
+  description: |-
+    LEDGER.md items:
+    - L29  | Generated names and proof consumers | A trailing invariant comma can turn a later assignment into the loop body.
+    - L31  | Generated names and proof consumers | Empty proofs can survive in explicit unit positions.
+    - L33  | Generated names and proof consumers | An adjacent block can replace a bounded loop body and execute repeatedly.
+    - L57  | Generated names and proof consumers | A no-else if can retain an empty proof when its closing brace is followed by a semicolon.
+    - L59  | Generated names and proof consumers | A bare invariant operand named matches can replace the loop body with a following if body.
+    - L61  | Generated names and proof consumers | A guarded Rust pattern named proof disappears after a compound scrutinee.
+    - L63  | Generated names and proof consumers | Nonempty proof blocks in type-level constants can fail before erasure.
+    - L65  | Generated names and proof consumers | A bounded iterator can lose its upper bound during proof erasure.
+
+    Acceptance: All 8 loop/erasure regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: active
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-C2
+- id: S16-D2
+  title: Fix verus! spec type, path, modifier, and terminator parsing
+  description: |-
+    LEDGER.md items:
+    - L27  | Generated names and proof consumers | Forwarding a tuple or array type through a macro can make a specification function lose its body.
+    - L30  | Generated names and proof consumers | A macro in a specification type can leave the following declaration unreadable.
+    - L43  | Generated names and proof consumers | A comparison before a missing terminator can hide the next constant.
+    - L51  | Generated names and proof consumers | A constant named open is mistaken for a function modifier.
+    - L53  | Generated names and proof consumers | Calls named like Verus modifiers can end a specification prematurely.
+    - L55  | Generated names and proof consumers | A specification type path starting with Self can fail in the wrapper.
+
+    Acceptance: All 6 parser/spec-type/modifier regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D1
+- id: S16-D3
+  title: Fix proof getters, closed-set wire shim, raw r#verin, and string Verus fallback
+  description: |-
+    LEDGER.md items:
+    - L28  | Generated names and proof consumers | Restored error-tag methods can conflict with an explicit model callback.
+    - L35  | Generated names and proof consumers | A qualified callback can collide with the new shared invariant.
+    - L37  | Generated names and proof consumers | Some string declarations cannot fall back to ordinary Rust during verification.
+    - L39  | Generated names and proof consumers | Raw Verin helper names escape into the expanded declaration.
+    - L45  | Generated names and proof consumers | Restricted closed sets cannot prove the wire shim equals the returned bytes.
+    - L47  | Generated names and proof consumers | Qualified associated callbacks can collide with generated proof getters.
+    - L49  | Generated names and proof consumers | A free callback inside a module named like its model can still rename a getter.
+
+    Acceptance: All 7 getter/shim/raw-attr/string-fallback regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-C2
+- id: S16-D4
+  title: Fix generic collection Clone bound parity and derive-alias verification docs
+  description: |-
+    LEDGER.md items:
+    - L41  | Generated names and proof consumers | An alias for a derive or Clone can prevent verification of an ordinary model.
+    - L245 | Generated names and proof consumers after the S15–S21 plan | Generic collection Clone bounds can change which method runs after verification.
+
+    Acceptance: Plain Rust and Verus agree on Clone dispatch for generic collections and composites; derive-alias scope documented; S16 sibling sweep clean; full gates pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D2
+  - S16-D3
+- id: S17-A
+  title: Harden macro binder, local helper, lifetime, wire-marker, and Serde hygiene
+  description: |-
+    LEDGER.md items:
+    - L13  | Serialization and the new distinct collection rules | A generic distinct vector with a singleton cap still permits a lossy writer.
+    - L19  | Serialization and the new distinct collection rules | Serde names can still capture types from macros.
+    - L72  | Generated names and proof consumers | A collection parameter can shadow its generated error type.
+    - L73  | Generated names and proof consumers | A wire marker can capture a type mentioned only in a where clause.
+    - L74  | Generated names and proof consumers | Deserializer lifetimes shadow higher-ranked collection bounds.
+    - L76  | Generated names and proof consumers | Local macro matchers change duplicate classification.
+    - L77  | Generated names and proof consumers | Generated local functions can change a user predicate.
+    - L78  | Generated names and proof consumers | Optional integrations can still hide const lengths.
+    - L89  | Macros and construction | A generated const parameter can still capture a constant hidden in a macro.
+
+    Acceptance: All 9 hygiene and singleton-cap wire-writer regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D4
+- id: S17-B
+  title: Harden model field identity, derives, lints, NonZero alias, and Serde generics
+  description: |-
+    LEDGER.md items:
+    - L23  | Serialization and the new distinct collection rules | Nested and nominal model errors can still omit field identity.
+    - L79  | Generated names and proof consumers | Generated lint overrides conflict with consumer policy.
+    - L90  | Macros and construction | Borrowed string errors include NotNormalized when the alphabet already guarantees normalization.
+    - L91  | Macros and construction | Deriving Value can require an unstored type to be a Value.
+    - L92  | Macros and construction | A pruned error can still reserve a custom predicate’s name.
+    - L93  | Macros and construction | Generated references make unused deprecated declarations fail under deny(deprecated).
+    - L94  | Macros and construction | Aliasing a NonZero carrier prevents runtime construction, and an ordinary integer with that name also fails.
+    - L134 | Schemas and serialization | The wire key proof omits the generic element Value bound.
+    - L135 | Schemas and serialization | Trailing generic commas break the generated Serde impl.
+
+    Acceptance: All 9 error/derive/lint/NonZero/Serde regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-A
+- id: S17-C
+  title: Harden named bounds, emission gates, and dead-error pruning
+  description: |-
+    LEDGER.md items:
+    - L96  | Macros and construction | Model field constraints reject named bounds that domains accept.
+    - L97  | Macros and construction | Per-type emission gates reject literal boolean predicates.
+    - L98  | Macros and construction | Named zero and one caps restore unreachable duplicate errors and unnecessary ordering bounds.
+    - L99  | Macros and construction | Named positive vector minima lose first and last.
+    - L100 | Macros and construction | Conditional type parameters survive in generated type arguments.
+    - L109 | Macros and construction | A zero minimum duration exposes BelowMin.
+    - L110 | Macros and construction | Map length errors can be unreachable for finite key types.
+    - L111 | Macros and construction | A one-character string can retain a redundant byte-length error.
+
+    Acceptance: All 8 named-bound, cfg-gate, and dead-error regressions pass; full gates + 100% coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-B
+- id: S17-D
+  title: Harden Self scoping, type-spelling normalization, and expression forwarding
+  description: |-
+    LEDGER.md items:
+    - L101 | Macros and construction | Generic Self loses type arguments in collection payloads and key paths.
+    - L103 | Macros and construction | An alias named Vec or BTreeMap can change the inferred payload.
+    - L104 | Macros and construction | A transparent generic vector alias breaks distinct_by.
+    - L105 | Macros and construction | Moving Self into the distinctness checker changes which key is compared.
+    - L107 | Macros and construction | Equivalent vector and map type spellings change model eligibility.
+    - L116 | Macros and construction | Pointer-sized boundary literals produce inconsistent public predicates.
+    - L117 | Macros and construction | The distinct-by shortcut stops checking projections.
+    - L118 | Macros and construction | Raw boolean identifiers collapse into literals in widening keys.
+    - L119 | Macros and construction | Forwarded expressions still lose grouping in three emitters.
+    - L120 | Macros and construction | Replacing Self crosses or misses scopes.
+    - L121 | Macros and construction | Equivalent string type spellings change verified model eligibility.
+    - L122 | Macros and construction | Optional features narrow string field support.
+
+    Acceptance: All 12 Self/spelling/forwarding regressions pass; S17 sibling sweep clean; full gates + 100% coverage + RTI pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-C
+- id: S18-A
+  title: Harden wire injectivity, buffered UUID/untagged codecs, and model check stability
+  description: |-
+    LEDGER.md items:
+    - L9   | Serialization and the new distinct collection rules | Distinct URL values can merge during decoding, even inside a checked collection.
+    - L10  | Serialization and the new distinct collection rules | Buffered UUID readers can change the enum variant even with named MessagePack.
+    - L11  | Serialization and the new distinct collection rules | Nested sets can emit JSON that their projected schema rejects.
+    - L12  | Serialization and the new distinct collection rules | Decimal negative zero loses its sign across JSON despite typed equality.
+    - L14  | Serialization and the new distinct collection rules | Distinct map keys can write the same JSON name.
+    - L15  | Serialization and the new distinct collection rules | Model checks can depend on distinctions their codec erases.
+    - L17  | Serialization and the new distinct collection rules | Compact models can lose shape inside untagged enums.
+
+    Acceptance: All 7 wire-injectivity and buffered-codec items resolved or documented with regression controls; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D4
+- id: S18-B
+  title: Harden ingress caps, float/Decimal codecs, map-only formats, and closed-set derives
+  description: |-
+    LEDGER.md items:
+    - L18  | Serialization and the new distinct collection rules | Equivalent predicates admit different amounts of intermediate data.
+    - L20  | Serialization and the new distinct collection rules | Unrestricted floats can lose a value in JSON.
+    - L21  | Serialization and the new distinct collection rules | Decimal binary decoding depends on the downstream feature graph.
+    - L22  | Serialization and the new distinct collection rules | A model cannot read its own map in a map-only format.
+    - L138 | Schemas and serialization | A renamed Serde derive gives a closed set two spellings.
+
+    Acceptance: All 5 cap/codec/format/derive items resolved with regression controls; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S18-A
+- id: S18-C
+  title: Harden JSON Schema and schemars projection soundness
+  description: |-
+    LEDGER.md items:
+    - L126 | Schemas and serialization | Moving a referenced condition away from its branch widens projected map keys.
+    - L127 | Schemas and serialization | Recursive map keys with a string variant lose the name constraint in projection.
+    - L129 | Schemas and serialization | Projecting a wide nonzero integer to a JSON map key can lose the zero exclusion.
+    - L132 | Schemas and serialization | Inlining a directly embedded recursive schema can make a child refer to its parent.
+    - L133 | Schemas and serialization | Named character bounds widen discrete ASCII byte lengths in JSON Schema.
+    - L136 | Schemas and serialization | Unannotated map fields lose key length constraints.
+    - L137 | Schemas and serialization | A JSON Value relay can move a finite f32 endpoint outside its schema.
+    - L139 | Schemas and serialization | The schema test bridge merges distinct u128 values.
+    - L140 | Schemas and serialization | CharSet::literal overstates precision for non-ASCII characters.
+    - L141 | Schemas and serialization | The float membership oracle and mixed intersection disagree on nonrepresentable values.
+    - L143 | Schemas and serialization | Downstream format annotations reject valid raw collection values.
+
+    Acceptance: All 11 schema/schemars items pass 3-way jsonschema oracle; S18 sibling sweep clean; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S18-B
+- id: S18-D
+  title: Eliminate repeated implied checks and premature allocation in string validation
+  description: |-
+    LEDGER.md items:
+    - L216 | Tests and execution costs | Generated string validation repeats implied checks and can allocate before a conclusive length rejection.
+
+    Acceptance: Generated string validation avoids redundant implied checks and allocates only after conclusive length checks; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S18-C
+- id: S19-A
+  title: Harden NonZero, numeric, and string shrinking monotonicity and boundary midpoints
+  description: |-
+    LEDGER.md items:
+    - L147 | Generators and numeric bounds | A changed string prefix can spend a shrink step repeating the previous value.
+    - L148 | Generators and numeric bounds | NonZero shrinking can replace an already minimal counterexample with a larger one.
+    - L149 | Generators and numeric bounds | The signed NonZero strategy gives a legal interval midpoint no special weight.
+    - L152 | Generators and numeric bounds | Exact nonzero schemas on ordinary integer carriers still draw zero.
+    - L153 | Generators and numeric bounds | A zero endpoint blocks a valid widening between signed NonZero domains.
+    - L165 | Generators and numeric bounds | Numeric shrinking moves away from the target.
+    - L188 | Tests and execution costs | Nonzero boundary checks skip a representable midpoint.
+    - L219 | Tests and execution costs | The public string boundary helper omits the midpoint.
+    - L226 | Tests and execution costs | Boundary checks can miss both string dimensions.
+
+    Acceptance: All 9 numeric/NonZero/string shrinking and midpoint items pass monotonicity/boundary oracles; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D4
+- id: S19-B
+  title: Harden string, NFC, named-bound, hex, and distant-max length planners
+  description: |-
+    LEDGER.md items:
+    - L151 | Generators and numeric bounds | One unreachable byte length can prevent a valid string strategy from starting.
+    - L154 | Generators and numeric bounds | Named positive string lengths retain an unreachable Empty variant.
+    - L155 | Generators and numeric bounds | Named positive string lengths bypass the empty alphabet diagnostic.
+    - L156 | Generators and numeric bounds | Named carrier endpoints restore unreachable numeric error variants.
+    - L160 | Generators and numeric bounds | Individually valid NFC letters can still exhaust the entire budget in combination.
+    - L161 | Generators and numeric bounds | The nominal trimmed sampler loses the NFC requirement of a custom predicate.
+    - L164 | Generators and numeric bounds | Model field samplers exclude accepted strings and lengths.
+    - L217 | Tests and execution costs | Fixed-width hex generation rebuilds a general planner.
+    - L280 | Generators and numeric bounds after the S15–S21 plan | The string planner omits legal lengths just before a distant maximum.
+
+    Acceptance: All 9 string/NFC/named-bound/planner items pass zero-rejection proptest checks; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S19-A
+- id: S19-C
+  title: Harden collection, distinct-vec/map, weighted-rank, and recursive shrinking
+  description: |-
+    LEDGER.md items:
+    - L158 | Generators and numeric bounds | An impossible child makes legal empty collections fail generation intermittently.
+    - L159 | Generators and numeric bounds | Map keys never shrink even when there is no possible collision.
+    - L162 | Generators and numeric bounds | Finite key sets lose necessary lengths.
+    - L163 | Generators and numeric bounds | A legal first element can prevent every continuation.
+    - L166 | Generators and numeric bounds | Recursive model strategies need a size budget.
+    - L167 | Generators and numeric bounds | Full support can still make a ten-key collection impractical.
+    - L277 | Generators and numeric bounds after the S15–S21 plan | A distinct vector shrinker never retries a key freed by a later edit.
+    - L278 | Generators and numeric bounds after the S15–S21 plan | Collision rollback can skip a smaller valid counterexample.
+    - L279 | Generators and numeric bounds after the S15–S21 plan | Weighted selection can lose a failing minimum even when shrinking finishes.
+
+    Acceptance: All 9 collection/distinct/weighted/recursive shrinking items pass finite and property oracles; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S19-B
+- id: S19-D
+  title: Improve URL, TotalMap, closed-set, and opaque-integer generator diversity and cost
+  description: |-
+    LEDGER.md items:
+    - L168 | Generators and numeric bounds | The URL generator covers a small template family.
+    - L169 | Generators and numeric bounds | TotalMap generation repeats index work.
+    - L170 | Generators and numeric bounds | Closed-set schema draws can repeat labels.
+    - L171 | Generators and numeric bounds | The opaque integer property repeats a costly rejection stream.
+
+    Acceptance: All 4 generator diversity/efficiency items pass; S19 sibling sweep clean; full gates + 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S19-C
+- id: S20-A
+  title: Fix README, SKILL.md, kernel, composition, collection, and closed-set docs
+  description: |-
+    LEDGER.md items:
+    - L16  | Serialization and the new distinct collection rules | Projected-key documentation omits the decode obligation.
+    - L68  | Generated names and proof consumers | The README assigns the zero-vstd check to the wrong consumers.
+    - L70  | Generated names and proof consumers | Verified try_push adds a Clone requirement for generic values.
+    - L71  | Generated names and proof consumers | The proof example and guide overstate automatic type invariants.
+    - L85  | Macros and construction | The trait docs describe downstream obligations as compiler guarantees.
+    - L86  | Macros and construction | Either can have an unreachable arm even when both operands fail independently.
+    - L87  | Macros and construction | The NonEmptyVec documentation names a nonexistent associated constant.
+    - L88  | Macros and construction | The NonZeroPercent example needs a feature-compatible declaration.
+    - L95  | Macros and construction | The closed-set expander still claims every attribute argument fails.
+
+    Acceptance: All 9 documentation items accurate and compiled in tests/doctests; cargo xtask lint and examples pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-D
+  - S18-D
+  - S19-D
+- id: S20-B
+  title: Fix guide, README, and boundary carrier documentation
+  description: |-
+    LEDGER.md items:
+    - L102 | Macros and construction | The byte cap documentation promises an earlier parser stop.
+    - L106 | Macros and construction | The examples index lists a conflicting Value derive for LineItem.
+    - L108 | Macros and construction | The Value documentation promises every standard collection.
+    - L112 | Macros and construction | The Chain migration needs an example for nested built-in normalizers.
+    - L113 | Macros and construction | The README shorthand for UUID versions includes an unsupported version.
+    - L114 | Macros and construction | The zero-dead-error claim omits full-carrier ranges.
+    - L115 | Macros and construction | RepoRelPath documentation excludes valid colons.
+    - L128 | Schemas and serialization | The design guide promises exact rejection for opaque trimming rules.
+    - L130 | Schemas and serialization | A quoted fixed-point Decimal with one fractional digit can round into range.
+    - L131 | Schemas and serialization | The Decimal guide says all unquoted JSON numbers pass through f64.
+
+    Acceptance: All 10 guide and boundary documentation items accurate and verified against examples/tests; cargo xtask lint passes.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S20-A
+- id: S20-C
+  title: Fix migration, carrier, example, and DESIGN.md accuracy plus llms-full and UI suite
+  description: |-
+    LEDGER.md items:
+    - L142 | Schemas and serialization | Exhaustive Schema matches require migration.
+    - L150 | Generators and numeric bounds | The carrier guide groups index predicates with ranges that accept different types.
+    - L157 | Generators and numeric bounds | The guide overpromises automatic Arbitrary.
+    - L189 | Tests and execution costs | The example introductions overstate what runs.
+    - L211 | Tests and execution costs | The flight code example silently runs zero string boundary checks.
+    - L213 | Tests and execution costs | Installing rust-src changes expected diagnostics in the UI suite.
+    - L284 | Macros and construction after the S15–S21 plan | The design guide overstates the reporting limit at zero.
+    - L285 | Macros and construction after the S15–S21 plan | The duration conversion guide omits the method receiver.
+    - L286 | Macros and construction after the S15–S21 plan | The design guide names three unavailable string APIs.
+
+    Acceptance: All 9 doc/example/UI-suite items fixed; cargo xtask llms-full --check, lint, examples, and trybuild pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S20-B
+- id: S21-A
+  title: Harden xtask verifier, attribute filters, shell/naming/docs/runner checks
+  description: |-
+    LEDGER.md items:
+    - L176 | Tests and execution costs | The shell lint detector misses four runnable Bash shebang forms.
+    - L177 | Tests and execution costs | The public API naming check disagrees on equivalent Rust exports.
+    - L178 | Tests and execution costs | The task runner reports success after a failed write to a child process.
+    - L179 | Tests and execution costs | Task scratch guards can claim a pre-existing result and delete another run’s files.
+    - L196 | Tests and execution costs | The docs task can change a tracked Markdown filename.
+    - L210 | Tests and execution costs | Example bundling can read the wrong Unix file.
+    - L249 | Tests and execution costs after the S15–S21 plan | A cfg flag named coverage triggers a false coverage diagnostic.
+    - L251 | Tests and execution costs after the S15–S21 plan | The verifier counts inert tool metadata as Verus directives.
+    - L253 | Tests and execution costs after the S15–S21 plan | The verifier reports inert metadata as a coverage attribute.
+    - L255 | Tests and execution costs after the S15–S21 plan | A tool path can make the verifier treat a plain struct as a Verin model.
+    - L261 | Tests and execution costs after the S15–S21 plan | The repository verifier treats inert tool attributes as forbidden derives.
+    - L264 | Tests and execution costs after the S15–S21 plan | The fake command runner discards output fixture write failures.
+    - L265 | Tests and execution costs after the S15–S21 plan | The verifier can miss doc(hidden) after an alias.
+    - L266 | Tests and execution costs after the S15–S21 plan | The help command reports success after its writer fails.
+
+    Acceptance: All 14 xtask verifier/runner/lint items fixed with unit/property tests; cargo xtask verify and 100% coverage pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S16-D4
+- id: S21-B
+  title: Harden standalone skills/verin-to-rust port tests and differential oracles
+  description: |-
+    LEDGER.md items:
+    - L175 | Tests and execution costs | The standalone EditSpan property rarely pairs large, related endpoints.
+    - L180 | Tests and execution costs | The standalone GitTreeId low-nibble diagnostic depends on a lucky random draw.
+    - L181 | Tests and execution costs | The standalone OrderLines comparison omits is_empty.
+    - L182 | Tests and execution costs | The standalone CarrierCode generator can miss both sides of its ingress cap.
+    - L183 | Tests and execution costs | Standalone EditSpan tests miss the exact UTF-8 key cutoff.
+    - L184 | Tests and execution costs | The standalone EditSpan differential tests miss changes to JSON field order and error precedence.
+    - L198 | Tests and execution costs | Standalone path tests miss both owned conversion directions.
+    - L220 | Tests and execution costs | The new standalone reader lacks a discriminating owned-string test.
+    - L267 | Tests and execution costs after the S15–S21 plan | The standalone JSON comparison can pass after no JSON was written.
+
+    Acceptance: All 9 standalone port test gaps closed; standalone test suite and cargo xtask ci pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S21-A
+- id: S21-C
+  title: Add mutation-killing core, macro, codec, path, and widening tests (part 1)
+  description: |-
+    LEDGER.md items:
+    - L185 | Tests and execution costs | The macro syntax property accepts malformed code inside emitted tokens.
+    - L186 | Tests and execution costs | The self-referential model tests miss a Clone-only change.
+    - L187 | Tests and execution costs | The NonEmptyVec example still fails after removing the seal.
+    - L190 | Tests and execution costs | Model tests miss a lost error cap between validation phases.
+    - L191 | Tests and execution costs | Composite tests miss a skipped first field type check.
+    - L192 | Tests and execution costs | Three callback assertions in the hygiene fixture always pass on legal fields.
+    - L193 | Tests and execution costs | Negative minimum subnormals can disappear from both samplers without a test failure.
+    - L194 | Tests and execution costs | The direct weaken method lacks a negative compilation test.
+    - L195 | Tests and execution costs | Signed widening tests miss a minimum of zero substituted for the carrier minimum.
+    - L197 | Tests and execution costs | Path tests miss the order of overlapping errors.
+    - L199 | Tests and execution costs | The signed-key regex tests miss canonical zero.
+    - L200 | Tests and execution costs | Mixed float tests miss lower-endpoint rounding.
+    - L201 | Tests and execution costs | Consumer tests miss changes to the Cargo tree format.
+    - L202 | Tests and execution costs | The path and hex tests miss character-set changes.
+    - L203 | Tests and execution costs | Binary UUID writing can regress unnoticed.
+    - L204 | Tests and execution costs | Conjunction and rational error priority can change undetected.
+    - L205 | Tests and execution costs | Two regex test fixtures compile and leak the same expression on every check.
+    - L206 | Tests and execution costs | Model decoding tests miss loss of constrained field handling.
+    - L207 | Tests and execution costs | The compact EditSpan reader can change an endpoint undetected.
+    - L208 | Tests and execution costs | Index widening tests miss equality at the exclusive upper bound.
+    - L209 | Tests and execution costs | Total map and URL error-order tests miss overlapping failures.
+
+    Acceptance: All 21 mutation-killing test gaps closed and verified against targeted mutants; 100% coverage and full gates pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-D
+  - S18-D
+  - S19-D
+- id: S21-D
+  title: Add mutation-killing float, widening, codec, parser, and perf tests (part 2)
+  description: |-
+    LEDGER.md items:
+    - L212 | Tests and execution costs | Two precision changes still survive the ordinary core tests.
+    - L214 | Tests and execution costs | Fixed checks repeat in property loops.
+    - L215 | Tests and execution costs | Schema tests repeatedly compile the same validators.
+    - L218 | Tests and execution costs | The negative-only regex branch lacks a discriminating upper bound.
+    - L221 | Tests and execution costs | Tree ID ordering tests miss same-width differences.
+    - L222 | Tests and execution costs | Lower f32 limits can drift independently in the constructor and schema without failing tests.
+    - L223 | Tests and execution costs | The public f32 clamp and older schema route lack independent rounding checks.
+    - L224 | Tests and execution costs | Empty f32 declarations lack tests for both rounding directions.
+    - L225 | Tests and execution costs | Float projection tests can miss one representation.
+    - L227 | Tests and execution costs | A count of 64 callbacks does not establish 64 draws.
+    - L228 | Tests and execution costs | Equality and hashing tests miss interior differences.
+    - L229 | Tests and execution costs | Two widening paths miss an unsigned high bit.
+    - L230 | Tests and execution costs | Skipping a first enum payload goes unnoticed.
+    - L231 | Tests and execution costs | Model codec tests overlook framing and UTF-8 key lengths.
+    - L232 | Tests and execution costs | Date parser tests miss signed leap years and adjacent extrema.
+    - L233 | Tests and execution costs | The exhaustive Unicode test copies the input buffer.
+    - L234 | Tests and execution costs | Closed-set proof expansion compares every pair.
+    - L235 | Tests and execution costs | The compact differential test loses field content.
+    - L236 | Tests and execution costs | A forwarded flag contradicts the RTI property.
+    - L237 | Tests and execution costs | Numeric conversion tests miss narrowing errors.
+    - L238 | Tests and execution costs | Core tests miss single-coordinate changes.
+    - L239 | Tests and execution costs | The duration parser tests miss multiplication overflow.
+    - L240 | Tests and execution costs | The generated target tests count commands but ignore their arguments.
+    - L241 | Tests and execution costs | The seven-character path test accepts incomplete support.
+
+    Acceptance: All 24 mutation-killing test and perf gaps closed; 100% coverage and full gates pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S21-C
+- id: S21-E
+  title: Add mutation-killing shrinker, date-endpoint, map-ref, and Kani scale tests
+  description: |-
+    LEDGER.md items:
+    - L263 | Tests and execution costs after the S15–S21 plan | Rejecting a legal scale silently skips decimal proof comparisons.
+    - L268 | Tests and execution costs after the S15–S21 plan | Length and uniqueness checks can miss reordered values and replaced payloads.
+    - L269 | Tests and execution costs after the S15–S21 plan | The distinct-prefix property never tests unsorted inputs.
+    - L270 | Tests and execution costs after the S15–S21 plan | The distinct vector tail regression passes without shrinking a pair.
+    - L271 | Tests and execution costs after the S15–S21 plan | Reversing the discrete byte-length shrink order escapes the current tests.
+    - L272 | Tests and execution costs after the S15–S21 plan | The new one-sided date tests miss a one-day loss at either carrier endpoint.
+    - L273 | Tests and execution costs after the S15–S21 plan | The new map key regression never constructs the intended sibling reference.
+
+    Acceptance: All 7 remaining test/Kani gaps closed; final repo-wide audit, 100% 4-axis coverage, Verus, consumers, msrv, feature-matrix, and push pass.
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - S21-B
+  - S21-D
+  - S20-C
