@@ -98,7 +98,7 @@ tasks:
     - L89  | Macros and construction | A generated const parameter can still capture a constant hidden in a macro.
 
     Acceptance: All 9 hygiene and singleton-cap wire-writer regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
-  status: pending
+  status: active
   assignee: antigravity://primary/1
   depends_on:
   - S16-D4
