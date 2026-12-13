@@ -660,7 +660,8 @@ fn field_schema_spec(
 
 fn is_verus_int_type(ty: &Type) -> bool {
     crate::verus_emit::is_verus_int_key_type(ty)
-        && crate::verus_emit::extract_primitive_ident(ty).is_some_and(|id| id != "u128")
+        && crate::verus_emit::extract_primitive_ident(ty)
+            .is_some_and(|id| crate::unraw_ident(id) != "u128")
 }
 
 fn is_verus_string_type(ty: &Type) -> bool {
@@ -3898,6 +3899,19 @@ mod proptests {
                 .to_string();
                 prop_assert!(!raw_attr_model.contains("r#verin"));
                 prop_assert!(raw_attr_model.contains("Bad"));
+
+                let raw_u128_model = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            count: core::primitive::r#u128,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!raw_u128_model.contains("const_try_new"));
             }
         }
     }

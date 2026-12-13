@@ -2282,7 +2282,6 @@ impl RefinedSample for url::Url {
     }
 }
 
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<T, P> Arbitrary for Refined<T, P>
 where
     T: RefinedSample,

@@ -3269,6 +3269,13 @@ pub mod s14_scope {
                 v: u8,
             }
 
+            /// Model with raw `core::primitive::r#u128` unconstrained field (no `const_try_new`).
+            #[verin::model]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct RawU128Model {
+                count: core::primitive::r#u128,
+            }
+
             /// Helper requiring `Debug` on [`FakeCloneIsDebug`] in both plain and Verus builds.
             pub fn assert_fake_clone_is_debug<T: core::fmt::Debug>(_v: &T) {}
 
