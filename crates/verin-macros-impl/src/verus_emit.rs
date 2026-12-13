@@ -876,8 +876,28 @@ pub fn emit_numeric_verus(
     }
 }
 
-fn derive_ends_with(path: &syn::Path, target: &str) -> bool {
-    path.segments.last().is_some_and(|seg| crate::unraw_ident(&seg.ident) == target)
+fn is_canonical_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> bool {
+    let segs: Vec<String> = path.segments.iter().map(|s| crate::unraw_ident(&s.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == trait_name,
+        [root, mid, leaf]
+            if matches!(root.as_str(), "core" | "std") && mid == module && leaf == trait_name =>
+        {
+            true
+        }
+        [root, prelude, edition, leaf]
+            if matches!(root.as_str(), "core" | "std")
+                && prelude == "prelude"
+                && matches!(
+                    edition.as_str(),
+                    "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024"
+                )
+                && leaf == trait_name =>
+        {
+            true
+        }
+        _ => false,
+    }
 }
 
 fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
@@ -900,9 +920,9 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
     for attr in attrs {
         if let Some(paths) = derive_paths(attr) {
             for path in paths {
-                if derive_ends_with(&path, "Copy") {
+                if is_canonical_std_derive(&path, "marker", "Copy") {
                     has_copy = true;
-                } else if derive_ends_with(&path, "Clone") {
+                } else if is_canonical_std_derive(&path, "clone", "Clone") {
                     has_clone = true;
                 }
             }
@@ -915,8 +935,10 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
     let mut out = Vec::with_capacity(attrs.len());
     for attr in attrs {
         if let Some(paths) = derive_paths(attr) {
-            let kept: Vec<syn::Path> =
-                paths.into_iter().filter(|p| !derive_ends_with(p, "Clone")).collect();
+            let kept: Vec<syn::Path> = paths
+                .into_iter()
+                .filter(|p| !is_canonical_std_derive(p, "clone", "Clone"))
+                .collect();
             if !kept.is_empty() {
                 let derive_path = attr.path();
                 out.push(syn::parse_quote!(#[#derive_path(#(#kept),*)]));
@@ -2173,13 +2195,16 @@ pub fn emit_vec_verus(
         TokenStream::new()
     };
     let clone_where = if is_generic {
-        crate::extend_where_clause(
-            base_where,
-            &[
-                quote!(#elem_ty: ::verin::Value + ::core::clone::Clone),
-                quote!(#inner_ty: ::verin::Value),
-            ],
-        )
+        let mut extra: Vec<TokenStream> = generics
+            .type_params()
+            .map(|tp| {
+                let ident = &tp.ident;
+                quote!(#ident: ::core::clone::Clone)
+            })
+            .collect();
+        extra.push(quote!(#elem_ty: ::verin::Value + ::core::clone::Clone));
+        extra.push(quote!(#inner_ty: ::verin::Value));
+        crate::extend_where_clause(base_where, &extra)
     } else {
         TokenStream::new()
     };
@@ -2603,14 +2628,17 @@ pub fn emit_map_verus(
         TokenStream::new()
     };
     let clone_where = if is_generic {
-        crate::extend_where_clause(
-            base_where,
-            &[
-                quote!(#key_ty: ::verin::Value + ::core::clone::Clone),
-                quote!(#val_ty: ::verin::Value + ::core::clone::Clone),
-                quote!(#inner_ty: ::verin::Value),
-            ],
-        )
+        let mut extra: Vec<TokenStream> = generics
+            .type_params()
+            .map(|tp| {
+                let ident = &tp.ident;
+                quote!(#ident: ::core::clone::Clone)
+            })
+            .collect();
+        extra.push(quote!(#key_ty: ::verin::Value + ::core::clone::Clone));
+        extra.push(quote!(#val_ty: ::verin::Value + ::core::clone::Clone));
+        extra.push(quote!(#inner_ty: ::verin::Value));
+        crate::extend_where_clause(base_where, &extra)
     } else {
         TokenStream::new()
     };
@@ -2862,6 +2890,61 @@ mod tests {
             );
             assert!(lower_out.contains("spec_lead"));
             assert!(lower_out.contains("spec_low"));
+        }
+    }
+
+    mod strip_non_copy_clone_derive {
+        use super::super::strip_non_copy_clone_derive;
+
+        #[test]
+        fn strips_only_canonical_clone_and_ignores_non_canonical_aliases() {
+            for attr in [
+                syn::parse_quote!(#[derive(Clone)]),
+                syn::parse_quote!(#[derive(core::clone::Clone)]),
+                syn::parse_quote!(#[derive(::std::clone::Clone)]),
+                syn::parse_quote!(#[derive(core::prelude::v1::Clone)]),
+                syn::parse_quote!(#[derive(std::prelude::rust_2015::Clone)]),
+                syn::parse_quote!(#[derive(core::prelude::rust_2018::Clone)]),
+                syn::parse_quote!(#[derive(core::prelude::rust_2021::Clone)]),
+                syn::parse_quote!(#[derive(std::prelude::rust_2024::Clone)]),
+            ] {
+                let (kept, emit) = strip_non_copy_clone_derive(&[attr]);
+                assert!(emit);
+                assert_eq!(kept.len(), 0);
+            }
+
+            for copy_attr in [
+                syn::parse_quote!(#[derive(Clone, Copy)]),
+                syn::parse_quote!(#[derive(Clone, core::marker::Copy)]),
+                syn::parse_quote!(#[derive(Clone, ::std::marker::Copy)]),
+                syn::parse_quote!(#[derive(Clone, core::prelude::v1::Copy)]),
+            ] {
+                let (_, emit) = strip_non_copy_clone_derive(&[copy_attr]);
+                assert!(!emit);
+            }
+
+            // Aliased/non-canonical `Clone` or `Copy` paths must NOT trigger stripping or suppression.
+            for fake_clone in [
+                syn::parse_quote!(#[derive(fake::Clone)]),
+                syn::parse_quote!(#[derive(::Clone)]),
+                syn::parse_quote!(#[derive(fake::clone::Clone)]),
+                syn::parse_quote!(#[derive(core::fmt::Clone)]),
+                syn::parse_quote!(#[derive(core::clone::Other)]),
+                syn::parse_quote!(#[derive(fake::prelude::v1::Clone)]),
+                syn::parse_quote!(#[derive(core::other::v1::Clone)]),
+                syn::parse_quote!(#[derive(core::prelude::v2::Clone)]),
+                syn::parse_quote!(#[derive(core::prelude::v1::Debug)]),
+            ] {
+                let (kept, emit) = strip_non_copy_clone_derive(std::slice::from_ref(&fake_clone));
+                assert!(!emit, "must not strip non-canonical derive: {fake_clone:?}");
+                assert_eq!(kept.len(), 1);
+            }
+
+            // Non-canonical `fake::Copy` alongside canonical `Clone` still emits verified `Clone`.
+            let (kept, emit) =
+                strip_non_copy_clone_derive(&[syn::parse_quote!(#[derive(fake::Copy, Clone)])]);
+            assert!(emit);
+            assert_eq!(kept.len(), 1);
         }
     }
 
@@ -4237,6 +4320,16 @@ mod tests {
             .to_string();
             assert!(gen_out.contains("reject_recursive_types (V)"));
             assert!(gen_out.contains("verus_clone_map"));
+            assert!(gen_out.contains("where V : :: core :: clone :: Clone"));
+
+            let ref_gen: syn::Generics = syn::parse_quote!(<Tag: 'static>);
+            let ref_inner: syn::Type = syn::parse_quote!(BTreeMap<u32, &'static Tag>);
+            let ref_val: syn::Type = syn::parse_quote!(&'static Tag);
+            let ref_out = emit_map_verus(
+                &vis, &name, &ref_gen, &attrs, &ref_inner, &key_ty, &ref_val, &b0, &b8, &err_name,
+            )
+            .to_string();
+            assert!(ref_out.contains("where Tag : :: core :: clone :: Clone"));
 
             let attrs_no_clone: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Debug)])];
             let no_clone = emit_map_verus(
@@ -4322,6 +4415,25 @@ mod tests {
             .to_string();
             assert!(gen_vec.contains("reject_recursive_types (Item)"));
             assert!(gen_vec.contains("where Item : :: core :: clone :: Clone"));
+
+            let ref_gen: syn::Generics = syn::parse_quote!(<Tag: 'static>);
+            let ref_vec_ty: syn::Type = syn::parse_quote!(Vec<&'static Tag>);
+            let ref_elem_ty: syn::Type = syn::parse_quote!(&'static Tag);
+            let ref_vec = emit_vec_verus(
+                &vis,
+                &name,
+                &ref_gen,
+                &attrs_clone,
+                &ref_vec_ty,
+                &ref_elem_ty,
+                &pred_ty,
+                &err_name,
+                &err_variants,
+                VecVerusKind::Len(&b0, &b16),
+                &map_err,
+            )
+            .to_string();
+            assert!(ref_vec.contains("where Tag : :: core :: clone :: Clone"));
 
             let len_empty_ok = emit_vec_verus(
                 &vis,
@@ -5621,6 +5733,17 @@ mod proptests {
                 .to_string();
                 prop_assert!(out_gen.contains("reject_recursive_types (V)"));
                 prop_assert!(out_gen.contains("verus_clone_map"));
+                prop_assert!(out_gen.contains("where V : :: core :: clone :: Clone"));
+
+                let ref_gen: syn::Generics = syn::parse_quote!(<Tag: 'static>);
+                let ref_inner: syn::Type = syn::parse_quote!(BTreeMap<u32, &'static Tag>);
+                let ref_val: syn::Type = syn::parse_quote!(&'static Tag);
+                let out_ref = emit_map_verus(
+                    &vis, &name, &ref_gen, &attrs_clone, &ref_inner, &key_ty, &ref_val, &b_min,
+                    &b_max, &err_name,
+                )
+                .to_string();
+                prop_assert!(out_ref.contains("where Tag : :: core :: clone :: Clone"));
             }
         }
     }
@@ -5707,6 +5830,25 @@ mod proptests {
                 .to_string();
                 prop_assert!(gen_v.contains("reject_recursive_types (Item)"));
                 prop_assert!(gen_v.contains("where Item : :: core :: clone :: Clone"));
+
+                let ref_gen: syn::Generics = syn::parse_quote!(<Tag: 'static>);
+                let ref_vec_ty: syn::Type = syn::parse_quote!(Vec<&'static Tag>);
+                let ref_elem_ty: syn::Type = syn::parse_quote!(&'static Tag);
+                let ref_v = emit_vec_verus(
+                    &vis,
+                    &name,
+                    &ref_gen,
+                    &attrs_clone,
+                    &ref_vec_ty,
+                    &ref_elem_ty,
+                    &pred_ty,
+                    &err_name,
+                    &err_variants,
+                    VecVerusKind::Len(&b0, &b_hi),
+                    &map_err,
+                )
+                .to_string();
+                prop_assert!(ref_v.contains("where Tag : :: core :: clone :: Clone"));
 
                 let l0 = emit_vec_verus(
                     &vis,

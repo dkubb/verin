@@ -179,7 +179,7 @@ All open work is externalized here and worked strictly in order.
   Rust during verification.
 - [x] **S16-33 (L35):** Raw Verin helper names escape into the expanded
   declaration.
-- [ ] **S16-34 (L37):** An alias for a derive or Clone can prevent verification
+- [x] **S16-34 (L37):** An alias for a derive or Clone can prevent verification
   of an ordinary model.
 - [x] **S16-35 (L39):** A comparison before a missing terminator can hide the
   next constant.
@@ -205,7 +205,7 @@ All open work is externalized here and worked strictly in order.
   before erasure.
 - [x] **S16-46 (L61):** A bounded iterator can lose its upper bound during proof
   erasure.
-- [ ] **S16-47 (L241):** Generic collection Clone bounds can change which method
+- [x] **S16-47 (L241):** Generic collection Clone bounds can change which method
   runs after verification.
 
 ### S17 — Macro Hygiene, Self Scoping & Generic Collections

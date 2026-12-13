@@ -150,6 +150,19 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `vstd` without an `as_nanos` specification, so `Duration`, IEEE-754
       floating-point, and RFC 9562 UUID domains are verified bit-precisely with
       Kani CBMC instead of adding forbidden `uninterp spec` axioms.)
+    - **Supported syntactic `derive` paths for verified `Clone`:** Because
+      proc-macros inspect syntax before name resolution, Verus-verified `Clone`
+      rewriting recognizes only canonical `derive` attributes (`#[derive(...)]`,
+      `#[core::derive(...)]`, `#[std::derive(...)]`,
+      `#[core::prelude::{v1,rust_2015,rust_2018,rust_2021,rust_2024}::derive(...)]`,
+      and `std::prelude::...` / leading-`::` / raw-ident spellings) with
+      canonical `Clone` / `Copy` paths (`Clone`, `core::clone::Clone`,
+      `std::clone::Clone`, `Copy`, `core::marker::Copy`, `std::marker::Copy`,
+      and `core`/`std` prelude edition paths). User-defined derive or trait
+      aliases (such as `fake::Clone` aliasing `Debug`) are left untouched so
+      plain Rust and Verus preserve identical trait sets. Generic collection
+      verified `Clone` impls also require `T: Clone` for every generic type
+      parameter `T`, matching Rust's built-in `#[derive(Clone)]` dispatch.
 
 ## Additional Assurance Layers
 

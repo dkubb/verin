@@ -3248,5 +3248,160 @@ pub mod s14_scope {
             #[derive(Debug, Clone, PartialEq, Eq)]
             pub struct NonAsciiCharStr(String);
         }
+
+        /// S16-D4 regressions: generic collection verified `Clone` bound parity and
+        /// non-canonical derive alias safety (`fake::Clone` aliasing `Debug`).
+        pub mod s16_d4_clone_parity {
+            use alloc::collections::BTreeMap;
+            use alloc::vec::Vec;
+
+            /// Module aliasing `Debug` as `Clone` to prove Verus does not invent `Clone`.
+            pub mod fake_derive {
+                pub use core::fmt::Debug as Clone;
+            }
+
+            /// Model deriving `fake_derive::Clone` (actually `Debug`): must keep `Debug`
+            /// and must NOT gain a Verus-only `Clone` implementation.
+            #[verin::model]
+            #[derive(fake_derive::Clone, PartialEq, Eq)]
+            pub struct FakeCloneIsDebug {
+                #[verin(1..=10)]
+                v: u8,
+            }
+
+            /// Helper requiring `Debug` on [`FakeCloneIsDebug`] in both plain and Verus builds.
+            pub fn assert_fake_clone_is_debug<T: core::fmt::Debug>(_v: &T) {}
+
+            /// Smoke function verifying `FakeCloneIsDebug: Debug`.
+            pub fn check_fake_clone_debug(v: &FakeCloneIsDebug) {
+                assert_fake_clone_is_debug(v);
+            }
+
+            verin::verus! {
+                /// Non-`Clone` value tag stored behind `&'static Tag`.
+                #[derive(verin::Value)]
+                pub struct NoCloneTag {
+                    /// Tag identifier.
+                    pub id: u8,
+                }
+
+                /// `Clone` value tag stored behind `&'static CloneTag`.
+                #[derive(Clone, verin::Value)]
+                pub struct CloneTag {
+                    /// Tag identifier.
+                    pub id: u8,
+                }
+            }
+
+            /// Generic vector domain storing `&'static T`.
+            #[verin::domain(len(0..=2), no_serde, no_schemars, no_proptest)]
+            #[derive(Clone)]
+            pub struct RefBatchVec<T: verin::Value + 'static>(Vec<&'static T>);
+
+            /// Generic map domain storing `&'static T`.
+            #[verin::domain(len_entries(0..=2), no_serde, no_schemars, no_proptest)]
+            #[derive(Clone)]
+            pub struct RefBatchMap<T: verin::Value + 'static>(BTreeMap<u8, &'static T>);
+
+            /// Shared snapshot trait used to observe `Clone` receiver dispatch parity.
+            pub trait Snapshot: Sized {
+                /// Clone `self` when `Self: Clone`.
+                fn snapshot(&self) -> Self;
+            }
+
+            verin::verus! {
+                impl<X: Clone> Snapshot for X {
+                    fn snapshot(&self) -> Self {
+                        self.clone()
+                    }
+                }
+
+                /// Dispatch witness distinguishing owned vs borrowed snapshot result.
+                pub struct Receipt<T>(pub T);
+
+                impl Receipt<RefBatchVec<NoCloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                impl<'a> Receipt<&'a RefBatchVec<NoCloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            !yes,
+                    {
+                        false
+                    }
+                }
+
+                impl Receipt<RefBatchVec<CloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                impl Receipt<RefBatchMap<NoCloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                impl<'a> Receipt<&'a RefBatchMap<NoCloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            !yes,
+                    {
+                        false
+                    }
+                }
+
+                impl Receipt<RefBatchMap<CloneTag>> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                /// Proves non-`Clone` `NoCloneTag` selects the borrowed branch (`false`) in
+                /// Verus, matching plain Rust `#[derive(Clone)]` dispatch for `Vec` and `BTreeMap`.
+                pub fn prove_non_clone_tag_dispatch(
+                    v: &RefBatchVec<NoCloneTag>,
+                    m: &RefBatchMap<NoCloneTag>,
+                ) -> (out: (bool, bool))
+                    ensures
+                        !out.0,
+                        !out.1,
+                {
+                    let rv = v.snapshot();
+                    let rm = m.snapshot();
+                    (Receipt(rv).owned(), Receipt(rm).owned())
+                }
+
+                /// Proves `Clone` `CloneTag` selects the owned branch (`true`) in both modes.
+                pub fn prove_clone_tag_dispatch(
+                    v: &RefBatchVec<CloneTag>,
+                    m: &RefBatchMap<CloneTag>,
+                ) -> (out: (bool, bool))
+                    ensures
+                        out.0,
+                        out.1,
+                {
+                    let rv = v.snapshot();
+                    let rm = m.snapshot();
+                    (Receipt(rv).owned(), Receipt(rm).owned())
+                }
+            }
+        }
     }
 }
