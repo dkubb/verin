@@ -2796,4 +2796,128 @@ pub mod s14_scope {
             pub struct ProofLenTuple(pub [u8; { proof { assert(true); } 7 }]);
         }
     }
+
+    /// S16-D2 regressions: forwarded/macro spec types, path keywords, and modifier names.
+    #[allow(non_upper_case_globals, unused_macros)]
+    pub mod s16_d2_verus_regressions {
+        /// Parent alias referenced via `super::Alias` in spec return types.
+        pub type Alias = u8;
+
+        macro_rules! byte {
+            () => {
+                u8
+            };
+        }
+
+        macro_rules! wrap_spec_ty {
+            ($ty:ty) => {
+                verin::verus! {
+                    /// Forwarded spec identity function.
+                    pub open spec fn project(x: $ty) -> $ty {
+                        x
+                    }
+
+                    /// Preserved constant after forwarded spec function.
+                    pub const KEEP: u8 = 7;
+                }
+            };
+        }
+
+        /// Module exercising forwarded tuple type in `verin::verus!`.
+        pub mod fwd_pair {
+            wrap_spec_ty!((u8, u8));
+        }
+
+        /// Child module exercising `Self`/`self`/`super`/`crate`/macro spec types and modifier names.
+        pub mod child {
+            /// Local alias referenced via `self::LocalAlias`.
+            pub type LocalAlias = u8;
+
+            verin::verus! {
+                /// Struct for `Self` spec return type test.
+                pub struct S {
+                    /// Stored byte.
+                    pub v: u8,
+                }
+
+                impl S {
+                    /// Spec method returning `Self`.
+                    pub open spec fn ret_self() -> Self {
+                        S { v: 1u8 }
+                    }
+
+                    /// Spec method returning `&Self`.
+                    pub open spec fn ret_ref(x: &Self) -> &Self {
+                        x
+                    }
+
+                    /// Spec method returning `self::LocalAlias`.
+                    pub open spec fn ret_self_mod() -> self::LocalAlias {
+                        1u8
+                    }
+
+                    /// Spec method returning `super::Alias`.
+                    pub open spec fn ret_super_mod() -> super::Alias {
+                        1u8
+                    }
+                }
+
+                /// Spec function returning a macro-expanded type `byte!()`.
+                pub open spec fn macro_byte() -> byte!() {
+                    7u8
+                }
+
+                /// Constant literally named `open`.
+                pub const open: u8 = 4;
+
+                /// Proves `macro_byte() == 7` and `S::ret_self().v == 1`.
+                pub fn prove_s16_d2() -> (out: u8)
+                    ensures
+                        out == 4,
+                        macro_byte() == 7u8,
+                        S::ret_self().v == 1u8,
+                {
+                    open
+                }
+            }
+
+            /// Submodule exercising modifier-named spec call inside `spec const`.
+            pub mod call_scope {
+                #[cfg(verus_keep_ghost)]
+                use vstd::prelude::int;
+
+                verin::verus! {
+                    /// Spec function literally named `open`.
+                    pub open spec fn open() -> int {
+                        1
+                    }
+
+                    /// Spec function calling `open()`.
+                    pub open spec fn one() -> int {
+                        open()
+                    }
+
+                    /// Proves `one() == 1`.
+                    pub proof fn prove_open_call()
+                        ensures
+                            one() == 1,
+                    {
+                    }
+                }
+            }
+
+            /// Submodule without `const open` so `open` can be a parameter name.
+            pub mod param_scope {
+                verin::verus! {
+                    /// Exec function with bare postcondition parameter named `open`.
+                    pub fn check_open(open: bool) -> (out: bool)
+                        ensures
+                            out == open,
+                    {
+                        open
+                    }
+                }
+            }
+        }
+    }
 }

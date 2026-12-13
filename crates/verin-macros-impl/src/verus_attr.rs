@@ -350,16 +350,48 @@ fn try_parse_keyword(input: ParseStream<'_>, kw: &str) -> Option<syn::Ident> {
     }
 }
 
+fn try_parse_path_keyword(input: ParseStream<'_>) -> Option<syn::Ident> {
+    let fork = input.fork();
+    let ident = fork.call(syn::Ident::parse_any).ok()?;
+    if matches!(ident.to_string().as_str(), "Self" | "self" | "super" | "crate") {
+        input.advance_to(&fork);
+        Some(ident)
+    } else {
+        None
+    }
+}
+
 fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
+    let group_fork = input.fork();
+    if let Ok(TokenTree::Group(group)) = group_fork.parse::<TokenTree>() {
+        if group.delimiter() == Delimiter::None {
+            input.advance_to(&group_fork);
+            return syn::parse::Parser::parse2(
+                |inner: ParseStream<'_>| {
+                    consume_verus_spec_type(inner)?;
+                    if !inner.is_empty() {
+                        return Err(syn::Error::new(
+                            inner.span(),
+                            "unexpected trailing tokens in specification type",
+                        ));
+                    }
+                    Ok(())
+                },
+                group.stream(),
+            );
+        }
+    }
     let mut is_trait_type = false;
     loop {
-        if input.parse::<Token![&]>().is_ok() {
+        if input.parse::<Token![&&]>().is_ok() || input.parse::<Token![&]>().is_ok() {
             drop(input.parse::<syn::Lifetime>());
             drop(input.parse::<Token![mut]>());
+            return consume_verus_spec_type(input);
         } else if input.parse::<Token![*]>().is_ok() {
             if input.parse::<Token![const]>().is_err() {
                 let _: Token![mut] = input.parse()?;
             }
+            return consume_verus_spec_type(input);
         } else if input.parse::<Token![for]>().is_ok() {
             consume_balanced_angles(input)?;
         } else if input.parse::<Token![dyn]>().is_ok() || input.parse::<Token![impl]>().is_ok() {
@@ -396,7 +428,19 @@ fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
             drop(input.parse::<Token![::]>());
         }
         loop {
-            let seg: syn::Ident = input.parse()?;
+            let seg = if let Ok(id) = input.parse::<syn::Ident>() {
+                id
+            } else if let Some(kw) = try_parse_path_keyword(input) {
+                kw
+            } else {
+                return Err(
+                    input.error("expected identifier or path keyword in specification type")
+                );
+            };
+            if input.parse::<Token![!]>().is_ok() {
+                drop(input.parse::<Group>()?);
+                break;
+            }
             if input.peek(Token![<]) {
                 consume_balanced_angles(input)?;
             } else if input.peek(syn::token::Paren) {
@@ -424,43 +468,76 @@ fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
     Ok(())
 }
 
+fn is_verus_item_starter_after_modifier(modifier: &str, input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    if modifier == "open" && fork.peek(syn::token::Paren) {
+        drop(fork.parse::<Group>());
+    }
+    let Ok(next) = fork.call(syn::Ident::parse_any) else {
+        return false;
+    };
+    let s = next.to_string();
+    if modifier == "broadcast" && matches!(s.as_str(), "group" | "use") {
+        return true;
+    }
+    matches!(
+        s.as_str(),
+        "fn" | "const"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "type"
+            | "unsafe"
+            | "extern"
+            | "async"
+            | "default"
+            | "spec"
+            | "proof"
+            | "exec"
+            | "open"
+            | "closed"
+            | "broadcast"
+            | "uninterp"
+            | "ghost"
+            | "tracked"
+    )
+}
+
+fn is_const_item_or_fn_after_const(input: ParseStream<'_>) -> bool {
+    if is_const_fn_modifier_peek(input) {
+        return true;
+    }
+    let fork = input.fork();
+    let has_name = fork.parse::<Token![_]>().is_ok() || fork.call(syn::Ident::parse_any).is_ok();
+    has_name && fork.peek(Token![:])
+}
+
 fn is_unexpected_item_boundary(
     prev: Option<&TokenTree>,
     tt: &TokenTree,
     input: ParseStream<'_>,
-    angle_depth: usize,
 ) -> bool {
     match tt {
         TokenTree::Punct(p) => p.as_char() == ';',
-        TokenTree::Ident(id) => match id.to_string().as_str() {
-            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "use" | "extern" | "impl"
-            | "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
-            "union" | "fn" => input.fork().parse::<syn::Ident>().is_ok(),
-            "const" => !matches!(
-                prev,
-                Some(TokenTree::Punct(p))
-                    if p.as_char() == '*'
-                        || (angle_depth > 0 && matches!(p.as_char(), '<' | ','))
-            ),
-            "static" => !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\''),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn update_angle_depth(angle_depth: &mut usize, prev: Option<&TokenTree>, tt: &TokenTree) {
-    match tt {
-        TokenTree::Punct(p) if p.as_char() == '<' => {
-            *angle_depth += 1;
-        }
-        TokenTree::Punct(p) if p.as_char() == '>' => {
-            let after_dash = matches!(prev, Some(TokenTree::Punct(q)) if q.as_char() == '-');
-            if !after_dash {
-                *angle_depth = angle_depth.saturating_sub(1);
+        TokenTree::Ident(id) => {
+            let s = id.to_string();
+            match s.as_str() {
+                "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "use" | "extern"
+                | "impl" => true,
+                "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => {
+                    !matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), '.' | ':'))
+                        && is_verus_item_starter_after_modifier(&s, input)
+                }
+                "union" | "fn" => input.fork().parse::<syn::Ident>().is_ok(),
+                "const" => {
+                    !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '*')
+                        && is_const_item_or_fn_after_const(input)
+                }
+                "static" => !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\''),
+                _ => false,
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -482,12 +559,11 @@ fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Res
         ));
     }
     let mut prev: Option<TokenTree> = None;
-    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
         if allow_semi && matches!(&tt, TokenTree::Punct(p) if p.as_char() == ';') {
             return Ok(());
         }
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
@@ -496,7 +572,6 @@ fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Res
         if unwrap_brace_group(&tt).is_some() && !is_clause_continuation_peek(input) {
             return Ok(());
         }
-        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -516,9 +591,8 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
         ));
     }
     let mut prev: Option<TokenTree> = None;
-    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on exec functions before any `;` or subsequent item",
@@ -529,7 +603,6 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
                 return Ok(body);
             }
         }
-        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -1789,18 +1862,16 @@ fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
     }
     let _eq: Token![=] = input.parse()?;
     let mut prev: Option<TokenTree> = None;
-    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
         if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
             return Ok(());
         }
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` expected `;` at end of ghost `const` item before subsequent item",
             ));
         }
-        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -2038,7 +2109,7 @@ fn is_const_fn_modifier_peek(input: ParseStream<'_>) -> bool {
         matches!(
             id.to_string().as_str(),
             "unsafe" | "exec" | "spec" | "proof" | "open" | "closed" | "broadcast" | "uninterp"
-        )
+        ) && !fork.peek(Token![:])
     })
 }
 
@@ -3876,6 +3947,102 @@ mod tests {
             assert!(plain.contains("struct TupleFilled ([u8 ; { 7 }] ,) ;"));
             assert!(plain.contains("type Out = [u8 ; { 7 }] ;"));
         }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn handles_s16_d2_spec_types_modifiers_paths_and_terminators() {
+            let fwd_pair = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!((u8, u8)),
+            ));
+            let fwd_arr = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!([u8; 2]),
+            ));
+            let fwd_ref = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(&Self),
+            ));
+            let fwd_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(u8 extra),
+            ));
+            let fwd_bad_kw = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(while),
+            ));
+
+            let uninterp_kw = quote::format_ident!("uninterp");
+            let input = quote! {
+                spec fn fwd_pair_fn(x: #fwd_pair) -> #fwd_pair { x }
+                spec fn fwd_arr_fn(x: #fwd_arr) -> #fwd_arr { x }
+                spec fn fwd_ref_fn(x: #fwd_ref) -> #fwd_ref { x }
+                spec fn fwd_nested() -> spec_fn(int) -> #fwd_pair { |_: int| (1, 2) }
+                spec fn mac_paren() -> byte!() { 7u8 }
+                spec fn mac_bracket() -> m::byte![u8] { 7u8 }
+                spec fn mac_brace() -> byte! { u8 } { 7u8 }
+                spec const MAC_C: byte!() = 7u8;
+                impl S {
+                    spec fn ret_self() -> Self { S { v: 1 } }
+                    spec fn ret_self_ref(x: &Self) -> &Self { x }
+                    spec fn ret_double_ref(x: &&Self) -> &&Self { x }
+                    spec fn ret_mod_path() -> self::Alias { 1 }
+                    spec fn ret_super_path() -> super::Alias { 1 }
+                    spec fn ret_crate_path() -> crate::Alias { 1 }
+                    spec const SELF_C: Self = S { v: 1 };
+                }
+                const open: u8 = 1;
+                const closed: u8 = 2;
+                const exec: u8 = 3;
+                const proof: u8 = 4;
+                const spec: u8 = 5;
+                const #uninterp_kw: u8 = 6;
+                const broadcast: u8 = 7;
+                spec const CALL_OPEN: int = open();
+                spec const CALL_CLOSED: int = closed();
+                spec const CALL_EXEC: int = exec();
+                spec const CALL_PROOF: int = proof();
+                spec const CALL_SPEC: int = spec();
+                spec const CALL_UNINTERP: int = #uninterp_kw();
+                spec const CALL_BROADCAST: int = broadcast();
+                spec const FIELD_OPEN: int = s.open + m::open() + const { 1 };
+                fn mod_params(open: bool, closed: bool, broadcast: bool) -> bool
+                    requires open, closed, broadcast,
+                    ensures open && closed && broadcast,
+                {
+                    open && closed && broadcast
+                }
+                const SAVED: u8 = 6;
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("const open : u8 = 1 ;"));
+            assert!(plain.contains("const closed : u8 = 2 ;"));
+            assert!(plain.contains("const exec : u8 = 3 ;"));
+            assert!(plain.contains("const proof : u8 = 4 ;"));
+            assert!(plain.contains("const spec : u8 = 5 ;"));
+            assert!(plain.contains("const uninterp : u8 = 6 ;"));
+            assert!(plain.contains("const broadcast : u8 = 7 ;"));
+            assert!(plain.contains("const SAVED : u8 = 6 ;"));
+            assert!(plain.contains("fn mod_params"));
+
+            // L43 & malformed spec type / unexpected modifier-started items error locally.
+            for bad in [
+                quote! { spec const BAD: bool = 1 < 2, const SAVED: u8 = 6; },
+                quote! { spec const BAD: bool = x < y, const SAVED: u8 = 6; },
+                quote! { spec const BAD: int = 1 open(crate) spec fn next() -> int { 2 } },
+                quote! { spec const BAD: int = 1 broadcast group g { a } },
+                quote! { spec const BAD: int = 1 proof fn next() {} },
+                quote! { spec const BAD: int = 1 const fn next() {} },
+                quote! { spec const BAD: int = 1 const _: () = (); },
+                quote! { spec fn bad_fwd() -> #fwd_bad { 0 } },
+                quote! { spec fn bad_fwd_kw() -> #fwd_bad_kw { 0 } },
+                quote! { spec fn bad_kw() -> fn_not_allowed::while { 0 } },
+                quote! { spec const BAD_MAC: byte! ; },
+            ] {
+                assert!(expand(&bad).is_err(), "expected error for `{bad}`");
+            }
+        }
     }
 }
 
@@ -4835,6 +5002,34 @@ mod proptests {
                 prop_assert!(d1_plain.contains(needle_unit_let));
                 prop_assert!(d1_plain.contains(needle_if_semi));
                 prop_assert!(d1_plain.contains(needle_cond_match));
+
+                // S16-D2: forwarded spec types, macro spec types, path keywords, modifier consts
+                // and calls, and `<` before missing terminator.
+                let fwd_pair = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!((u8, u8)),
+                ));
+                let s16_d2 = quote! {
+                    spec fn #fn_name(x: #fwd_pair) -> #fwd_pair { x }
+                    spec fn mac_t() -> byte!() { 1 }
+                    impl #ty_name {
+                        spec fn me() -> Self { Self }
+                        spec fn r(x: &&Self) -> &super::Alias { x }
+                    }
+                    const open: u8 = 1;
+                    const closed: u8 = 2;
+                    spec const C_OPEN: int = open() + s.open + const { 1 };
+                    const SAVED: u8 = #bound as u8;
+                };
+                let d2_out = expand(&s16_d2).unwrap().to_string();
+                let (d2_plain, _) =
+                    d2_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                prop_assert!(d2_plain.contains("const open : u8 = 1 ;"));
+                prop_assert!(d2_plain.contains("const SAVED : u8 ="));
+                prop_assert!(
+                    expand(&quote!(spec const BAD: bool = 1 < 2, const SAVED: u8 = #bound as u8;))
+                        .is_err()
+                );
             }
         }
     }

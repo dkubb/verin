@@ -1862,3 +1862,110 @@ fn verus_s16_d1_loops_erasure_and_type_const_proofs() {
     assert_eq!(m::fn_positions_filled([0; 7], [0u8; 7]).len(), 7);
     assert_eq!(m::named_ret_filled().len(), 7);
 }
+
+#[allow(dead_code, non_upper_case_globals, unused_macros)]
+mod verus_s16_d2_spec_types_and_modifiers {
+    pub type Alias = u8;
+
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+
+    macro_rules! wrap_spec {
+        ($ty:ty) => {
+            verin::verus! {
+                spec fn project(x: $ty) -> $ty { x }
+                spec fn nested() -> spec_fn(int) -> $ty { |_: int| unimplemented!() }
+                pub const KEEP: u8 = 7;
+            }
+        };
+    }
+
+    pub mod fwd_pair {
+        wrap_spec!((u8, u8));
+    }
+
+    pub mod fwd_arr {
+        wrap_spec!([u8; 2]);
+    }
+
+    pub mod child {
+        pub type LocalAlias = u8;
+
+        verin::verus! {
+            pub struct S {
+                pub v: u8,
+            }
+
+            impl S {
+                spec fn ret_self() -> Self { S { v: 1 } }
+                spec fn ret_ref(x: &Self) -> &Self { x }
+                spec fn ret_double_ref(x: &&Self) -> &&Self { x }
+                spec fn ret_self_mod() -> self::LocalAlias { 1 }
+                spec fn ret_super_mod() -> super::Alias { 1 }
+                spec fn ret_crate_mod() -> crate::verus_s16_d2_spec_types_and_modifiers::Alias { 1 }
+                spec const SELF_C: Self = S { v: 1 };
+            }
+
+            spec fn mac_p() -> byte!() { 7u8 }
+            spec fn mac_b() -> byte![] { 7u8 }
+            spec fn mac_c() -> byte! {} { 7u8 }
+            spec const MAC_CONST: byte!() = 7u8;
+
+            pub const open: u8 = 1;
+            pub const closed: u8 = 2;
+            pub const exec: u8 = 3;
+            pub const proof: u8 = 4;
+            pub const spec: u8 = 5;
+            pub const uninterp: u8 = 6;
+            pub const broadcast: u8 = 7;
+
+            spec fn open() -> int { 1 }
+            spec fn closed() -> int { 2 }
+            spec fn exec() -> int { 3 }
+            spec fn proof() -> int { 4 }
+            spec fn spec() -> int { 5 }
+            spec fn uninterp() -> int { 6 }
+            spec fn broadcast() -> int { 7 }
+
+            spec const CALLS: int =
+                open() + closed() + exec() + proof() + spec() + uninterp() + broadcast();
+
+            pub const SAVED: u8 = 6;
+        }
+
+        pub mod param_scope {
+            verin::verus! {
+                pub fn check_open_param(open: bool) -> bool
+                    ensures open,
+                {
+                    open
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn verus_s16_d2_spec_types_modifiers_and_paths() {
+    use verus_s16_d2_spec_types_and_modifiers as m;
+
+    assert_eq!(m::fwd_pair::KEEP, 7);
+    assert_eq!(m::fwd_arr::KEEP, 7);
+    assert_eq!(
+        [
+            m::child::open,
+            m::child::closed,
+            m::child::exec,
+            m::child::proof,
+            m::child::spec,
+            m::child::uninterp,
+            m::child::broadcast,
+            m::child::SAVED,
+        ],
+        [1, 2, 3, 4, 5, 6, 7, 6],
+    );
+    assert!(m::child::param_scope::check_open_param(true));
+}

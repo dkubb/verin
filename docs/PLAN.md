@@ -181,7 +181,7 @@ All open work is externalized here and worked strictly in order.
   declaration.
 - [ ] **S16-34 (L37):** An alias for a derive or Clone can prevent verification
   of an ordinary model.
-- [ ] **S16-35 (L39):** A comparison before a missing terminator can hide the
+- [x] **S16-35 (L39):** A comparison before a missing terminator can hide the
   next constant.
 - [ ] **S16-36 (L41):** Restricted closed sets cannot prove the wire shim equals
   the returned bytes.
@@ -189,11 +189,11 @@ All open work is externalized here and worked strictly in order.
   generated proof getters.
 - [ ] **S16-38 (L45):** A free callback inside a module named like its model can
   still rename a getter.
-- [ ] **S16-39 (L47):** A constant named open is mistaken for a function
+- [x] **S16-39 (L47):** A constant named open is mistaken for a function
   modifier.
-- [ ] **S16-40 (L49):** Calls named like Verus modifiers can end a specification
+- [x] **S16-40 (L49):** Calls named like Verus modifiers can end a specification
   prematurely.
-- [ ] **S16-41 (L51):** A specification type path starting with Self can fail in
+- [x] **S16-41 (L51):** A specification type path starting with Self can fail in
   the wrapper.
 - [x] **S16-42 (L53):** A no-else if can retain an empty proof when its closing
   brace is followed by a semicolon.
