@@ -46,10 +46,11 @@ tasks:
     - L55  | Generated names and proof consumers | A specification type path starting with Self can fail in the wrapper.
 
     Acceptance: All 6 parser/spec-type/modifier regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-D1
+  evidence: 'commit 4e59814: fmt-check, lint, verify (67 TCB, 0 violations), verus (1665 verified, 0 errors), coverage (100.00% 4-axis: 34113 regions, 2390 functions, 31617 lines, 3118 branches), RTI PASS (verus_attr::expand), consumers, msrv 1.85.0, feature-matrix all passed'
 - id: S16-D3
   title: Fix proof getters, closed-set wire shim, raw r#verin, and string Verus fallback
   description: |-
@@ -63,7 +64,7 @@ tasks:
     - L49  | Generated names and proof consumers | A free callback inside a module named like its model can still rename a getter.
 
     Acceptance: All 7 getter/shim/raw-attr/string-fallback regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
+  status: active
   assignee: antigravity://primary/1
   depends_on:
   - S16-C2
