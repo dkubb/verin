@@ -75,7 +75,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let mut wire: Option<String> = None;
         let mut retained_attrs = Vec::with_capacity(variant.attrs.len());
         for attr in variant.attrs.drain(..) {
-            if attr.path().is_ident("verin") {
+            if crate::path_is_unraw_ident(attr.path(), "verin") {
                 let parsed = parse_wire_attr(&attr)?;
                 if wire.is_some() {
                     return Err(syn::Error::new(
@@ -162,8 +162,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
     let anon_traits = verus_anon_trait_imports();
-    let view_spec_vis =
-        if matches!(vis, syn::Visibility::Public(_)) { quote!(open) } else { quote!(closed) };
+    let view_spec_vis = crate::verus_emit::trait_open_spec_vis(vis);
+    let wire_method_vis = crate::verus_emit::open_spec_vis(vis);
     let has_spec_wire_bytes_variant =
         entries.iter().any(|(id, _)| crate::unraw_ident(id) == "spec_wire_bytes");
     let spec_wire_bytes_method = if has_spec_wire_bytes_variant {
@@ -171,7 +171,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     } else {
         quote! {
             /// Canonical wire bytes for this variant in Verus specifications.
-            #vis #view_spec_vis spec fn spec_wire_bytes(self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
+            #wire_method_vis spec fn spec_wire_bytes(self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
                 match self {
                     #(Self::#idents => #wire_seq_exprs,)*
                 }
@@ -581,7 +581,7 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
     };
     let mut wire = None;
     list.parse_nested_meta(|meta| {
-        if meta.path.is_ident("wire") {
+        if crate::path_is_unraw_ident(&meta.path, "wire") {
             if wire.is_some() {
                 return Err(meta.error("duplicate `wire` attribute on closed_set variant"));
             }
@@ -655,7 +655,7 @@ mod tests {
                 &quote!(),
                 quote!(
                     enum PrivSet {
-                        #[verin(wire = "a")]
+                        #[r#verin(r#wire = "a")]
                         A,
                     }
                 ),
@@ -664,6 +664,21 @@ mod tests {
             .to_string();
             assert!(priv_out.contains("impl :: verin :: ClosedSet for PrivSet"));
             assert!(priv_out.contains("closed spec fn view"));
+
+            let crate_out = expand(
+                &quote!(),
+                quote!(
+                    pub(crate) enum CrateSet {
+                        #[r#verin(r#wire = "ax")]
+                        A,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(crate_out.contains("open (crate) spec fn view"));
+            assert!(crate_out.contains("open (crate) spec fn spec_wire_bytes"));
+            assert!(!crate_out.contains("r#verin"));
 
             // Multibyte UTF-8 labels must use UTF-8 byte length (4 for "🦀", 2 for "é"), not char count (1).
             let utf8_out = expand(
@@ -1085,7 +1100,7 @@ mod proptests {
                     &quote!(),
                     quote!(
                         #vis enum #name {
-                            #[verin(wire = #wire_a)]
+                            #[r#verin(r#wire = #wire_a)]
                             spec_wire_bytes,
                             #[verin(wire = #wire_same_len)]
                             Other,
@@ -1096,6 +1111,7 @@ mod proptests {
                 .to_string();
                 let forbidden_shim = format!("impl {name} {{ pub open spec fn spec_wire_bytes");
                 prop_assert!(!wire_coll_out.contains(&forbidden_shim));
+                prop_assert!(!wire_coll_out.contains("r#verin"));
             }
 
             #[test]

@@ -2919,5 +2919,334 @@ pub mod s14_scope {
                 }
             }
         }
+
+        /// S16-D3 regressions: raw helper attrs, restricted closed-set wire proofs,
+        /// qualified/aliased/re-exported model callbacks, error-tag callback collisions,
+        /// and string fallback domains under Verus.
+        #[allow(non_camel_case_types, non_snake_case)]
+        pub mod s16_d3_proof_visibility_and_hygiene {
+            use alloc::string::String;
+
+            /// Raw `#[r#verin(r#wire = ...)]` on a `pub(crate)` closed set.
+            pub mod restricted_sets {
+                /// Crate-visible closed set with raw `r#verin` / `r#wire` helper attributes.
+                #[verin::closed_set]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub(crate) enum CrateCabin {
+                    /// First variant.
+                    #[r#verin(r#wire = "ax")]
+                    V0,
+                    /// Second variant.
+                    #[verin(wire = "bx")]
+                    V1,
+                }
+
+                /// Parent-visible closed set (`pub(super)`).
+                #[verin::closed_set]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub(super) enum SuperCabin {
+                    /// First variant.
+                    #[verin(wire = "s0")]
+                    S0,
+                    /// Second variant.
+                    #[verin(wire = "s1")]
+                    S1,
+                }
+
+                /// Explicit `pub(in ...)` closed set.
+                #[verin::closed_set]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub(in crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene) enum ScopedCabin
+                {
+                    /// First variant.
+                    #[verin(wire = "p0")]
+                    P0,
+                    /// Second variant.
+                    #[verin(wire = "p1")]
+                    P1,
+                }
+
+                /// Private closed set proved within its defining module.
+                #[verin::closed_set]
+                #[allow(dead_code)]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                enum PrivCabin {
+                    #[verin(wire = "q0")]
+                    Q0,
+                    #[verin(wire = "q1")]
+                    Q1,
+                }
+
+                verin::verus! {
+                    /// Proves private closed-set inherent `spec_wire_bytes` matches `verus_as_bytes`
+                    /// and `verus_parse_bytes` inside its defining module.
+                    pub(crate) fn prove_priv_wire_eq(raw: &[u8]) -> (out: Option<&'static [u8]>)
+                        ensures
+                            out matches Some(bs) ==> bs@ =~= raw@,
+                    {
+                        match PrivCabin::verus_parse_bytes(raw) {
+                            Some(c) => {
+                                let bs = c.verus_as_bytes();
+                                proof {
+                                    assert(bs@ =~= c.spec_wire_bytes());
+                                    assert(
+                                        <PrivCabin as verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(c)
+                                            =~= c.spec_wire_bytes()
+                                    );
+                                }
+                                Some(bs)
+                            }
+                            None => None,
+                        }
+                    }
+                }
+            }
+
+            use restricted_sets::{CrateCabin, ScopedCabin, SuperCabin};
+
+            verin::verus! {
+                /// Proves `pub(crate)`, `pub(super)`, and `pub(in ...)` closed sets expose
+                /// `spec_wire_bytes` equality to visible callers outside their defining module.
+                #[allow(dead_code)]
+                fn prove_restricted_closed_set_wire_eq(
+                    c: CrateCabin,
+                    s: SuperCabin,
+                    p: ScopedCabin,
+                    raw: &[u8],
+                ) -> (out: (&'static [u8], &'static [u8], &'static [u8]))
+                    ensures
+                        out.0@ =~= c.spec_wire_bytes(),
+                        out.1@ =~= s.spec_wire_bytes(),
+                        out.2@ =~= p.spec_wire_bytes(),
+                {
+                    let bc = c.verus_as_bytes();
+                    let bs = s.verus_as_bytes();
+                    let bp = p.verus_as_bytes();
+                    let _parsed = CrateCabin::verus_parse_bytes(raw);
+                    proof {
+                        assert(
+                            <CrateCabin as verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(c)
+                                =~= c.spec_wire_bytes()
+                        );
+                        if let Some(v) = _parsed {
+                            assert(raw@ =~= v.spec_wire_bytes());
+                        }
+                    }
+                    (bc, bs, bp)
+                }
+            }
+
+            /// Outer module containing a submodule literally named `SameNameModel` to verify
+            /// multi-segment paths do not rename `spec_nz()` or `spec_invariant()`.
+            pub mod outer_helpers {
+                /// Submodule sharing the exact identifier of [`super::SameNameModel`].
+                pub mod SameNameModel {
+                    verin::verus! {
+                        /// Free spec predicate named `spec_nz`.
+                        pub open spec fn spec_nz(v: u8) -> bool {
+                            v > 0
+                        }
+
+                        /// Free spec predicate named `spec_invariant`.
+                        pub open spec fn spec_invariant(v: u8) -> bool {
+                            v % 2 == 0
+                        }
+
+                        /// Exec predicate for `spec_nz`.
+                        pub fn check_nz(v: &u8) -> (out: bool)
+                            ensures
+                                out == spec_nz(*v),
+                        {
+                            *v > 0
+                        }
+
+                        /// Exec predicate for `spec_invariant`.
+                        pub fn check_inv(v: &u8) -> (out: bool)
+                            ensures
+                                out == spec_invariant(*v),
+                        {
+                            *v % 2 == 0
+                        }
+                    }
+                }
+            }
+
+            /// Model using raw `#[r#verin(...)]`, `#[r#verin::r#check(...)]`, and module-qualified
+            /// free callbacks whose module matches the struct name.
+            #[verin::model]
+            #[r#verin::r#check(
+                Zero,
+                "must be positive",
+                exec = crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene::outer_helpers::SameNameModel::check_nz,
+                spec = crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene::outer_helpers::SameNameModel::spec_nz
+            )]
+            #[verin::check(
+                Odd,
+                "must be even",
+                exec = crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene::outer_helpers::SameNameModel::check_inv,
+                spec = crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene::outer_helpers::SameNameModel::spec_invariant
+            )]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct SameNameModel {
+                #[r#verin(0..=20)]
+                nz: u8,
+            }
+
+            /// Local alias for [`AngleAliasModel`].
+            pub type AngleAlias = AngleAliasModel;
+
+            /// Model whose associated callbacks collide with `spec_check`, `spec_invariant`,
+            /// `verin_type_invariant`, and `AngleAliasModelError::spec_err_tag` / `spec_expected_err_tags`.
+            #[verin::model]
+            #[verin::check(NotEven, "must be even", exec = <Self>::check_even, spec = <Self>::spec_check)]
+            #[verin::check(NotPos, "must be positive", exec = AngleAlias::check_pos, spec = AngleAlias::spec_invariant)]
+            #[verin::check(TooBig, "must be <= 10", exec = <AngleAliasModel>::check_le10, spec = AngleAlias::verin_type_invariant)]
+            #[verin::check(BadTag, "must not be 4", exec = AngleAliasModelError::check_ne4, spec = AngleAliasModelError::spec_err_tag)]
+            #[verin::check(BadExp, "must not be 6", exec = AngleAliasModelError::check_ne6, spec = AngleAliasModelError::spec_expected_err_tags)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct AngleAliasModel {
+                check: u8,
+            }
+
+            verin::verus! {
+                impl AngleAliasModel {
+                    /// User inherent `spec_check` colliding with field `check`.
+                    pub open spec fn spec_check(v: u8) -> bool {
+                        v % 2 == 0
+                    }
+
+                    /// User inherent `spec_invariant` colliding with model invariant helper.
+                    pub open spec fn spec_invariant(v: u8) -> bool {
+                        v > 0
+                    }
+
+                    /// User inherent `verin_type_invariant` colliding with private type invariant.
+                    pub open spec fn verin_type_invariant(v: u8) -> bool {
+                        v <= 10
+                    }
+
+                    /// Exec check for `spec_check`.
+                    pub fn check_even(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::spec_check(*v),
+                    {
+                        *v % 2 == 0
+                    }
+
+                    /// Exec check for `spec_invariant`.
+                    pub fn check_pos(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::spec_invariant(*v),
+                    {
+                        *v > 0
+                    }
+
+                    /// Exec check for `verin_type_invariant`.
+                    pub fn check_le10(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::verin_type_invariant(*v),
+                    {
+                        *v <= 10
+                    }
+                }
+
+                impl AngleAliasModelError {
+                    /// User inherent `spec_err_tag` colliding with error tag shim.
+                    pub open spec fn spec_err_tag(v: u8) -> bool {
+                        v != 4
+                    }
+
+                    /// User inherent `spec_expected_err_tags` colliding with expected tags shim.
+                    pub open spec fn spec_expected_err_tags(v: u8) -> bool {
+                        v != 6
+                    }
+
+                    /// Exec check for `spec_err_tag`.
+                    pub fn check_ne4(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::spec_err_tag(*v),
+                    {
+                        *v != 4
+                    }
+
+                    /// Exec check for `spec_expected_err_tags`.
+                    pub fn check_ne6(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::spec_expected_err_tags(*v),
+                    {
+                        *v != 6
+                    }
+                }
+            }
+
+            /// Re-export bridge testing `verin_type_invariant_` repeated collision.
+            pub mod reexport_bridge {
+                pub use super::ReexportedTypeInvModel as ReExport;
+            }
+
+            /// Model with field `verin_type_invariant` and re-exported callback `verin_type_invariant_`.
+            #[verin::model]
+            #[verin::check(
+                Zero,
+                "must be nonzero",
+                exec = ReexportedTypeInvModel::accept,
+                spec = crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene::reexport_bridge::ReExport::verin_type_invariant_
+            )]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct ReexportedTypeInvModel {
+                verin_type_invariant: u8,
+            }
+
+            verin::verus! {
+                impl ReexportedTypeInvModel {
+                    /// User inherent `verin_type_invariant_` colliding with first underscore fallback.
+                    pub open spec fn verin_type_invariant_(v: u8) -> bool {
+                        v > 0
+                    }
+
+                    /// Exec check for `verin_type_invariant_`.
+                    pub fn accept(v: &u8) -> (out: bool)
+                        ensures
+                            out == Self::verin_type_invariant_(*v),
+                    {
+                        *v > 0
+                    }
+                }
+
+                /// Proves `SameNameModel` keeps `spec_nz()` and `spec_invariant()`, while
+                /// `AngleAliasModel` and `ReexportedTypeInvModel` verify without E0592.
+                pub fn prove_s16_d3_models(
+                    m: &SameNameModel,
+                    a: &AngleAliasModel,
+                    r: &ReexportedTypeInvModel,
+                ) -> (out: (u8, u8, u8))
+                    ensures
+                        out.0 == m.spec_nz(),
+                        m.spec_invariant(),
+                        out.0 > 0 && out.0 % 2 == 0,
+                        out.1 == a.spec_check_(),
+                        out.1 == 2 || out.1 == 8 || out.1 == 10,
+                        out.2 == r.spec_verin_type_invariant(),
+                        out.2 > 0,
+                {
+                    (*m.nz(), *a.check(), *r.verin_type_invariant())
+                }
+            }
+
+            /// Unicode-trimmed fallback string domain compiling cleanly under Verus.
+            #[verin::domain(normalize(trim), bytes(1..=16))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct UnicodeTrimmedStr(String);
+
+            /// Unicode-trimmed + uppercased fallback string domain with borrowed view.
+            #[verin::domain(normalize(trim, ascii_uppercase), bytes(1..=16), borrowed = UnicodeLabelRef)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct UnicodeLabel(String);
+
+            /// Unnormalized non-ASCII character fallback string domain (`try_from_str` path).
+            #[verin::domain(bytes(1..=8), each_char('é' | 'a'))]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct NonAsciiCharStr(String);
+        }
     }
 }

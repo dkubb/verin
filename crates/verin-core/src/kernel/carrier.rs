@@ -205,7 +205,6 @@ impl<U: Predicate<str>, Post: Predicate<str>> Refined<String, StrRule<And<U, Pos
     /// # Errors
     ///
     /// Returns `U::Error` when the normalized string violates `U`.
-    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     pub fn try_new_normalized_post<N>(raw: String) -> Result<Self, U::Error>
     where
@@ -224,7 +223,6 @@ impl<U: Predicate<str>, Post: Predicate<str>> Refined<String, StrRule<And<U, Pos
     /// # Errors
     ///
     /// Returns `U::Error` when the normalized string violates `U`.
-    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     pub fn try_from_str_normalized_post<N>(raw: &str) -> Result<Self, U::Error>
     where
@@ -321,7 +319,6 @@ impl<P: Predicate<str>> Refined<String, StrRule<P>> {
     /// # Errors
     ///
     /// Returns `P::Error` without heap allocation when `raw` violates `P`.
-    #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[inline]
     pub fn try_from_str(raw: &str) -> Result<Self, P::Error> {
         P::check(raw)?;

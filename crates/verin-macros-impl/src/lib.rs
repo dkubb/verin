@@ -41,6 +41,15 @@ pub(crate) fn unraw_ident(ident: &syn::Ident) -> String {
     raw.strip_prefix("r#").unwrap_or(&raw).to_owned()
 }
 
+/// Return `true` when `path` is a single unqualified path segment (no leading
+/// `::`, no generic arguments) whose unraw identifier equals `target`.
+pub(crate) fn path_is_unraw_ident(path: &syn::Path, target: &str) -> bool {
+    path.leading_colon.is_none()
+        && path.segments.len() == 1
+        && path.segments[0].arguments.is_empty()
+        && unraw_ident(&path.segments[0].ident) == target
+}
+
 /// Build a `where ...` clause combining optional existing predicates in `base`
 /// with `extra` predicates. Returns an empty `TokenStream` when both are empty.
 pub(crate) fn extend_where_clause(
@@ -248,6 +257,28 @@ mod tests {
             let gated = EmitControl::Cfg(quote!(feature = "serde")).apply(body).to_string();
             assert!(gated.contains("# [cfg (feature = \"serde\")]"));
             assert!(gated.contains("const X : u8 = 1 ;"));
+        }
+
+        #[test]
+        fn matches_single_unqualified_unraw_path_idents() {
+            for ok in [
+                syn::parse_quote!(verin),
+                syn::parse_quote!(r#verin),
+                syn::parse_quote!(wire),
+                syn::parse_quote!(r#wire),
+            ] {
+                let target =
+                    if quote!(#ok).to_string().contains("wire") { "wire" } else { "verin" };
+                assert!(crate::path_is_unraw_ident(&ok, target));
+            }
+            for no in [
+                syn::parse_quote!(::verin),
+                syn::parse_quote!(a::verin),
+                syn::parse_quote!(verin::<u8>),
+                syn::parse_quote!(other),
+            ] {
+                assert!(!crate::path_is_unraw_ident(&no, "verin"));
+            }
         }
 
         #[test]

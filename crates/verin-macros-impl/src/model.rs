@@ -346,7 +346,8 @@ fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
 }
 
 fn is_verin_check_attr(attr: &Attribute) -> bool {
-    let segs: Vec<String> = attr.path().segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> =
+        attr.path().segments.iter().map(|s| crate::unraw_ident(&s.ident)).collect();
     matches!(segs.as_slice(), [a, b] if a == "verin" && b == "check")
 }
 
@@ -982,7 +983,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let mut field_constraint: Option<FieldConstraint> = None;
 
         for attr in &field.attrs {
-            if attr.path().is_ident("verin") {
+            if crate::path_is_unraw_ident(attr.path(), "verin") {
                 if field_constraint.is_some() {
                     return Err(syn::Error::new(
                         attr.span(),
@@ -3881,6 +3882,22 @@ mod proptests {
                 prop_assert!(comp_multi.contains("pub const fn new"));
                 prop_assert!(comp_multi.contains("spec_producer"));
                 prop_assert!(comp_multi.contains("spec_seq"));
+
+                let raw_attr_model = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[r#verin::r#check(Bad, "bad", exec = check_v, spec = spec_v)]
+                        #[derive(Debug, Clone, Copy)]
+                        pub struct #name {
+                            #[r#verin(1..=10)]
+                            v: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(!raw_attr_model.contains("r#verin"));
+                prop_assert!(raw_attr_model.contains("Bad"));
             }
         }
     }

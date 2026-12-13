@@ -173,21 +173,21 @@ All open work is externalized here and worked strictly in order.
 - [x] **S16-29 (L27):** Empty proofs can survive in explicit unit positions.
 - [x] **S16-30 (L29):** An adjacent block can replace a bounded loop body and
   execute repeatedly.
-- [ ] **S16-31 (L31):** A qualified callback can collide with the new shared
+- [x] **S16-31 (L31):** A qualified callback can collide with the new shared
   invariant.
-- [ ] **S16-32 (L33):** Some string declarations cannot fall back to ordinary
+- [x] **S16-32 (L33):** Some string declarations cannot fall back to ordinary
   Rust during verification.
-- [ ] **S16-33 (L35):** Raw Verin helper names escape into the expanded
+- [x] **S16-33 (L35):** Raw Verin helper names escape into the expanded
   declaration.
 - [ ] **S16-34 (L37):** An alias for a derive or Clone can prevent verification
   of an ordinary model.
 - [x] **S16-35 (L39):** A comparison before a missing terminator can hide the
   next constant.
-- [ ] **S16-36 (L41):** Restricted closed sets cannot prove the wire shim equals
+- [x] **S16-36 (L41):** Restricted closed sets cannot prove the wire shim equals
   the returned bytes.
-- [ ] **S16-37 (L43):** Qualified associated callbacks can collide with
+- [x] **S16-37 (L43):** Qualified associated callbacks can collide with
   generated proof getters.
-- [ ] **S16-38 (L45):** A free callback inside a module named like its model can
+- [x] **S16-38 (L45):** A free callback inside a module named like its model can
   still rename a getter.
 - [x] **S16-39 (L47):** A constant named open is mistaken for a function
   modifier.

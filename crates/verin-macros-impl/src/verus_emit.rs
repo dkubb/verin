@@ -20,13 +20,36 @@ pub(crate) fn open_spec_vis(vis: &Visibility) -> TokenStream {
     match vis {
         Visibility::Public(_) => quote! { pub open },
         Visibility::Inherited => quote! {},
-        Visibility::Restricted(r) if r.path.is_ident("self") => quote! {},
+        Visibility::Restricted(r) if crate::path_is_unraw_ident(&r.path, "self") => quote! {},
         Visibility::Restricted(r) => {
             let path = &r.path;
             if r.in_token.is_some() {
                 quote! { #[allow(unreachable_pub)] pub open(in #path) }
             } else {
                 quote! { #[allow(unreachable_pub)] pub open(#path) }
+            }
+        }
+    }
+}
+
+/// Specification openness prefix for trait-impl `spec fn` items (which cannot
+/// carry a Rust `pub` qualifier): `pub` emits `open`, restricted visibilities
+/// emit `open(crate)` / `open(super)` / `open(in ...)`, and private or
+/// `pub(self)` items emit `closed` (still transparent inside their defining
+/// module).
+pub(crate) fn trait_open_spec_vis(vis: &Visibility) -> TokenStream {
+    match vis {
+        Visibility::Public(_) => quote! { open },
+        Visibility::Inherited => quote! { closed },
+        Visibility::Restricted(r) if crate::path_is_unraw_ident(&r.path, "self") => {
+            quote! { closed }
+        }
+        Visibility::Restricted(r) => {
+            let path = &r.path;
+            if r.in_token.is_some() {
+                quote! { open(in #path) }
+            } else {
+                quote! { open(#path) }
             }
         }
     }
@@ -946,6 +969,8 @@ pub(crate) fn collect_self_method_idents(
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < items.len() {
+        let preceded_by_colon =
+            i > 0 && matches!(&items[i - 1], TokenTree::Punct(p) if p.as_char() == ':');
         if let (
             Some(TokenTree::Ident(head)),
             Some(TokenTree::Punct(c1)),
@@ -953,11 +978,25 @@ pub(crate) fn collect_self_method_idents(
             Some(TokenTree::Ident(method)),
         ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
         {
-            if c1.as_char() == ':' && c2.as_char() == ':' {
+            if !preceded_by_colon && c1.as_char() == ':' && c2.as_char() == ':' {
                 let head_raw = crate::unraw_ident(head);
-                if head_raw == "Self" || head_raw == self_raw {
+                let is_upper = head_raw.starts_with(|c: char| c.is_ascii_uppercase());
+                if head_raw == self_raw || is_upper {
                     out.insert(crate::unraw_ident(method));
                 }
+            }
+        }
+        if let (
+            Some(TokenTree::Punct(gt)),
+            Some(TokenTree::Punct(c1)),
+            Some(TokenTree::Punct(c2)),
+            Some(TokenTree::Ident(method)),
+        ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
+        {
+            let is_arrow = i > 0
+                && matches!(&items[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | '='));
+            if gt.as_char() == '>' && !is_arrow && c1.as_char() == ':' && c2.as_char() == ':' {
+                out.insert(crate::unraw_ident(method));
             }
         }
         if let TokenTree::Group(g) = &items[i] {
@@ -1037,12 +1076,14 @@ pub fn emit_model_verus(
     let k_ident = crate::model::fresh_local("__verin_k", &reserved);
     let spec_inv_ident = crate::model::fresh_local("spec_invariant", &method_reserved);
     method_reserved.insert(crate::unraw_ident(&spec_inv_ident));
-    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &method_reserved);
-    method_reserved.insert(crate::unraw_ident(&type_inv_ident));
-    let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &method_reserved);
-    method_reserved.insert(crate::unraw_ident(&err_tag_fn));
+    let mut all_reserved = reserved.clone();
+    all_reserved.extend(method_reserved);
+    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &all_reserved);
+    all_reserved.insert(crate::unraw_ident(&type_inv_ident));
+    let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &all_reserved);
+    all_reserved.insert(crate::unraw_ident(&err_tag_fn));
     let expected_tags_fn =
-        crate::model::fresh_local("__verin_spec_expected_err_tags", &method_reserved);
+        crate::model::fresh_local("__verin_spec_expected_err_tags", &all_reserved);
     let matches_fn = crate::model::fresh_local("__verin_matches", &reserved);
     let push_step_fn = crate::model::fresh_local("__verin_push_step", &reserved);
 
@@ -1240,9 +1281,11 @@ pub fn emit_model_verus(
         .collect();
 
     let has_err_tag_variant =
-        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_err_tag");
+        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_err_tag")
+            || reserved.contains("spec_err_tag");
     let has_expected_tags_variant =
-        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_expected_err_tags");
+        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_expected_err_tags")
+            || reserved.contains("spec_expected_err_tags");
     let err_tag_shim = if has_err_tag_variant {
         quote! {}
     } else {
@@ -2764,7 +2807,7 @@ mod tests {
         use super::super::collect_self_method_idents;
 
         #[test]
-        fn collects_only_self_and_owner_associated_methods() {
+        fn collects_self_owner_alias_and_angle_qualified_associated_methods() {
             let owner = format_ident!("Order");
             let mut out = BTreeSet::new();
             collect_self_method_idents(
@@ -2772,12 +2815,20 @@ mod tests {
                     free_spec(
                         Self::spec_a,
                         Order::spec_b,
-                        crate::Order::r#spec_c,
+                        Alias::r#spec_alias,
+                        <Self>::spec_angle_self,
+                        <crate::bridge::ReExport>::spec_angle_reexport,
+                        crate::Order::r#spec_mod,
                         crate::spec_free,
                         super::spec_parent,
-                        Other::spec_other,
+                        helpers::spec_helper,
                         Order : + spec_plus,
                         Order -> spec_arrow,
+                        Order -> ::spec_ret,
+                        Order => ::spec_arm,
+                        a + ::spec_not_gt,
+                        a > + : spec_not_c1,
+                        a > : + spec_not_c2,
                         (Self::spec_nested)
                     )
                 ),
@@ -2786,13 +2837,31 @@ mod tests {
             );
             assert!(out.contains("spec_a"));
             assert!(out.contains("spec_b"));
-            assert!(out.contains("spec_c"));
+            assert!(out.contains("spec_alias"));
+            assert!(out.contains("spec_angle_self"));
+            assert!(out.contains("spec_angle_reexport"));
             assert!(out.contains("spec_nested"));
             assert!(!out.contains("free_spec"));
+            assert!(!out.contains("spec_mod"));
             assert!(!out.contains("spec_free"));
             assert!(!out.contains("spec_parent"));
-            assert!(!out.contains("spec_other"));
-            assert_eq!(out.len(), 4);
+            assert!(!out.contains("spec_helper"));
+            assert!(!out.contains("spec_ret"));
+            assert!(!out.contains("spec_arm"));
+            assert!(!out.contains("spec_not_gt"));
+            assert!(!out.contains("spec_not_c1"));
+            assert!(!out.contains("spec_not_c2"));
+            assert_eq!(out.len(), 6);
+
+            let lower_owner = format_ident!("order");
+            let mut lower_out = BTreeSet::new();
+            collect_self_method_idents(
+                quote!(>::spec_lead, order::spec_low),
+                &lower_owner,
+                &mut lower_out,
+            );
+            assert!(lower_out.contains("spec_lead"));
+            assert!(lower_out.contains("spec_low"));
         }
     }
 
@@ -3017,24 +3086,34 @@ mod tests {
     mod open_spec_vis {
         use quote::quote;
 
-        use super::super::open_spec_vis;
+        use super::super::{open_spec_vis, trait_open_spec_vis};
 
         #[test]
         fn maps_all_visibility_variants_for_caller_scope_open_spec() {
             let cases = [
-                (quote!(pub), "pub open"),
-                (quote!(), ""),
-                (quote!(pub(self)), ""),
-                (quote!(pub(crate)), "# [allow (unreachable_pub)] pub open (crate)"),
-                (quote!(pub(super)), "# [allow (unreachable_pub)] pub open (super)"),
+                (quote!(pub), "pub open", "open"),
+                (quote!(), "", "closed"),
+                (quote!(pub(self)), "", "closed"),
+                (
+                    quote!(pub(crate)),
+                    "# [allow (unreachable_pub)] pub open (crate)",
+                    "open (crate)",
+                ),
+                (
+                    quote!(pub(super)),
+                    "# [allow (unreachable_pub)] pub open (super)",
+                    "open (super)",
+                ),
                 (
                     quote!(pub(in crate::foo)),
                     "# [allow (unreachable_pub)] pub open (in crate :: foo)",
+                    "open (in crate :: foo)",
                 ),
             ];
-            for (vis_ts, expected) in cases {
+            for (vis_ts, expected_open, expected_trait) in cases {
                 let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
-                assert_eq!(open_spec_vis(&vis).to_string(), expected);
+                assert_eq!(open_spec_vis(&vis).to_string(), expected_open);
+                assert_eq!(trait_open_spec_vis(&vis).to_string(), expected_trait);
             }
         }
     }
@@ -3815,6 +3894,41 @@ mod tests {
             assert!(one_out.contains("impl SpanError"));
             assert!(!one_out.contains("pub open spec fn spec_err_tag"));
             assert!(one_out.contains("pub open spec fn spec_expected_err_tags"));
+
+            // Callbacks referencing `spec_err_tag` or `spec_expected_err_tags` omit those shims too.
+            let cb_tag_v = format_ident!("BadTag");
+            let cb_exp_v = format_ident!("BadExp");
+            let cb_coll_checks = [
+                ModelVerusCheck {
+                    variant: &cb_tag_v,
+                    exec_expr: &quote!(SpanError::spec_err_tag),
+                    spec_expr: &quote!(SpanError::spec_expected_err_tags),
+                },
+                ModelVerusCheck {
+                    variant: &cb_exp_v,
+                    exec_expr: &quote!(Alias::spec_invariant),
+                    spec_expr: &quote!(crate::bridge::ReExport::verin_type_invariant),
+                },
+            ];
+            let cb_coll_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &colliding_clean,
+                std::slice::from_ref(&colliding_ident),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &err_variants,
+                &[],
+                &cb_coll_checks,
+                &quote!(usize),
+                &quote!(self.__verin_collector),
+            )
+            .to_string();
+            assert!(!cb_coll_out.contains("impl SpanError"));
+            assert!(cb_coll_out.contains("pub open spec fn spec_invariant_"));
+            assert!(cb_coll_out.contains("spec fn verin_type_invariant_"));
 
             // Inert tool attributes (`rustfmt::derive(Clone)`, `rustfmt::derive(Copy)`) never
             // invent or suppress verified `Clone`, while qualified `core::prelude::v1::derive` does.
@@ -4622,7 +4736,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::open_spec_vis;
+        use super::super::{open_spec_vis, trait_open_spec_vis};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -4635,19 +4749,29 @@ mod proptests {
             fn maps_all_visibilities_for_arbitrary_submodules(suffix in 1u32..500u32) {
                 let sub = format_ident!("m_{suffix}");
                 let cases = [
-                    (quote!(pub), "pub open".to_owned()),
-                    (quote!(), String::new()),
-                    (quote!(pub(self)), String::new()),
-                    (quote!(pub(crate)), "# [allow (unreachable_pub)] pub open (crate)".to_owned()),
-                    (quote!(pub(super)), "# [allow (unreachable_pub)] pub open (super)".to_owned()),
+                    (quote!(pub), "pub open".to_owned(), "open".to_owned()),
+                    (quote!(), String::new(), "closed".to_owned()),
+                    (quote!(pub(self)), String::new(), "closed".to_owned()),
+                    (
+                        quote!(pub(crate)),
+                        "# [allow (unreachable_pub)] pub open (crate)".to_owned(),
+                        "open (crate)".to_owned(),
+                    ),
+                    (
+                        quote!(pub(super)),
+                        "# [allow (unreachable_pub)] pub open (super)".to_owned(),
+                        "open (super)".to_owned(),
+                    ),
                     (
                         quote!(pub(in crate::#sub)),
                         format!("# [allow (unreachable_pub)] pub open (in crate :: {sub})"),
+                        format!("open (in crate :: {sub})"),
                     ),
                 ];
-                for (vis_ts, expected) in cases {
+                for (vis_ts, expected_open, expected_trait) in cases {
                     let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
-                    prop_assert_eq!(open_spec_vis(&vis).to_string(), expected);
+                    prop_assert_eq!(open_spec_vis(&vis).to_string(), expected_open);
+                    prop_assert_eq!(trait_open_spec_vis(&vis).to_string(), expected_trait);
                 }
             }
         }
@@ -5221,6 +5345,30 @@ mod proptests {
                 prop_assert!(one_coll_out.contains(&expected_err_impl));
                 prop_assert!(!one_coll_out.contains("open spec fn spec_err_tag"));
                 prop_assert!(one_coll_out.contains("open spec fn spec_expected_err_tags"));
+
+                let cb_tag_v = format_ident!("CbTag{suffix}");
+                let cb_coll_checks = [ModelVerusCheck {
+                    variant: &cb_tag_v,
+                    exec_expr: &quote!(#err_name::spec_err_tag),
+                    spec_expr: &quote!(#err_name::spec_expected_err_tags),
+                }];
+                let cb_coll_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_copy_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &err_variants,
+                    &[],
+                    &cb_coll_checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(!cb_coll_out.contains(&expected_err_impl));
                 prop_assert!(s_out.contains("__verin_push_step (& mut __verin_collector ,"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
