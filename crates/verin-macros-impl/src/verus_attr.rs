@@ -553,15 +553,33 @@ fn is_expr_brace_prefix(prev: Option<&TokenTree>) -> bool {
 
 fn find_match_head(tokens: &[TokenTree], brace_idx: usize) -> Option<usize> {
     let mut k = brace_idx;
+    let mut angle_depth: usize = 0;
     while k > 0 {
         if is_fat_arrow_before(tokens, k) {
             return None;
         }
         match &tokens[k - 1] {
-            TokenTree::Punct(p) if matches!(p.as_char(), ';' | ',') => return None,
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                let after_dash = matches!(
+                    k.checked_sub(2).and_then(|idx| tokens.get(idx)),
+                    Some(TokenTree::Punct(q)) if q.as_char() == '-'
+                );
+                if !after_dash {
+                    angle_depth += 1;
+                }
+                k -= 1;
+            }
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                angle_depth = angle_depth.saturating_sub(1);
+                k -= 1;
+            }
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => return None,
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
                 let before = k.checked_sub(2).and_then(|idx| tokens.get(idx));
-                if is_expr_brace_prefix(before) {
+                let scrutinee_brace = is_expr_brace_prefix(before)
+                    || matches!(before, Some(TokenTree::Punct(p)) if p.as_char() == '!');
+                if scrutinee_brace {
                     k -= 1;
                 } else {
                     return None;
@@ -618,7 +636,11 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Op
             Some(_) => None,
         };
     }
-    (!is_rust_struct_lit_or_pat(&tokens[i], group)).then_some(2)
+    if is_rust_struct_lit_or_pat(&tokens[i], group) {
+        return None;
+    }
+    let has_semi = matches!(tokens.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ';');
+    Some(if has_semi { 3 } else { 2 })
 }
 
 fn pop_trailing_outer_attrs(out: &mut Vec<TokenTree>) {
@@ -634,7 +656,7 @@ fn pop_trailing_outer_attrs(out: &mut Vec<TokenTree>) {
 fn is_unit_following_token(next: Option<&TokenTree>, enclosing_unit_tail: bool) -> bool {
     match next {
         None => enclosing_unit_tail,
-        Some(TokenTree::Punct(p)) => p.as_char() == ';' || p.as_char() == '#',
+        Some(TokenTree::Punct(p)) => p.as_char() == '#',
         Some(TokenTree::Ident(id)) => id != "as",
         Some(TokenTree::Literal(_)) => true,
         Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
@@ -681,20 +703,60 @@ fn token_after_if_chain(tokens: &[TokenTree], brace_idx: usize) -> Option<&Token
     let mut j = brace_idx + 1;
     while matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "else") {
         j += 1;
-        while let Some(tt) = tokens.get(j) {
-            j += 1;
-            if matches!(tt, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace) {
-                break;
+        if matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "if") {
+            if let Some(cond_end) = parse_expr_prefix_end(tokens, j + 1) {
+                j = cond_end;
             }
+        }
+        if tokens.get(j).and_then(unwrap_brace_group).is_some() {
+            j += 1;
         }
     }
     tokens.get(j)
 }
 
+fn is_loop_body_brace(tokens: &[TokenTree], brace_idx: usize) -> bool {
+    let mut k = brace_idx;
+    while k > 0 {
+        match &tokens[k - 1] {
+            TokenTree::Punct(p) if p.as_char() == ';' => return false,
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                let before = k.checked_sub(2).and_then(|idx| tokens.get(idx));
+                if is_expr_brace_prefix(before) {
+                    k -= 1;
+                } else {
+                    return false;
+                }
+            }
+            TokenTree::Ident(id) if id == "while" => {
+                if syn::parse2::<syn::ExprWhile>(brace_skeleton(tokens, k - 1, brace_idx)).is_ok() {
+                    return true;
+                }
+                k -= 1;
+            }
+            TokenTree::Ident(id) if id == "for" => {
+                if syn::parse2::<syn::ExprForLoop>(brace_skeleton(tokens, k - 1, brace_idx)).is_ok()
+                {
+                    return true;
+                }
+                k -= 1;
+            }
+            TokenTree::Ident(id) if id == "loop" => {
+                return k == brace_idx;
+            }
+            _ => k -= 1,
+        }
+    }
+    false
+}
+
 fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> BraceContext {
     if let BraceContext::MatchArms { arms_unit_tail } = ctx {
         if is_fat_arrow_before(tokens, i) {
-            return BraceContext::Block { unit_tail: arms_unit_tail };
+            let next = tokens.get(i + 1);
+            let ends_arm = matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == ',')
+                || is_unit_following_token(next, true);
+            return BraceContext::Block { unit_tail: arms_unit_tail && ends_arm };
         }
     }
     if let Some(match_idx) = find_match_head(tokens, i) {
@@ -706,6 +768,9 @@ fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> B
         );
         return BraceContext::MatchArms { arms_unit_tail };
     }
+    if is_loop_body_brace(tokens, i) {
+        return BraceContext::Block { unit_tail: true };
+    }
     let BraceContext::Block { unit_tail: enclosing_unit_tail } = ctx else {
         return BraceContext::Block { unit_tail: false };
     };
@@ -716,15 +781,6 @@ fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> B
         };
     }
     let unit_tail = match &tokens[head] {
-        TokenTree::Ident(id) if id == "while" => {
-            syn::parse2::<syn::ExprWhile>(brace_skeleton(tokens, head, i)).is_ok()
-        }
-        TokenTree::Ident(id) if id == "for" => {
-            syn::parse2::<syn::ExprForLoop>(brace_skeleton(tokens, head, i)).is_ok()
-        }
-        TokenTree::Ident(id) if id == "loop" => {
-            syn::parse2::<syn::ExprLoop>(brace_skeleton(tokens, head, i)).is_ok()
-        }
         TokenTree::Ident(id) if id == "if" => {
             syn::parse2::<syn::ExprIf>(brace_skeleton(tokens, head, i)).is_ok()
                 && is_unit_following_token(token_after_if_chain(tokens, i), enclosing_unit_tail)
@@ -788,20 +844,64 @@ fn is_strict_clause_continuation_after_brace(
             _ => false,
         },
         Some(TokenTree::Ident(id)) => {
-            let s = id.to_string();
-            s == "as"
-                || s == "is"
-                || is_verus_loop_clause(&s)
-                || (s == "matches" && !next_is_bang(tokens, brace_idx + 1))
+            if next_is_bang(tokens, brace_idx + 1) {
+                false
+            } else {
+                let s = id.to_string();
+                s == "as" || s == "is" || s == "matches" || is_verus_loop_clause(&s)
+            }
         }
         _ => false,
     }
 }
 
+fn parse_type_prefix_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let slice: TokenStream = tokens[start..].iter().cloned().collect();
+    let rem_count = syn::parse::Parser::parse2(
+        |input: ParseStream<'_>| -> syn::Result<usize> {
+            let _ty: syn::Type = input.parse()?;
+            let rem = input.parse::<TokenStream>().unwrap_or_default();
+            Ok(rem.into_iter().count())
+        },
+        slice,
+    )
+    .ok()?;
+    Some(tokens.len() - rem_count)
+}
+
+fn skip_turbofish_angles(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let mut depth: usize = 1;
+    let mut idx = start + 1;
+    while idx < tokens.len() && depth > 0 {
+        match &tokens[idx] {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                let after_dash = matches!(
+                    tokens.get(idx - 1),
+                    Some(TokenTree::Punct(q)) if q.as_char() == '-'
+                );
+                if !after_dash {
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    (depth == 0).then_some(idx)
+}
+
 fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(usize, Group)> {
     let mut j = clause_start + 1;
     let mut state = ClauseState::ExpectExpr;
+    let mut after_dot = false;
     while j < tokens.len() {
+        if let Some(mac_len) = opaque_macro_len(tokens, j) {
+            state = ClauseState::ExprEnd;
+            after_dot = false;
+            j += mac_len;
+            continue;
+        }
         if let Some(g) = unwrap_brace_group(&tokens[j]) {
             let inside_clause = state == ClauseState::ExpectExpr
                 || find_match_head(tokens, j).is_some()
@@ -812,6 +912,7 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                 return Some((j, g));
             }
             state = ClauseState::ExprEnd;
+            after_dot = false;
             j += 1;
             continue;
         }
@@ -820,6 +921,21 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                 if p.as_char() == ';' {
                     return None;
                 }
+                let is_turbofish = p.as_char() == '<'
+                    && matches!(
+                        (&tokens[j - 2], &tokens[j - 1]),
+                        (TokenTree::Punct(c1), TokenTree::Punct(c2))
+                            if c1.as_char() == ':' && c2.as_char() == ':'
+                    );
+                if is_turbofish {
+                    if let Some(next_j) = skip_turbofish_angles(tokens, j) {
+                        state = ClauseState::ExprEnd;
+                        after_dot = false;
+                        j = next_j;
+                        continue;
+                    }
+                }
+                after_dot = p.as_char() == '.';
                 state = if p.as_char() == ',' {
                     ClauseState::AfterComma
                 } else if matches!(p.as_char(), '?' | '@') {
@@ -829,30 +945,44 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                 };
             }
             TokenTree::Ident(id) => {
-                let s = id.to_string();
-                let expects_expr = matches!(
-                    s.as_str(),
-                    "if" | "else"
-                        | "match"
-                        | "in"
-                        | "return"
-                        | "break"
-                        | "continue"
-                        | "move"
-                        | "async"
-                        | "const"
-                        | "as"
-                        | "is"
-                        | "forall"
-                        | "exists"
-                        | "choose"
-                        | "let"
-                ) || (state != ClauseState::ExpectExpr
-                    && is_verus_loop_clause(&s))
-                    || (s == "matches" && !next_is_bang(tokens, j));
-                state = if expects_expr { ClauseState::ExpectExpr } else { ClauseState::ExprEnd };
+                let was_dot = after_dot;
+                after_dot = false;
+                if was_dot {
+                    state = ClauseState::ExprEnd;
+                } else if id == "as" {
+                    if let Some(ty_end) = parse_type_prefix_end(tokens, j + 1) {
+                        state = ClauseState::ExprEnd;
+                        j = ty_end;
+                        continue;
+                    }
+                    state = ClauseState::ExpectExpr;
+                } else {
+                    let s = id.to_string();
+                    let expects_expr = matches!(
+                        s.as_str(),
+                        "if" | "else"
+                            | "match"
+                            | "in"
+                            | "return"
+                            | "break"
+                            | "continue"
+                            | "move"
+                            | "async"
+                            | "const"
+                            | "is"
+                            | "forall"
+                            | "exists"
+                            | "choose"
+                            | "let"
+                            | "matches"
+                    ) || (state != ClauseState::ExpectExpr
+                        && is_verus_loop_clause(&s));
+                    state =
+                        if expects_expr { ClauseState::ExpectExpr } else { ClauseState::ExprEnd };
+                }
             }
             TokenTree::Literal(_) | TokenTree::Group(_) => {
+                after_dot = false;
                 state = ClauseState::ExprEnd;
             }
         }
@@ -896,6 +1026,53 @@ fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> 
     Some(LoopRewrite { strip_iter_name: None, clause_start: Some(end), body_idx, body })
 }
 
+fn find_open_range_clause(
+    tokens: &[TokenTree],
+    expr_start: usize,
+    scan_limit: usize,
+) -> Option<(usize, usize, Group)> {
+    let mut idx = expr_start + 2;
+    let limit = scan_limit.min(tokens.len());
+    while idx < limit {
+        if matches!(&tokens[idx], TokenTree::Punct(p) if p.as_char() == ';') {
+            return None;
+        }
+        let is_clause = matches!(
+            &tokens[idx],
+            TokenTree::Ident(id) if is_verus_loop_clause(&id.to_string())
+        );
+        let preceded_by_dotdot = matches!(
+            (&tokens[idx - 2], &tokens[idx - 1]),
+            (TokenTree::Punct(d1), TokenTree::Punct(d2))
+                if d1.as_char() == '.' && d2.as_char() == '.'
+        );
+        if is_clause && preceded_by_dotdot {
+            if let Some(first_brace) = tokens.get(idx + 1).and_then(unwrap_brace_group) {
+                let brace_is_clause_expr =
+                    tokens.get(idx + 2).and_then(unwrap_brace_group).is_some()
+                        || is_strict_clause_continuation_after_brace(
+                            tokens,
+                            idx + 1,
+                            &first_brace,
+                            ClauseState::AfterComma,
+                        );
+                if !brace_is_clause_expr {
+                    idx += 1;
+                    continue;
+                }
+            }
+            let prefix: TokenStream = tokens[expr_start..idx].iter().cloned().collect();
+            if syn::parse2::<syn::Expr>(prefix).is_ok() {
+                if let Some((body_idx, body)) = find_loop_body_brace(tokens, idx) {
+                    return Some((idx, body_idx, body));
+                }
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
 fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
     let mut in_idx = head + 1;
     while in_idx < tokens.len() {
@@ -917,7 +1094,30 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
         _ => None,
     };
     let expr_start = strip_iter_name.map_or(in_idx + 1, |idx| idx + 2);
-    let end = parse_expr_prefix_end(tokens, expr_start)?;
+    let Some(end) = parse_expr_prefix_end(tokens, expr_start) else {
+        let (clause_idx, body_idx, body) =
+            find_open_range_clause(tokens, expr_start, tokens.len())?;
+        return Some(LoopRewrite {
+            strip_iter_name,
+            clause_start: Some(clause_idx),
+            body_idx,
+            body,
+        });
+    };
+    if let Some(TokenTree::Ident(id)) = tokens.get(end) {
+        if is_verus_loop_clause(&id.to_string()) {
+            let (body_idx, body) = find_loop_body_brace(tokens, end)?;
+            return Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body });
+        }
+    }
+    if let Some((clause_idx, body_idx, body)) = find_open_range_clause(tokens, expr_start, end) {
+        return Some(LoopRewrite {
+            strip_iter_name,
+            clause_start: Some(clause_idx),
+            body_idx,
+            body,
+        });
+    }
     if let Some(body) = tokens.get(end).and_then(unwrap_brace_group) {
         return strip_iter_name.map(|_| LoopRewrite {
             strip_iter_name,
@@ -926,26 +1126,7 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
             body,
         });
     }
-    match tokens.get(end) {
-        Some(TokenTree::Ident(id)) if is_verus_loop_clause(&id.to_string()) => {
-            let (body_idx, body) = find_loop_body_brace(tokens, end)?;
-            Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body })
-        }
-        _ if end > expr_start + 1 => {
-            let clause_idx = end - 1;
-            let TokenTree::Ident(id) = &tokens[clause_idx] else {
-                return None;
-            };
-            if !is_verus_loop_clause(&id.to_string()) {
-                return None;
-            }
-            let prefix: TokenStream = tokens[expr_start..clause_idx].iter().cloned().collect();
-            syn::parse2::<syn::Expr>(prefix).ok()?;
-            let (body_idx, body) = find_loop_body_brace(tokens, clause_idx)?;
-            Some(LoopRewrite { strip_iter_name, clause_start: Some(clause_idx), body_idx, body })
-        }
-        _ => None,
-    }
+    None
 }
 
 fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite> {
@@ -986,8 +1167,13 @@ fn strip_type_bracket_group(stream: TokenStream) -> TokenStream {
 }
 
 fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
+    strip_proof_blocks_inner(stream, ctx).0
+}
+
+fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStream, bool) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
+    let mut erased_proof = false;
     let mut i = 0;
     while i < tokens.len() {
         if let Some((attr_len, kept_attr)) = opaque_attr_len(&tokens, i) {
@@ -1004,6 +1190,7 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
         }
         if let Some(proof_len) = is_verus_proof_block(&tokens, i, ctx) {
             pop_trailing_outer_attrs(&mut out);
+            erased_proof = true;
             i += proof_len;
             continue;
         }
@@ -1052,15 +1239,16 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
                 }
             }
             TokenTree::Group(g) if ctx == BraceContext::Type => {
-                let inner = match g.delimiter() {
-                    Delimiter::Bracket => strip_type_bracket_group(g.stream()),
-                    Delimiter::Brace => {
-                        strip_proof_blocks(g.stream(), BraceContext::Block { unit_tail: false })
-                    }
-                    _ => strip_proof_blocks(g.stream(), BraceContext::Type),
+                let (inner, inner_erased) = match g.delimiter() {
+                    Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
+                    Delimiter::Brace => strip_proof_blocks_inner(
+                        g.stream(),
+                        BraceContext::Block { unit_tail: false },
+                    ),
+                    _ => (strip_proof_blocks(g.stream(), BraceContext::Type), false),
                 };
                 let mut rebuilt = Group::new(g.delimiter(), inner);
-                rebuilt.set_span(g.span());
+                rebuilt.set_span(if inner_erased { Span::mixed_site() } else { g.span() });
                 out.push(TokenTree::Group(rebuilt));
             }
             TokenTree::Group(g) => {
@@ -1069,16 +1257,20 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
                 } else {
                     BraceContext::NonBlock
                 };
-                let mut rebuilt =
-                    Group::new(g.delimiter(), strip_proof_blocks(g.stream(), inner_ctx));
-                rebuilt.set_span(g.span());
+                let (inner, inner_erased) = strip_proof_blocks_inner(g.stream(), inner_ctx);
+                let mut rebuilt = Group::new(g.delimiter(), inner);
+                rebuilt.set_span(if g.delimiter() == Delimiter::Brace && inner_erased {
+                    Span::mixed_site()
+                } else {
+                    g.span()
+                });
                 out.push(TokenTree::Group(rebuilt));
             }
             other => out.push(other.clone()),
         }
         i += 1;
     }
-    out.into_iter().collect()
+    (out.into_iter().collect(), erased_proof)
 }
 
 fn sanitize_plain_type(ty: &syn::Type) -> TokenStream {
@@ -3201,7 +3393,7 @@ mod tests {
                 quote! { spec fn missing() -> bool requires true, impl S { fn saved() -> bool { true } } },
                 quote! { spec fn missing() -> Option<bool> impl S { fn saved() -> bool { true } } },
                 quote! { spec fn bad_ret() -> 123 {} },
-                quote! { spec fn bad_static() requires true, static X: u8 = 1; },
+                "spec fn bad_static() requires true, static X: u8 = 1;".parse().unwrap(),
                 quote! { spec fn eof_clause() requires true },
                 quote! { fn bad_fwd_body() #fwd_add },
                 quote! { spec const BAD: int = 1, const SAVED: u8 = 6; },
@@ -3229,6 +3421,121 @@ mod tests {
             ] {
                 assert!(expand(&bad).is_err(), "expected error for: {bad}");
             }
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn handles_s16_b2_loop_clauses_proof_erasure_and_braces() {
+            let input = quote! {
+                // S16-6 & S16-15: nonempty proof with `;` and single-expr braced blocks.
+                const SEVEN: u8 = { proof { assert(true); }; 7 };
+                fn brace_and_semi(b: bool) -> u8 {
+                    proof { assert(true); };
+                    proof { assert(true); } #[allow(unused)] let _ = 1;
+                    'blk: { proof {} }
+                    if b { proof {} } else if { true } { proof {} } else if ;
+                    if b { proof {} } else foo;
+                    if { proof { assert(true); } b } { 7 } else { 0 }
+                }
+
+                // S16-10: open-ended `for i in 0..` with grouped, braced, and negated invariants.
+                fn open_ranges(p: bool) -> usize {
+                    let mut n = 0usize;
+                    for i in 0.. invariant (i <= 3), { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant { i <= 3 }, { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant { i <= 3 } { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant !(i > 3), { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant !p, { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant { if i == 3 { break; } n += 1; }
+                    for i in 0.. invariant true;
+                    for i in +.. invariant true { n += 1; }
+                    for i in a+.invariant { n += 1; }
+                    for i in a.+invariant { n += 1; }
+                    for i in (0..3) { n += i; }
+                    for _ in (0..1);
+                    n
+                }
+
+                // S16-11: post-loop macro invocations named like Verus clauses.
+                fn post_loop_macros() -> usize {
+                    let mut n = 0usize;
+                    for _ in 0..2 invariant true, { n += 1; } invariant! { n } { n += 10; }
+                    for _ in 0..2 invariant true, { n += 1; } decreases! { n } { n += 10; }
+                    for _ in 0..2 invariant true, { n += 1; } is! { n } { n += 10; }
+                    for _ in 0..2 invariant true, { n += 1; } foo { n += 10; }
+                    for _ in 0..2 invariant true, { n += 1; } foo + { n += 10; }
+                    for _ in 0..2 invariant helper!(1) && true { n += 1; }
+                    n
+                }
+
+                // S16-12: generic casts, turbofish, and keyword-named fields at end of invariant.
+                fn cast_and_fields(cfg: Config) -> usize {
+                    let mut n: usize = 0;
+                    for _ in 0..2 invariant n <= 2 as Id<usize> { n += 1; } { n += 10; }
+                    while n < 2 invariant cfg.matches && cfg.is && cfg.forall && cfg.exists && cfg.choose { n += 1; } { n += 10; }
+                    loop invariant Foo::<Option<fn(u8) -> u8>>::ok(n) && a != <T as X>::v && a :+ <T as X>::v { n += 1; break; } { n += 10; }
+                    for _ in 0..2 invariant n as ;
+                    for _ in 0..2 invariant Foo::<u8 ;
+                    n
+                }
+
+                // S16-23 & S16-24: method receiver, else-if brace, loop in let, match with `;`,
+                // guarded match after generic & braced macro scrutinees.
+                fn receiver_and_match(b: bool, c: bool, p: proof) -> u8 {
+                    match b {
+                        true => { proof {} }.touch(),
+                        false => (),
+                    }
+                    let _ = if c { proof {} } else if { true } { proof {} } else { proof {} };
+                    let _ = if c { proof {} } else if ;
+                    let out = loop {
+                        if b { break 7u8 }
+                        proof {}
+                    };
+                    let _ = while b { proof {} break; };
+                    let _ = for _ in 0..1 { proof {} };
+                    let _ = (loop { proof {} break 1u8; });
+                    match true {
+                        true => { proof {} },
+                        false => { proof {} },
+                    };
+                    let _ = match Result::<proof, ()>::Ok(p).unwrap() {
+                        proof {} if c => 1,
+                        _ => 0,
+                    };
+                    let _ = match id! { p } {
+                        proof {} if c => 1,
+                        _ => 0,
+                    };
+                    let _ = match f as fn(u8) -> u8 {
+                        _ => 0,
+                    };
+                    out
+                }
+            };
+
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assert (true)"));
+            assert!(!plain.contains("fn brace_and_semi (b : bool) -> u8 { ;"));
+            assert!(plain.contains("for i in 0 .. { if i == 3 { break ; } n += 1 ; }"));
+            assert!(plain.contains("for _ in 0 .. 2 { n += 1 ; } invariant ! { n } { n += 10 ; }"));
+            assert!(plain.contains("for _ in 0 .. 2 { n += 1 ; } decreases ! { n } { n += 10 ; }"));
+            assert!(plain.contains("for _ in 0 .. 2 { n += 1 ; } is ! { n } { n += 10 ; }"));
+            assert!(plain.contains("while n < 2 { n += 1 ; } { n += 10 ; }"));
+            assert!(plain.contains("loop { n += 1 ; break ; } { n += 10 ; }"));
+            assert!(plain.contains("true => { proof { } } . touch ()"));
+            assert!(plain.contains("else if { true } { proof { } } else { proof { } }"));
+            assert!(plain.contains("let out = loop { if b { break 7u8 } } ;"));
+            assert!(
+                plain.contains("match true { true => { proof { } } , false => { proof { } } , } ;")
+            );
+            assert!(
+                plain.contains(
+                    "Result :: < proof , () > :: Ok (p) . unwrap () { proof { } if c => 1"
+                )
+            );
+            assert!(plain.contains("id ! { p } { proof { } if c => 1"));
         }
     }
 }
@@ -4035,7 +4342,7 @@ mod proptests {
                     quote! { spec fn #fn_name() -> bool requires true, impl #ty_name { fn s() {} } },
                     quote! { spec fn #fn_name() -> Option<bool> impl #ty_name { fn s() {} } },
                     quote! { spec fn #fn_name() -> 123 {} },
-                    quote! { spec fn #fn_name() requires true, static X: u8 = 1; },
+                    format!("spec fn {fn_name}() requires true, static X: u8 = 1;").parse().unwrap(),
                     quote! { spec fn #fn_name() requires true },
                     quote! { fn #fn_name() #fwd_expr },
                     quote! { spec const BAD: int = 1, const SAVED: u8 = 6; },
@@ -4062,6 +4369,83 @@ mod proptests {
                 ] {
                     prop_assert!(expand(&bad_s16).is_err());
                 }
+
+                // S16-B2: loop clauses, proof erasure, receivers, match scrutinees.
+                let s16_b2 = quote! {
+                    const SEVEN: u64 = { proof { assert(true); }; #bound };
+                    fn #fn_name(b: bool, c: bool, p: proof, cfg: Config) -> u64 {
+                        proof { assert(true); };
+                        proof { assert(true); } #[allow(unused)] let _ = 1;
+                        'blk: { proof {} }
+                        if b { proof {} } else if { true } { proof {} } else if ;
+                        if b { proof {} } else foo;
+                        let mut n = 0usize;
+                        for i in 0.. invariant (i <= 3), { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant { i <= 3 }, { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant { i <= 3 } { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant !(i > 3), { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant !b, { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant { if i == 3 { break; } n += 1; }
+                        for i in 0.. invariant true;
+                        for i in +.. invariant true { n += 1; }
+                        for i in a+.invariant { n += 1; }
+                        for i in a.+invariant { n += 1; }
+                        for _ in (0..1);
+                        for _ in 0..2 invariant true, { n += 1; } invariant! { n } { n += 10; }
+                        for _ in 0..2 invariant true, { n += 1; } foo { n += 10; }
+                        for _ in 0..2 invariant true, { n += 1; } foo + { n += 10; }
+                        for _ in 0..2 invariant helper!(1) && true { n += 1; }
+                        for _ in 0..2 invariant n <= 2 as Id<usize> { n += 1; } { n += 10; }
+                        while n < 2 invariant cfg.matches && cfg.is && cfg.forall && cfg.exists && cfg.choose { n += 1; } { n += 10; }
+                        loop invariant Foo::<Option<fn(u8) -> u8>>::ok(n) && a != <T as X>::v && a :+ <T as X>::v { n += 1; break; } { n += 10; }
+                        for _ in 0..2 invariant n as ;
+                        for _ in 0..2 invariant Foo::<u8 ;
+                        match b {
+                            true => { proof {} }.touch(),
+                            false => (),
+                        }
+                        let _ = if c { proof {} } else if { true } { proof {} } else { proof {} };
+                        let _ = if c { proof {} } else if ;
+                        let out = loop {
+                            if b { break #bound }
+                            proof {}
+                        };
+                        let _ = while b { proof {} break; };
+                        let _ = for _ in 0..1 { proof {} };
+                        let _ = (loop { proof {} break 1u8; });
+                        match true {
+                            true => { proof {} },
+                            false => { proof {} },
+                        };
+                        let _ = match Result::<proof, ()>::Ok(p).unwrap() {
+                            proof {} if c => 1,
+                            _ => 0,
+                        };
+                        let _ = match id! { p } {
+                            proof {} if c => 1,
+                            _ => 0,
+                        };
+                        let _ = match f as fn(u8) -> u8 {
+                            _ => 0,
+                        };
+                        out
+                    }
+                };
+                let b2_out = expand(&s16_b2).unwrap().to_string();
+                let (b2_plain, _) =
+                    b2_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let needle_touch = "true => { proof { } } . touch ()";
+                let needle_post_mac =
+                    "for _ in 0 .. 2 { n += 1 ; } invariant ! { n } { n += 10 ; }";
+                let needle_match_semi =
+                    "match true { true => { proof { } } , false => { proof { } } , } ;";
+                let needle_gen_match =
+                    "Result :: < proof , () > :: Ok (p) . unwrap () { proof { } if c => 1";
+                prop_assert!(!b2_plain.contains("assert (true)"));
+                prop_assert!(b2_plain.contains(needle_touch));
+                prop_assert!(b2_plain.contains(needle_post_mac));
+                prop_assert!(b2_plain.contains(needle_match_semi));
+                prop_assert!(b2_plain.contains(needle_gen_match));
             }
         }
     }

@@ -127,7 +127,7 @@ All open work is externalized here and worked strictly in order.
   needed implementation in the verified build.
 - [x] **S16-5 (L33):** Proof statements survive inside type-level constant
   expressions.
-- [ ] **S16-6 (L34):** Removing a proof statement can make necessary source
+- [x] **S16-6 (L34):** Removing a proof statement can make necessary source
   braces fail a warning-free build.
 - [x] **S16-7 (L35):** A union call in a specification constant is mistaken for
   another item.
@@ -135,17 +135,17 @@ All open work is externalized here and worked strictly in order.
   valid spec_fn types.
 - [ ] **S16-9 (L37):** Conditional cfg attributes can leave a disabled enum’s
   export active in verification.
-- [ ] **S16-10 (L38):** Changing only the first invariant operand can break an
+- [x] **S16-10 (L38):** Changing only the first invariant operand can break an
   open-ended for loop.
-- [ ] **S16-11 (L39):** A macro named like a clause after the loop can be
+- [x] **S16-11 (L39):** A macro named like a clause after the loop can be
   consumed with its body.
-- [ ] **S16-12 (L40):** A generic cast or a field name at the end of an
+- [x] **S16-12 (L40):** A generic cast or a field name at the end of an
   invariant changes loop execution.
 - [x] **S16-13 (L41):** Conditional and raw verifier attributes can survive into
   ordinary Rust.
 - [x] **S16-14 (L42):** Forwarding a block to a loop with an invariant or to a
   function can prevent compilation.
-- [ ] **S16-15 (L43):** Erasing a nonempty proof block can leave a redundant
+- [x] **S16-15 (L43):** Erasing a nonempty proof block can leave a redundant
   semicolon.
 - [ ] **S16-16 (L49):** A generated public-enum module can collide with an
   existing type.
@@ -158,8 +158,8 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S16-21 (L58):** Proof imports make legal type names ambiguous.
 - [x] **S16-22 (L85):** Forwarding an expression into Verus item fields or
   discriminants changes its value.
-- [ ] **S16-23 (L96):** Proof erasure can change a method receiver.
-- [ ] **S16-24 (L102):** Proof erasure can discard an ordinary returned value.
+- [x] **S16-23 (L96):** Proof erasure can change a method receiver.
+- [x] **S16-24 (L102):** Proof erasure can discard an ordinary returned value.
 - [x] **S16-25 (L103):** A ghost header can still consume a following
   implementation.
 - [ ] **S16-26 (L206):** Verified getters repeat every field condition.

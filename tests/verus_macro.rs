@@ -1223,3 +1223,280 @@ fn verus_s16_b1_attrs_items_const_exprs_and_forwarded_blocks() {
     assert_eq!(<m::ProofSizedTuple as m::AssocArray>::bytes_len(), 7);
     assert_eq!(m::SAVED_AFTER_SPECS, 6);
 }
+
+#[deny(unused_braces, redundant_semicolons)]
+mod verus_s16_b2_warning_free {
+    verin::verus! {
+        pub const SEVEN: u8 = {
+            proof {
+                assert(true);
+            }
+            7
+        };
+
+        pub const SEVEN_SEMI: u8 = {
+            proof {
+                assert(true);
+            };
+            7
+        };
+
+        pub fn if_cond_proof(b: bool) -> bool {
+            proof {
+                assert(true);
+            };
+            if {
+                proof {
+                    assert(true);
+                }
+                b
+            } {
+                b
+            } else {
+                false
+            }
+        }
+
+        pub struct ArrayProofLen(pub [u8; { proof {}; 7 }]);
+    }
+}
+
+#[allow(
+    non_camel_case_types,
+    dead_code,
+    unused_parens,
+    clippy::too_many_lines,
+    clippy::struct_excessive_bools,
+    clippy::match_bool,
+    clippy::single_match,
+    clippy::match_same_arms,
+    clippy::if_same_then_else,
+    clippy::blocks_in_conditions
+)]
+mod verus_s16_b2_loops_and_erasure {
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct proof {}
+
+    impl Drop for proof {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub trait Touch {
+        fn touch(self, tag: &Cell<u8>);
+    }
+
+    impl Touch for proof {
+        fn touch(self, tag: &Cell<u8>) {
+            tag.set(1);
+        }
+    }
+
+    impl Touch for () {
+        fn touch(self, tag: &Cell<u8>) {
+            tag.set(2);
+        }
+    }
+
+    type Id<T> = T;
+
+    pub struct Config {
+        pub matches: bool,
+        pub is: bool,
+        pub forall: bool,
+        pub exists: bool,
+        pub choose: bool,
+    }
+
+    macro_rules! invariant {
+        ($dst:ident) => {
+            $dst += 3;
+        };
+    }
+
+    macro_rules! decreases {
+        ($dst:ident) => {
+            $dst += 4;
+        };
+    }
+
+    macro_rules! is {
+        ($dst:ident) => {
+            $dst += 5;
+        };
+    }
+
+    macro_rules! id {
+        ($p:expr) => {
+            $p
+        };
+    }
+
+    fn make_proof() -> proof {
+        proof {}
+    }
+
+    verin::verus! {
+        pub fn open_range_grouped() -> usize {
+            let mut n = 0usize;
+            for i in 0.. invariant (i <= 3), {
+                if i == 3 {
+                    break;
+                }
+                n += 1;
+            }
+            n
+        }
+
+        pub fn open_range_braced() -> usize {
+            let mut n = 0usize;
+            for i in 0.. invariant { i <= 3 }, {
+                if i == 3 {
+                    break;
+                }
+                n += 1;
+            }
+            n
+        }
+
+        pub fn open_range_negated() -> usize {
+            let mut n = 0usize;
+            for i in 0.. invariant !(i > 3), {
+                if i == 3 {
+                    break;
+                }
+                n += 1;
+            }
+            n
+        }
+
+        pub fn post_loop_clause_macros() -> [usize; 3] {
+            let mut a = 0usize;
+            for _ in 0..2 invariant true, { a += 1; } invariant! { a } { a += 10; }
+            let mut b = 0usize;
+            for _ in 0..2 invariant true, { b += 1; } decreases! { b } { b += 10; }
+            let mut c = 0usize;
+            for _ in 0..2 invariant true, { c += 1; } is! { c } { c += 10; }
+            [a, b, c]
+        }
+
+        pub fn generic_cast_and_keyword_fields(cfg: &Config) -> [usize; 6] {
+            assert!(cfg.matches && cfg.is && cfg.forall && cfg.exists && cfg.choose);
+            let mut n: Id<usize> = 0;
+            for _ in 0..2 invariant n <= 2 as Id<usize> { n += 1; } { n += 10; }
+            let c1 = n;
+            n = 0;
+            while n < 2 invariant n <= 2 as Id<usize> { n += 1; } { n += 10; }
+            let c2 = n;
+            n = 0;
+            loop invariant n <= 2 as Id<usize> { n += 1; if n >= 2 { break; } } { n += 10; }
+            let c3 = n;
+            n = 0;
+            for _ in 0..2 invariant cfg.matches { n += 1; } { n += 10; }
+            let f1 = n;
+            n = 0;
+            while n < 2 invariant cfg.is && cfg.forall && cfg.exists { n += 1; } { n += 10; }
+            let f2 = n;
+            n = 0;
+            loop invariant cfg.choose { n += 1; if n >= 2 { break; } } { n += 10; }
+            [c1, c2, c3, f1, f2, n]
+        }
+
+        pub fn match_arm_receiver(b: bool, tag: &Cell<u8>) {
+            match b {
+                true => { proof {} }.touch(tag),
+                false => (),
+            }
+        }
+
+        #[allow(unused_braces)]
+        pub fn else_if_braced_cond(c: bool) -> proof {
+            if c {
+                proof {}
+            } else if { true } {
+                proof {}
+            } else {
+                proof {}
+            }
+        }
+
+        pub fn bound_loop_empty_proof(mut ready: bool) -> u8 {
+            let out = loop {
+                if ready {
+                    break 7;
+                }
+                ready = true;
+                proof {}
+            };
+            out
+        }
+
+        pub fn match_semi_drops() {
+            match true {
+                true => { proof {} },
+                false => { proof {} },
+            };
+        }
+
+        pub fn match_semi_mixed_arm() {
+            match true {
+                true => { proof {} },
+                false => make_proof(),
+            };
+        }
+
+        pub fn guarded_match_generic_and_macro(p1: proof, p2: proof, c: bool) -> (u8, u8) {
+            let a = match Result::<proof, ()>::Ok(p1) {
+                Ok(proof {}) if c => 1,
+                _ => 0,
+            };
+            let b = match id! { p2 } {
+                proof {} if c => 2,
+                _ => 0,
+            };
+            (a, b)
+        }
+    }
+}
+
+#[test]
+fn verus_s16_b2_warning_free_loops_and_proof_erasure() {
+    use core::cell::Cell;
+    use core::sync::atomic::Ordering;
+
+    use verus_s16_b2_loops_and_erasure as m;
+
+    assert_eq!(verus_s16_b2_warning_free::SEVEN, 7);
+    assert_eq!(verus_s16_b2_warning_free::SEVEN_SEMI, 7);
+    assert!(verus_s16_b2_warning_free::if_cond_proof(true));
+    assert!(!verus_s16_b2_warning_free::if_cond_proof(false));
+    assert_eq!(verus_s16_b2_warning_free::ArrayProofLen([0; 7]).0.len(), 7);
+
+    assert_eq!(m::open_range_grouped(), 3);
+    assert_eq!(m::open_range_braced(), 3);
+    assert_eq!(m::open_range_negated(), 3);
+    assert_eq!(m::post_loop_clause_macros(), [15, 16, 17]);
+    let cfg = m::Config { matches: true, is: true, forall: true, exists: true, choose: true };
+    assert_eq!(m::generic_cast_and_keyword_fields(&cfg), [12, 12, 12, 12, 12, 12]);
+
+    let tag = Cell::new(0);
+    m::match_arm_receiver(true, &tag);
+    assert_eq!(tag.get(), 1);
+    drop(m::else_if_braced_cond(true));
+    assert_eq!(m::bound_loop_empty_proof(false), 7);
+
+    m::DROPS.store(0, Ordering::SeqCst);
+    m::match_semi_drops();
+    assert_eq!(m::DROPS.load(Ordering::SeqCst), 1);
+
+    m::DROPS.store(0, Ordering::SeqCst);
+    m::match_semi_mixed_arm();
+    assert_eq!(m::DROPS.load(Ordering::SeqCst), 1);
+
+    assert_eq!(m::guarded_match_generic_and_macro(m::proof {}, m::proof {}, true), (1, 2));
+}
