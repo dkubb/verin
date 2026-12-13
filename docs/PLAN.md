@@ -125,13 +125,13 @@ All open work is externalized here and worked strictly in order.
   map does not contain.
 - [ ] **S16-4 (L30):** An inert tool attribute can invent Clone or suppress a
   needed implementation in the verified build.
-- [ ] **S16-5 (L33):** Proof statements survive inside type-level constant
+- [x] **S16-5 (L33):** Proof statements survive inside type-level constant
   expressions.
 - [ ] **S16-6 (L34):** Removing a proof statement can make necessary source
   braces fail a warning-free build.
-- [ ] **S16-7 (L35):** A union call in a specification constant is mistaken for
+- [x] **S16-7 (L35):** A union call in a specification constant is mistaken for
   another item.
-- [ ] **S16-8 (L36):** Parsing a specification constant as a Rust type rejects
+- [x] **S16-8 (L36):** Parsing a specification constant as a Rust type rejects
   valid spec_fn types.
 - [ ] **S16-9 (L37):** Conditional cfg attributes can leave a disabled enum’s
   export active in verification.
@@ -141,9 +141,9 @@ All open work is externalized here and worked strictly in order.
   consumed with its body.
 - [ ] **S16-12 (L40):** A generic cast or a field name at the end of an
   invariant changes loop execution.
-- [ ] **S16-13 (L41):** Conditional and raw verifier attributes can survive into
+- [x] **S16-13 (L41):** Conditional and raw verifier attributes can survive into
   ordinary Rust.
-- [ ] **S16-14 (L42):** Forwarding a block to a loop with an invariant or to a
+- [x] **S16-14 (L42):** Forwarding a block to a loop with an invariant or to a
   function can prevent compilation.
 - [ ] **S16-15 (L43):** Erasing a nonempty proof block can leave a redundant
   semicolon.
@@ -156,17 +156,17 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S16-20 (L57):** Moving types into proof modules still changes path
   resolution.
 - [ ] **S16-21 (L58):** Proof imports make legal type names ambiguous.
-- [ ] **S16-22 (L85):** Forwarding an expression into Verus item fields or
+- [x] **S16-22 (L85):** Forwarding an expression into Verus item fields or
   discriminants changes its value.
 - [ ] **S16-23 (L96):** Proof erasure can change a method receiver.
 - [ ] **S16-24 (L102):** Proof erasure can discard an ordinary returned value.
-- [ ] **S16-25 (L103):** A ghost header can still consume a following
+- [x] **S16-25 (L103):** A ghost header can still consume a following
   implementation.
 - [ ] **S16-26 (L206):** Verified getters repeat every field condition.
-- [ ] **S16-27 (S15-1 sibling):** Support remaining Rust impl forms in
+- [x] **S16-27 (S15-1 sibling):** Support remaining Rust impl forms in
   `verin::verus!` (`default fn`/`const`, pre-`=` `where` on assoc `type`,
   `unsafe`/`default impl`, qualified inherent `impl`, `unsafe fn`).
-- [ ] **S16-28 (S15-1 sibling):** Support remaining Verus impl/item forms in
+- [x] **S16-28 (S15-1 sibling):** Support remaining Verus impl/item forms in
   `verin::verus!` (bodyless `uninterp spec fn ...;`, `open(crate)`/`open(in)`,
   `const ... ensures`, `const exec fn`, `broadcast group`, leading `::verifier`
   in fn bodies).

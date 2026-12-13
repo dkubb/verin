@@ -1066,3 +1066,160 @@ fn verus_s15_1_impl_inner_attrs_assoc_types_and_macros() {
     assert_eq!(b.braced_value(), 8);
     assert_eq!(b.wrap(true), (7, true));
 }
+
+#[allow(dead_code, unused_braces, clippy::too_many_lines)]
+mod verus_s16_b1_regressions {
+    macro_rules! emit_forwarded {
+        ($n:expr) => {
+            verin::verus! {
+                pub struct FwdTuple(pub [u8; $n * 2]);
+                pub struct FwdRecord { pub value: [u8; $n * 2] }
+                pub enum FwdState { A = $n * 2, B }
+                pub const FWD_LIMIT: usize = $n * 2;
+                pub struct FwdDefault<const N: usize = { $n * 2 }>(pub [u8; N]);
+                pub fn fwd_ret() -> [u8; $n * 2] { [0u8; $n * 2] }
+                pub fn fwd_val() -> usize { $n * 2 }
+            }
+        };
+    }
+
+    macro_rules! wrap_loop_block {
+        ($n:ident, $seen:ident, $body:block) => {
+            verin::verus! {
+                pub fn count_fwd(mut $n: u8) -> u16 {
+                    let mut $seen = 0;
+                    while $n > 0 invariant true, $body
+                    { $seen += 1; $n = 0; }
+                    $seen + u16::from($n)
+                }
+            }
+        };
+    }
+
+    macro_rules! wrap_fn_block {
+        ($body:block) => {
+            verin::verus! {
+                pub fn fwd_fn_body() -> u8 $body
+            }
+        };
+    }
+
+    emit_forwarded!(1 + 1);
+    wrap_loop_block!(n, seen, {
+        seen += 1;
+        n -= 1;
+    });
+    wrap_fn_block!({ 42 });
+
+    pub trait AssocArray {
+        type Bytes;
+        fn bytes_len() -> usize;
+    }
+
+    verin::verus! {
+        #[cfg_attr(all(), verifier::ext_equal)]
+        #[cfg_attr(all(), cfg_attr(all(), r#verifier::inline))]
+        #[r#cfg_attr(all(), ::verifier::inline, allow(dead_code))]
+        #[r#verifier::inline]
+        #[::verifier::inline]
+        pub struct ProofSizedTuple(pub [u8; { proof {}; 7 }]);
+
+        pub struct ProofSizedNamed {
+            #[cfg_attr(all(), verifier::inline)]
+            pub raw: [u8; { proof {}; 7 }],
+        }
+
+        pub enum ProofDisc {
+            Ready = { proof {}; 7 },
+        }
+
+        pub enum ProofVariant {
+            Raw([u8; { proof {}; 7 }]),
+        }
+
+        pub struct ProofDefault<const N: usize = { proof {}; 7 }>(pub [u8; N]);
+
+        pub const PROOF_TY_CONST: [u8; { proof {}; 7 }] = [0; { proof {}; 7 }];
+
+        pub const fn seven_arg(x: [u8; { proof {}; 7 }]) -> usize {
+            x.len()
+        }
+
+        pub fn seven_ret() -> [u8; { proof {}; 7 }] {
+            [0; { proof {}; 7 }]
+        }
+
+        pub fn seven_bound<T>(x: T) -> usize
+        where
+            T: Into<[u8; { proof {}; 7 }]>,
+        {
+            x.into().len()
+        }
+
+        impl ProofDefault<{ proof {}; 7 }> {
+            #![cfg_attr(all(), verifier::inline)]
+            #![r#verifier::inline]
+            #![allow(dead_code)]
+
+            pub const exec fn check_len() -> usize {
+                7
+            }
+        }
+
+        impl AssocArray for ProofSizedTuple {
+            #[cfg_attr(all(), verifier::inline)]
+            type Bytes = [u8; { proof {}; 7 }];
+
+            fn bytes_len() -> usize {
+                core::mem::size_of::<Self::Bytes>()
+            }
+        }
+
+        spec fn union() -> int { 1 }
+        spec const ONE: int = union();
+        spec const TWO: int = union!();
+        spec const FUN: spec_fn(int) -> int = |v: int| v;
+        spec const OPT: Option<spec_fn(int) -> int> = None;
+        pub uninterp spec fn abstract_metric(x: int) -> int;
+        pub open(crate) spec fn open_crate_metric(union: int) -> int
+            requires union > 0,
+        {
+            union
+        }
+        pub broadcast group metrics_group { open_crate_metric };
+        pub const SAVED_AFTER_SPECS: u8 = 6;
+    }
+}
+
+#[test]
+fn verus_s16_b1_attrs_items_const_exprs_and_forwarded_blocks() {
+    use verus_s16_b1_regressions as m;
+
+    assert_eq!(core::mem::size_of::<m::FwdTuple>(), 4);
+    assert_eq!(core::mem::size_of::<m::FwdRecord>(), 4);
+    assert_eq!(m::FwdState::A as usize, 4);
+    assert_eq!(m::FwdState::B as usize, 5);
+    assert_eq!(m::FWD_LIMIT, 4);
+    assert_eq!(core::mem::size_of::<m::FwdDefault>(), 4);
+    assert_eq!(m::fwd_ret().len(), 4);
+    assert_eq!(m::fwd_val(), 4);
+
+    assert_eq!(m::count_fwd(0), 1);
+    assert_eq!(m::count_fwd(5), 6);
+    assert_eq!(m::fwd_fn_body(), 42);
+
+    assert_eq!(m::ProofSizedTuple([0; 7]).0.len(), 7);
+    assert_eq!(m::ProofSizedNamed { raw: [0; 7] }.raw.len(), 7);
+    assert_eq!(m::ProofDisc::Ready as usize, 7);
+    let m::ProofVariant::Raw(raw) = m::ProofVariant::Raw([0; 7]);
+    assert_eq!(raw.len(), 7);
+    let def: m::ProofDefault = m::ProofDefault([0; 7]);
+    assert_eq!(def.0.len(), 7);
+    assert_eq!(m::PROOF_TY_CONST.len(), 7);
+    assert_eq!(m::seven_arg([0; 7]), 7);
+    assert_eq!(m::seven_ret().len(), 7);
+    assert_eq!(m::seven_bound([0u8; 7]), 7);
+    assert_eq!(m::ProofDefault::<7>::check_len(), 7);
+    assert_eq!(<m::ProofSizedTuple as m::AssocArray>::bytes_len(), 7);
+    assert_eq!(m::SAVED_AFTER_SPECS, 6);
+}

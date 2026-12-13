@@ -2028,4 +2028,65 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// Regression coverage for S16-B1 (`spec const` with `spec_fn` & `union()`,
+    /// `open(crate)`, `const exec fn`, conditional `verifier::*` attrs, and
+    /// forwarded `$body:block`).
+    pub mod s16_b1_verus_attr_forms {
+        #[cfg(verus_keep_ghost)]
+        use vstd::prelude::int;
+
+        macro_rules! wrap_count {
+            ($i:ident, $body:block) => {
+                verin::verus! {
+                    /// Counts `0..n` using a forwarded `$body:block` loop body.
+                    pub fn count_with_block(n: u8) -> (out: u8)
+                        ensures
+                            out == n,
+                    {
+                        let mut $i: u8 = 0;
+                        while $i < n
+                            invariant
+                                $i <= n,
+                            decreases
+                                n - $i,
+                        $body
+                        $i
+                    }
+                }
+            };
+        }
+
+        wrap_count!(i, {
+            i = i + 1;
+        });
+
+        verin::verus! {
+            /// Spec function named `union` with a conditional `verifier::inline` attribute.
+            #[cfg_attr(all(), verifier::inline)]
+            pub open spec fn union() -> int {
+                1
+            }
+
+            /// Crate-scoped `open(crate)` spec function.
+            pub open(crate) spec fn open_crate_one() -> int {
+                1
+            }
+
+            /// Spec function returning a `spec_fn(int) -> int` closure.
+            pub open spec fn identity_fn() -> spec_fn(int) -> int {
+                |v: int| v
+            }
+
+            /// Verified `const exec fn` proving `open(crate)` and `spec_fn` coexist with exec items.
+            pub const exec fn const_exec_add_one(x: u8) -> (out: u8)
+                requires
+                    x < 255,
+                ensures
+                    out == x + 1,
+            {
+                x + 1
+            }
+        }
+    }
 }

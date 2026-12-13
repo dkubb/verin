@@ -20,6 +20,7 @@
 use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
 use syn::Token;
+use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::parse::discouraged::Speculative;
 
@@ -44,12 +45,121 @@ fn is_verus_loop_clause(ident: &str) -> bool {
     )
 }
 
-fn is_verifier_attr(attr: &syn::Attribute) -> bool {
-    attr.path().segments.first().is_some_and(|seg| seg.ident == "verifier")
+fn is_verifier_path(path: &syn::Path) -> bool {
+    path.segments.first().is_some_and(|seg| crate::unraw_ident(&seg.ident) == "verifier")
+}
+
+fn is_cfg_attr_path(path: &syn::Path) -> bool {
+    path.leading_colon.is_none()
+        && path.segments.len() == 1
+        && crate::unraw_ident(&path.segments[0].ident) == "cfg_attr"
+}
+
+fn unwrap_none_group_stream(mut stream: TokenStream) -> TokenStream {
+    loop {
+        let mut iter = stream.clone().into_iter();
+        match (iter.next(), iter.next()) {
+            (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::None => {
+                stream = g.stream();
+            }
+            _ => return stream,
+        }
+    }
+}
+
+fn split_top_level_commas(tokens: TokenStream) -> Vec<TokenStream> {
+    let mut parts = Vec::new();
+    let mut cur = TokenStream::new();
+    for tt in tokens {
+        if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',') {
+            parts.push(cur);
+            cur = TokenStream::new();
+        } else {
+            cur.extend(core::iter::once(tt));
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn filter_plain_meta_tokens(raw: TokenStream) -> Option<TokenStream> {
+    let peeled = unwrap_none_group_stream(raw);
+    let Ok(meta) = syn::parse2::<syn::Meta>(peeled.clone()) else {
+        return Some(peeled);
+    };
+    if is_verifier_path(meta.path()) {
+        return None;
+    }
+    if is_cfg_attr_path(meta.path()) {
+        if let syn::Meta::List(list) = &meta {
+            let parts = split_top_level_commas(list.tokens.clone());
+            if let Some((cond, rest)) = parts.split_first() {
+                let kept: Vec<TokenStream> =
+                    rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
+                if kept.is_empty() {
+                    return None;
+                }
+                let path = &list.path;
+                return Some(quote!(#path(#cond, #(#kept),*)));
+            }
+        }
+    }
+    Some(peeled)
+}
+
+fn filter_plain_attr(attr: &syn::Attribute) -> Option<syn::Attribute> {
+    let path = attr.path();
+    if is_verifier_path(path) {
+        return None;
+    }
+    if is_cfg_attr_path(path) {
+        if let syn::Meta::List(list) = &attr.meta {
+            let parts = split_top_level_commas(list.tokens.clone());
+            if let Some((cond, rest)) = parts.split_first() {
+                let kept: Vec<TokenStream> =
+                    rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
+                if kept.is_empty() {
+                    return None;
+                }
+                let mut rebuilt = attr.clone();
+                rebuilt.meta = syn::Meta::List(syn::MetaList {
+                    path: list.path.clone(),
+                    delimiter: list.delimiter.clone(),
+                    tokens: quote!(#cond, #(#kept),*),
+                });
+                return Some(rebuilt);
+            }
+        }
+    }
+    Some(attr.clone())
 }
 
 fn filter_plain_attrs(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
-    attrs.iter().filter(|attr| !is_verifier_attr(attr)).cloned().collect()
+    attrs.iter().filter_map(filter_plain_attr).collect()
+}
+
+fn unwrap_brace_group(tt: &TokenTree) -> Option<Group> {
+    match tt {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => Some(g.clone()),
+        TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+            let mut iter = g.stream().into_iter();
+            match (iter.next(), iter.next()) {
+                (Some(inner), None) => unwrap_brace_group(&inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn try_parse_brace_group(input: ParseStream<'_>) -> Option<Group> {
+    let fork = input.fork();
+    let tt: TokenTree = fork.parse().ok()?;
+    let body = unwrap_brace_group(&tt)?;
+    input.advance_to(&fork);
+    Some(body)
 }
 
 fn is_verus_clause_peek(input: ParseStream<'_>) -> bool {
@@ -123,46 +233,192 @@ fn parse_verus_where_clause(input: ParseStream<'_>) -> TokenStream {
     quote!(#where_tok #predicates)
 }
 
+fn consume_balanced_angles(input: ParseStream<'_>) -> syn::Result<()> {
+    let _: Token![<] = input.parse()?;
+    let mut depth: usize = 1;
+    let mut prev_dash = false;
+    while depth > 0 {
+        let tt: TokenTree = input.parse()?;
+        match tt {
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                depth += 1;
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !prev_dash {
+                    depth -= 1;
+                }
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '-' => {
+                prev_dash = true;
+            }
+            _ => {
+                prev_dash = false;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn try_parse_keyword(input: ParseStream<'_>, kw: &str) -> Option<syn::Ident> {
+    let fork = input.fork();
+    let ident = fork.call(syn::Ident::parse_any).ok()?;
+    if ident == kw {
+        input.advance_to(&fork);
+        Some(ident)
+    } else {
+        None
+    }
+}
+
+fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
+    let mut is_trait_type = false;
+    loop {
+        if input.parse::<Token![&]>().is_ok() {
+            drop(input.parse::<syn::Lifetime>());
+            drop(input.parse::<Token![mut]>());
+        } else if input.parse::<Token![*]>().is_ok() {
+            if input.parse::<Token![const]>().is_err() {
+                let _: Token![mut] = input.parse()?;
+            }
+        } else if input.parse::<Token![for]>().is_ok() {
+            consume_balanced_angles(input)?;
+        } else if input.parse::<Token![dyn]>().is_ok() || input.parse::<Token![impl]>().is_ok() {
+            is_trait_type = true;
+        } else if try_parse_keyword(input, "unsafe").is_some() {
+            // Bare fn pointer safety prefix.
+        } else if input.parse::<Token![extern]>().is_ok() {
+            drop(input.parse::<syn::LitStr>());
+        } else {
+            break;
+        }
+    }
+
+    if input.peek(syn::token::Paren) || input.peek(syn::token::Bracket) {
+        drop(input.parse::<Group>());
+    } else if input.parse::<Token![!]>().is_ok() {
+        // Never type.
+    } else if input.parse::<Token![fn]>().is_ok() {
+        let group: Group = input.parse()?;
+        if group.delimiter() != Delimiter::Parenthesis {
+            return Err(syn::Error::new(
+                group.span(),
+                "expected parameter list `(...)` in `fn` type",
+            ));
+        }
+        if input.parse::<Token![->]>().is_ok() {
+            consume_verus_spec_type(input)?;
+        }
+    } else {
+        if input.peek(Token![<]) {
+            consume_balanced_angles(input)?;
+            let _: Token![::] = input.parse()?;
+        } else {
+            drop(input.parse::<Token![::]>());
+        }
+        loop {
+            let seg: syn::Ident = input.parse()?;
+            if input.peek(Token![<]) {
+                consume_balanced_angles(input)?;
+            } else if input.peek(syn::token::Paren) {
+                drop(input.parse::<Group>());
+                if input.parse::<Token![->]>().is_ok() {
+                    consume_verus_spec_type(input)?;
+                }
+            } else if seg == "spec_fn" {
+                return Err(syn::Error::new(seg.span(), "expected `(...)` after `spec_fn`"));
+            }
+            if input.parse::<Token![::]>().is_err() {
+                break;
+            }
+        }
+    }
+
+    if is_trait_type {
+        while input.parse::<Token![+]>().is_ok() {
+            if input.parse::<syn::Lifetime>().is_ok() {
+                continue;
+            }
+            consume_verus_spec_type(input)?;
+        }
+    }
+    Ok(())
+}
+
 fn is_unexpected_item_boundary(
     prev: Option<&TokenTree>,
     tt: &TokenTree,
     input: ParseStream<'_>,
+    angle_depth: usize,
 ) -> bool {
     match tt {
         TokenTree::Punct(p) => p.as_char() == ';',
         TokenTree::Ident(id) => match id.to_string().as_str() {
-            "pub" | "struct" | "enum" | "union" | "trait" | "mod" | "type" | "use" | "extern"
+            "pub" | "struct" | "enum" | "trait" | "mod" | "type" | "use" | "extern" | "impl"
             | "spec" | "proof" | "exec" | "open" | "closed" | "broadcast" | "uninterp" => true,
-            "impl" => !matches!(
-                prev,
-                Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | '>' | '<' | ',')
-            ),
+            "union" | "fn" => input.fork().parse::<syn::Ident>().is_ok(),
             "const" => !matches!(
                 prev,
-                Some(TokenTree::Punct(p)) if matches!(p.as_char(), '*' | '<' | ',')
+                Some(TokenTree::Punct(p))
+                    if p.as_char() == '*'
+                        || (angle_depth > 0 && matches!(p.as_char(), '<' | ','))
             ),
             "static" => !matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\''),
-            "fn" => input.fork().parse::<syn::Ident>().is_ok(),
             _ => false,
         },
         _ => false,
     }
 }
 
-fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
+fn update_angle_depth(angle_depth: &mut usize, prev: Option<&TokenTree>, tt: &TokenTree) {
+    match tt {
+        TokenTree::Punct(p) if p.as_char() == '<' => {
+            *angle_depth += 1;
+        }
+        TokenTree::Punct(p) if p.as_char() == '>' => {
+            let after_dash = matches!(prev, Some(TokenTree::Punct(q)) if q.as_char() == '-');
+            if !after_dash {
+                *angle_depth = angle_depth.saturating_sub(1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Result<()> {
+    if input.parse::<Token![->]>().is_ok() {
+        consume_verus_spec_type(input)?;
+    }
+    drop(parse_verus_where_clause(input));
+    if allow_semi && input.parse::<Token![;]>().is_ok() {
+        return Ok(());
+    }
+    if try_parse_brace_group(input).is_some() {
+        return Ok(());
+    }
+    if !is_verus_clause_peek(input) {
+        return Err(syn::Error::new(
+            input.span(),
+            "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
+        ));
+    }
     let mut prev: Option<TokenTree> = None;
+    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
+        if allow_semi && matches!(&tt, TokenTree::Punct(p) if p.as_char() == ';') {
+            return Ok(());
+        }
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
             ));
         }
-        if let TokenTree::Group(ref body) = tt {
-            if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
-                return Ok(());
-            }
+        if unwrap_brace_group(&tt).is_some() && !is_clause_continuation_peek(input) {
+            return Ok(());
         }
+        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -172,12 +428,8 @@ fn consume_ghost_remainder(input: ParseStream<'_>) -> syn::Result<()> {
 }
 
 fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
-    let fork = input.fork();
-    if let Ok(body) = fork.parse::<Group>() {
-        if body.delimiter() == Delimiter::Brace {
-            input.advance_to(&fork);
-            return Ok(body);
-        }
+    if let Some(body) = try_parse_brace_group(input) {
+        return Ok(body);
     }
     if !is_verus_clause_peek(input) {
         return Err(syn::Error::new(
@@ -186,18 +438,20 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
         ));
     }
     let mut prev: Option<TokenTree> = None;
+    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` requires a `{ ... }` body on exec functions before any `;` or subsequent item",
             ));
         }
-        if let TokenTree::Group(ref body) = tt {
-            if body.delimiter() == Delimiter::Brace && !is_clause_continuation_peek(input) {
-                return Ok(body.clone());
+        if let Some(body) = unwrap_brace_group(&tt) {
+            if !is_clause_continuation_peek(input) {
+                return Ok(body);
             }
         }
+        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -206,21 +460,25 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
     ))
 }
 
-fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<(usize, bool)> {
+fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<(usize, Option<TokenStream>)> {
     let TokenTree::Punct(hash) = &tokens[i] else {
         return None;
     };
     if hash.as_char() != '#' {
         return None;
     }
-    let (len, group) = match (tokens.get(i + 1), tokens.get(i + 2)) {
-        (Some(TokenTree::Group(g)), _) => (2, g),
-        (Some(TokenTree::Punct(_)), Some(TokenTree::Group(g))) => (3, g),
+    let (len, is_inner, group) = match (tokens.get(i + 1), tokens.get(i + 2)) {
+        (Some(TokenTree::Group(g)), _) if g.delimiter() == Delimiter::Bracket => (2, false, g),
+        (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+            if bang.as_char() == '!' && g.delimiter() == Delimiter::Bracket =>
+        {
+            (3, true, g)
+        }
         _ => return None,
     };
-    let is_verifier =
-        matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(id)) if id == "verifier");
-    Some((len, is_verifier))
+    let filtered = filter_plain_meta_tokens(group.stream())
+        .map(|kept| if is_inner { quote!(#![#kept]) } else { quote!(#[#kept]) });
+    Some((len, filtered))
 }
 
 fn opaque_macro_len(tokens: &[TokenTree], i: usize) -> Option<usize> {
@@ -253,9 +511,10 @@ fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
         )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BraceContext {
     NonBlock,
+    Type,
     Block { unit_tail: bool },
     MatchArms { arms_unit_tail: bool },
 }
@@ -272,11 +531,12 @@ fn is_fat_arrow_before(tokens: &[TokenTree], idx: usize) -> bool {
 fn brace_skeleton(tokens: &[TokenTree], start: usize, end: usize) -> TokenStream {
     tokens[start..=end]
         .iter()
-        .map(|tt| match tt {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+        .map(|tt| {
+            if unwrap_brace_group(tt).is_some() {
                 TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))
+            } else {
+                tt.clone()
             }
-            other => other.clone(),
         })
         .collect()
 }
@@ -474,11 +734,11 @@ fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> B
     BraceContext::Block { unit_tail }
 }
 
-struct LoopRewrite<'a> {
+struct LoopRewrite {
     strip_iter_name: Option<usize>,
     clause_start: Option<usize>,
     body_idx: usize,
-    body: &'a Group,
+    body: Group,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -494,10 +754,11 @@ fn next_is_bang(tokens: &[TokenTree], idx: usize) -> bool {
 
 fn has_brace_before_semi(tokens: &[TokenTree], start: usize) -> bool {
     for tt in &tokens[start..] {
-        match tt {
-            TokenTree::Punct(p) if p.as_char() == ';' => return false,
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => return true,
-            _ => {}
+        if matches!(tt, TokenTree::Punct(p) if p.as_char() == ';') {
+            return false;
+        }
+        if unwrap_brace_group(tt).is_some() {
+            return true;
         }
     }
     false
@@ -537,10 +798,23 @@ fn is_strict_clause_continuation_after_brace(
     }
 }
 
-fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(usize, &Group)> {
+fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(usize, Group)> {
     let mut j = clause_start + 1;
     let mut state = ClauseState::ExpectExpr;
     while j < tokens.len() {
+        if let Some(g) = unwrap_brace_group(&tokens[j]) {
+            let inside_clause = state == ClauseState::ExpectExpr
+                || find_match_head(tokens, j).is_some()
+                || matches!(tokens.get(j + 1), Some(TokenTree::Ident(id)) if id == "else")
+                || (has_brace_before_semi(tokens, j + 1)
+                    && is_strict_clause_continuation_after_brace(tokens, j, &g, state));
+            if !inside_clause {
+                return Some((j, g));
+            }
+            state = ClauseState::ExprEnd;
+            j += 1;
+            continue;
+        }
         match &tokens[j] {
             TokenTree::Punct(p) => {
                 if p.as_char() == ';' {
@@ -578,21 +852,7 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                     || (s == "matches" && !next_is_bang(tokens, j));
                 state = if expects_expr { ClauseState::ExpectExpr } else { ClauseState::ExprEnd };
             }
-            TokenTree::Literal(_) => {
-                state = ClauseState::ExprEnd;
-            }
-            TokenTree::Group(g) if g.delimiter() != Delimiter::Brace => {
-                state = ClauseState::ExprEnd;
-            }
-            TokenTree::Group(g) => {
-                let inside_clause = state == ClauseState::ExpectExpr
-                    || find_match_head(tokens, j).is_some()
-                    || matches!(tokens.get(j + 1), Some(TokenTree::Ident(id)) if id == "else")
-                    || (has_brace_before_semi(tokens, j + 1)
-                        && is_strict_clause_continuation_after_brace(tokens, j, g, state));
-                if !inside_clause {
-                    return Some((j, g));
-                }
+            TokenTree::Literal(_) | TokenTree::Group(_) => {
                 state = ClauseState::ExprEnd;
             }
         }
@@ -604,11 +864,12 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
 fn parse_expr_prefix_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
     let slice: TokenStream = tokens[start..]
         .iter()
-        .map(|tt| match tt {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+        .map(|tt| {
+            if unwrap_brace_group(tt).is_some() {
                 TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))
+            } else {
+                tt.clone()
             }
-            other => other.clone(),
         })
         .collect();
     let rem_count = syn::parse::Parser::parse2(
@@ -623,7 +884,7 @@ fn parse_expr_prefix_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
     Some(tokens.len() - rem_count)
 }
 
-fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
+fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
     let end = parse_expr_prefix_end(tokens, head + 1)?;
     let Some(TokenTree::Ident(id)) = tokens.get(end) else {
         return None;
@@ -635,7 +896,7 @@ fn find_while_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'
     Some(LoopRewrite { strip_iter_name: None, clause_start: Some(end), body_idx, body })
 }
 
-fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>> {
+fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
     let mut in_idx = head + 1;
     while in_idx < tokens.len() {
         match &tokens[in_idx] {
@@ -657,9 +918,15 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>
     };
     let expr_start = strip_iter_name.map_or(in_idx + 1, |idx| idx + 2);
     let end = parse_expr_prefix_end(tokens, expr_start)?;
+    if let Some(body) = tokens.get(end).and_then(unwrap_brace_group) {
+        return strip_iter_name.map(|_| LoopRewrite {
+            strip_iter_name,
+            clause_start: None,
+            body_idx: end,
+            body,
+        });
+    }
     match tokens.get(end) {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => strip_iter_name
-            .map(|_| LoopRewrite { strip_iter_name, clause_start: None, body_idx: end, body: g }),
         Some(TokenTree::Ident(id)) if is_verus_loop_clause(&id.to_string()) => {
             let (body_idx, body) = find_loop_body_brace(tokens, end)?;
             Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body })
@@ -681,7 +948,7 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite<'_>
     }
 }
 
-fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite<'_>> {
+fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite> {
     let TokenTree::Ident(id) = &tokens[i] else {
         return None;
     };
@@ -702,14 +969,30 @@ fn find_loop_rewrite(tokens: &[TokenTree], i: usize) -> Option<LoopRewrite<'_>> 
     }
 }
 
+fn strip_type_bracket_group(stream: TokenStream) -> TokenStream {
+    let items: Vec<TokenTree> = stream.into_iter().collect();
+    if let Some(semi_idx) =
+        items.iter().position(|tt| matches!(tt, TokenTree::Punct(p) if p.as_char() == ';'))
+    {
+        let ty_part: TokenStream = items[..semi_idx].iter().cloned().collect();
+        let len_part: TokenStream = items[semi_idx + 1..].iter().cloned().collect();
+        let mut out = strip_proof_blocks(ty_part, BraceContext::Type);
+        out.extend(core::iter::once(items[semi_idx].clone()));
+        out.extend(strip_proof_blocks(len_part, BraceContext::NonBlock));
+        out
+    } else {
+        strip_proof_blocks(items.into_iter().collect(), BraceContext::Type)
+    }
+}
+
 fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        if let Some((attr_len, is_verifier)) = opaque_attr_len(&tokens, i) {
-            if !is_verifier {
-                out.extend_from_slice(&tokens[i..i + attr_len]);
+        if let Some((attr_len, kept_attr)) = opaque_attr_len(&tokens, i) {
+            if let Some(attr_tokens) = kept_attr {
+                out.extend(attr_tokens);
             }
             i += attr_len;
             continue;
@@ -724,38 +1007,59 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
             i += proof_len;
             continue;
         }
-        if let Some(rw) = find_loop_rewrite(&tokens, i) {
-            out.push(tokens[i].clone());
-            let header_end = rw.clause_start.unwrap_or(rw.body_idx);
-            let mut header_tokens = TokenStream::new();
-            let mut k = i + 1;
-            while k < header_end {
-                if rw.strip_iter_name == Some(k) {
-                    k += 2;
-                    continue;
+        if ctx != BraceContext::Type {
+            if let Some(rw) = find_loop_rewrite(&tokens, i) {
+                out.push(tokens[i].clone());
+                let header_end = rw.clause_start.unwrap_or(rw.body_idx);
+                let mut header_tokens = TokenStream::new();
+                let mut k = i + 1;
+                while k < header_end {
+                    if rw.strip_iter_name == Some(k) {
+                        k += 2;
+                        continue;
+                    }
+                    header_tokens.extend(core::iter::once(tokens[k].clone()));
+                    k += 1;
                 }
-                header_tokens.extend(core::iter::once(tokens[k].clone()));
-                k += 1;
+                out.extend(strip_proof_blocks(header_tokens, BraceContext::NonBlock));
+                let mut rebuilt = Group::new(
+                    Delimiter::Brace,
+                    strip_proof_blocks(rw.body.stream(), BraceContext::Block { unit_tail: true }),
+                );
+                rebuilt.set_span(rw.body.span());
+                out.push(TokenTree::Group(rebuilt));
+                i = rw.body_idx + 1;
+                continue;
             }
-            out.extend(strip_proof_blocks(header_tokens, BraceContext::NonBlock));
-            let mut rebuilt = Group::new(
-                Delimiter::Brace,
-                strip_proof_blocks(rw.body.stream(), BraceContext::Block { unit_tail: true }),
-            );
-            rebuilt.set_span(rw.body.span());
-            out.push(TokenTree::Group(rebuilt));
-            i = rw.body_idx + 1;
-            continue;
         }
         match &tokens[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
-                let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
-                let delim = if crate::parse_util::none_group_needs_parens(&inner) {
-                    Delimiter::Parenthesis
+                if ctx == BraceContext::Type {
+                    let inner = strip_proof_blocks(g.stream(), BraceContext::Type);
+                    let mut rebuilt = Group::new(Delimiter::None, inner);
+                    rebuilt.set_span(g.span());
+                    out.push(TokenTree::Group(rebuilt));
                 } else {
-                    Delimiter::None
+                    let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
+                    let delim = if crate::parse_util::none_group_needs_parens(&inner) {
+                        Delimiter::Parenthesis
+                    } else {
+                        Delimiter::None
+                    };
+                    let mut rebuilt = Group::new(delim, inner);
+                    rebuilt.set_span(g.span());
+                    out.push(TokenTree::Group(rebuilt));
+                }
+            }
+            TokenTree::Group(g) if ctx == BraceContext::Type => {
+                let inner = match g.delimiter() {
+                    Delimiter::Bracket => strip_type_bracket_group(g.stream()),
+                    Delimiter::Brace => {
+                        strip_proof_blocks(g.stream(), BraceContext::Block { unit_tail: false })
+                    }
+                    _ => strip_proof_blocks(g.stream(), BraceContext::Type),
                 };
-                let mut rebuilt = Group::new(delim, inner);
+                let mut rebuilt = Group::new(g.delimiter(), inner);
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
             }
@@ -775,6 +1079,42 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
         i += 1;
     }
     out.into_iter().collect()
+}
+
+fn sanitize_plain_type(ty: &syn::Type) -> TokenStream {
+    strip_proof_blocks(quote!(#ty), BraceContext::Type)
+}
+
+fn sanitize_plain_generics(generics: &syn::Generics) -> TokenStream {
+    let Some(lt) = &generics.lt_token else {
+        return TokenStream::new();
+    };
+    let gt = &generics.gt_token;
+    let params: Vec<TokenStream> = generics
+        .params
+        .iter()
+        .map(|param| match param {
+            syn::GenericParam::Const(cp) => {
+                let attrs = filter_plain_attrs(&cp.attrs);
+                let const_tok = &cp.const_token;
+                let ident = &cp.ident;
+                let colon = &cp.colon_token;
+                let ty = sanitize_plain_type(&cp.ty);
+                let default = cp.default.as_ref().map(|(eq, expr)| {
+                    let plain = strip_proof_blocks(quote!(#expr), BraceContext::NonBlock);
+                    quote!(#eq #plain)
+                });
+                quote!(#(#attrs)* #const_tok #ident #colon #ty #default)
+            }
+            other => strip_proof_blocks(quote!(#other), BraceContext::Type),
+        })
+        .collect();
+    quote!(#lt #(#params),* #gt)
+}
+
+fn sanitize_plain_where_clause(where_clause: Option<&syn::WhereClause>) -> TokenStream {
+    where_clause
+        .map_or_else(TokenStream::new, |wc| strip_proof_blocks(quote!(#wc), BraceContext::Type))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -863,8 +1203,9 @@ fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
         let name: syn::Ident = content.parse()?;
         let colon: Token![:] = content.parse()?;
         let ty: syn::Type = content.parse()?;
+        let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
-        fields.push(quote!(#(#field_attrs)* #field_vis #name #colon #ty,));
+        fields.push(quote!(#(#field_attrs)* #field_vis #name #colon #plain_ty,));
         if comma.is_none() {
             break;
         }
@@ -886,8 +1227,9 @@ fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
             continue;
         }
         let ty: syn::Type = content.parse()?;
+        let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
-        fields.push(quote!(#(#field_attrs)* #field_vis #ty,));
+        fields.push(quote!(#(#field_attrs)* #field_vis #plain_ty,));
         if comma.is_none() {
             break;
         }
@@ -924,30 +1266,28 @@ fn parse_plain_struct(
 ) -> syn::Result<TokenStream> {
     let ident: syn::Ident = input.parse()?;
     let mut generics: syn::Generics = input.parse()?;
-    let lt = &generics.lt_token;
-    let params = &generics.params;
-    let gt = &generics.gt_token;
+    let plain_generics = sanitize_plain_generics(&generics);
     if input.peek(syn::token::Paren) {
         let content;
         let _paren = syn::parenthesized!(content in input);
         let fields = parse_plain_tuple_fields(&content)?;
         generics.where_clause = input.parse()?;
         let semi: Token![;] = input.parse()?;
-        let where_clause = &generics.where_clause;
+        let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
         return Ok(quote! {
             #(#attrs)*
-            #vis #struct_tok #ident #lt #params #gt (#fields) #where_clause #semi
+            #vis #struct_tok #ident #plain_generics (#fields) #where_clause #semi
         });
     }
     generics.where_clause = input.parse()?;
-    let where_clause = &generics.where_clause;
+    let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
     if input.peek(syn::token::Brace) {
         let content;
         let _brace = syn::braced!(content in input);
         let fields = parse_plain_named_fields(&content)?;
         return Ok(quote! {
             #(#attrs)*
-            #vis #struct_tok #ident #lt #params #gt #where_clause {
+            #vis #struct_tok #ident #plain_generics #where_clause {
                 #fields
             }
         });
@@ -955,7 +1295,7 @@ fn parse_plain_struct(
     let semi: Token![;] = input.parse()?;
     Ok(quote! {
         #(#attrs)*
-        #vis #struct_tok #ident #lt #params #gt #where_clause #semi
+        #vis #struct_tok #ident #plain_generics #where_clause #semi
     })
 }
 
@@ -989,7 +1329,8 @@ fn parse_plain_enum(
         };
         let disc = if let Ok(eq) = content.parse::<Token![=]>() {
             let expr: syn::Expr = content.parse()?;
-            quote!(#eq #expr)
+            let plain_expr = strip_proof_blocks(quote!(#expr), BraceContext::NonBlock);
+            quote!(#eq #plain_expr)
         } else {
             TokenStream::new()
         };
@@ -1002,13 +1343,11 @@ fn parse_plain_enum(
     if !content.is_empty() {
         return Err(content.error("expected `,` between enum variants"));
     }
-    let lt = &generics.lt_token;
-    let params = &generics.params;
-    let gt = &generics.gt_token;
-    let where_clause = &generics.where_clause;
+    let plain_generics = sanitize_plain_generics(&generics);
+    let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
     Ok(quote! {
         #(#attrs)*
-        #vis #enum_tok #ident #lt #params #gt #where_clause {
+        #vis #enum_tok #ident #plain_generics #where_clause {
             #(#variants)*
         }
     })
@@ -1019,22 +1358,24 @@ fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
         let _ident: syn::Ident = input.parse()?;
     }
     let _colon: Token![:] = input.parse()?;
-    let _ty: syn::Type = input.parse()?;
+    consume_verus_spec_type(input)?;
     if input.parse::<Token![;]>().is_ok() {
         return Ok(());
     }
     let _eq: Token![=] = input.parse()?;
     let mut prev: Option<TokenTree> = None;
+    let mut angle_depth: usize = 0;
     while let Ok(tt) = input.parse::<TokenTree>() {
         if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
             return Ok(());
         }
-        if is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
+        if is_unexpected_item_boundary(prev.as_ref(), &tt, input, angle_depth) {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` expected `;` at end of ghost `const` item before subsequent item",
             ));
         }
+        update_angle_depth(&mut angle_depth, prev.as_ref(), &tt);
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -1046,6 +1387,7 @@ fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
 fn parse_plain_const(
     attrs: &[syn::Attribute],
     vis: &syn::Visibility,
+    rust_quals: &[TokenStream],
     const_tok: Token![const],
     input: ParseStream<'_>,
 ) -> syn::Result<TokenStream> {
@@ -1057,6 +1399,16 @@ fn parse_plain_const(
     };
     let colon: Token![:] = input.parse()?;
     let ty: syn::Type = input.parse()?;
+    let plain_ty = sanitize_plain_type(&ty);
+    if is_verus_clause_peek(input) {
+        let body = consume_clauses_and_body(input)?;
+        let plain_body =
+            strip_proof_blocks(body.stream(), BraceContext::Block { unit_tail: false });
+        return Ok(quote! {
+            #(#attrs)*
+            #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty = { #plain_body };
+        });
+    }
     let eq: Token![=] = input.parse()?;
     let mut raw_expr = TokenStream::new();
     let mut semi = None;
@@ -1077,7 +1429,7 @@ fn parse_plain_const(
     let _validated: syn::Expr = syn::parse2(plain_expr.clone())?;
     Ok(quote! {
         #(#attrs)*
-        #vis #const_tok #name_tok #colon #ty #eq #plain_expr #semi
+        #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty #eq #plain_expr #semi
     })
 }
 
@@ -1086,12 +1438,51 @@ fn try_parse_plain_impl_only_item(
     input: ParseStream<'_>,
 ) -> syn::Result<Option<TokenStream>> {
     let type_fork = input.fork();
-    drop(type_fork.parse::<syn::Visibility>());
-    drop(type_fork.parse::<Token![default]>());
-    if type_fork.peek(Token![type]) {
-        let mut ty_item: syn::ImplItemType = input.parse()?;
-        ty_item.attrs = attrs.to_vec();
-        return Ok(Some(quote!(#ty_item)));
+    let vis_opt = type_fork.parse::<syn::Visibility>().ok();
+    let def_opt = type_fork.parse::<Token![default]>().ok();
+    if type_fork.parse::<Token![type]>().is_ok() {
+        let modern_fork = input.fork();
+        let modern_err = match modern_fork.parse::<syn::ImplItemType>() {
+            Ok(ty_item) => {
+                input.advance_to(&modern_fork);
+                let vis = &ty_item.vis;
+                let defaultness = &ty_item.modifiers.defaultness;
+                let type_tok = &ty_item.type_token;
+                let ident = &ty_item.ident;
+                let plain_generics = sanitize_plain_generics(&ty_item.generics);
+                let eq = &ty_item.eq_token;
+                let plain_ty = sanitize_plain_type(&ty_item.ty);
+                let plain_where =
+                    sanitize_plain_where_clause(ty_item.generics.where_clause.as_ref());
+                let semi = &ty_item.semi_token;
+                return Ok(Some(quote! {
+                    #(#attrs)*
+                    #vis #defaultness #type_tok #ident #plain_generics #eq #plain_ty #plain_where #semi
+                }));
+            }
+            Err(err) => err,
+        };
+        let legacy_fork = type_fork.fork();
+        let legacy = (|| -> syn::Result<TokenStream> {
+            let ident: syn::Ident = legacy_fork.parse()?;
+            let generics: syn::Generics = legacy_fork.parse()?;
+            let where_before: syn::WhereClause = legacy_fork.parse()?;
+            let eq: Token![=] = legacy_fork.parse()?;
+            let ty: syn::Type = legacy_fork.parse()?;
+            let semi: Token![;] = legacy_fork.parse()?;
+            let plain_generics = sanitize_plain_generics(&generics);
+            let plain_where_before = sanitize_plain_where_clause(Some(&where_before));
+            let plain_ty = sanitize_plain_type(&ty);
+            Ok(quote! {
+                #(#attrs)*
+                #vis_opt #def_opt type #ident #plain_generics #plain_where_before #eq #plain_ty #semi
+            })
+        })();
+        if let Ok(tokens) = legacy {
+            input.advance_to(&legacy_fork);
+            return Ok(Some(tokens));
+        }
+        return Err(modern_err);
     }
 
     let mac_fork = input.fork();
@@ -1106,6 +1497,7 @@ fn try_parse_plain_impl_only_item(
 
 fn parse_impl_item(
     attrs: &[syn::Attribute],
+    impl_quals: &[TokenStream],
     impl_tok: Token![impl],
     input: ParseStream<'_>,
 ) -> syn::Result<TokenStream> {
@@ -1120,26 +1512,26 @@ fn parse_impl_item(
         });
         if let Ok((path, for_tok)) = trait_res {
             input.advance_to(&fork);
-            quote!(#bang #path #for_tok)
+            let plain_path = strip_proof_blocks(quote!(#path), BraceContext::Type);
+            quote!(#bang #plain_path #for_tok)
         } else {
             TokenStream::new()
         }
     };
 
     let self_ty: syn::Type = input.parse()?;
+    let plain_self_ty = sanitize_plain_type(&self_ty);
     generics.where_clause = input.parse()?;
     let content;
     let _brace = syn::braced!(content in input);
     let inner_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_inner)?);
     let inner = parse_items_in_ctx(&content, ItemContext::ImplBlock)?;
     let inner_items = inner.plain;
-    let lt = &generics.lt_token;
-    let params = &generics.params;
-    let gt = &generics.gt_token;
-    let where_clause = &generics.where_clause;
+    let plain_generics = sanitize_plain_generics(&generics);
+    let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
     Ok(quote! {
         #(#attrs)*
-        #impl_tok #lt #params #gt #trait_part #self_ty #where_clause {
+        #(#impl_quals)* #impl_tok #plain_generics #trait_part #plain_self_ty #where_clause {
             #(#inner_attrs)*
             #(#inner_items)*
         }
@@ -1150,6 +1542,7 @@ fn parse_verus_fn_body(
     attrs: &[syn::Attribute],
     vis: &syn::Visibility,
     is_ghost: bool,
+    is_uninterp: bool,
     rust_quals: &[TokenStream],
     fn_tok: Token![fn],
     input: ParseStream<'_>,
@@ -1171,7 +1564,7 @@ fn parse_verus_fn_body(
     }
 
     if is_ghost {
-        consume_ghost_remainder(input)?;
+        consume_ghost_remainder(input, is_uninterp)?;
         return Ok(TokenStream::new());
     }
 
@@ -1183,25 +1576,103 @@ fn parse_verus_fn_body(
         };
         let unit =
             matches!(crate::peel_type_wrappers(&ty), syn::Type::Tuple(t) if t.elems.is_empty());
-        (quote!(#arrow #ty), unit)
+        let plain_ty = sanitize_plain_type(&ty);
+        (quote!(#arrow #plain_ty), unit)
     } else {
         (TokenStream::new(), true)
     };
 
-    let where_tokens = parse_verus_where_clause(input);
+    let where_tokens = strip_proof_blocks(parse_verus_where_clause(input), BraceContext::Type);
     let body = consume_clauses_and_body(input)?;
 
+    let plain_params = strip_proof_blocks(params_group.stream(), BraceContext::Type);
+    let mut rebuilt_params = Group::new(Delimiter::Parenthesis, plain_params);
+    rebuilt_params.set_span(params_group.span());
+    let plain_generics = sanitize_plain_generics(&generics);
     let plain_body =
         strip_proof_blocks(body.stream(), BraceContext::Block { unit_tail: is_unit_ret });
-    let lt = &generics.lt_token;
-    let params = &generics.params;
-    let gt = &generics.gt_token;
     Ok(quote! {
         #(#attrs)*
-        #vis #(#rust_quals)* #fn_tok #fn_ident #lt #params #gt #params_group #ret_tokens #where_tokens {
+        #vis #(#rust_quals)* #fn_tok #fn_ident #plain_generics #rebuilt_params #ret_tokens #where_tokens {
             #plain_body
         }
     })
+}
+
+fn is_const_fn_modifier_peek(input: ParseStream<'_>) -> bool {
+    if input.peek(Token![fn]) || input.peek(Token![extern]) {
+        return true;
+    }
+    let fork = input.fork();
+    fork.call(syn::Ident::parse_any).is_ok_and(|id| {
+        matches!(
+            id.to_string().as_str(),
+            "unsafe" | "exec" | "spec" | "proof" | "open" | "closed" | "broadcast" | "uninterp"
+        )
+    })
+}
+
+enum VerusModifier {
+    Continue,
+    BroadcastGroup,
+}
+
+fn consume_verus_modifier(
+    input: ParseStream<'_>,
+    is_ghost: &mut bool,
+    is_uninterp: &mut bool,
+) -> syn::Result<VerusModifier> {
+    let ident: syn::Ident = input.fork().parse().map_err(|_| {
+        syn::Error::new(
+            Span::call_site(),
+            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+        )
+    })?;
+    match ident.to_string().as_str() {
+        "spec" | "proof" | "ghost" | "tracked" => {
+            drop(input.parse::<syn::Ident>());
+            *is_ghost = true;
+            Ok(VerusModifier::Continue)
+        }
+        "uninterp" => {
+            drop(input.parse::<syn::Ident>());
+            *is_ghost = true;
+            *is_uninterp = true;
+            Ok(VerusModifier::Continue)
+        }
+        "open" => {
+            drop(input.parse::<syn::Ident>());
+            if input.peek(syn::token::Paren) {
+                drop(input.parse::<Group>());
+            }
+            Ok(VerusModifier::Continue)
+        }
+        "broadcast" => {
+            drop(input.parse::<syn::Ident>());
+            if input.fork().parse::<syn::Ident>().is_ok_and(|id| id == "group") {
+                drop(input.parse::<syn::Ident>());
+                let _group_name: syn::Ident = input.parse()?;
+                let group_body: Group = input.parse()?;
+                if group_body.delimiter() != Delimiter::Brace {
+                    return Err(syn::Error::new(
+                        group_body.span(),
+                        "`verin::verus!` expected `{ ... }` body on `broadcast group`",
+                    ));
+                }
+                drop(input.parse::<Token![;]>());
+                return Ok(VerusModifier::BroadcastGroup);
+            }
+            Ok(VerusModifier::Continue)
+        }
+        "closed" | "exec" => {
+            drop(input.parse::<syn::Ident>());
+            Ok(VerusModifier::Continue)
+        }
+        _ => Err(syn::Error::new(
+            Span::call_site(),
+            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+        )),
+    }
 }
 
 fn parse_verus_vis_item(
@@ -1211,21 +1682,33 @@ fn parse_verus_vis_item(
 ) -> syn::Result<(TokenStream, Option<syn::Ident>)> {
     let vis: syn::Visibility = input.parse()?;
     let mut is_ghost = false;
+    let mut is_uninterp = false;
     let mut rust_quals = Vec::<TokenStream>::new();
 
     loop {
         if let Ok(fn_tok) = input.parse::<Token![fn]>() {
             return Ok((
-                parse_verus_fn_body(attrs, &vis, is_ghost, &rust_quals, fn_tok, input)?,
+                parse_verus_fn_body(
+                    attrs,
+                    &vis,
+                    is_ghost,
+                    is_uninterp,
+                    &rust_quals,
+                    fn_tok,
+                    input,
+                )?,
                 None,
             ));
         }
         if let Ok(const_tok) = input.parse::<Token![const]>() {
-            if input.peek(Token![fn]) || input.peek(Token![extern]) {
+            if is_const_fn_modifier_peek(input) {
                 rust_quals.push(quote!(#const_tok));
                 continue;
             }
-            if !rust_quals.is_empty() {
+            let only_default_in_impl = ctx == ItemContext::ImplBlock
+                && rust_quals.len() == 1
+                && rust_quals[0].to_string() == "default";
+            if !rust_quals.is_empty() && !only_default_in_impl {
                 return Err(syn::Error::new(
                     Span::call_site(),
                     "`verin::verus!` does not allow function qualifiers on `const` items",
@@ -1235,7 +1718,7 @@ fn parse_verus_vis_item(
                 consume_ghost_const(input)?;
                 return Ok((TokenStream::new(), None));
             }
-            return Ok((parse_plain_const(attrs, &vis, const_tok, input)?, None));
+            return Ok((parse_plain_const(attrs, &vis, &rust_quals, const_tok, input)?, None));
         }
         if let Ok(struct_tok) = input.parse::<Token![struct]>() {
             if ctx != ItemContext::TopLevel || !rust_quals.is_empty() {
@@ -1268,35 +1751,39 @@ fn parse_verus_vis_item(
         }
         if let Ok(tok) = input.parse::<Token![async]>() {
             rust_quals.push(quote!(#tok));
+        } else if let Some(tok) = try_parse_keyword(input, "unsafe") {
+            rust_quals.push(quote!(#tok));
         } else if let Ok(tok) = input.parse::<Token![extern]>() {
             if let Ok(abi) = input.parse::<syn::LitStr>() {
                 rust_quals.push(quote!(#tok #abi));
             } else {
                 rust_quals.push(quote!(#tok));
             }
-        } else if let Ok(ident) = input.fork().parse::<syn::Ident>() {
-            match ident.to_string().as_str() {
-                "spec" | "proof" | "ghost" | "tracked" => {
-                    drop(input.parse::<syn::Ident>());
-                    is_ghost = true;
-                }
-                "open" | "closed" | "exec" | "broadcast" | "uninterp" => {
-                    drop(input.parse::<syn::Ident>());
-                }
-                _ => {
-                    return Err(syn::Error::new(
-                        Span::call_site(),
-                        "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
-                    ));
-                }
-            }
-        } else {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
-            ));
+        } else if let Some(tok) =
+            (ctx == ItemContext::ImplBlock).then(|| input.parse::<Token![default]>().ok()).flatten()
+        {
+            rust_quals.push(quote!(#tok));
+        } else if matches!(
+            consume_verus_modifier(input, &mut is_ghost, &mut is_uninterp)?,
+            VerusModifier::BroadcastGroup
+        ) {
+            return Ok((TokenStream::new(), None));
         }
     }
+}
+
+fn try_parse_impl_header(input: ParseStream<'_>) -> Option<(Vec<TokenStream>, Token![impl])> {
+    let fork = input.fork();
+    let mut quals = Vec::new();
+    if let Ok(tok) = fork.parse::<Token![default]>() {
+        quals.push(quote!(#tok));
+    }
+    if let Some(tok) = try_parse_keyword(&fork, "unsafe") {
+        quals.push(quote!(#tok));
+    }
+    let impl_tok: Token![impl] = fork.parse().ok()?;
+    input.advance_to(&fork);
+    Some((quals, impl_tok))
 }
 
 fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<ParsedItems> {
@@ -1306,14 +1793,14 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
     while !input.is_empty() {
         let item_start = input.fork();
         let attrs = filter_plain_attrs(&input.call(syn::Attribute::parse_outer)?);
-        let pub_enum_ident = if let Ok(impl_tok) = input.parse::<Token![impl]>() {
+        let pub_enum_ident = if let Some((impl_quals, impl_tok)) = try_parse_impl_header(input) {
             if ctx != ItemContext::TopLevel {
                 return Err(syn::Error::new(
                     Span::call_site(),
                     "`verin::verus!` only supports `impl` items at top level",
                 ));
             }
-            plain.push(parse_impl_item(&attrs, impl_tok, input)?);
+            plain.push(parse_impl_item(&attrs, &impl_quals, impl_tok, input)?);
             None
         } else {
             if ctx == ItemContext::ImplBlock {
@@ -2549,6 +3036,200 @@ mod tests {
                 assert!(expand(&bad_impl).is_err());
             }
         }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn handles_s16_b1_attrs_items_const_exprs_and_blocks() {
+            let fwd_add = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(1 + 1),
+            ));
+            let fwd_ty = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(&u8),
+            ));
+            let fwd_block = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!({
+                    n += 1;
+                }),
+            ));
+            let fwd_fn_body = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!({ 7 }),
+            ));
+            let fwd_verifier_meta = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(verifier::inline),
+            ));
+            let fwd_non_meta = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(123),
+            ));
+
+            let extra_kw_items: proc_macro2::TokenStream = concat!(
+                "pub uninterp spec fn uninterp_no_clause(x: int) -> int;",
+                "pub uninterp spec fn uninterp_with_clause(x: int) -> int recommends x > 0;",
+                "spec const UNSAFE_FN_TY: unsafe extern \"C\" fn() -> u8 = unimplemented!();",
+                "default unsafe impl<T> Trait for DefaultConst<{ proof {}; 7 }, 7> {",
+                "  #![cfg_attr(all(), verifier::inline)]",
+                "  #![r#verifier::inline]",
+                "  #![allow(dead_code)]",
+                "  type Out<U> where U: Copy = [u8; { proof {}; 7 }];",
+                "  default const K: u8 = 1;",
+                "  default fn df(&self) -> u8 { 1 }",
+                "}",
+            )
+            .parse()
+            .unwrap();
+            let unsafe_fn_sig: proc_macro2::TokenStream =
+                "pub unsafe fn unsafe_exec_fn() -> u8".parse().unwrap();
+
+            let input = quote! {
+                // S16-13: conditional, nested, raw, absolute, and forwarded verifier attrs.
+                #[cfg_attr(all(), verifier::ext_equal)]
+                #[cfg_attr(all(), cfg_attr(all(), r#verifier::inline))]
+                #[r#cfg_attr(all(), ::verifier::inline, allow(dead_code))]
+                #[r#verifier::inline]
+                #[::verifier::inline]
+                #[cfg_attr(all(), #fwd_verifier_meta)]
+                #[cfg_attr(all())]
+                #[cfg_attr()]
+                #[cfg_attr]
+                #[::cfg_attr(all(), allow(dead_code))]
+                #[cfg_attr(all(), allow(dead_code),)]
+                #[cfg_attr(all(), (a))]
+                #[cfg_attr(all(), #fwd_non_meta)]
+                #[rustfmt::cfg_attr(all(), verifier::inline)]
+                pub struct AttrS {
+                    #[cfg_attr(all(), verifier::inline)]
+                    pub x: [u8; { proof {}; 7 }],
+                    pub y: [u8; #fwd_add * 2],
+                    pub r: #fwd_ty,
+                }
+
+                // S16-5 & S16-22: proof in const exprs + forwarded expr grouping across items.
+                pub struct TupleS([u8; { proof {}; 7 }], [u8; #fwd_add * 2], [&u8]);
+                pub struct DefaultConst<const N: usize = { #fwd_add * 2 }, const M: usize = { proof {}; 7 }>([u8; N], [u8; M]);
+                pub enum DiscE {
+                    A = #fwd_add * 2,
+                    B = { proof {}; 7 },
+                    C([u8; { proof {}; 7 }]),
+                }
+                pub const ROW: [u8; { proof {}; 7 }] = [0; #fwd_add * 2];
+                pub const CHECKED_C: u8 ensures CHECKED_C == 1 { proof {}; 1 }
+                pub const exec fn const_exec_fn(x: [u8; { proof {}; 7 }]) -> [u8; #fwd_add * 2]
+                    where [u8; { proof {}; 7 }]: Copy,
+                {
+                    let _ = x;
+                    [0; #fwd_add * 2]
+                }
+                #unsafe_fn_sig #fwd_fn_body
+                pub fn fwd_loop_body(mut n: u8) -> u8 {
+                    #![cfg_attr(all(), verifier::inline)]
+                    #[::verifier::inline]
+                    #[cfg_attr(all(), allow(unused), verifier::inline)]
+                    #[cfg_attr]
+                    #[cfg_attr()]
+                    #! ()
+                    #? []
+                    while n < 2 invariant true, #fwd_block
+                    for _ in it: 0..2 #fwd_block
+                    for _ in 0..2 invariant true, #fwd_block
+                    n
+                }
+
+                // S16-7, S16-8, S16-25, S16-28: spec_fn types, union() calls, open(crate), broadcast group.
+                spec fn union() -> int { 1 }
+                spec const ONE: int = union();
+                spec const TWO: int = union!();
+                spec const FUN: spec_fn(int) -> int = |v: int| v;
+                spec const OPT: Option<Option<spec_fn(int) -> int>> = None;
+                spec const REF_TY: &'static mut u8 = unimplemented!();
+                spec const PTR_C: *const u8 = unimplemented!();
+                spec const PTR_M: *mut u8 = unimplemented!();
+                spec const HRTB: for<'a> fn(&'a u8) -> &'a u8 = unimplemented!();
+                spec const FN_NO_RET: fn(u8) = unimplemented!();
+                spec const DYN_T: &dyn Copy + 'static = unimplemented!();
+                spec const NEVER_T: ! = unimplemented!();
+                spec const ARR_T: [int; 2] = [1, 2];
+                spec const QSELF_T: <u8 as Copy>::Item = 0;
+                spec const ABS_T: ::core::option::Option<int> = None;
+                spec const FN_TRAIT_T: impl Fn(int) -> int + Copy = |x| x;
+                spec const FN_TRAIT_NO_RET: impl Fn(int) = |_| {};
+                pub open(crate) spec fn open_crate_fn(union: int, p: *const u8, s: &'static u8) -> int
+                    requires
+                        union > 0,
+                        p as *const u8 == p,
+                        Foo::<&'static u8, const N>::ok(p, s),
+                        Bar::<Option<Option<int>>, const M>::ok(p, s),
+                        f as fn(int) -> int == g,
+                { union }
+                pub open(in super) spec fn open_in_fn() -> int { 1 }
+                pub broadcast group my_grp { open_crate_fn, open_in_fn };
+                pub const SAVED: u8 = 6;
+                #extra_kw_items
+            };
+
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("ext_equal"));
+            assert!(!plain.contains("r#verifier"));
+            assert!(!plain.contains(":: verifier"));
+            assert!(plain.contains("rustfmt :: cfg_attr (all () , verifier :: inline)"));
+            assert!(plain.contains("allow (dead_code)"));
+            assert!(plain.contains("[u8 ; { 7 }]"));
+            assert!(plain.contains("[u8 ; (1 + 1) * 2]"));
+            assert!(plain.contains("r : & u8"));
+            assert!(plain.contains("A = (1 + 1) * 2"));
+            assert!(plain.contains("B = { 7 }"));
+            assert!(plain.contains("pub const CHECKED_C : u8 = { 1 } ;"));
+            assert!(plain.contains("pub const fn const_exec_fn"));
+            assert!(plain.contains("pub unsafe fn unsafe_exec_fn () -> u8 { 7 }"));
+            assert!(plain.contains("while n < 2 { n += 1 ; }"));
+            assert!(plain.contains("for _ in 0 .. 2 { n += 1 ; }"));
+            assert!(plain.contains("pub const SAVED : u8 = 6 ;"));
+            assert!(plain.contains("default unsafe impl"));
+            assert!(plain.contains("type Out < U > where U : Copy = [u8 ; { 7 }] ;"));
+            assert!(plain.contains("default const K : u8 = 1 ;"));
+            assert!(plain.contains("default fn df"));
+            assert!(!plain.contains("uninterp_no_clause"));
+            assert!(!plain.contains("my_grp"));
+
+            // S16-25 & malformed Verus types/groups must fail cleanly instead of swallowing items.
+            for bad in [
+                quote! { spec fn missing() -> bool requires true, impl S { fn saved() -> bool { true } } },
+                quote! { spec fn missing() -> Option<bool> impl S { fn saved() -> bool { true } } },
+                quote! { spec fn bad_ret() -> 123 {} },
+                quote! { spec fn bad_static() requires true, static X: u8 = 1; },
+                quote! { spec fn eof_clause() requires true },
+                quote! { fn bad_fwd_body() #fwd_add },
+                quote! { spec const BAD: int = 1, const SAVED: u8 = 6; },
+                quote! { spec const BAD_FOR: for u8 = 1; },
+                quote! { spec const BAD_ANGLE: Option<int = 1; },
+                quote! { spec const BAD_FN_TY: fn 123 = 1; },
+                quote! { spec const BAD_FN_BR: fn { } = 1; },
+                quote! { spec const BAD_FN_RET: fn() -> 123 = 1; },
+                quote! { spec const BAD_QSELF: <u8 as Copy> 123 = 1; },
+                quote! { spec const BAD_QSELF2: <u8 = 1; },
+                quote! { spec const BAD_SPEC_FN: spec_fn = 1; },
+                quote! { spec const BAD_FN_TRAIT_RET: impl Fn(int) -> 123 = 1; },
+                quote! { spec const BAD_TRAIT_PLUS: dyn Copy + 123 = 1; },
+                quote! { spec const BAD_PTR: *123 = 1; },
+                quote! { pub broadcast group 123; },
+                quote! { pub broadcast group bad_grp 123; },
+                quote! { pub broadcast group bad_grp (a, b); },
+                quote! { impl S { pub const exec const X: u8 = 1; } },
+                quote! { impl S { type 123; } },
+                quote! { impl S { type T<1> where U: Copy = u8; } },
+                quote! { impl S { type T where U: Copy u8; } },
+                quote! { impl S { type T where U: Copy = ; } },
+                quote! { impl S { type T where U: Copy = u8 } },
+                quote! { pub const C: u8 ensures C == 1; },
+            ] {
+                assert!(expand(&bad).is_err(), "expected error for: {bad}");
+            }
+        }
     }
 }
 
@@ -3229,6 +3910,157 @@ mod proptests {
                     quote! { impl #ty_name { bad_mac!() } },
                 ] {
                     prop_assert!(expand(&bad_impl).is_err());
+                }
+
+                // S16-B1: attrs, const exprs, forwarded groups/blocks, spec_fn, union(), impl forms.
+                let fwd_expr = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(#bound + 1),
+                ));
+                let fwd_ref_ty = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(&u8),
+                ));
+                let fwd_blk = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!({ n += 1; }),
+                ));
+                let fwd_body = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!({ #bound }),
+                ));
+                let fwd_meta = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(verifier::inline),
+                ));
+                let fwd_bad_meta = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    proc_macro2::Delimiter::None,
+                    quote!(123),
+                ));
+                let prop_kw_items: proc_macro2::TokenStream = format!(
+                    concat!(
+                        "pub uninterp spec fn u_spec(x: int) -> int;",
+                        "pub uninterp spec fn u_spec_c(x: int) -> int recommends x > 0;",
+                        "spec const U_FN_TY: unsafe extern \"C\" fn() -> u8 = unimplemented!();",
+                        "default unsafe impl<T> Trait for {ty_name}<{{ proof {{}}; 7 }}> {{",
+                        "  #![cfg_attr(all(), verifier::inline)]",
+                        "  type Out<U> where U: Copy = [u8; {{ proof {{}}; 7 }}];",
+                        "  default const K: u8 = 1;",
+                        "  default fn df(&self) -> u8 {{ 1 }}",
+                        "}}",
+                    ),
+                    ty_name = ty_name,
+                )
+                .parse()
+                .unwrap();
+                let prop_unsafe_sig: proc_macro2::TokenStream =
+                    "pub unsafe fn u_fn() -> u64".parse().unwrap();
+                let s16_b1 = quote! {
+                    #[cfg_attr(all(), verifier::ext_equal)]
+                    #[cfg_attr(all(), cfg_attr(all(), r#verifier::inline))]
+                    #[r#cfg_attr(all(), ::verifier::inline, allow(dead_code))]
+                    #[r#verifier::inline]
+                    #[::verifier::inline]
+                    #[cfg_attr(all(), #fwd_meta)]
+                    #[cfg_attr(all())]
+                    #[cfg_attr()]
+                    #[cfg_attr]
+                    #[::cfg_attr(all(), allow(dead_code))]
+                    #[cfg_attr(all(), allow(dead_code),)]
+                    #[cfg_attr(all(), (a))]
+                    #[cfg_attr(all(), #fwd_bad_meta)]
+                    #[rustfmt::cfg_attr(all(), verifier::inline)]
+                    pub struct #ty_name<const N: usize = { #fwd_expr * 2 }> {
+                        pub a: [u8; { proof {}; 7 }],
+                        pub b: [u8; #fwd_expr * 2],
+                        pub r: #fwd_ref_ty,
+                    }
+                    pub struct TupSlice([&u8]);
+                    pub enum Disc { A = #fwd_expr * 2, B = { proof {}; 7 } }
+                    pub const C_ENS: u64 ensures C_ENS == #bound { proof {}; #bound }
+                    pub const exec fn #fn_name(mut n: u8) -> u64 {
+                        #![cfg_attr(all(), verifier::inline)]
+                        #[::verifier::inline]
+                        #[cfg_attr(all(), allow(unused), verifier::inline)]
+                        #[cfg_attr]
+                        #[cfg_attr()]
+                        #! ()
+                        #? []
+                        while n < 2 invariant true, #fwd_blk
+                        for _ in it: 0..2 #fwd_blk
+                        #bound
+                    }
+                    #prop_unsafe_sig #fwd_body
+                    spec fn union() -> int { 1 }
+                    spec const U1: int = union();
+                    spec const U2: int = union!();
+                    spec const F1: spec_fn(int) -> int = |v: int| v;
+                    spec const F2: Option<Option<spec_fn(int) -> int>> = None;
+                    spec const F3: &'static mut u8 = unimplemented!();
+                    spec const F4: *const u8 = unimplemented!();
+                    spec const F5: *mut u8 = unimplemented!();
+                    spec const F6: for<'a> fn(&'a u8) -> &'a u8 = unimplemented!();
+                    spec const F6B: fn(u8) = unimplemented!();
+                    spec const F7: &dyn Copy + 'static = unimplemented!();
+                    spec const F8: ! = unimplemented!();
+                    spec const F9: [int; 2] = [1, 2];
+                    spec const F10: <u8 as Copy>::Item = 0;
+                    spec const F11: ::core::option::Option<int> = None;
+                    spec const F12: impl Fn(int) -> int + Copy = |x| x;
+                    spec const F13: impl Fn(int) = |_| {};
+                    pub open(crate) spec fn o_crate(union: int, p: *const u8, s: &'static u8) -> int
+                        requires
+                            union > 0,
+                            p as *const u8 == p,
+                            Foo::<&'static u8, const N>::ok(p, s),
+                            Bar::<Option<Option<int>>, const M>::ok(p, s),
+                            f as fn(int) -> int == g,
+                    { union }
+                    pub open(in super) spec fn o_in() -> int { 1 }
+                    pub broadcast group bg { o_crate, o_in };
+                    #prop_kw_items
+                };
+                let s16_out = expand(&s16_b1).unwrap().to_string();
+                let (s16_plain, _) =
+                    s16_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                prop_assert!(!s16_plain.contains("ext_equal"));
+                prop_assert!(!s16_plain.contains("r#verifier"));
+                prop_assert!(!s16_plain.contains(":: verifier"));
+                prop_assert!(s16_plain.contains("rustfmt :: cfg_attr (all () , verifier :: inline)"));
+                prop_assert!(s16_plain.contains("pub const fn"));
+                prop_assert!(s16_plain.contains("default unsafe impl"));
+                let needle_where = "where U : Copy = [u8 ; { 7 }] ;";
+                prop_assert!(s16_plain.contains(needle_where));
+                for bad_s16 in [
+                    quote! { spec fn #fn_name() -> bool requires true, impl #ty_name { fn s() {} } },
+                    quote! { spec fn #fn_name() -> Option<bool> impl #ty_name { fn s() {} } },
+                    quote! { spec fn #fn_name() -> 123 {} },
+                    quote! { spec fn #fn_name() requires true, static X: u8 = 1; },
+                    quote! { spec fn #fn_name() requires true },
+                    quote! { fn #fn_name() #fwd_expr },
+                    quote! { spec const BAD: int = 1, const SAVED: u8 = 6; },
+                    quote! { spec const BAD: for u8 = 1; },
+                    quote! { spec const BAD: Option<int = 1; },
+                    quote! { spec const BAD: fn 123 = 1; },
+                    quote! { spec const BAD: fn { } = 1; },
+                    quote! { spec const BAD: fn() -> 123 = 1; },
+                    quote! { spec const BAD: <u8 as Copy> 123 = 1; },
+                    quote! { spec const BAD: <u8 = 1; },
+                    quote! { spec const BAD: spec_fn = 1; },
+                    quote! { spec const BAD: impl Fn(int) -> 123 = 1; },
+                    quote! { spec const BAD: dyn Copy + 123 = 1; },
+                    quote! { spec const BAD: *123 = 1; },
+                    quote! { pub broadcast group 123; },
+                    quote! { pub broadcast group bad 123; },
+                    quote! { pub broadcast group bad (a); },
+                    quote! { impl #ty_name { type 123; } },
+                    quote! { impl #ty_name { type T<1> where U: Copy = u8; } },
+                    quote! { impl #ty_name { type T where U: Copy u8; } },
+                    quote! { impl #ty_name { type T where U: Copy = ; } },
+                    quote! { impl #ty_name { type T where U: Copy = u8 } },
+                    quote! { pub const C: u8 ensures C == 1; },
+                ] {
+                    prop_assert!(expand(&bad_s16).is_err());
                 }
             }
         }
