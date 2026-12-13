@@ -29,10 +29,11 @@ tasks:
     - L65  | Generated names and proof consumers | A bounded iterator can lose its upper bound during proof erasure.
 
     Acceptance: All 8 loop/erasure regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-C2
+  evidence: 'commit 517c84f: fmt-check, lint, verify (67 TCB, 0 violations), verus (1660 verified, 0 errors), coverage (100.00% 4-axis), RTI PASS (verus_attr::expand), consumers, msrv 1.85.0, feature-matrix all passed'
 - id: S16-D2
   title: Fix verus! spec type, path, modifier, and terminator parsing
   description: |-
@@ -45,7 +46,7 @@ tasks:
     - L55  | Generated names and proof consumers | A specification type path starting with Self can fail in the wrapper.
 
     Acceptance: All 6 parser/spec-type/modifier regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
+  status: active
   assignee: antigravity://primary/1
   depends_on:
   - S16-D1
