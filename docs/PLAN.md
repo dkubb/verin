@@ -170,8 +170,8 @@ All open work is externalized here and worked strictly in order.
   `verin::verus!` (bodyless `uninterp spec fn ...;`, `open(crate)`/`open(in)`,
   `const ... ensures`, `const exec fn`, `broadcast group`, leading `::verifier`
   in fn bodies).
-- [ ] **S16-29 (L27):** Empty proofs can survive in explicit unit positions.
-- [ ] **S16-30 (L29):** An adjacent block can replace a bounded loop body and
+- [x] **S16-29 (L27):** Empty proofs can survive in explicit unit positions.
+- [x] **S16-30 (L29):** An adjacent block can replace a bounded loop body and
   execute repeatedly.
 - [ ] **S16-31 (L31):** A qualified callback can collide with the new shared
   invariant.
@@ -195,15 +195,15 @@ All open work is externalized here and worked strictly in order.
   prematurely.
 - [ ] **S16-41 (L51):** A specification type path starting with Self can fail in
   the wrapper.
-- [ ] **S16-42 (L53):** A no-else if can retain an empty proof when its closing
+- [x] **S16-42 (L53):** A no-else if can retain an empty proof when its closing
   brace is followed by a semicolon.
-- [ ] **S16-43 (L55):** A bare invariant operand named matches can replace the
+- [x] **S16-43 (L55):** A bare invariant operand named matches can replace the
   loop body with a following if body.
-- [ ] **S16-44 (L57):** A guarded Rust pattern named proof disappears after a
+- [x] **S16-44 (L57):** A guarded Rust pattern named proof disappears after a
   compound scrutinee.
-- [ ] **S16-45 (L59):** Nonempty proof blocks in type-level constants can fail
+- [x] **S16-45 (L59):** Nonempty proof blocks in type-level constants can fail
   before erasure.
-- [ ] **S16-46 (L61):** A bounded iterator can lose its upper bound during proof
+- [x] **S16-46 (L61):** A bounded iterator can lose its upper bound during proof
   erasure.
 - [ ] **S16-47 (L241):** Generic collection Clone bounds can change which method
   runs after verification.

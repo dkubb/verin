@@ -2673,4 +2673,127 @@ pub mod s14_scope {
             }
         }
     }
+
+    /// S16-D1 regressions: Verus-verified loop bounds, trailing commas, and proof erasure.
+    #[allow(unused_assignments, unused_variables)]
+    pub mod s16_d1_verus_regressions {
+        verin::verus! {
+            /// Bounds struct with `upper` field.
+            pub struct Bounds {
+                /// Exclusive upper bound.
+                pub upper: usize,
+            }
+
+            /// Helper function literally named `invariant`.
+            pub fn invariant(x: usize) -> (out: usize)
+                ensures
+                    out == x,
+            {
+                x
+            }
+
+            /// L65: `0..invariant.upper` must not lose its upper bound.
+            pub fn prove_bounded_field(invariant: Bounds) -> (escaped: bool)
+                ensures
+                    !escaped,
+            {
+                for i in 0usize..invariant.upper {
+                    if i >= invariant.upper {
+                        return true;
+                    }
+                }
+                false
+            }
+
+            /// L65: `0..invariant(2)` must not lose its upper bound.
+            pub fn prove_bounded_call() -> (escaped: bool)
+                ensures
+                    !escaped,
+            {
+                for i in 0usize..invariant(2) {
+                    if i >= 2 {
+                        return true;
+                    }
+                }
+                false
+            }
+
+            /// L33: adjacent block after `for i in 0..invariant { ... }` must run once.
+            pub fn prove_adjacent_block(invariant: usize) -> (repeated: bool)
+                ensures
+                    !repeated,
+            {
+                let mut seen = false;
+                for i in 0usize..invariant {
+                    if i >= invariant {
+                        return true;
+                    }
+                }
+                {
+                    if seen {
+                        return true;
+                    }
+                    seen = true;
+                }
+                false
+            }
+
+            /// L29: trailing invariant comma followed by statement executes body only twice.
+            pub fn prove_trailing_comma_stmt() -> (out: usize)
+                ensures
+                    out == 12,
+            {
+                let mut n = 0usize;
+                for i in 0usize..2
+                    invariant
+                        n == i,
+                {
+                    n += 1;
+                }
+                n += 10;
+                n
+            }
+
+            /// L59: bare `matches` operand in loop invariant preserves loop body boundary.
+            pub fn prove_bare_matches_operand(matches: bool) -> (out: usize)
+                requires
+                    matches,
+                ensures
+                    out == 12,
+            {
+                let mut n = 0usize;
+                for i in 0usize..2
+                    invariant
+                        matches,
+                        n == i,
+                {
+                    n += 1;
+                }
+                if true {
+                    n += 10;
+                }
+                n
+            }
+
+            /// L31 & L57: explicit unit proofs and no-else `if` with `;` verify cleanly.
+            pub fn prove_unit_and_no_else_if(b: bool) -> (out: u8)
+                ensures
+                    out == 7,
+            {
+                let () = { proof {} };
+                if b { proof {} };
+                match b {
+                    true => match b {
+                        true => { proof {} },
+                        false => {},
+                    },
+                    false => {},
+                }
+                7
+            }
+
+            /// L63: nonempty proof block inside tuple array length verifies in Verus.
+            pub struct ProofLenTuple(pub [u8; { proof { assert(true); } 7 }]);
+        }
+    }
 }

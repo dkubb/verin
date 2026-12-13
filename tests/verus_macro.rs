@@ -1575,3 +1575,290 @@ fn verus_s16_c2_caller_scope_matches_plain_rust() {
         verus_s16_c2_caller_scope::child::CondAltEnum::Active,
     );
 }
+
+#[allow(
+    non_camel_case_types,
+    unused_assignments,
+    unused_braces,
+    unused_must_use,
+    unused_parens,
+    unused_variables,
+    clippy::blocks_in_conditions,
+    clippy::if_same_then_else,
+    clippy::match_bool,
+    clippy::match_same_arms,
+    clippy::never_loop,
+    clippy::no_effect,
+    clippy::range_plus_one,
+    clippy::single_match,
+    clippy::unit_arg
+)]
+mod verus_s16_d1_loops_and_erasure {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct proof {}
+
+    impl Drop for proof {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub struct Bounds {
+        pub upper: usize,
+    }
+
+    pub fn unit(_: ()) {}
+
+    pub trait HasAssoc {
+        type Out;
+    }
+
+    verin::verus! {
+        pub fn invariant(x: usize) -> usize {
+            x
+        }
+
+        // L65 & L33: bounded iterators with clause-named compound endpoints and adjacent blocks.
+        pub fn bounded_clause_endpoints(invariant: Bounds, decreases: [usize; 1], ensures: usize) -> [usize; 3] {
+            let mut a = 0usize;
+            for i in 0usize..invariant.upper {
+                a += 1;
+                if i >= 5 { break; }
+            }
+            let mut d = 0usize;
+            for i in 0usize..decreases[0] {
+                d += 1;
+                if i >= 5 { break; }
+            }
+            let mut e = 0usize;
+            for i in 0usize..ensures + 1 {
+                e += 1;
+                if i >= 5 { break; }
+            }
+            [a, d, e]
+        }
+
+        pub fn bounded_clause_calls() -> [usize; 2] {
+            let mut b = 0usize;
+            for i in 0usize..invariant(2) {
+                b += 1;
+                if i >= 5 { break; }
+            }
+            let mut c = 0usize;
+            for i in 0usize..invariant(0) {
+                c += 1;
+                if i >= 5 { break; }
+            }
+            [b, c]
+        }
+
+        pub fn adjacent_block_after_bounded_loop(invariant: usize) -> usize {
+            let mut n = 0usize;
+            for _ in 0usize..invariant {
+                n += 1;
+            }
+            {
+                n += 10;
+            }
+            n
+        }
+
+        // L29: trailing invariant comma followed by deref assignment or closure.
+        pub fn trailing_comma_assign_and_closure() -> [usize; 4] {
+            let mut n1 = 0usize;
+            let mut slot = ();
+            let dst = &mut slot;
+            for _ in 0usize..2 invariant true, {
+                n1 += 1;
+            }
+            *dst = loop {
+                n1 += 10;
+                break;
+            };
+
+            let mut n2 = 0usize;
+            for _ in 0usize..2 invariant true, {
+                n2 += 1;
+            }
+            || loop {
+                n2 += 10;
+                break;
+            };
+
+            let mut n3 = 0usize;
+            while n3 < 2 invariant true, {
+                n3 += 1;
+            }
+            *dst = loop {
+                n3 += 10;
+                break;
+            };
+
+            let mut n4 = 0usize;
+            loop invariant true, {
+                n4 += 1;
+                break;
+            }
+            || loop {
+                n4 += 10;
+                break;
+            };
+
+            [n1, n2, n3, n4]
+        }
+
+        // L59: bare operand named matches/is/forall/exists/choose followed by `if`.
+        pub fn bare_keyword_operands(
+            matches: bool,
+            is: bool,
+            forall: bool,
+            exists: bool,
+            choose: bool,
+        ) -> [usize; 5] {
+            let mut a = 0usize;
+            for _ in 0usize..2 invariant matches { a += 1; }
+            if true { a += 10; }
+
+            let mut b = 0usize;
+            while b < 2 invariant is { b += 1; }
+            if true { b += 10; }
+
+            let mut c = 0usize;
+            loop invariant forall { c += 1; if c == 2 { break; } }
+            if true { c += 10; }
+
+            let mut d = 0usize;
+            for _ in 0usize..2 invariant exists { d += 1; }
+            if true { d += 10; }
+
+            let mut e = 0usize;
+            while e < 2 invariant choose { e += 1; }
+            if true { e += 10; }
+
+            [a, b, c, d, e]
+        }
+
+        // L31 & L57: explicit unit proof positions and no-else `if` with semicolon/binding/arg.
+        pub fn explicit_unit_and_no_else_if(b: bool) -> u8 {
+            let () = { proof {} };
+            let _: () = { proof {} };
+            let f = || -> () { proof {} };
+            f();
+            match b {
+                true => match b {
+                    true => { proof {} },
+                    false => {},
+                },
+                false => {},
+            }
+            if b { proof {} };
+            let () = if b { proof {} };
+            unit(if b { proof {} });
+            if !b { proof {} } else if b { proof {} };
+            7
+        }
+
+        pub fn value_binding_proof_drops() {
+            let _p = { proof {} };
+        }
+
+        // L61: guarded `proof {}` pattern after compound scrutinees.
+        pub fn guarded_compound_scrutinees(p1: proof, p2: proof, p3: proof, p4: proof, c: bool) -> [u8; 4] {
+            let a = match if c { p1 } else { p1 } {
+                proof {} if c => 1,
+                _ => 0,
+            };
+            let b = match match c { true => p2, false => p2 } {
+                proof {} if c => 2,
+                _ => 0,
+            };
+            let d = match 'blk: loop { break 'blk p3; } {
+                proof {} if c => 3,
+                _ => 0,
+            };
+            let e = match { p4 } {
+                proof {} if c => 4,
+                _ => 0,
+            };
+            [a, b, d, e]
+        }
+
+        // L63: nonempty and unterminated empty proof blocks across all type-level const positions.
+        pub enum DiscFilled {
+            Ready = { proof { assert(true); } 7 },
+            Empty = { proof {} 8 },
+        }
+        pub struct TupleFilled(pub [u8; { proof { assert(true); } 7 }]);
+        pub struct TupleEmpty(pub [u8; { proof {} 7 }]);
+        pub struct NamedFilled {
+            pub raw: [u8; { proof { assert(true); } 7 }],
+        }
+        pub enum VariantFilled {
+            Raw([u8; { proof { assert(true); } 7 }]),
+        }
+        pub const CONST_FILLED: [u8; { proof { assert(true); } 7 }] = [0; { proof { assert(true); } 7 }];
+        pub struct ConstRow<const N: usize = { proof { assert(true); } 7 }>(pub [u8; N]);
+        impl ConstRow<{ proof { assert(true); } 7 }> {
+            pub fn check() -> usize { 7 }
+        }
+        impl HasAssoc for ConstRow<7> {
+            type Out = [u8; { proof { assert(true); } 7 }];
+        }
+        pub fn fn_positions_filled<T>(x: [u8; { proof { assert(true); } 7 }], y: T) -> [u8; { proof { assert(true); } 7 }]
+        where
+            T: Into<[u8; { proof { assert(true); } 7 }]>,
+        {
+            let _local: [u8; { proof { assert(true); } 7 }] = y.into();
+            x
+        }
+        pub fn named_ret_filled() -> (out: [u8; { proof { assert(true); } 7 }]) {
+            [0; 7]
+        }
+    }
+}
+
+#[test]
+fn verus_s16_d1_loops_erasure_and_type_const_proofs() {
+    use core::sync::atomic::Ordering;
+    use verus_s16_d1_loops_and_erasure as m;
+
+    assert_eq!(m::bounded_clause_endpoints(m::Bounds { upper: 2 }, [2], 1), [2, 2, 2]);
+    assert_eq!(m::bounded_clause_calls(), [2, 0]);
+    assert_eq!(m::adjacent_block_after_bounded_loop(2), 12);
+    assert_eq!(m::trailing_comma_assign_and_closure(), [12, 2, 12, 1]);
+    assert_eq!(m::bare_keyword_operands(true, true, true, true, true), [12, 12, 12, 12, 12]);
+    assert_eq!(m::explicit_unit_and_no_else_if(true), 7);
+    assert_eq!(m::explicit_unit_and_no_else_if(false), 7);
+
+    m::DROPS.store(0, Ordering::SeqCst);
+    m::value_binding_proof_drops();
+    assert_eq!(m::DROPS.load(Ordering::SeqCst), 1);
+
+    assert_eq!(
+        m::guarded_compound_scrutinees(m::proof {}, m::proof {}, m::proof {}, m::proof {}, true),
+        [1, 2, 3, 4],
+    );
+    assert_eq!(
+        m::guarded_compound_scrutinees(m::proof {}, m::proof {}, m::proof {}, m::proof {}, false),
+        [0, 0, 0, 0],
+    );
+
+    assert_eq!(m::DiscFilled::Ready as usize, 7);
+    assert_eq!(m::DiscFilled::Empty as usize, 8);
+    assert_eq!(m::TupleFilled([0; 7]).0.len(), 7);
+    assert_eq!(m::TupleEmpty([0; 7]).0.len(), 7);
+    assert_eq!(m::NamedFilled { raw: [0; 7] }.raw.len(), 7);
+    let m::VariantFilled::Raw(v) = m::VariantFilled::Raw([0; 7]);
+    assert_eq!(v.len(), 7);
+    assert_eq!(m::CONST_FILLED.len(), 7);
+    let r: m::ConstRow = m::ConstRow([0; 7]);
+    assert_eq!(r.0.len(), 7);
+    assert_eq!(m::ConstRow::<7>::check(), 7);
+    let assoc: <m::ConstRow<7> as m::HasAssoc>::Out = [0; 7];
+    assert_eq!(assoc.len(), 7);
+    assert_eq!(m::fn_positions_filled([0; 7], [0u8; 7]).len(), 7);
+    assert_eq!(m::named_ret_filled().len(), 7);
+}
