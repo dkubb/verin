@@ -64,10 +64,11 @@ tasks:
     - L49  | Generated names and proof consumers | A free callback inside a module named like its model can still rename a getter.
 
     Acceptance: All 7 getter/shim/raw-attr/string-fallback regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-C2
+  evidence: commit f4c4bb9; verus 1776 verified/0 err; verify 67 TCB/0 violations; coverage 100.00% (34255R/2394F/31753L/3152B); RTI PASS (closed_set::expand, model::expand, verus_emit::emit_model_verus); consumers+msrv+feature-matrix PASS
 - id: S16-D4
   title: Fix generic collection Clone bound parity and derive-alias verification docs
   description: |-
@@ -76,7 +77,7 @@ tasks:
     - L245 | Generated names and proof consumers after the S15–S21 plan | Generic collection Clone bounds can change which method runs after verification.
 
     Acceptance: Plain Rust and Verus agree on Clone dispatch for generic collections and composites; derive-alias scope documented; S16 sibling sweep clean; full gates pass.
-  status: pending
+  status: active
   assignee: antigravity://primary/1
   depends_on:
   - S16-D2
