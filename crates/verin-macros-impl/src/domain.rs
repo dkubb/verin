@@ -771,7 +771,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -826,7 +826,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -870,7 +870,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value exceeded the allowed inclusive maximum.
@@ -914,7 +914,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::IndexGate<#n> },
                 quote! {
                     /// Domain validation error returned when constructing this index.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Index was greater than or equal to the upper bound.

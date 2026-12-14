@@ -11,21 +11,72 @@ use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema}
 use crate::serde_emit::emit_closed_set_serde;
 use crate::verus_emit::{verus_anon_trait_imports, verus_ext_eq, verus_implies};
 
+fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, bool, crate::EmitControls)> {
+    if attr.is_empty() {
+        return Ok((false, false, crate::EmitControls::default()));
+    }
+    let cleaned = crate::parse_util::peel_outer_none_groups(attr.clone());
+    syn::parse::Parser::parse2(
+        |input: syn::parse::ParseStream<'_>| {
+            let mut no_proptest = false;
+            let mut spec_wire_bytes = false;
+            let mut controls = crate::EmitControls::default();
+            while !input.is_empty() {
+                let ident: syn::Ident = input.parse().map_err(|_| {
+                    syn::Error::new(
+                        proc_macro2::Span::call_site(),
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                    )
+                })?;
+                if ident == "no_proptest" {
+                    if no_proptest {
+                        return Err(syn::Error::new(
+                            ident.span(),
+                            "duplicate `no_proptest` clause in `#[verin::closed_set]`",
+                        ));
+                    }
+                    no_proptest = true;
+                } else if ident == "spec_wire_bytes" {
+                    if spec_wire_bytes {
+                        return Err(syn::Error::new(
+                            ident.span(),
+                            "duplicate `spec_wire_bytes` clause in `#[verin::closed_set]`",
+                        ));
+                    }
+                    spec_wire_bytes = true;
+                } else if !controls.parse_clause(&ident, input, "#[verin::closed_set]")? {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                    ));
+                }
+                if !input.is_empty() {
+                    let _comma: Token![,] = input.parse()?;
+                }
+            }
+            Ok((no_proptest, spec_wire_bytes, controls))
+        },
+        cleaned,
+    )
+}
+
 /// Expand `#[verin::closed_set]` on a unit-variant enum.
 ///
 /// Each variant defaults to its Rust identifier name on the wire unless
-/// overridden with a single `#[verin(wire = "...")]` attribute.
+/// overridden with a single `#[verin(wire = "...")]` attribute. Accepts
+/// optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`,
+/// `no_schemars`, and `schemars_cfg(...)` clauses.
 ///
 /// # Errors
 ///
-/// Returns a [`syn::Error`] if attribute arguments are passed, the item is not
-/// a generic-free enum of unit variants, a variant carries `#[cfg(...)]` or a
-/// malformed/duplicate `#[verin(wire = "...")]` clause, or two variants share
-/// the same wire name.
+/// Returns a [`syn::Error`] if unknown, duplicate, or conflicting attribute
+/// clauses are passed, the item is not a generic-free enum of unit variants, a
+/// variant collides with a generated inherent method or carries `#[cfg(...)]`
+/// or a malformed/duplicate `#[verin(wire = "...")]` clause, or two variants
+/// share the same wire name.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let (no_proptest, emit) =
-        crate::EmitControls::parse_attr_options(attr, "#[verin::closed_set]")?;
+    let (no_proptest, emit_inherent_spec_wire_bytes, emit) = parse_closed_set_options(attr)?;
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
     for attr in &item_enum.attrs {
@@ -195,9 +246,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let wire_method_vis = crate::verus_emit::open_spec_vis(vis);
     let has_spec_wire_bytes_variant =
         entries.iter().any(|(id, _)| crate::unraw_ident(id) == "spec_wire_bytes");
-    let spec_wire_bytes_method = if has_spec_wire_bytes_variant {
-        quote! {}
-    } else {
+    if emit_inherent_spec_wire_bytes && has_spec_wire_bytes_variant {
+        return Err(syn::Error::new(
+            item_enum.ident.span(),
+            "`#[verin::closed_set(spec_wire_bytes)]` cannot emit inherent `spec_wire_bytes` because a variant is named `spec_wire_bytes`; omit `spec_wire_bytes` and use `verin::verus_spec::VerusClosedSet::spec_wire_bytes`",
+        ));
+    }
+    let spec_wire_bytes_method = if emit_inherent_spec_wire_bytes {
         quote! {
             /// Canonical wire bytes for this variant in Verus specifications.
             #wire_method_vis spec fn spec_wire_bytes(self) -> ::verin::__private::vstd::seq::Seq<::core::primitive::u8> {
@@ -206,6 +261,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
             }
         }
+    } else {
+        quote! {}
     };
 
     Ok(quote! {
@@ -656,8 +713,22 @@ mod tests {
             assert!(pub_out.contains("\"red\""));
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));
-            assert!(pub_out.contains("pub open spec fn spec_wire_bytes"));
+            assert!(!pub_out.contains("pub open spec fn spec_wire_bytes"));
             assert!(pub_out.contains("pub const fn refined_index"));
+
+            let opt_in_out = expand(
+                &quote!(spec_wire_bytes),
+                quote!(
+                    pub enum ColorOptIn {
+                        #[verin(wire = "red")]
+                        Red,
+                        Blue,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(opt_in_out.contains("pub open spec fn spec_wire_bytes"));
 
             let colliding_wire_bytes_out = expand(
                 &quote!(),
@@ -673,6 +744,75 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(!colliding_wire_bytes_out.contains("pub open spec fn spec_wire_bytes"));
+            assert!(
+                expand(
+                    &quote!(spec_wire_bytes),
+                    quote!(
+                        pub enum WireCollision {
+                            #[verin(wire = "a")]
+                            spec_wire_bytes,
+                            #[verin(wire = "b")]
+                            Other,
+                        }
+                    ),
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(no_serde, no_serde),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    ),
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(spec_wire_bytes, spec_wire_bytes),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    )
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(no_proptest, no_proptest),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    )
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(123),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    )
+                )
+                .is_err()
+            );
+            assert!(
+                expand(
+                    &quote!(no_proptest spec_wire_bytes),
+                    quote!(
+                        pub enum E {
+                            A,
+                        }
+                    )
+                )
+                .is_err()
+            );
 
             let priv_out = expand(
                 &quote!(),
@@ -689,7 +829,7 @@ mod tests {
             assert!(priv_out.contains("closed spec fn view"));
 
             let crate_out = expand(
-                &quote!(),
+                &quote!(spec_wire_bytes),
                 quote!(
                     pub(crate) enum CrateSet {
                         #[r#verin(r#wire = "ax")]
@@ -1046,7 +1186,7 @@ mod proptests {
                 }
 
                 let gated_out = expand(
-                    &quote!(no_proptest, no_serde, schemars_cfg(feature = "schema")),
+                    &quote!(no_proptest, spec_wire_bytes, no_serde, schemars_cfg(feature = "schema")),
                     quote!(
                         #vis enum #name {
                             #[verin(wire = #wire_a)]
@@ -1058,6 +1198,7 @@ mod proptests {
                 .to_string();
                 prop_assert!(!gated_out.contains("Arbitrary for"));
                 prop_assert!(!gated_out.contains("Serialize for"));
+                prop_assert!(gated_out.contains("spec fn spec_wire_bytes"));
 
                 let pair_res = expand(
                     &quote!(),
@@ -1142,6 +1283,12 @@ mod proptests {
                 let name = format_ident!("Bad{suffix}");
                 for (attr, item) in [
                     (quote!(extra), quote!(pub enum #name { A })),
+                    (quote!(123), quote!(pub enum #name { A })),
+                    (quote!(no_proptest, no_proptest), quote!(pub enum #name { A })),
+                    (quote!(spec_wire_bytes, spec_wire_bytes), quote!(pub enum #name { A })),
+                    (quote!(no_proptest spec_wire_bytes), quote!(pub enum #name { A })),
+                    (quote!(no_serde, no_serde), quote!(pub enum #name { A })),
+                    (quote!(spec_wire_bytes), quote!(pub enum #name { spec_wire_bytes })),
                     (quote!(), quote!(fn #name() {})),
                     (quote!(), quote!(pub enum #name<T> { A })),
                     (quote!(), quote!(pub enum #name {})),

@@ -473,6 +473,44 @@ fn parse_verin_item_meta(meta: &syn::Meta, allowed: &[VerinItemMacro]) -> Option
     allowed.contains(&parsed).then_some(parsed)
 }
 
+fn is_canonical_default_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> = path.segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "Default",
+        [root, mid, leaf]
+            if matches!(root.as_str(), "core" | "std") && mid == "default" && leaf == "Default" =>
+        {
+            true
+        }
+        [root, prelude, edition, leaf]
+            if matches!(root.as_str(), "core" | "std")
+                && prelude == "prelude"
+                && matches!(
+                    edition.as_str(),
+                    "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024"
+                )
+                && leaf == "Default" =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> = path.segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "Deserialize",
+        [root, leaf]
+            if matches!(root.as_str(), "serde" | "serde_derive") && leaf == "Deserialize" =>
+        {
+            true
+        }
+        [root, mid, leaf] if root == "serde" && mid == "de" && leaf == "Deserialize" => true,
+        _ => false,
+    }
+}
+
 fn scan_meta_for_forbidden_derive(
     file: &str,
     item_ident: &syn::Ident,
@@ -488,11 +526,13 @@ fn scan_meta_for_forbidden_derive(
         let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
         if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
             for path in paths {
-                let trait_name = path.segments.last().map(|seg| ident_name(&seg.ident));
-                let forbidden = match trait_name.as_deref() {
-                    Some("Deserialize") => Some("Deserialize"),
-                    Some("Default") if verin_macro == VerinItemMacro::Model => Some("Default"),
-                    _ => None,
+                let forbidden = if is_canonical_deserialize_derive(&path) {
+                    Some("Deserialize")
+                } else if verin_macro == VerinItemMacro::Model && is_canonical_default_derive(&path)
+                {
+                    Some("Default")
+                } else {
+                    None
                 };
                 if let Some(trait_name) = forbidden {
                     let macro_name = verin_macro.as_str();
@@ -1370,6 +1410,26 @@ mod tests {
             ),
             (
                 "tests/plain_consumer/src/ex.rs",
+                "#[derive(core::default::Default)]\n#[verin::model]\npub struct OrderCore { qty: u8 }",
+                "`Default` derive placed above `#[verin::model]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[derive(::std::prelude::v1::Default)]\n#[verin::model]\npub struct OrderPrelude { qty: u8 }",
+                "`Default` derive placed above `#[verin::model]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[derive(serde_derive::Deserialize)]\n#[verin::domain(1..=10)]\npub struct DeCrate(u8);",
+                "`Deserialize` derive placed above `#[verin::domain]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
+                "#[derive(serde::de::Deserialize)]\n#[verin::closed_set]\npub enum DeMod { A }",
+                "`Deserialize` derive placed above `#[verin::closed_set]`",
+            ),
+            (
+                "tests/plain_consumer/src/ex.rs",
                 "#[cfg_attr(any(), verin::closed_set)]\n#[derive(serde::Deserialize)]\n#[verin::closed_set]\npub enum Concealed { Enabled }",
                 "`Deserialize` derive placed above `#[verin::closed_set]`",
             ),
@@ -1477,6 +1537,9 @@ mod proptests {
                         "use core::fmt::Debug as Dbg;\n",
                         "#[allow(dead_code)]\n#[other::attr]\n#[verin::closed_set]\n#[derive(Debug)]\npub enum Tier { Free }\n",
                         "#[derive(Debug, Default)]\n#[verin::domain(1..=10)]\npub struct Small(u8);\n",
+                        "#[derive(crate::tags::Default, crate::tags::Deserialize, ::Default, ::Deserialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize, fake::default::Default, core::other::Default, core::default::Other, fake::prelude::v1::Default, core::other::v1::Default, core::prelude::v2::Default, core::prelude::v1::Other)]\n#[verin::model]\npub struct AliasedModel { q: u8 }\n",
+                        "#[derive(crate::tags::Deserialize)]\n#[verin::domain(1..=10)]\npub struct AliasedDomain(u8);\n",
+                        "#[derive(crate::tags::Deserialize)]\n#[verin::closed_set]\npub enum AliasedSet { A }\n",
                         "#[cfg_attr(all(), allow(dead_code))]\n#[derive(Debug)]\n#[verin::model]\npub struct M { q: u8 }\n",
                         "#[derive(123)]\n#[cfg_attr(all(), 123)]\n#[verin::domain(1..=10)]\npub struct BadMeta(u8);\n",
                         "#[derive(Deserialize)]\n#[my_crate::domain]\npub struct Other;\n",
@@ -1566,6 +1629,10 @@ mod proptests {
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, derive(serde::Deserialize), verin::closed_set)]\npub enum CondSet { A }", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, cfg_attr(all(), derive(Deserialize)), verin::domain(1..=2))]\npub struct NestedCond(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Default)]\n#[verin::model]\npub struct M { a: u8 }", "`Default`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(core::default::Default)]\n#[verin::model]\npub struct Mc { a: u8 }", "`Default`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(::std::prelude::v1::Default)]\n#[verin::model]\npub struct Mp { a: u8 }", "`Default`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(serde_derive::Deserialize)]\n#[verin::domain(1..=2)]\npub struct Sd(u8);", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(serde::de::Deserialize)]\n#[verin::closed_set]\npub enum Sdm { A }", "`Deserialize`"),
                     ("src/bad_lex.rs", "pub fn f() { \"unclosed }", "failed to lex"),
                     ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),
                 ];

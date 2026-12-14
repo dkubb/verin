@@ -127,12 +127,14 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
     - `#[verin::closed_set]` (`CabinClass`, `InternalStatus`): `VerusClosedSet`,
       auto-generated index bijection, wire-byte injectivity, wire round-trip
       bijection proofs, and `TotalMap<CabinClass, u32>` panic-free lookup.
-      Under Verus, `#[verin::closed_set]` exposes the inherent proof method
-      `spec_wire_bytes(self)` (unless shadowed by a variant of that name),
-      matching `<Self as VerusClosedSet>::spec_wire_bytes(self)` at the enum's
-      visibility (`open`, `open(crate)`, `open(super)`, `open(in ...)`, or
-      module-private `closed`), so callers can always use either
-      `c.spec_wire_bytes()` or explicit trait qualification.
+      Under Verus, callers access wire bytes unambiguously through the public
+      `verin::verus_spec::VerusClosedSet` trait
+      (`<T as verin::verus_spec::VerusClosedSet>::spec_wire_bytes(c)`), avoiding
+      collisions with user callbacks or local traits named `spec_wire_bytes`;
+      opting into `#[verin::closed_set(spec_wire_bytes)]` also emits the
+      inherent forwarding method `c.spec_wire_bytes()` at the enum's visibility
+      (`open`, `open(crate)`, `open(super)`, `open(in ...)`, or module-private
+      `closed`).
     - `#[verin::model]` (Verus-eligible field constraints and/or
       `exec = ..., spec = ...` cross-field verified invariants with `try_new`,
       `try_new_all`, and `try_new_all_capped` on `EditSpan`, `BoundedSpan`,
@@ -140,11 +142,12 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `ModelSeal` against unvalidated construction). Under Verus, verified
       models expose inherent `spec_<field>(&self)` accessors and
       `spec_invariant(&self)` (automatically avoiding collisions with `Self::`,
-      `<T>::`, and local `UpperCamelCase::` associated callbacks; write
-      `<path::Alias>::method` when a multi-segment re-exported alias collides
-      with a generated getter or `spec_invariant`), and emit
-      `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a variant
-      or check callback uses those names.
+      `Owner::`, `self::Owner::`, `crate::Owner::`, and `<Alias>::` associated
+      callbacks without capitalization heuristics, so free functions in
+      uppercase modules such as `Helpers::spec_nz` never rename getters; write
+      `<Alias>::method` for local, non-ASCII, or re-exported type aliases), and
+      emit `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a
+      variant or callback on `<Model>Error` uses those names.
     - Every downstream function verifies with zero extra `requires` clauses.
       (`core::time::Duration` is an opaque `#[verifier::external_body]` type in
       `vstd` without an `as_nanos` specification, so `Duration`, IEEE-754
@@ -156,13 +159,19 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `#[core::derive(...)]`, `#[std::derive(...)]`,
       `#[core::prelude::{v1,rust_2015,rust_2018,rust_2021,rust_2024}::derive(...)]`,
       and `std::prelude::...` / leading-`::` / raw-ident spellings) with
-      canonical `Clone` / `Copy` paths (`Clone`, `core::clone::Clone`,
-      `std::clone::Clone`, `Copy`, `core::marker::Copy`, `std::marker::Copy`,
-      and `core`/`std` prelude edition paths). User-defined derive or trait
-      aliases (such as `fake::Clone` aliasing `Debug`) are left untouched so
-      plain Rust and Verus preserve identical trait sets. Generic collection
-      verified `Clone` impls also require `T: Clone` for every generic type
-      parameter `T`, matching Rust's built-in `#[derive(Clone)]` dispatch.
+      canonical `Clone` paths (`Clone`, `core::clone::Clone`,
+      `std::clone::Clone`, and `core`/`std` prelude edition paths). Every
+      stripped relative `Clone` path emits a compile-time trait-identity
+      witness that fails closed if `Clone` was shadowed by another derive (such
+      as `Debug`), preventing Verus from fabricating `Clone` or proving an
+      opposite dispatch result; only absolute `::core::marker::Copy` /
+      `::std::marker::Copy` (and absolute prelude `Copy`) paths suppress
+      verified `Clone` rewriting so shadowed relative `Copy` aliases never
+      break verified `Clone`. User-defined derive aliases (such as
+      `fake::Clone`) are left untouched so plain Rust and Verus preserve
+      identical trait sets. Generic collection verified `Clone` impls also
+      require `T: Clone` for every generic type parameter `T`, matching Rust's
+      built-in `#[derive(Clone)]` dispatch.
 
 ## Additional Assurance Layers
 

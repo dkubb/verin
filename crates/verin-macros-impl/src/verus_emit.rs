@@ -746,7 +746,8 @@ pub fn emit_numeric_verus(
         }
     };
 
-    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let verified_clone_impl = if emit_verified_clone {
         quote! {
             impl ::core::clone::Clone for #name {
@@ -867,6 +868,7 @@ pub fn emit_numeric_verus(
             const _: () = {
                 #anon_traits
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
@@ -960,7 +962,7 @@ pub fn emit_numeric_verus(
     }
 }
 
-fn is_canonical_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> bool {
+pub(crate) fn is_canonical_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> bool {
     let segs: Vec<String> = path.segments.iter().map(|s| crate::unraw_ident(&s.ident)).collect();
     match segs.as_slice() {
         [only] if path.leading_colon.is_none() => only == trait_name,
@@ -984,6 +986,28 @@ fn is_canonical_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> 
     }
 }
 
+fn is_absolute_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> bool {
+    path.leading_colon.is_some() && is_canonical_std_derive(path, module, trait_name)
+}
+
+fn emit_clone_derive_witness(relative_clones: &[syn::Path]) -> TokenStream {
+    if relative_clones.is_empty() {
+        return TokenStream::new();
+    }
+    quote! {
+        const _: () = {
+            struct __VerinCloneWitness;
+            impl ::core::clone::Clone for __VerinCloneWitness {
+                fn clone(&self) -> Self {
+                    Self
+                }
+            }
+            fn __verin_assert_clone<__VerinT: #(#relative_clones)+*>() {}
+            let _ = __verin_assert_clone::<__VerinCloneWitness>;
+        };
+    }
+}
+
 fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
     if crate::parse_util::classify_builtin_attr(attr.path())
         != crate::parse_util::BuiltinAttr::Derive
@@ -996,33 +1020,43 @@ fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
 }
 
 /// For Verus structs with `#[verifier::type_invariant]` that derive `Clone`
-/// without `Copy`, strip `Clone` from `#[derive(...)]` so Verus emitters can
-/// emit a Z3-verified `Clone` implementation invoking `use_type_invariant(self)`.
-fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
-    let mut has_copy = false;
+/// without an absolute `::core::marker::Copy` / `::std::marker::Copy`, strip
+/// `Clone` from `#[derive(...)]` so Verus emitters can emit a Z3-verified
+/// `Clone` implementation invoking `use_type_invariant(self)`. Any stripped
+/// relative `Clone` paths are returned so callers emit a compile-time
+/// trait-identity witness that fails closed if `Clone` was shadowed.
+fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool, Vec<syn::Path>) {
+    let mut has_absolute_copy = false;
     let mut has_clone = false;
     for attr in attrs {
         if let Some(paths) = derive_paths(attr) {
             for path in paths {
-                if is_canonical_std_derive(&path, "marker", "Copy") {
-                    has_copy = true;
+                if is_absolute_std_derive(&path, "marker", "Copy") {
+                    has_absolute_copy = true;
                 } else if is_canonical_std_derive(&path, "clone", "Clone") {
                     has_clone = true;
                 }
             }
         }
     }
-    if has_copy || !has_clone {
-        return (attrs.to_vec(), false);
+    if has_absolute_copy || !has_clone {
+        return (attrs.to_vec(), false, Vec::new());
     }
 
     let mut out = Vec::with_capacity(attrs.len());
+    let mut relative_clones = Vec::new();
     for attr in attrs {
         if let Some(paths) = derive_paths(attr) {
-            let kept: Vec<syn::Path> = paths
-                .into_iter()
-                .filter(|p| !is_canonical_std_derive(p, "clone", "Clone"))
-                .collect();
+            let mut kept = Vec::new();
+            for path in paths {
+                if is_canonical_std_derive(&path, "clone", "Clone") {
+                    if path.leading_colon.is_none() {
+                        relative_clones.push(path);
+                    }
+                } else {
+                    kept.push(path);
+                }
+            }
             if !kept.is_empty() {
                 let derive_path = attr.path();
                 out.push(syn::parse_quote!(#[#derive_path(#(#kept),*)]));
@@ -1031,7 +1065,7 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool) {
             out.push(attr.clone());
         }
     }
-    (out, true)
+    (out, true, relative_clones)
 }
 
 /// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
@@ -1089,6 +1123,28 @@ pub(crate) fn collect_token_idents(
     }
 }
 
+fn is_direct_owner_receiver(items: &[TokenTree], head_idx: usize, self_raw: &str) -> bool {
+    let TokenTree::Ident(head) = &items[head_idx] else {
+        return false;
+    };
+    let head_raw = crate::unraw_ident(head);
+    let preceded_by_colon =
+        head_idx > 0 && matches!(&items[head_idx - 1], TokenTree::Punct(p) if p.as_char() == ':');
+    if !preceded_by_colon {
+        return head_raw == "Self" || head_raw == self_raw;
+    }
+    head_raw == self_raw
+        && head_idx >= 3
+        && matches!(
+            (&items[head_idx - 3], &items[head_idx - 2]),
+            (TokenTree::Ident(root), TokenTree::Punct(c1))
+                if matches!(crate::unraw_ident(root).as_str(), "self" | "crate")
+                    && c1.as_char() == ':'
+        )
+        && !(head_idx >= 4
+            && matches!(&items[head_idx - 4], TokenTree::Punct(p) if p.as_char() == ':'))
+}
+
 pub(crate) fn collect_self_method_idents(
     tokens: TokenStream,
     self_name: &Ident,
@@ -1098,21 +1154,17 @@ pub(crate) fn collect_self_method_idents(
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < items.len() {
-        let preceded_by_colon =
-            i > 0 && matches!(&items[i - 1], TokenTree::Punct(p) if p.as_char() == ':');
         if let (
-            Some(TokenTree::Ident(head)),
             Some(TokenTree::Punct(c1)),
             Some(TokenTree::Punct(c2)),
             Some(TokenTree::Ident(method)),
-        ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
+        ) = (items.get(i + 1), items.get(i + 2), items.get(i + 3))
         {
-            if !preceded_by_colon && c1.as_char() == ':' && c2.as_char() == ':' {
-                let head_raw = crate::unraw_ident(head);
-                let is_upper = head_raw.starts_with(|c: char| c.is_ascii_uppercase());
-                if head_raw == self_raw || is_upper {
-                    out.insert(crate::unraw_ident(method));
-                }
+            if c1.as_char() == ':'
+                && c2.as_char() == ':'
+                && is_direct_owner_receiver(&items, i, &self_raw)
+            {
+                out.insert(crate::unraw_ident(method));
             }
         }
         if let (
@@ -1217,7 +1269,7 @@ pub fn emit_model_verus(
     method_reserved.insert(crate::unraw_ident(&spec_inv_ident));
     let mut all_reserved = reserved.clone();
     all_reserved.extend(method_reserved);
-    let type_inv_ident = crate::model::fresh_local("verin_type_invariant", &all_reserved);
+    let type_inv_ident = crate::fresh_hygienic_ident("__verin_type_invariant", &all_reserved);
     all_reserved.insert(crate::unraw_ident(&type_inv_ident));
     let err_tag_fn = crate::model::fresh_local("__verin_spec_err_tag", &all_reserved);
     all_reserved.insert(crate::unraw_ident(&err_tag_fn));
@@ -1271,7 +1323,9 @@ pub fn emit_model_verus(
         )
     };
 
-    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let (verus_struct_attrs, emit_verified_clone, relative_clones) =
+        strip_non_copy_clone_derive(struct_attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let open_vis = open_spec_vis(vis);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
@@ -1455,12 +1509,17 @@ pub fn emit_model_verus(
         })
         .collect();
 
-    let has_err_tag_variant =
-        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_err_tag")
-            || reserved.contains("spec_err_tag");
-    let has_expected_tags_variant =
-        checks.iter().any(|c| crate::unraw_ident(c.variant) == "spec_expected_err_tags")
-            || reserved.contains("spec_expected_err_tags");
+    let mut err_reserved = std::collections::BTreeSet::new();
+    for f in field_checks {
+        err_reserved.insert(crate::unraw_ident(&f.variant));
+    }
+    for c in checks {
+        err_reserved.insert(crate::unraw_ident(c.variant));
+        collect_self_method_idents(c.exec_expr.clone(), err_name, &mut err_reserved);
+        collect_self_method_idents(c.spec_expr.clone(), err_name, &mut err_reserved);
+    }
+    let has_err_tag_variant = err_reserved.contains("spec_err_tag");
+    let has_expected_tags_variant = err_reserved.contains("spec_expected_err_tags");
     let err_tag_shim = if has_err_tag_variant {
         quote! {}
     } else {
@@ -1548,6 +1607,7 @@ pub fn emit_model_verus(
             const _: () = {
                 #anon_traits
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     #[verifier::opaque]
@@ -1859,7 +1919,9 @@ pub fn emit_composite_model_verus(
     let verus_masks = crate::emit_local_masks(&mask_idents);
 
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
-    let (verus_struct_attrs, emit_verified_clone) = strip_non_copy_clone_derive(struct_attrs);
+    let (verus_struct_attrs, emit_verified_clone, relative_clones) =
+        strip_non_copy_clone_derive(struct_attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
     } else {
@@ -1954,6 +2016,7 @@ pub fn emit_composite_model_verus(
             const _: () = {
                 #anon_traits
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
@@ -2031,7 +2094,8 @@ pub fn emit_str_verus(
 ) -> TokenStream {
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
-    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let inner_pred_ty = match post_pred_ty {
         Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
         None => user_pred_ty.clone(),
@@ -2144,7 +2208,7 @@ pub fn emit_str_verus(
         (
             quote! {
                 /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
                 #[repr(transparent)]
                 #vis struct #ref_name<'a>(
                     ::verin::Refined<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>,
@@ -2249,6 +2313,7 @@ pub fn emit_str_verus(
                 #[allow(unused_imports)]
                 use ::verin::__private::vstd::string::StringSliceAdditionalSpecFns as _;
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
@@ -2364,7 +2429,8 @@ pub fn emit_vec_verus(
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
-    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let mut reserved = std::collections::BTreeSet::new();
@@ -2756,6 +2822,7 @@ pub fn emit_vec_verus(
             const _: () = {
                 #anon_traits
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
@@ -2855,7 +2922,8 @@ pub fn emit_map_verus(
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
-    let (verus_attrs, emit_verified_clone) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let min_const = min.const_usize_arg(name);
     let max_const = max.const_usize_arg(name);
     let min_expr = min.verus_usize_expr(name);
@@ -2952,6 +3020,7 @@ pub fn emit_map_verus(
             const _: () = {
                 #anon_traits
                 #verus_masks
+                #clone_witness
 
                 ::verin::__private::verus! {
                     impl #impl_generics ::verin::__private::vstd::view::View for #name #ty_generics #struct_where {
@@ -3105,10 +3174,14 @@ mod tests {
                     free_spec(
                         Self::spec_a,
                         Order::spec_b,
-                        Alias::r#spec_alias,
+                        self::Order::spec_self_owner,
+                        crate::Order::r#spec_crate_owner,
                         <Self>::spec_angle_self,
                         <crate::bridge::ReExport>::spec_angle_reexport,
-                        crate::Order::r#spec_mod,
+                        <Älias>::spec_unicode_alias,
+                        Helpers::spec_upper_mod,
+                        outer::Order::spec_nested_mod,
+                        ::crate::Order::spec_abs_crate,
                         crate::spec_free,
                         super::spec_parent,
                         helpers::spec_helper,
@@ -3127,12 +3200,16 @@ mod tests {
             );
             assert!(out.contains("spec_a"));
             assert!(out.contains("spec_b"));
-            assert!(out.contains("spec_alias"));
+            assert!(out.contains("spec_self_owner"));
+            assert!(out.contains("spec_crate_owner"));
             assert!(out.contains("spec_angle_self"));
             assert!(out.contains("spec_angle_reexport"));
+            assert!(out.contains("spec_unicode_alias"));
             assert!(out.contains("spec_nested"));
             assert!(!out.contains("free_spec"));
-            assert!(!out.contains("spec_mod"));
+            assert!(!out.contains("spec_upper_mod"));
+            assert!(!out.contains("spec_nested_mod"));
+            assert!(!out.contains("spec_abs_crate"));
             assert!(!out.contains("spec_free"));
             assert!(!out.contains("spec_parent"));
             assert!(!out.contains("spec_helper"));
@@ -3141,17 +3218,24 @@ mod tests {
             assert!(!out.contains("spec_not_gt"));
             assert!(!out.contains("spec_not_c1"));
             assert!(!out.contains("spec_not_c2"));
-            assert_eq!(out.len(), 6);
+            assert_eq!(out.len(), 8);
 
             let lower_owner = format_ident!("order");
             let mut lower_out = BTreeSet::new();
             collect_self_method_idents(
-                quote!(>::spec_lead, order::spec_low),
+                quote!(::order::spec_abs_lead),
+                &lower_owner,
+                &mut lower_out,
+            );
+            collect_self_method_idents(
+                quote!(>::spec_lead, order::spec_low, self + : order::spec_single_colon),
                 &lower_owner,
                 &mut lower_out,
             );
             assert!(lower_out.contains("spec_lead"));
             assert!(lower_out.contains("spec_low"));
+            assert!(!lower_out.contains("spec_abs_lead"));
+            assert!(!lower_out.contains("spec_single_colon"));
         }
     }
 
@@ -3163,26 +3247,51 @@ mod tests {
             for attr in [
                 syn::parse_quote!(#[derive(Clone)]),
                 syn::parse_quote!(#[derive(core::clone::Clone)]),
-                syn::parse_quote!(#[derive(::std::clone::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::v1::Clone)]),
                 syn::parse_quote!(#[derive(std::prelude::rust_2015::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::rust_2018::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::rust_2021::Clone)]),
                 syn::parse_quote!(#[derive(std::prelude::rust_2024::Clone)]),
             ] {
-                let (kept, emit) = strip_non_copy_clone_derive(&[attr]);
+                let (kept, emit, rel) = strip_non_copy_clone_derive(&[attr]);
                 assert!(emit);
                 assert_eq!(kept.len(), 0);
+                assert_eq!(rel.len(), 1);
             }
 
-            for copy_attr in [
-                syn::parse_quote!(#[derive(Clone, Copy)]),
-                syn::parse_quote!(#[derive(Clone, core::marker::Copy)]),
-                syn::parse_quote!(#[derive(Clone, ::std::marker::Copy)]),
-                syn::parse_quote!(#[derive(Clone, core::prelude::v1::Copy)]),
+            for abs_clone in [
+                syn::parse_quote!(#[derive(::std::clone::Clone)]),
+                syn::parse_quote!(#[derive(::core::clone::Clone)]),
+                syn::parse_quote!(#[derive(::core::prelude::v1::Clone)]),
             ] {
-                let (_, emit) = strip_non_copy_clone_derive(&[copy_attr]);
+                let (kept, emit, rel) = strip_non_copy_clone_derive(&[abs_clone]);
+                assert!(emit);
+                assert_eq!(kept.len(), 0);
+                assert_eq!(rel.len(), 0);
+            }
+
+            for abs_copy_attr in [
+                syn::parse_quote!(#[derive(Clone, ::core::marker::Copy)]),
+                syn::parse_quote!(#[derive(Clone, ::std::marker::Copy)]),
+                syn::parse_quote!(#[derive(Clone, ::core::prelude::v1::Copy)]),
+                syn::parse_quote!(#[derive(::core::clone::Clone, ::std::prelude::rust_2024::Copy)]),
+            ] {
+                let (_, emit, rel) = strip_non_copy_clone_derive(&[abs_copy_attr]);
                 assert!(!emit);
+                assert_eq!(rel.len(), 0);
+            }
+
+            // Relative `Copy` paths (which may be shadowed by `Debug`/`PartialOrd`) do NOT
+            // suppress verified `Clone`, and stay on `#[derive(...)]`.
+            for rel_copy_attr in [
+                syn::parse_quote!(#[derive(Clone, Copy)]),
+                syn::parse_quote!(#[derive(::core::clone::Clone, core::marker::Copy)]),
+                syn::parse_quote!(#[derive(::core::clone::Clone, std::prelude::v1::Copy)]),
+                syn::parse_quote!(#[derive(fake::Copy, Clone)]),
+            ] {
+                let (kept, emit, _) = strip_non_copy_clone_derive(&[rel_copy_attr]);
+                assert!(emit);
+                assert_eq!(kept.len(), 1);
             }
 
             // Aliased/non-canonical `Clone` or `Copy` paths must NOT trigger stripping or suppression.
@@ -3197,16 +3306,12 @@ mod tests {
                 syn::parse_quote!(#[derive(core::prelude::v2::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::v1::Debug)]),
             ] {
-                let (kept, emit) = strip_non_copy_clone_derive(std::slice::from_ref(&fake_clone));
+                let (kept, emit, rel) =
+                    strip_non_copy_clone_derive(std::slice::from_ref(&fake_clone));
                 assert!(!emit, "must not strip non-canonical derive: {fake_clone:?}");
                 assert_eq!(kept.len(), 1);
+                assert_eq!(rel.len(), 0);
             }
-
-            // Non-canonical `fake::Copy` alongside canonical `Clone` still emits verified `Clone`.
-            let (kept, emit) =
-                strip_non_copy_clone_derive(&[syn::parse_quote!(#[derive(fake::Copy, Clone)])]);
-            assert!(emit);
-            assert_eq!(kept.len(), 1);
         }
     }
 
@@ -3617,7 +3722,7 @@ mod tests {
             ];
             let attrs_clone_only: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(Clone)])];
             let attrs_copy_clone: Vec<syn::Attribute> =
-                vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                vec![syn::parse_quote!(#[derive(::core::marker::Copy, Clone)])];
             let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
             let within_out = emit_numeric_verus(
@@ -3678,7 +3783,7 @@ mod tests {
             .to_string();
             assert!(!at_most_unsigned_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(!at_most_unsigned_out.contains("pub fn widen < __VerinElem"));
-            assert!(at_most_unsigned_out.contains("derive (Copy , Clone)"));
+            assert!(at_most_unsigned_out.contains("derive (:: core :: marker :: Copy , Clone)"));
             assert!(at_most_unsigned_out.contains("0 <="));
 
             let at_most_signed_out = emit_numeric_verus(
@@ -3902,7 +4007,7 @@ mod tests {
             let ty_b: syn::Type = syn::parse_quote!(LocalSeq);
 
             let copy_attrs: Vec<syn::Attribute> =
-                vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
+                vec![syn::parse_quote!(#[derive(Debug, Clone, ::core::marker::Copy)])];
             let single = emit_composite_model_verus(
                 &vis,
                 &name,
@@ -3994,7 +4099,7 @@ mod tests {
             let attrs_debug_clone: Vec<syn::Attribute> =
                 vec![syn::parse_quote!(#[derive(Debug, Clone)])];
             let attrs_copy_clone: Vec<syn::Attribute> =
-                vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                vec![syn::parse_quote!(#[derive(::core::marker::Copy, Clone)])];
             let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
             let seal_ident = format_ident!("__verin_model_seal");
@@ -4108,7 +4213,7 @@ mod tests {
             )
             .to_string();
             assert!(!copy_out.contains("impl :: core :: clone :: Clone for Span"));
-            assert!(copy_out.contains("derive (Copy , Clone)"));
+            assert!(copy_out.contains("derive (:: core :: marker :: Copy , Clone)"));
             assert!(
                 !copy_out.contains(
                     "if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"
@@ -4251,7 +4356,10 @@ mod tests {
             assert!(!one_out.contains("pub open spec fn spec_err_tag"));
             assert!(one_out.contains("pub open spec fn spec_expected_err_tags"));
 
-            // Callbacks referencing `spec_err_tag` or `spec_expected_err_tags` omit those shims too.
+            // Callbacks on `SpanError` referencing `spec_err_tag` or `spec_expected_err_tags` omit
+            // those shims; angle-qualified / crate-qualified `Span` callbacks rename `spec_invariant`,
+            // while uppercase free-module callbacks (`Helpers::...`) keep getters intact, and model
+            // fields named `spec_err_tag` never hide `SpanError::spec_err_tag`.
             let cb_tag_v = format_ident!("BadTag");
             let cb_exp_v = format_ident!("BadExp");
             let cb_coll_checks = [
@@ -4262,8 +4370,8 @@ mod tests {
                 },
                 ModelVerusCheck {
                     variant: &cb_exp_v,
-                    exec_expr: &quote!(Alias::spec_invariant),
-                    spec_expr: &quote!(crate::bridge::ReExport::verin_type_invariant),
+                    exec_expr: &quote!(crate::Span::spec_invariant),
+                    spec_expr: &quote!(Helpers::spec_nz),
                 },
             ];
             let cb_coll_out = emit_model_verus(
@@ -4283,7 +4391,37 @@ mod tests {
             .to_string();
             assert!(!cb_coll_out.contains("impl SpanError"));
             assert!(cb_coll_out.contains("pub open spec fn spec_invariant_"));
-            assert!(cb_coll_out.contains("spec fn verin_type_invariant_"));
+            assert!(cb_coll_out.contains("spec fn __verin_type_invariant"));
+
+            let field_named_err_tag = format_ident!("spec_err_tag");
+            let clean_err_tag = [quote!(spec_err_tag: usize)];
+            let field_err_tag_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &clean_err_tag,
+                std::slice::from_ref(&field_named_err_tag),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &[ModelVerusField {
+                    variant: format_ident!("SpecErrTag"),
+                    spec_on_self: quote!(self.spec_err_tag >= 1),
+                    spec_on_getter: quote!(self.spec_spec_err_tag() >= 1),
+                    spec_on_arg: quote!(__verin_arg_0 >= 1),
+                    exec_fast: quote!(if __verin_arg_0 < 1 {
+                        return Err(SpanError::SpecErrTag(()));
+                    }),
+                    exec_all: quote!(if __verin_arg_0 < 1 {}),
+                    requires: None,
+                }],
+                &[],
+                &quote!(usize),
+                &quote!(self.spec_err_tag),
+            )
+            .to_string();
+            assert!(field_err_tag_out.contains("pub open spec fn spec_err_tag"));
+            assert!(field_err_tag_out.contains("pub open spec fn spec_expected_err_tags"));
 
             // Inert tool attributes (`rustfmt::derive(Clone)`, `rustfmt::derive(Copy)`) never
             // invent or suppress verified `Clone`, while qualified `core::prelude::v1::derive` does.
@@ -5294,7 +5432,7 @@ mod proptests {
                 let attrs_clone_only: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Clone)])];
                 let attrs_copy_clone: Vec<syn::Attribute> =
-                    vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                    vec![syn::parse_quote!(#[derive(::core::marker::Copy, Clone)])];
                 let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
                 let w = emit_numeric_verus(
@@ -5407,7 +5545,7 @@ mod proptests {
                 .to_string();
                 prop_assert!(!am_u.contains(&expected_clone));
                 prop_assert!(!am_u.contains("pub fn widen < __VerinElem"));
-                prop_assert!(am_u.contains("derive (Copy , Clone)"));
+                prop_assert!(am_u.contains("derive (:: core :: marker :: Copy , Clone)"));
                 prop_assert!(am_u.contains("0 <="));
 
                 let am_i = emit_numeric_verus(
@@ -5511,7 +5649,7 @@ mod proptests {
                 let ty_a: syn::Type = syn::parse_quote!(ProducerId);
                 let ty_b: syn::Type = syn::parse_quote!(LocalSeq);
                 let attrs: Vec<syn::Attribute> = if is_copy {
-                    vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])]
+                    vec![syn::parse_quote!(#[derive(Debug, Clone, ::core::marker::Copy)])]
                 } else {
                     vec![syn::parse_quote!(#[derive(Debug, Clone)])]
                 };
@@ -5601,7 +5739,7 @@ mod proptests {
                 let attrs_debug_clone: Vec<syn::Attribute> =
                     vec![syn::parse_quote!(#[derive(Debug, Clone)])];
                 let attrs_copy_clone: Vec<syn::Attribute> =
-                    vec![syn::parse_quote!(#[derive(Copy, Clone)])];
+                    vec![syn::parse_quote!(#[derive(::core::marker::Copy, Clone)])];
                 let attrs_non_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[derive(123)])];
 
                 let seal_ident = format_ident!("__verin_model_seal");
@@ -5702,11 +5840,19 @@ mod proptests {
                 prop_assert!(one_coll_out.contains("open spec fn spec_expected_err_tags"));
 
                 let cb_tag_v = format_ident!("CbTag{suffix}");
-                let cb_coll_checks = [ModelVerusCheck {
-                    variant: &cb_tag_v,
-                    exec_expr: &quote!(#err_name::spec_err_tag),
-                    spec_expr: &quote!(#err_name::spec_expected_err_tags),
-                }];
+                let cb_inv_v = format_ident!("CbInv{suffix}");
+                let cb_coll_checks = [
+                    ModelVerusCheck {
+                        variant: &cb_tag_v,
+                        exec_expr: &quote!(#err_name::spec_err_tag),
+                        spec_expr: &quote!(#err_name::spec_expected_err_tags),
+                    },
+                    ModelVerusCheck {
+                        variant: &cb_inv_v,
+                        exec_expr: &quote!(crate::#name::spec_invariant),
+                        spec_expr: &quote!(Helpers::spec_nz),
+                    },
+                ];
                 let cb_coll_out = emit_model_verus(
                     &vis,
                     &name,
@@ -5723,6 +5869,8 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!cb_coll_out.contains(&expected_err_impl));
+                prop_assert!(cb_coll_out.contains("open spec fn spec_invariant_"));
+                prop_assert!(s_out.contains("__VerinCloneWitness"));
                 prop_assert!(s_out.contains("__verin_push_step (& mut __verin_collector ,"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
@@ -5778,7 +5926,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(!c_out.contains("impl :: core :: clone :: Clone"));
-                prop_assert!(c_out.contains("derive (Copy , Clone)"));
+                prop_assert!(c_out.contains("derive (:: core :: marker :: Copy , Clone)"));
                 prop_assert!(!c_out.contains("if :: verin :: ValidationCollector :: is_empty (& __verin_collector)"));
 
                 let n_out = emit_model_verus(

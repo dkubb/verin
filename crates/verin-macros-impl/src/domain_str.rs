@@ -1318,9 +1318,9 @@ pub fn expand_string_domain_with_emit(
     };
 
     let err_derives = if has_custom && !args.error_copy {
-        quote!(#[derive(Debug, Clone, PartialEq, Eq)])
+        quote!(#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)])
     } else {
-        quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)])
+        quote!(#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)])
     };
 
     let verus_norm_fns: Option<Vec<(TokenStream, TokenStream)>> = match &norm_plan {
@@ -1407,7 +1407,7 @@ pub fn expand_string_domain_with_emit(
             };
         let plain_borrowed_struct_and_impl = quote! {
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
             #[repr(transparent)]
             #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
 
@@ -2254,7 +2254,7 @@ mod tests {
             assert!(full.contains("pub struct CodeRef < 'a >"));
             assert!(full.contains("pub fn as_domain_ref"));
             assert!(full.contains(
-                "# [derive (Debug , Clone , PartialEq , Eq)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
             #[cfg(feature = "serde")]
             {
@@ -2527,7 +2527,7 @@ mod tests {
             assert!(!either.contains("try_new_normalized"));
             assert!(!either.contains("as_domain_ref"));
             assert!(either.contains(
-                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
             #[cfg(feature = "serde")]
             {
@@ -2558,7 +2558,7 @@ mod tests {
             assert!(!no_prop.contains("Arbitrary for Code"));
             assert!(!no_prop.contains("try_new_normalized"));
             assert!(no_prop.contains(
-                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
 
             let plain_arb = expand_string_domain(
@@ -2581,7 +2581,7 @@ mod tests {
             assert!(!plain_arb.contains("try_new_normalized"));
             assert!(!plain_arb.contains("as_domain_ref"));
             assert!(plain_arb.contains(
-                "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
             #[cfg(feature = "serde")]
             {
@@ -3705,10 +3705,10 @@ mod proptests {
                 let expected_each_char_schema =
                     format!("< {expected_each_char} as :: verin :: StrSchemaOf > :: str_schema ()");
                 let non_copy_err = format!(
-                    "# [derive (Debug , Clone , PartialEq , Eq)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
+                    "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
                 );
                 let copy_err = format!(
-                    "# [derive (Debug , Clone , Copy , PartialEq , Eq , Hash)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
+                    "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
                 );
 
                 let expected_len_chars = format!("LenChars < {min}usize , {max_chars}usize >");

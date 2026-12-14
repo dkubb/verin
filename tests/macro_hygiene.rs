@@ -2926,3 +2926,136 @@ mod s17_a_hygiene_and_singleton_wire_regressions {
         assert!(MacroConstParamIndex::try_new(8).is_err());
     }
 }
+
+/// S16-E3: caller imports aliasing `Clone`/`Copy`/`Default`/`Deserialize` must
+/// not corrupt generated error/helper derives or reject aliased derives.
+mod s16_e3_derive_alias_hygiene {
+    mod error_derives_under_shadowed_clone_and_copy {
+        #![allow(dead_code, unused_imports)]
+
+        use core::cmp::PartialOrd as Copy;
+        use core::fmt::Debug as Clone;
+
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        pub struct ShadowModel {
+            #[verin(1..=9)]
+            n: u8,
+        }
+
+        #[verin::domain(1..=9, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowNum(u8);
+
+        #[verin::domain(bytes(1..=8), borrowed = ShadowStrRef, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowStr(String);
+
+        fn key_u8(x: &u8) -> &u8 {
+            x
+        }
+
+        #[verin::domain(len(1..=4), distinct_by(key_u8), no_serde, no_schemars, no_proptest)]
+        pub struct ShadowVec(Vec<u8>);
+
+        #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+        pub struct ShadowMap(std::collections::BTreeMap<u8, u8>);
+
+        #[verin::domain(1ms..=5s, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowDur(core::time::Duration);
+
+        #[verin::domain(finite, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowFloat(f64);
+
+        #[verin::domain(0.0..=1.0, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowFloatRange(f64);
+
+        #[cfg(feature = "decimal")]
+        #[verin::domain(0.01..=10.00, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowDec(rust_decimal::Decimal);
+
+        #[cfg(feature = "url")]
+        #[verin::domain(http_url, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowUrl(url::Url);
+
+        #[cfg(feature = "uuid")]
+        #[verin::domain(uuid_v4, no_serde, no_schemars, no_proptest)]
+        pub struct ShadowUuid(uuid::Uuid);
+
+        pub fn exercise() {
+            assert!(ShadowModel::try_new(1).is_ok());
+            assert!(ShadowModel::try_new(0).is_err());
+            assert!(ShadowNum::try_new(1).is_ok());
+            assert!(ShadowStr::try_new("ok".to_owned()).is_ok());
+            assert!(ShadowStrRef::try_new("ok").is_ok());
+            assert!(ShadowVec::try_new(vec![1, 2]).is_ok());
+            assert!(ShadowVec::try_new(vec![1, 1]).is_err());
+            assert!(ShadowMap::try_new([(1, 2)].into_iter().collect()).is_ok());
+            assert!(ShadowDur::try_new(core::time::Duration::from_millis(2)).is_ok());
+            assert!(ShadowFloat::try_new(1.5).is_ok());
+            assert!(ShadowFloatRange::try_new(0.5).is_ok());
+            #[cfg(feature = "decimal")]
+            assert!(ShadowDec::try_new(rust_decimal::Decimal::ONE).is_ok());
+            #[cfg(feature = "url")]
+            assert!(ShadowUrl::try_new(url::Url::parse("https://example.com").unwrap()).is_ok());
+            #[cfg(feature = "uuid")]
+            assert!(
+                ShadowUuid::try_new(uuid::Uuid::from_bytes([
+                    0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 0,
+                ]))
+                .is_ok()
+            );
+        }
+    }
+
+    mod tags {
+        pub use core::fmt::Debug as Default;
+        pub use core::hash::Hash as Deserialize;
+    }
+
+    #[verin::model(no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, PartialEq, Eq)]
+    pub struct AliasedModel {
+        #[verin(1..=5)]
+        n: u8,
+    }
+
+    #[verin::domain(1..=5, no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, Copy, PartialEq, Eq)]
+    pub struct AliasedNum(u8);
+
+    #[verin::domain(bytes(1..=5), no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, PartialEq, Eq)]
+    pub struct AliasedStr(String);
+
+    #[verin::domain(len(1..=4), no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, PartialEq, Eq)]
+    pub struct AliasedVec(Vec<u8>);
+
+    #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, PartialEq, Eq)]
+    pub struct AliasedMap(std::collections::BTreeMap<u8, u8>);
+
+    #[verin::closed_set(no_serde, no_schemars, no_proptest)]
+    #[derive(self::tags::Default, self::tags::Deserialize, Clone, Copy, PartialEq, Eq)]
+    pub enum AliasedSet {
+        Good,
+        Bad,
+    }
+
+    fn require_debug<T: core::fmt::Debug>() {}
+
+    #[test]
+    fn shadowed_error_derives_and_aliased_default_or_deserialize_compile() {
+        error_derives_under_shadowed_clone_and_copy::exercise();
+        require_debug::<AliasedModel>();
+        require_debug::<AliasedNum>();
+        require_debug::<AliasedStr>();
+        require_debug::<AliasedVec>();
+        require_debug::<AliasedMap>();
+        require_debug::<AliasedSet>();
+        assert!(AliasedModel::try_new(2).is_ok());
+        assert!(AliasedNum::try_new(2).is_ok());
+        assert!(AliasedStr::try_new("ok".to_owned()).is_ok());
+        assert!(AliasedVec::try_new(vec![1]).is_ok());
+        assert!(AliasedMap::try_new([(1, 2)].into_iter().collect()).is_ok());
+        assert_eq!(AliasedSet::parse("Good").unwrap(), AliasedSet::Good);
+    }
+}

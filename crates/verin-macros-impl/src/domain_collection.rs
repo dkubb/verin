@@ -269,7 +269,7 @@ pub fn expand_collection_domain_with_emit(
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
 
                 /// Domain validation error returned when constructing this map.
-                #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                 #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Map entry count fell outside the allowed range.
@@ -467,7 +467,7 @@ fn build_distinct_tokens(
             };
             helper_items.push(quote! {
                 #[doc(hidden)]
-                #[derive(Debug, Clone, Copy)]
+                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy)]
                 #[allow(clippy::exhaustive_structs)]
                 #vis struct #checker_ident;
 
@@ -916,7 +916,7 @@ fn expand_vec_domain(
 
     let err_enum_decl = quote! {
         /// Domain validation error returned when constructing or mutating this collection.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*

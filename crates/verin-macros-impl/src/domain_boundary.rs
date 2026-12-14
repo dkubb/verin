@@ -492,7 +492,7 @@ fn expand_float_range(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when constructing this float domain type.
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Value was IEEE-754 `NaN`.
@@ -624,7 +624,7 @@ fn expand_float_finite(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when constructing this finite float type.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Value was IEEE-754 `NaN`.
@@ -876,7 +876,7 @@ fn expand_decimal(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when constructing this decimal type.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
@@ -975,7 +975,7 @@ fn expand_http_url(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when parsing or validating an HTTP/HTTPS URL.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Raw or canonical URL exceeded 2,048 bytes.
@@ -1149,7 +1149,7 @@ fn expand_uuid_version(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when parsing or validating a versioned UUID.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             /// Input string was not a canonical 36-byte hyphenated UUID.

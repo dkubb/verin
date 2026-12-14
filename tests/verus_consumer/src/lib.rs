@@ -43,7 +43,7 @@ pub struct UserPort(u16);
 pub struct EphemeralPort(u16);
 
 /// Closed set of airline cabin classes with verified `0..3` Verus `View`.
-#[verin::closed_set]
+#[verin::closed_set(spec_wire_bytes)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CabinClass {
     /// Economy seating.
@@ -2930,7 +2930,7 @@ pub mod s14_scope {
             /// Raw `#[r#verin(r#wire = ...)]` on a `pub(crate)` closed set.
             pub mod restricted_sets {
                 /// Crate-visible closed set with raw `r#verin` / `r#wire` helper attributes.
-                #[verin::closed_set]
+                #[verin::closed_set(spec_wire_bytes)]
                 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
                 pub(crate) enum CrateCabin {
                     /// First variant.
@@ -2942,7 +2942,7 @@ pub mod s14_scope {
                 }
 
                 /// Parent-visible closed set (`pub(super)`).
-                #[verin::closed_set]
+                #[verin::closed_set(spec_wire_bytes)]
                 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
                 pub(super) enum SuperCabin {
                     /// First variant.
@@ -2954,7 +2954,7 @@ pub mod s14_scope {
                 }
 
                 /// Explicit `pub(in ...)` closed set.
-                #[verin::closed_set]
+                #[verin::closed_set(spec_wire_bytes)]
                 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
                 pub(in crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene) enum ScopedCabin
                 {
@@ -2967,7 +2967,7 @@ pub mod s14_scope {
                 }
 
                 /// Private closed set proved within its defining module.
-                #[verin::closed_set]
+                #[verin::closed_set(spec_wire_bytes)]
                 #[allow(dead_code)]
                 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
                 enum PrivCabin {
@@ -3099,8 +3099,8 @@ pub mod s14_scope {
             /// `verin_type_invariant`, and `AngleAliasModelError::spec_err_tag` / `spec_expected_err_tags`.
             #[verin::model]
             #[verin::check(NotEven, "must be even", exec = <Self>::check_even, spec = <Self>::spec_check)]
-            #[verin::check(NotPos, "must be positive", exec = AngleAlias::check_pos, spec = AngleAlias::spec_invariant)]
-            #[verin::check(TooBig, "must be <= 10", exec = <AngleAliasModel>::check_le10, spec = AngleAlias::verin_type_invariant)]
+            #[verin::check(NotPos, "must be positive", exec = <AngleAlias>::check_pos, spec = <AngleAlias>::spec_invariant)]
+            #[verin::check(TooBig, "must be <= 10", exec = <AngleAliasModel>::check_le10, spec = <AngleAlias>::verin_type_invariant)]
             #[verin::check(BadTag, "must not be 4", exec = AngleAliasModelError::check_ne4, spec = AngleAliasModelError::spec_err_tag)]
             #[verin::check(BadExp, "must not be 6", exec = AngleAliasModelError::check_ne6, spec = AngleAliasModelError::spec_expected_err_tags)]
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4002,6 +4002,323 @@ pub mod s16_e2 {
             let f = || -> (()) { proof {} };
             f();
             7
+        }
+    }
+}
+
+/// S16-E3 regressions: derive-alias hygiene, closed-set `VerusClosedSet` route,
+/// error/getter namespace isolation, and capitalization-free callback matching.
+#[allow(missing_docs, non_snake_case, unused_imports)]
+pub mod s16_e3 {
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// L27: shadowed `std::prelude::v1::Copy` (aliasing `Debug`) must not suppress
+    /// verified `Clone` across checked models, numbers, strings, vecs, and maps.
+    pub mod copy_prelude_alias {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        pub mod std {
+            pub mod prelude {
+                pub mod v1 {
+                    pub use ::core::fmt::Debug as Copy;
+                }
+            }
+        }
+
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        #[derive(::core::clone::Clone, std::prelude::v1::Copy)]
+        pub struct Entry {
+            #[verin(1..=2)]
+            n: u8,
+        }
+
+        #[verin::domain(1..=10, no_serde, no_schemars, no_proptest)]
+        #[derive(::core::clone::Clone, std::prelude::v1::Copy)]
+        pub struct CopyAliasedNum(u8);
+
+        #[verin::domain(chars(1..=4), no_serde, no_schemars, no_proptest)]
+        #[derive(::core::clone::Clone, std::prelude::v1::Copy)]
+        pub struct CopyAliasedStr(String);
+
+        #[verin::domain(len(1..=4), no_serde, no_schemars, no_proptest)]
+        #[derive(::core::clone::Clone, std::prelude::v1::Copy)]
+        pub struct CopyAliasedVec(Vec<u8>);
+
+        #[verin::domain(len_entries(0..=4), no_serde, no_schemars, no_proptest)]
+        #[derive(::core::clone::Clone, std::prelude::v1::Copy)]
+        pub struct CopyAliasedMap(BTreeMap<u32, u8>);
+
+        verin::verus! {
+            pub fn prove_cloned_entry(e: &Entry) -> (out: u8)
+                ensures 1 <= out && out <= 2,
+            {
+                let c = e.clone();
+                *c.n()
+            }
+
+            pub fn prove_cloned_domains(
+                n: &CopyAliasedNum,
+                s: &CopyAliasedStr,
+                v: &CopyAliasedVec,
+                m: &CopyAliasedMap,
+            ) -> (out: u8)
+                ensures 1 <= out && out <= 10,
+            {
+                let _s = s.clone();
+                let _v = v.clone();
+                let _m = m.clone();
+                *n.clone().as_inner()
+            }
+        }
+    }
+
+    /// L27: bare `PartialOrd as Copy` alongside callback-only model invariant.
+    pub mod copy_bare_alias {
+        use ::core::cmp::PartialOrd as Copy;
+
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        #[verin::check(Odd, "must be even", exec = Self::is_even, spec = Self::spec_is_even)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct EvenEntry {
+            n: u8,
+        }
+
+        verin::verus! {
+            impl EvenEntry {
+                pub open spec fn spec_is_even(v: u8) -> bool {
+                    v % 2 == 0
+                }
+
+                pub fn is_even(v: &u8) -> (ok: bool)
+                    ensures ok == Self::spec_is_even(*v),
+                {
+                    *v % 2 == 0
+                }
+            }
+
+            pub fn prove_even_clone(e: &EvenEntry) -> (out: u8)
+                ensures out % 2 == 0,
+            {
+                let c = e.clone();
+                *c.n()
+            }
+        }
+    }
+
+    /// L57: model fields named `spec_err_tag` / `spec_expected_err_tags` must not hide
+    /// `RowError::spec_err_tag` or `RowError::spec_expected_err_tags`.
+    pub mod err_method_field_names {
+        #[cfg(verus_keep_ghost)]
+        use vstd::prelude::*;
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ErrFieldRow {
+            #[verin(1..=9)]
+            spec_err_tag: u8,
+            #[verin(1..=9)]
+            r#spec_expected_err_tags: u8,
+        }
+
+        verin::verus! {
+            pub open spec fn read_tag(e: ErrFieldRowError) -> int {
+                ErrFieldRowError::spec_err_tag(e)
+            }
+
+            pub open spec fn read_expected(a: u8, b: u8) -> Seq<int> {
+                ErrFieldRowError::spec_expected_err_tags(a, b)
+            }
+
+            pub fn prove_err_shims(r: &ErrFieldRow) -> (out: u8)
+                ensures 1 <= out && out <= 9,
+            {
+                proof {
+                    assert(read_expected(1, 1).len() == 0);
+                }
+                *r.spec_err_tag()
+            }
+        }
+    }
+
+    /// L70: plain `#[verin::closed_set]` omits inherent `spec_wire_bytes` so user callbacks
+    /// and local traits never collide, while `verin::VerusClosedSet::spec_wire_bytes` works.
+    pub mod closed_set_wire_route {
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum PlainCabin {
+            #[verin(wire = "ax")]
+            V0,
+            #[verin(wire = "bx")]
+            V1,
+        }
+
+        #[verin::model]
+        #[verin::check(Bad, "bad", exec = PlainCabin::check, spec = PlainCabin::spec_wire_bytes)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct CabinCheckedModel {
+            nz: u8,
+        }
+
+        verin::verus! {
+            impl PlainCabin {
+                pub open spec fn spec_wire_bytes(n: u8) -> bool {
+                    n % 2 == 0
+                }
+
+                pub fn check(n: &u8) -> (ok: bool)
+                    ensures ok == Self::spec_wire_bytes(*n),
+                {
+                    *n % 2 == 0
+                }
+            }
+
+            pub fn prove_trait_wire_route(c: PlainCabin, m: &CabinCheckedModel) -> (out: (&'static [u8], u8))
+                ensures
+                    out.0@ =~= <PlainCabin as verin::verus_spec::VerusClosedSet>::spec_wire_bytes(c),
+                    out.1 == m.spec_nz(),
+                    out.1 % 2 == 0,
+            {
+                (c.verus_as_bytes(), *m.nz())
+            }
+        }
+    }
+
+    /// L74 + L82 + L84: `self::Owner::`, `<Älias>::`, and `<bridge::ReExport>::` collide-avoid
+    /// cleanly, while uppercase free modules (`Helpers::`) keep `spec_nz()` and `spec_invariant()`.
+    pub mod callback_scopes {
+        pub mod Helpers {
+            verin::verus! {
+                pub open spec fn spec_nz(v: u8) -> bool {
+                    v % 2 == 0
+                }
+
+                pub open spec fn spec_invariant(v: u8) -> bool {
+                    v > 0
+                }
+
+                pub fn check_nz(v: &u8) -> (out: bool)
+                    ensures out == spec_nz(*v),
+                {
+                    *v % 2 == 0
+                }
+
+                pub fn check_inv(v: &u8) -> (out: bool)
+                    ensures out == spec_invariant(*v),
+                {
+                    *v > 0
+                }
+            }
+        }
+
+        pub mod models {
+            use super::Helpers;
+
+            #[verin::model]
+            #[verin::check(NotEven, "even", exec = Helpers::check_nz, spec = Helpers::spec_nz)]
+            #[verin::check(NotPos, "pos", exec = Helpers::check_inv, spec = Helpers::spec_invariant)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct UpperModModel {
+                nz: u8,
+            }
+
+            #[verin::model]
+            #[verin::check(Zero, "nonzero", exec = Self::accept, spec = self::SelfQualCount::spec_n)]
+            #[verin::check(Odd, "even", exec = Self::accept_even, spec = self::SelfQualCount::spec_invariant)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct SelfQualCount {
+                n: u8,
+            }
+
+            pub type Älias = UnicodeAliasCount;
+
+            #[verin::model]
+            #[verin::check(Zero, "nonzero", exec = <Älias>::accept, spec = <Älias>::spec_n)]
+            #[verin::check(Odd, "even", exec = <Älias>::accept_even, spec = <Älias>::spec_invariant)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct UnicodeAliasCount {
+                n: u8,
+            }
+
+            verin::verus! {
+                impl SelfQualCount {
+                    pub open spec fn spec_n(v: u8) -> bool { v > 0 }
+                    pub open spec fn spec_invariant(v: u8) -> bool { v % 2 == 0 }
+                    pub fn accept(v: &u8) -> (ok: bool) ensures ok == Self::spec_n(*v), { *v > 0 }
+                    pub fn accept_even(v: &u8) -> (ok: bool) ensures ok == Self::spec_invariant(*v), { *v % 2 == 0 }
+                }
+
+                impl UnicodeAliasCount {
+                    pub open spec fn spec_n(v: u8) -> bool { v > 0 }
+                    pub open spec fn spec_invariant(v: u8) -> bool { v % 2 == 0 }
+                    pub fn accept(v: &u8) -> (ok: bool) ensures ok == Self::spec_n(*v), { *v > 0 }
+                    pub fn accept_even(v: &u8) -> (ok: bool) ensures ok == Self::spec_invariant(*v), { *v % 2 == 0 }
+                }
+
+                pub fn prove_upper_mod_keeps_names(m: &UpperModModel) -> (out: u8)
+                    ensures
+                        out == m.spec_nz(),
+                        m.spec_invariant(),
+                {
+                    *m.nz()
+                }
+
+                pub fn prove_self_and_unicode_aliases(
+                    a: &SelfQualCount,
+                    b: &UnicodeAliasCount,
+                ) -> (out: (u8, u8))
+                    ensures
+                        out.0 == a.spec_n_(),
+                        out.0 > 0,
+                        out.0 % 2 == 0,
+                        out.1 == b.spec_n_(),
+                        out.1 > 0,
+                        out.1 % 2 == 0,
+                {
+                    (*a.n(), *b.n())
+                }
+            }
+        }
+    }
+
+    /// L104 + L106: shadowed `Clone`/`Copy` imports do not break generated error derives,
+    /// and aliased `Default`/`Deserialize` derives compile and verify cleanly.
+    pub mod error_and_aliased_derives {
+        use ::core::fmt::Debug as Clone;
+
+        pub mod tags {
+            pub use ::core::fmt::Debug as Default;
+            pub use ::core::hash::Hash as Deserialize;
+        }
+
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        pub struct NoUserDeriveModel {
+            #[verin(1..=9)]
+            n: u8,
+        }
+
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        #[derive(self::tags::Default, self::tags::Deserialize, ::core::clone::Clone)]
+        pub struct AliasedDeriveModel {
+            #[verin(1..=9)]
+            n: u8,
+        }
+
+        verin::verus! {
+            pub fn prove_error_and_aliased_models(
+                a: &NoUserDeriveModel,
+                b: &AliasedDeriveModel,
+            ) -> (out: (u8, u8))
+                ensures
+                    1 <= out.0 && out.0 <= 9,
+                    1 <= out.1 && out.1 <= 9,
+            {
+                let b2 = b.clone();
+                (*a.n(), *b2.n())
+            }
         }
     }
 }

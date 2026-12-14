@@ -183,7 +183,7 @@ pub fn expand_duration_domain_with_emit(
                 quote!(::verin::__private::DurationRangeGate<#min, #max>),
                 quote! {
                     /// Domain validation error returned when constructing this duration.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Duration fell below the allowed minimum.
@@ -237,7 +237,7 @@ pub fn expand_duration_domain_with_emit(
                 quote!(::verin::__private::DurationBoundGate<#min>),
                 quote! {
                     /// Domain validation error returned when constructing this duration.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Duration fell below the allowed minimum.
@@ -280,7 +280,7 @@ pub fn expand_duration_domain_with_emit(
                 quote!(::verin::__private::DurationBoundGate<#max>),
                 quote! {
                     /// Domain validation error returned when constructing this duration.
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Duration exceeded the allowed maximum.

@@ -160,6 +160,13 @@ pub use primitive::{
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
 
+/// Public Verus specification traits and helpers available under `cargo verus verify`.
+#[cfg(feature = "verus")]
+pub mod verus_spec {
+    #[cfg(verus_keep_ghost)]
+    pub use crate::primitive::total_map::VerusClosedSet;
+}
+
 /// Internal Verus-only re-export namespace used by `verin-macros` expansions.
 #[cfg(feature = "verus")]
 #[doc(hidden)]

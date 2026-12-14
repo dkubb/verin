@@ -37,6 +37,8 @@ pub use verin_core::TotalMap;
 #[doc(alias = "openapi")]
 #[doc(alias = "json_schema")]
 pub use verin_core::schema_to_schemars;
+#[cfg(feature = "verus")]
+pub use verin_core::verus_spec;
 pub use verin_core::{
     AboveMax, And, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit,
     AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost, BelowMin,
