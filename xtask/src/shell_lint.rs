@@ -1,6 +1,6 @@
 //! Strict shell linter and formatter check for `justfile` recipes, any shell
 //! scripts in `scripts/`, and GitHub Actions `run:` blocks in
-//! `.github/workflows/*.yml`:
+//! `.github/workflows/*.yml` and `.github/actions/*/action.yml`:
 //! 1. Verifies exact strict bash flags (`bash --noprofile --norc -o errexit
 //!    -o errtrace -o nounset -o pipefail`) across `justfile`, `scripts/`, and
 //!    top-level `defaults.run.shell` in every GitHub Actions workflow (rejecting
@@ -94,6 +94,8 @@ enum WorkflowYamlKey {
     Defaults,
     #[verin(wire = "run")]
     Run,
+    #[verin(wire = "runs")]
+    Runs,
     #[verin(wire = "shell")]
     Shell,
     #[verin(wire = "jobs")]
@@ -661,7 +663,136 @@ fn yaml_get_ci<'a>(
     found
 }
 
-#[allow(clippy::too_many_lines)]
+fn parse_single_yaml_mapping(
+    path_label: &str,
+    yaml: &str,
+    errors: &mut Vec<ShellLintViolation>,
+) -> Option<Yaml> {
+    let docs = match YamlLoader::load_from_str(yaml) {
+        Ok(docs) => docs,
+        Err(err) => {
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowYaml,
+                format!("{path_label}: failed to parse YAML: {err}"),
+            ));
+            return None;
+        }
+    };
+    let Some(root) = docs.first() else {
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{path_label}: empty YAML document"),
+        ));
+        return None;
+    };
+    if docs.len() != 1 || root.as_hash().is_none() {
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{path_label}: expected a single top-level YAML mapping"),
+        ));
+        return None;
+    }
+    Some(root.clone())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_steps_runs(
+    path_label: &str,
+    ctx: &str,
+    steps_yaml: &Yaml,
+    expected_shebang: &str,
+    expected_workflow_shell: &str,
+    require_step_shell: bool,
+    errors: &mut Vec<ShellLintViolation>,
+    blocks: &mut Vec<ScriptBlock>,
+) {
+    let Some(steps) = steps_yaml.as_vec() else {
+        errors.push(ShellLintViolation::new(
+            ShellLintTag::WorkflowYaml,
+            format!("{ctx}: `steps` must be a YAML sequence"),
+        ));
+        return;
+    };
+
+    for (idx, step) in steps.iter().enumerate() {
+        if step.as_hash().is_none() {
+            errors.push(ShellLintViolation::new(
+                ShellLintTag::WorkflowYaml,
+                format!("{ctx}: step {} must be a YAML mapping", idx + 1),
+            ));
+            continue;
+        }
+        let step_name = yaml_get_ci(step, WorkflowYamlKey::Name, ctx, errors)
+            .and_then(Yaml::as_str)
+            .map_or_else(|| format!("step-{}", idx + 1), str::to_owned);
+        let raw_label = format!("{path_label}::{step_name}");
+        let run_yaml = yaml_get_ci(step, WorkflowYamlKey::Run, &raw_label, errors);
+
+        match yaml_get_ci(step, WorkflowYamlKey::Shell, &raw_label, errors) {
+            Some(step_shell) => match step_shell.as_str() {
+                Some(val) if val == expected_workflow_shell => {}
+                Some(val) => {
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!(
+                            "{raw_label}: forbidden step shell override `{val}` (must match `{expected_workflow_shell}`)"
+                        ),
+                    ));
+                }
+                None => {
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!("{raw_label}: non-string step `shell` override"),
+                    ));
+                }
+            },
+            None if require_step_shell && run_yaml.is_some() => {
+                errors.push(ShellLintViolation::new(
+                    ShellLintTag::WorkflowShell,
+                    format!("{raw_label}: missing step `shell: {expected_workflow_shell}`"),
+                ));
+            }
+            None => {}
+        }
+
+        if let Some(run_yaml) = run_yaml {
+            match run_yaml.as_str() {
+                Some(cmd) if !cmd.trim().is_empty() => {
+                    let body = format!("{expected_shebang}\n{}\n", cmd.trim_end_matches('\n'));
+                    match (BlockLabel::try_new(raw_label.clone()), ShellBlock::try_new(body)) {
+                        (Ok(label), Ok(block)) => {
+                            blocks.push(ScriptBlock {
+                                label: ScriptLabel::Workflow(label),
+                                body: block,
+                            });
+                        }
+                        (Err(err), _) => errors.push(ShellLintViolation::new(
+                            ShellLintTag::WorkflowYaml,
+                            format!("{raw_label}: invalid step label: {err}"),
+                        )),
+                        (_, Err(err)) => errors.push(ShellLintViolation::new(
+                            ShellLintTag::ShellLint,
+                            format!("{raw_label}: shell block out of bounds: {err}"),
+                        )),
+                    }
+                }
+                Some(_) => {
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!("{raw_label}: empty `run:` command"),
+                    ));
+                }
+                None => {
+                    errors.push(ShellLintViolation::new(
+                        ShellLintTag::WorkflowShell,
+                        format!("{raw_label}: non-string `run:` value"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn extract_workflow_runs(
     path_label: &str,
     yaml: &str,
@@ -670,32 +801,11 @@ fn extract_workflow_runs(
     errors: &mut Vec<ShellLintViolation>,
 ) -> Vec<ScriptBlock> {
     let mut blocks = Vec::new();
-    let docs = match YamlLoader::load_from_str(yaml) {
-        Ok(docs) => docs,
-        Err(err) => {
-            errors.push(ShellLintViolation::new(
-                ShellLintTag::WorkflowYaml,
-                format!("{path_label}: failed to parse YAML: {err}"),
-            ));
-            return blocks;
-        }
-    };
-    let Some(root) = docs.first() else {
-        errors.push(ShellLintViolation::new(
-            ShellLintTag::WorkflowYaml,
-            format!("{path_label}: empty YAML document"),
-        ));
+    let Some(root) = parse_single_yaml_mapping(path_label, yaml, errors) else {
         return blocks;
     };
-    if docs.len() != 1 || root.as_hash().is_none() {
-        errors.push(ShellLintViolation::new(
-            ShellLintTag::WorkflowYaml,
-            format!("{path_label}: expected a single top-level YAML mapping"),
-        ));
-        return blocks;
-    }
 
-    let top_shell = yaml_get_ci(root, WorkflowYamlKey::Defaults, path_label, errors)
+    let top_shell = yaml_get_ci(&root, WorkflowYamlKey::Defaults, path_label, errors)
         .and_then(|d| yaml_get_ci(d, WorkflowYamlKey::Run, path_label, errors))
         .and_then(|r| yaml_get_ci(r, WorkflowYamlKey::Shell, path_label, errors));
     match top_shell.and_then(Yaml::as_str) {
@@ -711,12 +821,14 @@ fn extract_workflow_runs(
         None => {
             errors.push(ShellLintViolation::new(
                 ShellLintTag::WorkflowShell,
-                format!("{path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"),
+                format!(
+                    "{path_label}: missing top-level `defaults.run.shell: {expected_workflow_shell}`"
+                ),
             ));
         }
     }
 
-    let Some(jobs_yaml) = yaml_get_ci(root, WorkflowYamlKey::Jobs, path_label, errors) else {
+    let Some(jobs_yaml) = yaml_get_ci(&root, WorkflowYamlKey::Jobs, path_label, errors) else {
         return blocks;
     };
     let Some(jobs_map) = jobs_yaml.as_hash() else {
@@ -754,90 +866,49 @@ fn extract_workflow_runs(
             }
         }
 
-        let Some(steps_yaml) = yaml_get_ci(job_val, WorkflowYamlKey::Steps, &job_ctx, errors)
-        else {
-            continue;
-        };
-        let Some(steps) = steps_yaml.as_vec() else {
-            errors.push(ShellLintViolation::new(
-                ShellLintTag::WorkflowYaml,
-                format!("{job_ctx}: `steps` must be a YAML sequence"),
-            ));
-            continue;
-        };
-
-        for (idx, step) in steps.iter().enumerate() {
-            if step.as_hash().is_none() {
-                errors.push(ShellLintViolation::new(
-                    ShellLintTag::WorkflowYaml,
-                    format!("{job_ctx}: step {} must be a YAML mapping", idx + 1),
-                ));
-                continue;
-            }
-            let step_name = yaml_get_ci(step, WorkflowYamlKey::Name, &job_ctx, errors)
-                .and_then(Yaml::as_str)
-                .map_or_else(|| format!("step-{}", idx + 1), str::to_owned);
-            let raw_label = format!("{path_label}::{step_name}");
-
-            if let Some(step_shell) = yaml_get_ci(step, WorkflowYamlKey::Shell, &raw_label, errors)
-            {
-                match step_shell.as_str() {
-                    Some(val) if val == expected_workflow_shell => {}
-                    Some(val) => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::WorkflowShell,
-                            format!(
-                                "{raw_label}: forbidden step shell override `{val}` (must match `{expected_workflow_shell}`)"
-                            ),
-                        ));
-                    }
-                    None => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::WorkflowShell,
-                            format!("{raw_label}: non-string step `shell` override"),
-                        ));
-                    }
-                }
-            }
-
-            if let Some(run_yaml) = yaml_get_ci(step, WorkflowYamlKey::Run, &raw_label, errors) {
-                match run_yaml.as_str() {
-                    Some(cmd) if !cmd.trim().is_empty() => {
-                        let body = format!("{expected_shebang}\n{}\n", cmd.trim_end_matches('\n'));
-                        match (BlockLabel::try_new(raw_label.clone()), ShellBlock::try_new(body)) {
-                            (Ok(label), Ok(block)) => {
-                                blocks.push(ScriptBlock {
-                                    label: ScriptLabel::Workflow(label),
-                                    body: block,
-                                });
-                            }
-                            (Err(err), _) => errors.push(ShellLintViolation::new(
-                                ShellLintTag::WorkflowYaml,
-                                format!("{raw_label}: invalid step label: {err}"),
-                            )),
-                            (_, Err(err)) => errors.push(ShellLintViolation::new(
-                                ShellLintTag::ShellLint,
-                                format!("{raw_label}: shell block out of bounds: {err}"),
-                            )),
-                        }
-                    }
-                    Some(_) => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::WorkflowShell,
-                            format!("{raw_label}: empty `run:` command"),
-                        ));
-                    }
-                    None => {
-                        errors.push(ShellLintViolation::new(
-                            ShellLintTag::WorkflowShell,
-                            format!("{raw_label}: non-string `run:` value"),
-                        ));
-                    }
-                }
-            }
+        if let Some(steps_yaml) = yaml_get_ci(job_val, WorkflowYamlKey::Steps, &job_ctx, errors) {
+            extract_steps_runs(
+                path_label,
+                &job_ctx,
+                steps_yaml,
+                expected_shebang,
+                expected_workflow_shell,
+                false,
+                errors,
+                &mut blocks,
+            );
         }
     }
 
+    blocks
+}
+
+fn extract_composite_action_runs(
+    path_label: &str,
+    yaml: &str,
+    expected_shebang: &str,
+    expected_workflow_shell: &str,
+    errors: &mut Vec<ShellLintViolation>,
+) -> Vec<ScriptBlock> {
+    let mut blocks = Vec::new();
+    let Some(root) = parse_single_yaml_mapping(path_label, yaml, errors) else {
+        return blocks;
+    };
+    let Some(runs_yaml) = yaml_get_ci(&root, WorkflowYamlKey::Runs, path_label, errors) else {
+        return blocks;
+    };
+    if let Some(steps_yaml) = yaml_get_ci(runs_yaml, WorkflowYamlKey::Steps, path_label, errors) {
+        extract_steps_runs(
+            path_label,
+            path_label,
+            steps_yaml,
+            expected_shebang,
+            expected_workflow_shell,
+            true,
+            errors,
+            &mut blocks,
+        );
+    }
     blocks
 }
 
@@ -928,7 +999,8 @@ fn collect_sorted_files(
 }
 
 /// Runs shellcheck, shfmt, and strict-shell parity checks across `justfile`,
-/// `scripts/` (if present), and `.github/workflows/*.yml`.
+/// `scripts/` (if present), `.github/workflows/*.yml`, and
+/// `.github/actions/*/action.yml` (if present).
 #[allow(clippy::too_many_lines)]
 pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let strict_interp: Vec<String> = STRICT_SHELL.iter().map(|s| (*s).to_owned()).collect();
@@ -1011,6 +1083,33 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
         );
         for block in &blocks {
             check_script(block, &mut checked_blocks, &mut errors, runner);
+        }
+    }
+
+    let actions_dir = repo_root.join(".github/actions");
+    if actions_dir.exists() {
+        for path in collect_sorted_files(
+            WalkDir::new(&actions_dir).max_depth(2),
+            "failed to read .github/actions",
+            &mut errors,
+        ) {
+            let name = path.file_name().and_then(|n| n.to_str());
+            if !matches!(name, Some("action.yml" | "action.yaml")) {
+                continue;
+            }
+            let Some((rel, yaml)) = read_repo_file(repo_root, &path, &mut errors) else {
+                continue;
+            };
+            let blocks = extract_composite_action_runs(
+                rel.as_inner(),
+                &yaml,
+                &expected_shebang,
+                &expected_workflow_shell,
+                &mut errors,
+            );
+            for block in &blocks {
+                check_script(block, &mut checked_blocks, &mut errors, runner);
+            }
         }
     }
 
@@ -1510,15 +1609,27 @@ mod tests {
             let unreadable_wf = repo_wf.path().join(".github/workflows/08_unreadable.yml");
             fs::write(&unreadable_wf, "a: 1\n").unwrap();
             fs::set_permissions(&unreadable_wf, fs::Permissions::from_mode(0o000)).unwrap();
+            write_file(repo_wf.path(), ".github/actions/bad_yaml/action.yml", ":\n  - [");
+            write_file(
+                repo_wf.path(),
+                ".github/actions/no_shell/action.yaml",
+                "name: MissingShell\nruns:\n  using: composite\n  steps:\n    - name: Missing\n      run: echo bad\n",
+            );
+            let unreadable_act = repo_wf.path().join(".github/actions/unr/action.yml");
+            fs::create_dir_all(unreadable_act.parent().unwrap()).unwrap();
+            fs::write(&unreadable_act, "name: Unr\n").unwrap();
+            fs::set_permissions(&unreadable_act, fs::Permissions::from_mode(0o000)).unwrap();
             let mut r_wf = runner_no_just();
             let e_wf = run(repo_wf.path(), &mut r_wf).unwrap_err();
             fs::set_permissions(&unreadable_wf, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::set_permissions(&unreadable_act, fs::Permissions::from_mode(0o644)).unwrap();
             for needle in [
                 "failed to parse YAML",
                 "empty YAML document",
                 "single top-level YAML mapping",
                 "top-level `defaults.run.shell` is `sh`",
                 "missing top-level `defaults.run.shell",
+                "missing step `shell:",
                 "`jobs` must be a YAML mapping",
                 "`steps` must be a YAML sequence",
                 "duplicate case-colliding YAML key",
@@ -1535,6 +1646,33 @@ mod tests {
             ] {
                 assert!(e_wf.contains(needle), "missing `{needle}` in:\n{e_wf}");
             }
+        }
+
+        #[test]
+        fn verifies_composite_actions_under_github_actions() {
+            let repo = create_valid_fixture_repo("verin_sl_act");
+            let wf_shell = strict_workflow_shell_literal();
+            write_file(repo.path(), ".github/actions/README.md", "ignored\n");
+            write_file(
+                repo.path(),
+                ".github/actions/ok/action.yml",
+                &format!(
+                    "name: Ok\nruns:\n  using: composite\n  steps:\n    - name: RunOk\n      shell: {wf_shell}\n      run: echo comp\n    - name: UseStep\n      uses: actions/cache@v6.1.0\n",
+                ),
+            );
+            write_file(
+                repo.path(),
+                ".github/actions/node/action.yaml",
+                "name: Node\nruns:\n  using: node20\n  main: index.js\n",
+            );
+            write_file(repo.path(), ".github/actions/noruns/action.yml", "name: NoRuns\n");
+            let mut r = runner_no_just();
+            run(repo.path(), &mut r).unwrap();
+            assert!(
+                r.stdin_calls
+                    .iter()
+                    .any(|c| c.args.contains(&".github/actions/ok/action.yml::RunOk".to_owned()))
+            );
         }
     }
 }
@@ -1615,6 +1753,20 @@ mod proptests {
                 write_file(ok_repo.path(), "scripts/empty.txt", "");
                 write_file(ok_repo.path(), ".github/workflows/README.md", "ignored\n");
                 fs::create_dir_all(ok_repo.path().join(".github/workflows/subdir.yml")).unwrap();
+                write_file(ok_repo.path(), ".github/actions/README.md", "ignored\n");
+                write_file(
+                    ok_repo.path(),
+                    ".github/actions/ok/action.yml",
+                    &format!(
+                        "name: Ok\nruns:\n  using: composite\n  steps:\n    - name: S\n      shell: {wf_shell}\n      run: echo {step_cmd}\n    - name: U\n      uses: actions/cache@v6.1.0\n",
+                    ),
+                );
+                write_file(
+                    ok_repo.path(),
+                    ".github/actions/node/action.yaml",
+                    "name: Node\nruns:\n  using: node20\n  main: index.js\n",
+                );
+                write_file(ok_repo.path(), ".github/actions/noruns/action.yml", "name: NoRuns\n");
                 write_file(
                     ok_repo.path(),
                     "justfile",
@@ -1770,6 +1922,16 @@ mod proptests {
                 let unr_wf = bad_repo.path().join(".github/workflows/08.yml");
                 fs::write(&unr_wf, "a: 1\n").unwrap();
                 fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o000)).unwrap();
+                write_file(bad_repo.path(), ".github/actions/bad/action.yml", ":\n  - [");
+                write_file(
+                    bad_repo.path(),
+                    ".github/actions/noshell/action.yaml",
+                    "name: Missing\nruns:\n  using: composite\n  steps:\n    - name: M\n      run: echo bad\n",
+                );
+                let unr_act = bad_repo.path().join(".github/actions/unr/action.yml");
+                fs::create_dir_all(unr_act.parent().unwrap()).unwrap();
+                fs::write(&unr_act, "name: Unr\n").unwrap();
+                fs::set_permissions(&unr_act, fs::Permissions::from_mode(0o000)).unwrap();
 
                 let mut rb = runner_no_just();
                 rb.push_stdin(Err("sc".to_owned()));
@@ -1778,6 +1940,8 @@ mod proptests {
                 fs::set_permissions(&unr_sc, fs::Permissions::from_mode(0o644)).unwrap();
                 fs::set_permissions(&lock_sc, fs::Permissions::from_mode(0o755)).unwrap();
                 fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o644)).unwrap();
+                fs::set_permissions(&unr_act, fs::Permissions::from_mode(0o644)).unwrap();
+                prop_assert!(eb.contains("missing step `shell:"));
 
                 for needle in [
                     "line 1: unexpected indented line",
