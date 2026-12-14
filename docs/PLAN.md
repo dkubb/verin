@@ -210,22 +210,22 @@ All open work is externalized here and worked strictly in order.
 
 ### S17 — Macro Hygiene, Self Scoping & Generic Collections
 
-- [ ] **S17-1 (L13):** A generic distinct vector with a singleton cap still
+- [x] **S17-1 (L13):** A generic distinct vector with a singleton cap still
   permits a lossy writer.
-- [ ] **S17-2 (L19):** Serde names can still capture types from macros.
+- [x] **S17-2 (L19):** Serde names can still capture types from macros.
 - [ ] **S17-3 (L23):** Nested and nominal model errors can still omit field
   identity.
-- [ ] **S17-4 (L46):** A collection parameter can shadow its generated error
+- [x] **S17-4 (L46):** A collection parameter can shadow its generated error
   type.
-- [ ] **S17-5 (L47):** A wire marker can capture a type mentioned only in a
+- [x] **S17-5 (L47):** A wire marker can capture a type mentioned only in a
   where clause.
-- [ ] **S17-6 (L48):** Deserializer lifetimes shadow higher-ranked collection
+- [x] **S17-6 (L48):** Deserializer lifetimes shadow higher-ranked collection
   bounds.
-- [ ] **S17-7 (L51):** Local macro matchers change duplicate classification.
-- [ ] **S17-8 (L52):** Generated local functions can change a user predicate.
-- [ ] **S17-9 (L53):** Optional integrations can still hide const lengths.
+- [x] **S17-7 (L51):** Local macro matchers change duplicate classification.
+- [x] **S17-8 (L52):** Generated local functions can change a user predicate.
+- [x] **S17-9 (L53):** Optional integrations can still hide const lengths.
 - [ ] **S17-10 (L54):** Generated lint overrides conflict with consumer policy.
-- [ ] **S17-11 (L66):** A generated const parameter can still capture a constant
+- [x] **S17-11 (L66):** A generated const parameter can still capture a constant
   hidden in a macro.
 - [ ] **S17-12 (L67):** Borrowed string errors include NotNormalized when the
   alphabet already guarantees normalization.

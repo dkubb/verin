@@ -1051,13 +1051,21 @@ pub fn expand_string_domain_with_emit(
         None => str_pred_ty.clone(),
     };
     let rule_ty = quote!(::verin::StrRule<#carried_pred_ty>);
+    let mut alias_reserved = std::collections::BTreeSet::new();
+    alias_reserved.insert(crate::unraw_ident(name));
+    crate::verus_emit::collect_token_idents(quote!(#inner_ty #rule_ty), &mut alias_reserved);
+    let rule_alias = crate::fresh_hygienic_ident("__VerinStrRule", &alias_reserved);
+    let inner_alias = crate::fresh_hygienic_ident("__VerinStrInner", &alias_reserved);
+    let schema_fn = crate::fresh_hygienic_ident("__verin_str_schema", &alias_reserved);
+    #[cfg(feature = "proptest")]
+    let hint_fn = crate::fresh_hygienic_ident("__verin_str_sample_hint", &alias_reserved);
     let try_new_call = match &norm_plan {
         Some(plan) => {
             let norm_ty = &plan.norm_ty;
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new_normalized_post::<#norm_ty>(#raw_var))
+            quote!(::verin::Refined::<::verin::__private::String, #rule_alias>::try_new_normalized_post::<#norm_ty>(#raw_var))
         }
         None => {
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_new(#raw_var))
+            quote!(::verin::Refined::<::verin::__private::String, #rule_alias>::try_new(#raw_var))
         }
     };
     let from_str_call = match &norm_plan {
@@ -1074,11 +1082,11 @@ pub fn expand_string_domain_with_emit(
             };
             quote! {
                 #pre_trim
-                ::verin::Refined::<::verin::__private::String, #rule_ty>::try_from_str_normalized_post::<#norm_ty>(#raw_var)
+                ::verin::Refined::<::verin::__private::String, #rule_alias>::try_from_str_normalized_post::<#norm_ty>(#raw_var)
             }
         }
         None => {
-            quote!(::verin::Refined::<::verin::__private::String, #rule_ty>::try_from_str(#raw_var))
+            quote!(::verin::Refined::<::verin::__private::String, #rule_alias>::try_from_str(#raw_var))
         }
     };
 
@@ -1358,43 +1366,47 @@ pub fn expand_string_domain_with_emit(
             #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
 
             const _: () = {
-                #local_masks
+                type #rule_alias = #rule_ty;
 
-                impl<'a> #ref_name<'a> {
-                    /// Validate a borrowed `&str` directly with zero heap allocation.
-                    ///
-                    /// # Errors
-                    ///
-                    /// Returns an error variant when `raw` violates the domain invariant.
-                    #[inline]
-                    #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, #ref_err_ty> {
-                        #fold_helper
-                        #ref_fold_helper
-                        ::core::result::Result::map_err(
-                            ::core::result::Result::map(
-                                ::verin::Refined::<&'a ::core::primitive::str, #rule_ty>::try_new(#raw_var),
-                                Self,
-                            ),
-                            #ref_map_fn,
-                        )
+                const _: () = {
+                    #local_masks
+
+                    impl<'a> #ref_name<'a> {
+                        /// Validate a borrowed `&str` directly with zero heap allocation.
+                        ///
+                        /// # Errors
+                        ///
+                        /// Returns an error variant when `raw` violates the domain invariant.
+                        #[inline]
+                        #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> ::core::result::Result<Self, #ref_err_ty> {
+                            #fold_helper
+                            #ref_fold_helper
+                            ::core::result::Result::map_err(
+                                ::core::result::Result::map(
+                                    ::verin::Refined::<&'a ::core::primitive::str, #rule_alias>::try_new(#raw_var),
+                                    Self,
+                                ),
+                                #ref_map_fn,
+                            )
+                        }
+
+                        /// Borrow the validated string slice.
+                        #[inline]
+                        #[must_use]
+                        #vis const fn as_str(&self) -> &'a ::core::primitive::str {
+                            *::verin::Refined::as_inner(&self.0)
+                        }
                     }
 
-                    /// Borrow the validated string slice.
-                    #[inline]
-                    #[must_use]
-                    #vis const fn as_str(&self) -> &'a ::core::primitive::str {
-                        *::verin::Refined::as_inner(&self.0)
+                    impl #name {
+                        /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
+                        #[inline]
+                        #[must_use]
+                        #vis fn as_domain_ref(&self) -> #ref_name<'_> {
+                            #ref_name(::verin::Refined::as_str_refined(&self.0))
+                        }
                     }
-                }
-
-                impl #name {
-                    /// Obtain a zero-cost, proof-carrying borrowed view of `self`.
-                    #[inline]
-                    #[must_use]
-                    #vis fn as_domain_ref(&self) -> #ref_name<'_> {
-                        #ref_name(::verin::Refined::as_str_refined(&self.0))
-                    }
-                }
+                };
             };
         };
         let gated_borrowed = if verus_enabled {
@@ -1480,45 +1492,49 @@ pub fn expand_string_domain_with_emit(
         #vis struct #name(::verin::Refined<::verin::__private::String, #rule_ty>);
 
         const _: () = {
-            #local_masks
+            type #rule_alias = #rule_ty;
 
-            #[allow(clippy::same_name_method)]
-            impl #name {
-                /// Validate `raw` against the domain invariant and construct `Self`.
-                ///
-                /// # Errors
-                ///
-                /// Returns an error variant when `raw` violates the domain invariant.
-                #[inline]
-                #vis fn try_new(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
-                    #fold_helper
-                    ::core::result::Result::map_err(
-                        ::core::result::Result::map(#try_new_call, Self),
-                        #map_fn,
-                    )
-                }
+            const _: () = {
+                #local_masks
 
-                /// Zero-cost shared `&str` borrow of the validated string.
-                #[inline]
-                #[must_use]
-                #vis fn as_str(&self) -> &::core::primitive::str {
-                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
-                }
+                #[allow(clippy::same_name_method)]
+                impl #name {
+                    /// Validate `raw` against the domain invariant and construct `Self`.
+                    ///
+                    /// # Errors
+                    ///
+                    /// Returns an error variant when `raw` violates the domain invariant.
+                    #[inline]
+                    #vis fn try_new(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, #err_name> {
+                        #fold_helper
+                        ::core::result::Result::map_err(
+                            ::core::result::Result::map(#try_new_call, Self),
+                            #map_fn,
+                        )
+                    }
 
-                /// Zero-cost shared borrow of the underlying `String`.
-                #[inline]
-                #[must_use]
-                #vis const fn as_inner(&self) -> &::verin::__private::String {
-                    ::verin::Refined::as_inner(&self.0)
-                }
+                    /// Zero-cost shared `&str` borrow of the validated string.
+                    #[inline]
+                    #[must_use]
+                    #vis fn as_str(&self) -> &::core::primitive::str {
+                        ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                    }
 
-                /// Consume this domain value and return the underlying `String`.
-                #[inline]
-                #[must_use]
-                #vis fn into_inner(self) -> ::verin::__private::String {
-                    ::verin::Refined::into_inner(self.0)
+                    /// Zero-cost shared borrow of the underlying `String`.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn as_inner(&self) -> &::verin::__private::String {
+                        ::verin::Refined::as_inner(&self.0)
+                    }
+
+                    /// Consume this domain value and return the underlying `String`.
+                    #[inline]
+                    #[must_use]
+                    #vis fn into_inner(self) -> ::verin::__private::String {
+                        ::verin::Refined::into_inner(self.0)
+                    }
                 }
-            }
+            };
         };
     };
 
@@ -1576,7 +1592,7 @@ pub fn expand_string_domain_with_emit(
     };
 
     #[cfg(feature = "proptest")]
-    let sample_hint_method = if has_custom {
+    let (sample_hint_outer, sample_hint_method) = if has_custom {
         let mut hint_exprs: Vec<TokenStream> =
             args.predicates().filter_map(pred_sample_hint_expr).collect();
         if let Some(post) = &post_pred_ty {
@@ -1587,32 +1603,50 @@ pub fn expand_string_domain_with_emit(
         hint_exprs
             .into_iter()
             .reduce(|acc, next| quote!(::verin::__private::intersect_str_sample_hints(#acc, #next)))
-            .map_or_else(TokenStream::new, |hint_body| {
-                quote! {
-                    #[inline]
-                    fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
-                        #hint_body
-                    }
-                }
-            })
+            .map_or_else(
+                || (TokenStream::new(), TokenStream::new()),
+                |hint_body| {
+                    (
+                        quote! {
+                            #[inline]
+                            fn #hint_fn() -> ::verin::__private::StrSampleHint {
+                                #hint_body
+                            }
+                        },
+                        quote! {
+                            #[inline]
+                            fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
+                                #hint_fn()
+                            }
+                        },
+                    )
+                },
+            )
     } else {
-        quote! {
-            #[inline]
-            fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
-                <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
-            }
-        }
+        (
+            TokenStream::new(),
+            quote! {
+                #[inline]
+                fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
+                    <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
+                }
+            },
+        )
     };
     #[cfg(not(feature = "proptest"))]
-    let sample_hint_method = TokenStream::new();
+    let (sample_hint_outer, sample_hint_method) = (TokenStream::new(), TokenStream::new());
 
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
         const _: () = {
-            #[allow(dead_code)]
-            fn __verin_v() {}
-            #[allow(clippy::implicit_return)]
-            const _: fn(::verin::__private::String) -> #inner_ty = #identity_closure;
+            type #inner_alias = #inner_ty;
+
+            const _: () = {
+                #[allow(dead_code)]
+                fn __verin_v() {}
+                #[allow(clippy::implicit_return)]
+                const _: fn(::verin::__private::String) -> #inner_alias = #identity_closure;
+            };
         };
     };
 
@@ -1631,107 +1665,118 @@ pub fn expand_string_domain_with_emit(
         #verus_block
 
         const _: () = {
-            #local_masks
+            type #rule_alias = #rule_ty;
 
-            impl ::core::fmt::Display for #err_name {
-                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    match self {
-                        #(#display_arms)*
+            #[inline]
+            fn #schema_fn() -> ::verin::Schema {
+                #schema_expr
+            }
+
+            #sample_hint_outer
+
+            const _: () = {
+                #local_masks
+
+                impl ::core::fmt::Display for #err_name {
+                    fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        match self {
+                            #(#display_arms)*
+                        }
                     }
                 }
-            }
 
-            impl ::core::error::Error for #err_name {}
+                impl ::core::error::Error for #err_name {}
 
-            impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {}
 
-            impl ::verin::DomainType for #name {
-                type Raw = ::verin::__private::String;
-                type Predicate = #rule_ty;
-                type Error = #err_name;
+                impl ::verin::DomainType for #name {
+                    type Raw = ::verin::__private::String;
+                    type Predicate = #rule_alias;
+                    type Error = #err_name;
 
-                #[inline]
-                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(#raw_var)
+                    #[inline]
+                    fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#raw_var)
+                    }
+
+                    #[inline]
+                    fn as_inner(&self) -> &Self::Raw {
+                        Self::as_inner(self)
+                    }
+
+                    #[inline]
+                    fn into_inner(self) -> Self::Raw {
+                        Self::into_inner(self)
+                    }
+
+                    #[inline]
+                    fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                        &self.0
+                    }
+
+                    #[inline]
+                    fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                        self.0
+                    }
+
+                    #[inline]
+                    fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                        Self(#refined_var)
+                    }
+
+                    #[inline]
+                    fn schema() -> ::verin::Schema {
+                        #schema_fn()
+                    }
+                    #sample_hint_method
                 }
 
-                #[inline]
-                fn as_inner(&self) -> &Self::Raw {
-                    Self::as_inner(self)
+                impl ::core::convert::AsRef<::core::primitive::str> for #name {
+                    #[inline]
+                    fn as_ref(&self) -> &::core::primitive::str {
+                        ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                    }
                 }
 
-                #[inline]
-                fn into_inner(self) -> Self::Raw {
-                    Self::into_inner(self)
+                impl ::core::borrow::Borrow<::core::primitive::str> for #name {
+                    #[inline]
+                    fn borrow(&self) -> &::core::primitive::str {
+                        ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
+                    }
                 }
 
-                #[inline]
-                fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                    &self.0
+                impl ::core::fmt::Display for #name {
+                    #[inline]
+                    fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        ::core::fmt::Formatter::write_str(
+                            #f_var,
+                            ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
+                        )
+                    }
                 }
 
-                #[inline]
-                fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                    self.0
+                #[allow(clippy::infallible_try_from)]
+                impl ::core::convert::TryFrom<::verin::__private::String> for #name {
+                    type Error = #err_name;
+
+                    #[inline]
+                    fn try_from(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#raw_var)
+                    }
                 }
 
-                #[inline]
-                fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                    Self(#refined_var)
+                #[allow(clippy::infallible_try_from)]
+                impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
+                    type Error = #err_name;
+
+                    #[inline]
+                    fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
+                        <Self as ::core::str::FromStr>::from_str(#raw_var)
+                    }
                 }
 
-                #[inline]
-                fn schema() -> ::verin::Schema {
-                    #schema_expr
-                }
-                #sample_hint_method
-            }
-
-            impl ::core::convert::AsRef<::core::primitive::str> for #name {
-                #[inline]
-                fn as_ref(&self) -> &::core::primitive::str {
-                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
-                }
-            }
-
-            impl ::core::borrow::Borrow<::core::primitive::str> for #name {
-                #[inline]
-                fn borrow(&self) -> &::core::primitive::str {
-                    ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0))
-                }
-            }
-
-            impl ::core::fmt::Display for #name {
-                #[inline]
-                fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    ::core::fmt::Formatter::write_str(
-                        #f_var,
-                        ::verin::__private::String::as_str(::verin::Refined::as_inner(&self.0)),
-                    )
-                }
-            }
-
-            #[allow(clippy::infallible_try_from)]
-            impl ::core::convert::TryFrom<::verin::__private::String> for #name {
-                type Error = #err_name;
-
-                #[inline]
-                fn try_from(#raw_var: ::verin::__private::String) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(#raw_var)
-                }
-            }
-
-            #[allow(clippy::infallible_try_from)]
-            impl ::core::convert::TryFrom<&::core::primitive::str> for #name {
-                type Error = #err_name;
-
-                #[inline]
-                fn try_from(#raw_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Error> {
-                    <Self as ::core::str::FromStr>::from_str(#raw_var)
-                }
-            }
-
-            #from_str_impl
+                #from_str_impl
+            };
         };
 
         #borrowed_block
@@ -2067,7 +2112,7 @@ mod tests {
         }
     }
 
-    mod expand_string_domain {
+    mod expand_string_domain_with_emit {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
@@ -2143,9 +2188,10 @@ mod tests {
                 },
             )
             .to_string();
+            assert!(full.contains("type __VerinStrInner = String ;"));
             assert!(
                 full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> String = | __verin_v | __verin_v ;"
+                    "const _ : fn (:: verin :: __private :: String) -> __VerinStrInner = | __verin_v | __verin_v ;"
                 )
             );
             assert!(full.contains(
@@ -2339,6 +2385,59 @@ mod tests {
             )
             .to_string();
             assert!(disjoint_either.contains("no byte length in common"));
+
+            let const_bound_min =
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MIN_B)));
+            let const_bound_max =
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MAX_C)));
+            let const_len = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Bytes(
+                        const_bound_min,
+                        crate::bounds::UsizeBound::Lit(16),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(2, 4).unwrap(),
+                        ),
+                        StrPredSpec::Chars(crate::bounds::UsizeBound::Lit(1), const_bound_max),
+                        StrPredSpec::NonEmpty,
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(const_len.contains("MIN_B"));
+            assert!(const_len.contains("MAX_C"));
+            #[cfg(feature = "serde")]
+            assert!(const_len.contains("into_str_cap"));
+
+            let const_hi_len = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Bytes(
+                        crate::bounds::UsizeBound::Lit(1),
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MAX_B))),
+                    ),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(const_hi_len.contains("MAX_B"));
 
             let trimmed = expand_string_domain(
                 &vis,
@@ -3508,7 +3607,7 @@ mod proptests {
         }
     }
 
-    mod expand_string_domain {
+    mod expand_string_domain_with_emit {
         use proptest::prelude::*;
         use quote::format_ident;
 
@@ -3634,8 +3733,9 @@ mod proptests {
                     },
                 )
                 .to_string();
+                prop_assert!(full.contains("type __VerinStrInner = String ;"));
                 prop_assert!(full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> String = | __verin_v | __verin_v ;"
+                    "const _ : fn (:: verin :: __private :: String) -> __VerinStrInner = | __verin_v | __verin_v ;"
                 ));
                 prop_assert!(full.contains(
                     "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (__verin_raw)"
@@ -3777,6 +3877,58 @@ mod proptests {
             assert!(!discrete_non_empty.contains("compile_error !"));
             #[cfg(feature = "schemars")]
             assert!(discrete_non_empty.contains("& [2usize]"));
+
+            let const_len = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Bytes(
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MIN_B))),
+                        crate::bounds::UsizeBound::Lit(max_bytes),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(2, 4).unwrap(),
+                        ),
+                        StrPredSpec::Chars(
+                            crate::bounds::UsizeBound::Lit(min),
+                            crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MAX_C))),
+                        ),
+                        StrPredSpec::NonEmpty,
+                    ],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            prop_assert!(const_len.contains("MIN_B"));
+            prop_assert!(const_len.contains("MAX_C"));
+            #[cfg(feature = "serde")]
+            prop_assert!(const_len.contains("into_str_cap"));
+
+            let const_hi_len = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::Bytes(
+                        crate::bounds::UsizeBound::Lit(min),
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(MAX_B))),
+                    ),
+                    rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
+                    borrowed: None,
+                    no_proptest: false,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            prop_assert!(const_hi_len.contains("MAX_B"));
 
             let discrete_empty_cs = expand_string_domain(
                     &vis,

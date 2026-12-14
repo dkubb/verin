@@ -2421,3 +2421,508 @@ mod emit_controls_integration {
         }
     }
 }
+
+/// S17-A regressions covering singleton-cap generic distinct Serde (`L13`),
+/// macro-hidden Serde/mask/binder names (`L19`, `L77`, `L78`, `L89`),
+/// self-shadowing generic collections (`L72`), where-clause wire markers (`L73`),
+/// higher-ranked `'de` bounds (`L74`), and local `macro_rules!` matchers (`L76`).
+mod s17_a_hygiene_and_singleton_wire_regressions {
+    use std::collections::BTreeMap;
+
+    // --- L13: generic distinct Vec with singleton/empty caps requires WireInjective on Serialize & Deserialize ---
+    #[verin::domain(len(0..=0), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AtMostZero<T>(Vec<T>);
+
+    #[verin::domain(len(0..=1), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AtMostOne<T>(Vec<T>);
+
+    #[verin::domain(len(0..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AtMostTwo<T>(Vec<T>);
+
+    // --- L19: Serde internal names (__VerinVisitor/__VerinAccess/__VerinKeySeed) behind macros ---
+    type __VerinVisitor = u8;
+    type __VerinAccess = u16;
+    type __VerinKeySeed = u32;
+
+    macro_rules! visitor_ty {
+        () => {
+            __VerinVisitor
+        };
+    }
+    macro_rules! access_ty {
+        () => {
+            __VerinAccess
+        };
+    }
+    macro_rules! key_seed_ty {
+        () => {
+            __VerinKeySeed
+        };
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroSerdeCheckedModel {
+        #[verin(1..=10)]
+        a: visitor_ty!(),
+        #[verin(1..=20)]
+        b: access_ty!(),
+        #[verin(1..=30)]
+        c: key_seed_ty!(),
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroSerdeCompositeModel {
+        a: visitor_ty!(),
+        b: access_ty!(),
+        c: key_seed_ty!(),
+    }
+
+    // --- L72: collection type parameter shadowing struct name, error name, or distinct checker ---
+    // Note: std `#[derive(...)]` itself rejects `struct Batch<Batch>`, so omit std derives on
+    // self-named type parameters to verify Verin's own generated impls compile cleanly.
+    #[verin::domain(len(1..=4))]
+    pub struct Batch<Batch>(Vec<Batch>);
+
+    #[verin::domain(len_entries(1..=4))]
+    pub struct Lookup<Lookup, V>(BTreeMap<Lookup, V>);
+
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Group<GroupError>(Vec<GroupError>);
+
+    fn pair_key<T>(pair: &(u8, T)) -> &u8 {
+        &pair.0
+    }
+
+    #[verin::domain(len(1..=4), distinct_by(pair_key))]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DistinctBox<__VerinDistinctDistinctBox>(Vec<(u8, __VerinDistinctDistinctBox)>);
+
+    #[verin::domain(len(1..=4), distinct_by(pair_key, wire_key_preserving))]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DistinctWire<__VerinDistinctDistinctWire>(Vec<(u8, __VerinDistinctDistinctWire)>);
+
+    // --- L73: wire marker type mentioned only in a `where` clause ---
+    pub struct __VerinWireMarker;
+    pub trait MarkerBound<M> {}
+    impl MarkerBound<__VerinWireMarker> for u8 {}
+
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WhereMarkerVec<T>(Vec<T>)
+    where
+        T: MarkerBound<__VerinWireMarker>;
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WhereMarkerMap<K, V>(BTreeMap<K, V>)
+    where
+        K: MarkerBound<__VerinWireMarker>;
+
+    // --- L74: higher-ranked `for<'de>` bounds in generic collections ---
+    pub trait HrtbBound<'a> {}
+    impl HrtbBound<'_> for u8 {}
+
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HrtbVec<T>(Vec<T>)
+    where
+        T: for<'de> HrtbBound<'de>;
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HrtbMap<K, V>(BTreeMap<K, V>)
+    where
+        K: for<'de> HrtbBound<'de>;
+
+    // --- L76: local `macro_rules!` matcher with `(Self)` must stay intact ---
+    static MOD_BUCKETS: [u8; 4] = [0, 1, 2, 3];
+    fn mod_key<const W: usize>(x: &u8) -> &u8 {
+        &MOD_BUCKETS[(*x as usize) % W]
+    }
+
+    #[verin::domain(len(0..=4), distinct_by(mod_key::<{
+        #[allow(unused_macro_rules)]
+        macro_rules! width {
+            (Self) => { 2 };
+            ($other:ident) => { 3 };
+        }
+        width!(Self)
+    }>))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroMatcherDistinct(Vec<u8>);
+
+    // --- L77 & L78: local helper masks must never capture predicates, bounds, or const array lengths ---
+    #[allow(non_upper_case_globals)]
+    const __verin_raw: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_actual: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_ch: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_arg_0: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_collector: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_candidate: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_err: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_report: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_fmt: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_inner: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_max_errors: u8 = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_generator: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_serializer: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_deserializer: usize = 2;
+
+    macro_rules! hidden_check_target {
+        () => {
+            u8::try_from(__verin_arg_0).unwrap_or(0)
+                + __verin_collector
+                + __verin_candidate
+                + __verin_err
+                + __verin_report
+                + __verin_fmt
+                + __verin_inner
+                + __verin_max_errors
+                - 14
+        };
+    }
+
+    macro_rules! hidden_raw_cap {
+        () => {
+            __verin_raw
+        };
+    }
+    macro_rules! hidden_actual_cap {
+        () => {
+            __verin_actual
+        };
+    }
+    macro_rules! hidden_deser_cap {
+        () => {
+            __verin_deserializer
+        };
+    }
+    macro_rules! hidden_gen_cap {
+        () => {
+            __verin_generator
+        };
+    }
+    macro_rules! hidden_arr_arg {
+        () => {
+            [u8; __verin_arg_0]
+        };
+    }
+    macro_rules! hidden_arr_gen {
+        () => {
+            [u8; __verin_generator]
+        };
+    }
+
+    #[verin::model]
+    #[verin::check(NotTwo, "v must equal 2", |m: &Self| *m.v() == hidden_check_target!())]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct HiddenSelfRefModel {
+        v: u8,
+        direct_arg: [u8; __verin_arg_0],
+        macro_arg: hidden_arr_arg!(),
+        direct_gen: [u8; __verin_generator],
+        macro_gen: hidden_arr_gen!(),
+    }
+
+    #[verin::model]
+    #[verin::check(NotTwo, "v must equal 2", exec = |v: &u8| *v == hidden_check_target!())]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HiddenExecModel {
+        v: u8,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HiddenCompositeArrModel {
+        direct_arg: [u8; __verin_arg_0],
+        macro_arg: hidden_arr_arg!(),
+        macro_gen: hidden_arr_gen!(),
+    }
+
+    #[verin::domain(bytes(1..=__verin_actual))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectActualStr(String);
+
+    #[verin::domain(bytes(1..=Hold::<{ hidden_actual_cap!() }>::USIZE_VAL))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroActualStr(String);
+
+    #[verin::domain(chars(1..=__verin_raw))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectRawCharsStr(String);
+
+    #[verin::domain(bytes(1..=__verin_ch))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectChStr(String);
+
+    #[verin::domain(bytes(1..=__verin_deserializer))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectDeserStr(String);
+
+    #[verin::domain(bytes(1..=Hold::<{ hidden_deser_cap!() }>::USIZE_VAL))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroDeserStr(String);
+
+    #[verin::domain(len(1..=__verin_raw))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectRawVec(Vec<u8>);
+
+    #[verin::domain(len(1..=__verin_generator))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectGenVec(Vec<u8>);
+
+    #[verin::domain(len(1..=Hold::<{ hidden_gen_cap!() }>::USIZE_VAL))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroGenVec(Vec<u8>);
+
+    #[verin::domain(len_entries(1..=__verin_generator))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectGenMap(BTreeMap<u8, u8>);
+
+    #[verin::domain(len_entries(1..=Hold::<{ hidden_raw_cap!() }>::USIZE_VAL))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroRawMap(BTreeMap<u8, u8>);
+
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WhereConstVec<T>(Vec<T>)
+    where
+        [u8; __verin_raw]: Sized,
+        [u8; __verin_generator]: Sized,
+        [u8; __verin_serializer]: Sized,
+        [u8; __verin_deserializer]: Sized;
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WhereConstMap<K, V>(BTreeMap<K, V>)
+    where
+        [u8; __verin_raw]: Sized,
+        [u8; __verin_generator]: Sized,
+        [u8; __verin_serializer]: Sized,
+        [u8; __verin_deserializer]: Sized;
+
+    // --- L89: generated const parameter `N` / `N_` must not capture macro-hidden constant ---
+    const N: u8 = 1;
+    const N_: usize = 8;
+
+    pub struct Hold<const C: usize>;
+    impl<const C: usize> Hold<C> {
+        #[allow(clippy::cast_possible_truncation)]
+        pub const VAL: u8 = C as u8;
+        pub const USIZE_VAL: usize = C;
+    }
+
+    macro_rules! hidden_limit {
+        () => {
+            N_
+        };
+    }
+
+    #[verin::domain(N..=Hold::<{ hidden_limit!() }>::VAL)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MacroConstParamNum(u8);
+
+    #[verin::domain(N..=Hold::<{ hidden_limit!() }>::VAL)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MacroConstParamNonZero(core::num::NonZeroU8);
+
+    #[verin::domain(index_below(Hold::<{ hidden_limit!() }>::USIZE_VAL))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MacroConstParamIndex(usize);
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn s17_a_all_nine_hygiene_and_wire_regressions_hold() {
+        // L13: singleton/empty/two-cap generic distinct Vec wire checks
+        assert_eq!(AtMostZero::<u8>::try_new(vec![]).unwrap().as_inner().len(), 0);
+        assert_eq!(AtMostOne::<u8>::try_new(vec![7]).unwrap().as_inner(), &[7]);
+        assert_eq!(AtMostTwo::<u8>::try_new(vec![7, 8]).unwrap().as_inner(), &[7, 8]);
+        assert!(AtMostTwo::<u8>::try_new(vec![7, 7]).is_err());
+
+        #[cfg(feature = "serde")]
+        {
+            trait NotSer {
+                fn is_ser(&self) -> bool {
+                    false
+                }
+            }
+            impl<T> NotSer for &Probe<T> {}
+            trait NotDe {
+                fn is_de(&self) -> bool {
+                    false
+                }
+            }
+            impl<T> NotDe for &Probe<T> {}
+            struct Probe<T>(core::marker::PhantomData<T>);
+            impl<T: serde::Serialize> Probe<T> {
+                #[allow(clippy::unused_self)]
+                fn is_ser(&self) -> bool {
+                    true
+                }
+            }
+            impl<T: serde::de::DeserializeOwned> Probe<T> {
+                #[allow(clippy::unused_self)]
+                fn is_de(&self) -> bool {
+                    true
+                }
+            }
+            let p0_ok = Probe::<AtMostZero<u8>>(core::marker::PhantomData);
+            let p1_ok = Probe::<AtMostOne<u8>>(core::marker::PhantomData);
+            let p2_ok = Probe::<AtMostTwo<u8>>(core::marker::PhantomData);
+            assert!(p0_ok.is_ser() && p0_ok.is_de());
+            assert!(p1_ok.is_ser() && p1_ok.is_de());
+            assert!(p2_ok.is_ser() && p2_ok.is_de());
+
+            let p0_bad = Probe::<AtMostZero<Option<()>>>(core::marker::PhantomData);
+            let p1_bad = Probe::<AtMostOne<Option<()>>>(core::marker::PhantomData);
+            let p2_bad = Probe::<AtMostTwo<Option<()>>>(core::marker::PhantomData);
+            assert!(!(&p0_bad).is_ser() && !(&p0_bad).is_de());
+            assert!(!(&p1_bad).is_ser() && !(&p1_bad).is_de());
+            assert!(!(&p2_bad).is_ser() && !(&p2_bad).is_de());
+
+            let s1 = serde_json::to_string(&AtMostOne::try_new(vec![9_u8]).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<AtMostOne<u8>>(&s1).unwrap().as_inner(), &[9]);
+        }
+
+        // L19: Serde internal names behind macros
+        let cm = MacroSerdeCheckedModel::try_new(1, 2, 3).unwrap();
+        assert_eq!(cm.into_parts(), (1, 2, 3));
+        let comp = MacroSerdeCompositeModel::new(4, 5, 6);
+        assert_eq!(comp.into_parts(), (4, 5, 6));
+        #[cfg(feature = "serde")]
+        {
+            let j1 =
+                serde_json::to_string(&MacroSerdeCheckedModel::try_new(1, 2, 3).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::from_str::<MacroSerdeCheckedModel>(&j1).unwrap().into_parts(),
+                (1, 2, 3)
+            );
+            let j2 = serde_json::to_string(&MacroSerdeCompositeModel::new(4, 5, 6)).unwrap();
+            assert_eq!(
+                serde_json::from_str::<MacroSerdeCompositeModel>(&j2).unwrap().into_parts(),
+                (4, 5, 6)
+            );
+        }
+
+        // L72: self/error/checker-shadowing generic collections
+        assert_eq!(Batch::try_new(vec![1_u8, 2]).unwrap().as_inner(), &[1, 2]);
+        assert!(Batch::<u8>::try_new(vec![]).is_err());
+        let mut m = BTreeMap::new();
+        m.insert(1_u8, 10_u8);
+        assert_eq!(Lookup::try_new(m.clone()).unwrap().as_inner().len(), 1);
+        assert_eq!(Group::try_new(vec![3_u8]).unwrap().as_inner(), &[3]);
+        assert!(DistinctBox::try_new(vec![(1, 10_u8), (1, 20_u8)]).is_err());
+        assert_eq!(DistinctBox::try_new(vec![(1, 10_u8), (2, 20_u8)]).unwrap().as_inner().len(), 2);
+        assert_eq!(
+            DistinctWire::try_new(vec![(1, 10_u8), (2, 20_u8)]).unwrap().as_inner().len(),
+            2
+        );
+        #[cfg(feature = "serde")]
+        {
+            let bj = serde_json::to_string(&Batch::try_new(vec![1_u8]).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<Batch<u8>>(&bj).unwrap().as_inner(), &[1]);
+            let dj =
+                serde_json::to_string(&DistinctWire::try_new(vec![(1, 10_u8)]).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<DistinctWire<u8>>(&dj).unwrap().as_inner().len(), 1);
+        }
+        #[cfg(feature = "schemars")]
+        {
+            assert_eq!(
+                serde_json::to_value(schemars::schema_for!(Batch<u8>)).unwrap()["type"],
+                "array"
+            );
+            assert_eq!(
+                serde_json::to_value(schemars::schema_for!(Lookup<String, u8>)).unwrap()["type"],
+                "object"
+            );
+        }
+
+        // L73 & L74: where-clause wire markers and higher-ranked `for<'de>` bounds
+        assert_eq!(WhereMarkerVec::try_new(vec![1_u8]).unwrap().as_inner(), &[1]);
+        assert_eq!(WhereMarkerMap::try_new(m.clone()).unwrap().as_inner().len(), 1);
+        assert_eq!(HrtbVec::try_new(vec![1_u8]).unwrap().as_inner(), &[1]);
+        assert_eq!(HrtbMap::try_new(m.clone()).unwrap().as_inner().len(), 1);
+        #[cfg(feature = "serde")]
+        {
+            let hj = serde_json::to_string(&HrtbVec::try_new(vec![2_u8]).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<HrtbVec<u8>>(&hj).unwrap().as_inner(), &[2]);
+            let mj = serde_json::to_string(&WhereMarkerVec::try_new(vec![3_u8]).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<WhereMarkerVec<u8>>(&mj).unwrap().as_inner(), &[3]);
+        }
+
+        // L76: `macro_rules! width { (Self) => { 2 }; ($other:ident) => { 3 }; }` matches `Self` -> 2
+        assert!(MacroMatcherDistinct::try_new(vec![0, 2]).is_err());
+        assert_eq!(MacroMatcherDistinct::try_new(vec![0, 1]).unwrap().as_inner(), &[0, 1]);
+
+        // L77 & L78: hidden local mask names in predicates, bounds, and const array lengths
+        assert!(HiddenSelfRefModel::try_new(1, [0, 0], [0, 0], [0, 0], [0, 0]).is_err());
+        assert!(HiddenSelfRefModel::try_new_all(1, [0, 0], [0, 0], [0, 0], [0, 0]).is_err());
+        assert!(
+            HiddenSelfRefModel::try_new_all_capped(4, 1, [0, 0], [0, 0], [0, 0], [0, 0]).is_err()
+        );
+        let ok_sr = HiddenSelfRefModel::try_new(2, [1, 2], [3, 4], [5, 6], [7, 8]).unwrap();
+        assert_eq!(*ok_sr.v(), 2);
+        assert!(HiddenExecModel::try_new(1).is_err());
+        assert!(HiddenExecModel::try_new_all(1).is_err());
+        assert_eq!(*HiddenExecModel::try_new(2).unwrap().v(), 2);
+        let ok_ca = HiddenCompositeArrModel::new([1, 2], [3, 4], [5, 6]);
+        assert_eq!(ok_ca.into_parts(), ([1, 2], [3, 4], [5, 6]));
+        #[cfg(feature = "serde")]
+        {
+            let bad = serde_json::from_str::<HiddenExecModel>(r#"{"v":1}"#);
+            assert!(bad.is_err());
+            let good = serde_json::from_str::<HiddenExecModel>(r#"{"v":2}"#).unwrap();
+            assert_eq!(*good.v(), 2);
+        }
+
+        assert!(DirectActualStr::try_new("ab".to_owned()).is_ok());
+        assert!(DirectActualStr::try_new("abc".to_owned()).is_err());
+        assert!(MacroActualStr::try_new("ab".to_owned()).is_ok());
+        assert!(MacroActualStr::try_new("abc".to_owned()).is_err());
+        assert!(DirectRawCharsStr::try_new("ab".to_owned()).is_ok());
+        assert!(DirectRawCharsStr::try_new("abc".to_owned()).is_err());
+        assert!(DirectChStr::try_new("ab".to_owned()).is_ok());
+        assert!(DirectChStr::try_new("abc".to_owned()).is_err());
+        assert!(DirectDeserStr::try_new("ab".to_owned()).is_ok());
+        assert!(DirectDeserStr::try_new("abc".to_owned()).is_err());
+        assert!(MacroDeserStr::try_new("ab".to_owned()).is_ok());
+        assert!(MacroDeserStr::try_new("abc".to_owned()).is_err());
+        assert!(DirectRawVec::try_new(vec![1, 2]).is_ok());
+        assert!(DirectRawVec::try_new(vec![1, 2, 3]).is_err());
+        assert!(DirectGenVec::try_new(vec![1, 2]).is_ok());
+        assert!(DirectGenVec::try_new(vec![1, 2, 3]).is_err());
+        assert!(MacroGenVec::try_new(vec![1, 2]).is_ok());
+        assert!(MacroGenVec::try_new(vec![1, 2, 3]).is_err());
+        assert!(DirectGenMap::try_new(m.clone()).is_ok());
+        assert!(MacroRawMap::try_new(m.clone()).is_ok());
+        assert_eq!(WhereConstVec::try_new(vec![1_u8]).unwrap().as_inner(), &[1]);
+        assert_eq!(WhereConstMap::try_new(m).unwrap().as_inner().len(), 1);
+
+        // L89: generated `const_new<const N_>` must not capture `N_` inside `hidden_limit!()`
+        assert_eq!(*MacroConstParamNum::const_new::<8>().as_inner(), 8);
+        assert!(MacroConstParamNum::try_new(9).is_err());
+        assert_eq!(MacroConstParamNonZero::const_new::<8>().as_inner().get(), 8);
+        assert!(MacroConstParamNonZero::try_new(core::num::NonZeroU8::new(9).unwrap()).is_err());
+        assert_eq!(*MacroConstParamIndex::const_new::<7>().as_inner(), 7);
+        assert!(MacroConstParamIndex::try_new(8).is_err());
+    }
+}

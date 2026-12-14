@@ -41,6 +41,19 @@ pub fn drain_tokens(input: syn::parse::ParseStream<'_>) -> TokenStream {
     out
 }
 
+pub(crate) fn is_macro_rules_def_head(
+    prev: Option<&TokenTree>,
+    id: &syn::Ident,
+    bang: &proc_macro2::Punct,
+    group: &Group,
+) -> bool {
+    let preceded_by_quote = matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '\'');
+    !preceded_by_quote
+        && id == "macro_rules"
+        && bang.as_char() == '!'
+        && group.delimiter() != Delimiter::None
+}
+
 pub(crate) fn is_macro_invocation_head(
     prev: Option<&TokenTree>,
     id: &syn::Ident,
@@ -112,6 +125,19 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
     let mut i = 0;
     while i < items.len() {
         let prev = i.checked_sub(1).and_then(|p| items.get(p));
+        if matches!(
+            (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3)),
+            (
+                Some(TokenTree::Ident(id)),
+                Some(TokenTree::Punct(bang)),
+                Some(TokenTree::Ident(_)),
+                Some(TokenTree::Group(g)),
+            ) if is_macro_rules_def_head(prev, id, bang, g)
+        ) {
+            out.extend_from_slice(&items[i..i + 4]);
+            i += 4;
+            continue;
+        }
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2)),
             (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
@@ -206,6 +232,22 @@ pub fn canonical_type_key(ty: &syn::Type) -> String {
         while i < items.len() {
             let prev = i.checked_sub(1).and_then(|p| items.get(p));
             if !in_macro_args {
+                if let (
+                    Some(TokenTree::Ident(id)),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Ident(mac_name)),
+                    Some(TokenTree::Group(g)),
+                ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
+                {
+                    if is_macro_rules_def_head(prev, id, bang, g) {
+                        out.push_str("I:macro_rules|M:|I:");
+                        out.push_str(&crate::unraw_ident(mac_name));
+                        out.push('|');
+                        write_group(g, true, out);
+                        i += 4;
+                        continue;
+                    }
+                }
                 if let (
                     Some(TokenTree::Ident(id)),
                     Some(TokenTree::Punct(bang)),
@@ -306,6 +348,98 @@ pub(crate) fn emit_local_masks(idents: &[&syn::Ident]) -> TokenStream {
     }
 }
 
+/// Collect all identifier names from `generics` including its `where` clause
+/// (which `quote!(#generics)` omits).
+pub(crate) fn collect_generics_idents(
+    generics: &syn::Generics,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    crate::verus_emit::collect_token_idents(quote::quote!(#generics), out);
+    if let Some(wc) = &generics.where_clause {
+        crate::verus_emit::collect_token_idents(quote::quote!(#wc), out);
+    }
+}
+
+/// Collect all lifetime names (without leading `'`) appearing anywhere inside
+/// `tokens`, recursively descending into delimiter groups.
+pub(crate) fn collect_lifetime_idents(
+    tokens: TokenStream,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut i = 0;
+    while i < items.len() {
+        if let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(id))) =
+            (items.get(i), items.get(i + 1))
+        {
+            if p.as_char() == '\'' {
+                out.insert(crate::unraw_ident(id));
+            }
+        }
+        if let TokenTree::Group(g) = &items[i] {
+            collect_lifetime_idents(g.stream(), out);
+        }
+        i += 1;
+    }
+}
+
+/// Allocate a fresh lifetime starting from `base` (e.g. `"de"` -> `'de`, `'de_`, ...)
+/// that avoids every lifetime name in `used`.
+pub(crate) fn fresh_lifetime(
+    base: &str,
+    used: &std::collections::BTreeSet<String>,
+) -> syn::Lifetime {
+    let mut candidate = base.to_owned();
+    while used.contains(&candidate) {
+        candidate.push('_');
+    }
+    syn::Lifetime::new(&format!("'{candidate}"), Span::mixed_site())
+}
+
+/// Emit a declaration-scope generic type alias `type __VerinSelf<...> = #name<...>;`
+/// using fresh bare parameter names (no bounds, no `where` clause) when
+/// `generics` is non-empty, so `impl<Batch> __VerinSelf<Batch>` cannot be
+/// shadowed by a type parameter with the same name as `name`.
+pub(crate) fn emit_generic_self_alias(
+    name: &syn::Ident,
+    generics: &syn::Generics,
+    reserved: &std::collections::BTreeSet<String>,
+) -> (TokenStream, syn::Ident) {
+    if generics.params.is_empty() {
+        return (TokenStream::new(), name.clone());
+    }
+    let alias = fresh_hygienic_ident("__VerinSelf", reserved);
+    let mut used_lts = std::collections::BTreeSet::new();
+    collect_lifetime_idents(quote::quote!(#generics), &mut used_lts);
+    let mut alias_params = Vec::with_capacity(generics.params.len());
+    let mut alias_args = Vec::with_capacity(generics.params.len());
+    for (idx, param) in generics.params.iter().enumerate() {
+        match param {
+            syn::GenericParam::Lifetime(_) => {
+                let lt = fresh_lifetime(&format!("__verin_lt_{idx}"), &used_lts);
+                used_lts.insert(crate::unraw_ident(&lt.ident));
+                alias_params.push(quote::quote!(#lt));
+                alias_args.push(quote::quote!(#lt));
+            }
+            syn::GenericParam::Type(_) => {
+                let tp = fresh_hygienic_ident(&format!("__VerinP{idx}"), reserved);
+                alias_params.push(quote::quote!(#tp));
+                alias_args.push(quote::quote!(#tp));
+            }
+            syn::GenericParam::Const(cp) => {
+                let cp_id = fresh_hygienic_ident(&format!("__VERIN_C{idx}"), reserved);
+                let cp_ty = &cp.ty;
+                alias_params.push(quote::quote!(const #cp_id: #cp_ty));
+                alias_args.push(quote::quote!(#cp_id));
+            }
+        }
+    }
+    let decl = quote::quote! {
+        type #alias<#(#alias_params),*> = #name<#(#alias_args),*>;
+    };
+    (decl, alias)
+}
+
 /// Replace outer `Self` keyword tokens inside `tokens` with `replacement` so
 /// model field types like `Option<Box<Self>>` and `[u8; Self::SIZE]` remain
 /// valid inside free const assertions and generated Serde/projection impls,
@@ -318,6 +452,19 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
     let mut pending_self_rebind = false;
     while i < items.len() {
         let prev = i.checked_sub(1).and_then(|p| items.get(p));
+        if matches!(
+            (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3)),
+            (
+                Some(TokenTree::Ident(id)),
+                Some(TokenTree::Punct(bang)),
+                Some(TokenTree::Ident(_)),
+                Some(TokenTree::Group(g)),
+            ) if is_macro_rules_def_head(prev, id, bang, g)
+        ) {
+            out.extend_from_slice(&items[i..i + 4]);
+            i += 4;
+            continue;
+        }
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2)),
             (Some(TokenTree::Ident(id)), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
@@ -544,12 +691,57 @@ pub fn reject_conditional_member_attr(attr: &syn::Attribute, member_kind: &str) 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod hygienic_ident {
-        use super::super::hygienic_ident;
+        use std::collections::BTreeSet;
+
+        use quote::{format_ident, quote};
+
+        use super::super::{
+            collect_generics_idents, collect_lifetime_idents, emit_generic_self_alias,
+            fresh_lifetime, hygienic_ident,
+        };
 
         #[test]
         fn preserves_identifier_spelling() {
             assert_eq!(hygienic_ident("__verin_raw").to_string(), "__verin_raw");
             assert_eq!(hygienic_ident("__verin_f").to_string(), "__verin_f");
+        }
+
+        #[test]
+        fn collects_generics_lifetimes_and_emits_bare_generic_self_alias() {
+            let mut without_where = BTreeSet::new();
+            let g_plain: syn::Generics = syn::parse_quote!(<'a, T, const N: usize>);
+            collect_generics_idents(&g_plain, &mut without_where);
+            assert!(without_where.contains("T"));
+            assert!(without_where.contains("N"));
+
+            let mut with_where = BTreeSet::new();
+            let mut g_where: syn::Generics = syn::parse_quote!(<T>);
+            g_where.where_clause =
+                Some(syn::parse_quote!(where T: Trait<__VerinWireMarker> + for<'de> Fn(&'de u8)));
+            collect_generics_idents(&g_where, &mut with_where);
+            assert!(with_where.contains("__VerinWireMarker"));
+
+            let mut lts = BTreeSet::new();
+            collect_lifetime_idents(
+                quote!(<'a, T> where T: for<'de> Fn(&'de u8) + Sized),
+                &mut lts,
+            );
+            assert!(lts.contains("a"));
+            assert!(lts.contains("de"));
+            assert_eq!(fresh_lifetime("de", &lts).to_string(), "'de_");
+            assert_eq!(fresh_lifetime("fresh", &lts).to_string(), "'fresh");
+
+            let empty_gen = syn::Generics::default();
+            let (empty_decl, empty_ref) =
+                emit_generic_self_alias(&format_ident!("Batch"), &empty_gen, &BTreeSet::new());
+            assert!(empty_decl.is_empty());
+            assert_eq!(empty_ref.to_string(), "Batch");
+
+            let (decl, alias) =
+                emit_generic_self_alias(&format_ident!("Batch"), &g_plain, &without_where);
+            let rendered = decl.to_string();
+            assert_eq!(alias.to_string(), "__VerinSelf");
+            assert!(rendered.contains("type __VerinSelf < '__verin_lt_0 , __VerinP1 , const __VERIN_C2 : usize > = Batch < '__verin_lt_0 , __VerinP1 , __VERIN_C2 > ;"));
         }
     }
 
@@ -646,6 +838,7 @@ mod tests {
         use super::super::preserve_expr_none_groups;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn parenthesizes_compound_expr_groups_and_keeps_macros_and_atoms_intact() {
             let add_group = Group::new(Delimiter::None, quote!(1 + 1));
             let mul_ts: TokenStream = [
@@ -694,7 +887,7 @@ mod tests {
                 TokenTree::Punct(Punct::new('!', Spacing::Alone)),
                 TokenTree::Group(Group::new(
                     Delimiter::Parenthesis,
-                    TokenStream::from(TokenTree::Group(add_group)),
+                    TokenStream::from(TokenTree::Group(add_group.clone())),
                 )),
             ]
             .into_iter()
@@ -702,6 +895,69 @@ mod tests {
             let preserved_mac = preserve_expr_none_groups(mac_ts);
             assert_eq!(preserved_mac.to_string(), "select ! (1 + 1)");
             assert!(format!("{preserved_mac:?}").contains("None"));
+
+            // Local `macro_rules! name { ... }` definition keeps inner None groups opaque,
+            // while non-definition forms (`'macro_rules!`, `macro_rules +`, None group) do not.
+            let mac_def_ts: TokenStream = [
+                TokenTree::Ident(format_ident!("macro_rules")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Ident(format_ident!("width")),
+                TokenTree::Group(Group::new(
+                    Delimiter::Brace,
+                    TokenStream::from(TokenTree::Group(add_group.clone())),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            let preserved_mac_def = preserve_expr_none_groups(mac_def_ts);
+            assert_eq!(preserved_mac_def.to_string(), "macro_rules ! width { 1 + 1 }");
+            assert!(format!("{preserved_mac_def:?}").contains("None"));
+
+            let mac_def_none_ts: TokenStream = [
+                TokenTree::Ident(format_ident!("macro_rules")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Ident(format_ident!("width")),
+                TokenTree::Group(add_group.clone()),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                preserve_expr_none_groups(mac_def_none_ts).to_string(),
+                "macro_rules ! width (1 + 1)"
+            );
+
+            let quoted_mac_def: TokenStream = [
+                TokenTree::Punct(Punct::new('\'', Spacing::Joint)),
+                TokenTree::Ident(format_ident!("macro_rules")),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Ident(format_ident!("width")),
+                TokenTree::Group(Group::new(
+                    Delimiter::Brace,
+                    TokenStream::from(TokenTree::Group(add_group.clone())),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                preserve_expr_none_groups(quoted_mac_def).to_string(),
+                "'macro_rules ! width { (1 + 1) }"
+            );
+
+            let mac_plus_def: TokenStream = [
+                TokenTree::Ident(format_ident!("macro_rules")),
+                TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+                TokenTree::Ident(format_ident!("width")),
+                TokenTree::Group(Group::new(
+                    Delimiter::Brace,
+                    TokenStream::from(TokenTree::Group(add_group)),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                preserve_expr_none_groups(mac_plus_def).to_string(),
+                "macro_rules + width { (1 + 1) }"
+            );
 
             // Atomic / non-compound and non-expr fragments stay Delimiter::None,
             // while all precedence-sensitive compound expressions get wrapped.
@@ -839,6 +1095,31 @@ mod tests {
             let mac_split: syn::Type = syn::parse_quote!(pick!(1 u8));
             assert_ne!(canonical_type_key(&mac_suffixed), canonical_type_key(&mac_split));
 
+            // Local `macro_rules! name { ... }` preserves rawness & token boundaries inside body.
+            let mdef_raw: syn::Type = syn::parse_quote!(
+                [u8; {
+                    macro_rules! w {
+                        (r#ab) => {
+                            1
+                        };
+                    }
+                    w!(r#ab)
+                }]
+            );
+            let mdef_plain: syn::Type = syn::parse_quote!(
+                [u8; {
+                    macro_rules! w {
+                        (ab) => {
+                            1
+                        };
+                    }
+                    w!(ab)
+                }]
+            );
+            assert_ne!(canonical_type_key(&mdef_raw), canonical_type_key(&mdef_plain));
+            let non_mdef: syn::Type = syn::parse_quote!([u8; { foo + bar(1) }]);
+            assert!(canonical_type_key(&non_mdef).contains("I:foo|P:+:a|I:bar|"));
+
             // Invisible None-group inside macro args stays distinct from unwrapped tokens,
             // and non-macro `if !{ ... }` inside a const expression does not trigger macro mode.
             let mac_none_g = Group::new(Delimiter::None, quote!(a));
@@ -960,6 +1241,7 @@ mod tests {
         use super::super::replace_self_tokens;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn replaces_outer_self_while_preserving_macros_and_nested_items() {
             let node = format_ident!("Node");
             assert_eq!(
@@ -998,6 +1280,26 @@ mod tests {
             assert_eq!(
                 replace_self_tokens(quote!(my_mac!(Self)), &node).to_string(),
                 "my_mac ! (Self)"
+            );
+            assert_eq!(
+                replace_self_tokens(
+                    quote!(
+                        [u8; {
+                            macro_rules! width {
+                                (Self) => {
+                                    2
+                                };
+                                ($other:ident) => {
+                                    3
+                                };
+                            }
+                            width!(Self)
+                        }]
+                    ),
+                    &node,
+                )
+                .to_string(),
+                "[u8 ; { macro_rules ! width { (Self) => { 2 } ; ($ other : ident) => { 3 } ; } width ! (Self) }]"
             );
             assert_eq!(
                 replace_self_tokens(
@@ -1321,12 +1623,21 @@ mod proptests {
                 )
                 .to_string();
                 let mac = replace_self_tokens(quote!([u8; stringify!(Self).len()]), &name).to_string();
+                let mac_def = replace_self_tokens(
+                    quote!([u8; { macro_rules! width { (Self) => { 2 }; ($other:ident) => { 3 } } width!(Self) }]),
+                    &name,
+                )
+                .to_string();
                 let nested = replace_self_tokens(
                     quote!([u8; { struct TupleLocal([u8; Self::K]); trait LocalTrait where Self: Sized { fn f(&self) -> Self; } struct Local; let _ = { Self::C }; impl<T> Local<T> { const S: usize = Self::A; } Self::B }]),
                     &name,
                 )
                 .to_string();
                 let plain = replace_self_tokens(quote!(u16), &name).to_string();
+                let non_mdef_self =
+                    replace_self_tokens(quote!(foo + bar(Self)), &name).to_string();
+                let expected_non_mdef_self = format!("foo + bar ({name})");
+                prop_assert_eq!(non_mdef_self, expected_non_mdef_self);
                 let expected_rec = format!("Option < Box < {name} >>");
                 let expected_arr = format!("[u8 ; {name} :: SIZE]");
                 let expected_neg = format!("[u8 ; if ! ({name} :: FLAG) {{ 1 }} else {{ 2 }}]");
@@ -1341,6 +1652,10 @@ mod proptests {
                 prop_assert_eq!(neg, expected_neg);
                 prop_assert_eq!(lbl, expected_lbl);
                 prop_assert_eq!(mac, "[u8 ; stringify ! (Self) . len ()]");
+                prop_assert_eq!(
+                    mac_def,
+                    "[u8 ; { macro_rules ! width { (Self) => { 2 } ; ($ other : ident) => { 3 } } width ! (Self) }]"
+                );
                 prop_assert_eq!(nested, expected_nested);
                 prop_assert_eq!(plain, "u16");
             }
@@ -1423,6 +1738,14 @@ mod proptests {
                 let mac_joint: syn::Type = syn::parse_quote!(pick!(=> #n));
                 let mac_alone: syn::Type = syn::parse_quote!(pick!(= > #n));
                 prop_assert_ne!(canonical_type_key(&mac_joint), canonical_type_key(&mac_alone));
+
+                let mdef_raw: syn::Type =
+                    syn::parse_quote!([u8; { macro_rules! w { (#raw_id) => { 1 } } w!(#raw_id) }]);
+                let mdef_plain: syn::Type =
+                    syn::parse_quote!([u8; { macro_rules! w { (#id) => { 1 } } w!(#id) }]);
+                let non_mdef: syn::Type = syn::parse_quote!([u8; { foo + bar(#n) }]);
+                prop_assert!(canonical_type_key(&non_mdef).contains("I:foo|P:+:a|I:bar|"));
+                prop_assert_ne!(canonical_type_key(&mdef_raw), canonical_type_key(&mdef_plain));
             }
         }
     }
@@ -1699,6 +2022,66 @@ mod proptests {
                     preserve_expr_none_groups(non_delim_bang).to_string(),
                     expected_non_delim
                 );
+
+                let mac_def_ts: TokenStream = [
+                    TokenTree::Ident(format_ident!("macro_rules")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Ident(format_ident!("width")),
+                    TokenTree::Group(Group::new(
+                        Delimiter::Brace,
+                        TokenStream::from(TokenTree::Group(add_group.clone())),
+                    )),
+                ]
+                .into_iter()
+                .collect();
+                let expected_mac_def = format!("macro_rules ! width {{ {a}u8 + {b}u8 }}");
+                prop_assert_eq!(preserve_expr_none_groups(mac_def_ts).to_string(), expected_mac_def);
+
+                let mac_def_none_ts: TokenStream = [
+                    TokenTree::Ident(format_ident!("macro_rules")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Ident(format_ident!("width")),
+                    TokenTree::Group(add_group.clone()),
+                ]
+                .into_iter()
+                .collect();
+                let expected_mac_none = format!("macro_rules ! width ({a}u8 + {b}u8)");
+                prop_assert_eq!(
+                    preserve_expr_none_groups(mac_def_none_ts).to_string(),
+                    expected_mac_none
+                );
+
+                let quoted_mac_def: TokenStream = [
+                    TokenTree::Punct(Punct::new('\'', Spacing::Joint)),
+                    TokenTree::Ident(format_ident!("macro_rules")),
+                    TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                    TokenTree::Ident(format_ident!("width")),
+                    TokenTree::Group(Group::new(
+                        Delimiter::Brace,
+                        TokenStream::from(TokenTree::Group(add_group.clone())),
+                    )),
+                ]
+                .into_iter()
+                .collect();
+                let expected_quoted = format!("'macro_rules ! width {{ ({a}u8 + {b}u8) }}");
+                prop_assert_eq!(
+                    preserve_expr_none_groups(quoted_mac_def).to_string(),
+                    expected_quoted
+                );
+
+                let mac_plus_def: TokenStream = [
+                    TokenTree::Ident(format_ident!("macro_rules")),
+                    TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+                    TokenTree::Ident(format_ident!("width")),
+                    TokenTree::Group(Group::new(
+                        Delimiter::Brace,
+                        TokenStream::from(TokenTree::Group(add_group.clone())),
+                    )),
+                ]
+                .into_iter()
+                .collect();
+                let expected_plus = format!("macro_rules + width {{ ({a}u8 + {b}u8) }}");
+                prop_assert_eq!(preserve_expr_none_groups(mac_plus_def).to_string(), expected_plus);
 
                 let mac_ts: TokenStream = [
                     TokenTree::Ident(format_ident!("select")),
