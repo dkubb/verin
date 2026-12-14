@@ -32,9 +32,11 @@ pub use path::{NormalRelativePath, PathError};
 pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};
 pub use string::{
     AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit, AsciiHexDigit,
-    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, ByteLenError, CharLenError,
-    CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError, IsAsciiLowercase,
-    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate,
-    LenGate, NonEmpty, NotNormalizedError, PrintableLine, PrintableLineChar, StrCarrier, StrRule,
+    AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, ByteLenError, CharImplies,
+    CharLenError, CharLiteral, CharOr, CharPredicate, EachChar, EmptyError, InvalidCharError,
+    IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither,
+    LenChars, LenEitherGate, LenGate, NonEmpty, NotNormalizedError, PrintableLine,
+    PrintableLineChar, StrCarrier, StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesPost,
+    StrImpliesRight, StrRule,
 };
 pub use total_map::{TotalMap, TotalMapError};

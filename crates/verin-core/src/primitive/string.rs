@@ -217,6 +217,8 @@ impl<A: CharPredicate, B: CharPredicate> CharPredicate for CharOr<A, B> {
 /// Exact single-character literal predicate (e.g. `CharLiteral<'-'>`).
 pub struct CharLiteral<const C: char>;
 
+impl<const C: char> Sealed for CharLiteral<C> {}
+
 impl<const C: char> CharPredicate for CharLiteral<C> {
     #[inline]
     fn test(ch: char) -> bool {
@@ -470,6 +472,196 @@ impl Predicate<str> for IsAsciiLowercase {
     fn check(value: &str) -> Result<(), Self::Error> {
         if value.bytes().any(|b| b.is_ascii_uppercase()) { Err(NotNormalizedError) } else { Ok(()) }
     }
+}
+
+/// Sealed compile-time witness that every character accepted by `Self`
+/// satisfies normalization postcondition `Post`, proving that `EachChar<Self>`
+/// implies `Post` for all strings.
+#[doc(hidden)]
+pub trait CharImplies<Post>: CharPredicate + Sealed {
+    /// Compile-time assertion anchor checked by [`Refined::try_new_implied_post`].
+    const GATE: () = ();
+}
+
+macro_rules! impl_char_implies {
+    ($post:ty => $($atom:ty),* $(,)?) => {
+        $(impl CharImplies<$post> for $atom {})*
+    };
+}
+
+impl_char_implies!(
+    IsTrimmed =>
+        AsciiUppercase,
+        AsciiLowercase,
+        AsciiDigit,
+        AsciiAlphabetic,
+        AsciiAlphanumeric,
+        AsciiHexDigit,
+        AsciiHexLower,
+        AsciiHexUpper,
+);
+impl_char_implies!(
+    IsAsciiTrimmed =>
+        AsciiUppercase,
+        AsciiLowercase,
+        AsciiDigit,
+        AsciiAlphabetic,
+        AsciiAlphanumeric,
+        AsciiHexDigit,
+        AsciiHexLower,
+        AsciiHexUpper,
+);
+impl_char_implies!(IsAsciiUppercase => AsciiUppercase, AsciiDigit, AsciiHexUpper);
+impl_char_implies!(IsAsciiLowercase => AsciiLowercase, AsciiDigit, AsciiHexLower);
+
+impl<const B: u8> CharImplies<IsTrimmed> for AsciiByte<B> {
+    // Unicode `char::is_whitespace` treats ASCII 0x0B (vertical tab) as
+    // whitespace even though `u8::is_ascii_whitespace` does not.
+    const GATE: () = assert!(B < 128 && !B.is_ascii_whitespace() && B != 0x0B);
+}
+
+impl<const B: u8> CharImplies<IsAsciiTrimmed> for AsciiByte<B> {
+    const GATE: () = assert!(B < 128 && !B.is_ascii_whitespace());
+}
+
+impl<const B: u8> CharImplies<IsAsciiUppercase> for AsciiByte<B> {
+    const GATE: () = assert!(B < 128 && !B.is_ascii_lowercase());
+}
+
+impl<const B: u8> CharImplies<IsAsciiLowercase> for AsciiByte<B> {
+    const GATE: () = assert!(B < 128 && !B.is_ascii_uppercase());
+}
+
+impl<const C: char> CharImplies<IsTrimmed> for CharLiteral<C> {
+    const GATE: () = assert!(C.is_ascii() && !C.is_ascii_whitespace() && C != '\x0b');
+}
+
+impl<const C: char> CharImplies<IsAsciiTrimmed> for CharLiteral<C> {
+    const GATE: () = assert!(!C.is_ascii_whitespace());
+}
+
+impl<const C: char> CharImplies<IsAsciiUppercase> for CharLiteral<C> {
+    const GATE: () = assert!(!C.is_ascii_lowercase());
+}
+
+impl<const C: char> CharImplies<IsAsciiLowercase> for CharLiteral<C> {
+    const GATE: () = assert!(!C.is_ascii_uppercase());
+}
+
+impl<A, B, Post> CharImplies<Post> for CharOr<A, B>
+where
+    A: CharImplies<Post>,
+    B: CharImplies<Post>,
+{
+    const GATE: () = {
+        let () = A::GATE;
+        let () = B::GATE;
+    };
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+/// Witness marker selecting the root `EachChar<C>` predicate in [`StrImpliesPost`].
+#[doc(hidden)]
+pub struct StrImpliesHere;
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+/// Witness marker selecting the left conjunct of `And<L, R>` in [`StrImpliesPost`].
+#[doc(hidden)]
+pub struct StrImpliesLeft<W>(PhantomData<fn() -> W>);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+/// Witness marker selecting the right conjunct of `And<L, R>` in [`StrImpliesPost`].
+#[doc(hidden)]
+pub struct StrImpliesRight<W>(PhantomData<fn() -> W>);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+/// Witness marker proving both halves of a conjunctive postcondition `And<PL, PR>`.
+#[doc(hidden)]
+pub struct StrImpliesPair<WL, WR>(PhantomData<fn() -> (WL, WR)>);
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Witness marker selecting the root `EachChar<C>` predicate in [`StrImpliesPost`].
+    #[doc(hidden)]
+    pub struct StrImpliesHere;
+
+    /// Witness marker selecting the left conjunct of `And<L, R>` in [`StrImpliesPost`].
+    #[verifier::reject_recursive_types(W)]
+    #[doc(hidden)]
+    pub struct StrImpliesLeft<W>(PhantomData<W>);
+
+    /// Witness marker selecting the right conjunct of `And<L, R>` in [`StrImpliesPost`].
+    #[verifier::reject_recursive_types(W)]
+    #[doc(hidden)]
+    pub struct StrImpliesRight<W>(PhantomData<W>);
+
+    /// Witness marker proving both halves of a conjunctive postcondition `And<PL, PR>`.
+    #[verifier::reject_recursive_types(WL)]
+    #[verifier::reject_recursive_types(WR)]
+    #[doc(hidden)]
+    pub struct StrImpliesPair<WL, WR>(PhantomData<(WL, WR)>);
+}
+
+mod sealed_implies {
+    use super::{
+        CharImplies, EachChar, StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesRight,
+    };
+
+    pub trait SealedImplies<Post, W> {}
+
+    impl<C: CharImplies<Post>, Post> SealedImplies<Post, StrImpliesHere> for EachChar<C> {}
+    impl<L, R, Post, W> SealedImplies<Post, StrImpliesLeft<W>> for crate::composition::And<L, R> where
+        L: SealedImplies<Post, W>
+    {
+    }
+    impl<L, R, Post, W> SealedImplies<Post, StrImpliesRight<W>> for crate::composition::And<L, R> where
+        R: SealedImplies<Post, W>
+    {
+    }
+    impl<U, PL, PR, WL, WR> SealedImplies<crate::composition::And<PL, PR>, StrImpliesPair<WL, WR>> for U where
+        U: SealedImplies<PL, WL> + SealedImplies<PR, WR>
+    {
+    }
+}
+
+/// Sealed compile-time implication witness proving that string predicate `Self`
+/// implies normalization postcondition `Post` along proof path `W`.
+#[doc(hidden)]
+pub trait StrImpliesPost<Post, W>: sealed_implies::SealedImplies<Post, W> {
+    /// Compile-time assertion anchor checked by [`Refined::try_new_implied_post`].
+    const GATE: ();
+}
+
+impl<C, Post> StrImpliesPost<Post, StrImpliesHere> for EachChar<C>
+where
+    C: CharImplies<Post>,
+{
+    const GATE: () = C::GATE;
+}
+
+impl<L, R, Post, W> StrImpliesPost<Post, StrImpliesLeft<W>> for crate::composition::And<L, R>
+where
+    L: StrImpliesPost<Post, W>,
+{
+    const GATE: () = L::GATE;
+}
+
+impl<L, R, Post, W> StrImpliesPost<Post, StrImpliesRight<W>> for crate::composition::And<L, R>
+where
+    R: StrImpliesPost<Post, W>,
+{
+    const GATE: () = R::GATE;
+}
+
+impl<U, PL, PR, WL, WR> StrImpliesPost<crate::composition::And<PL, PR>, StrImpliesPair<WL, WR>>
+    for U
+where
+    U: StrImpliesPost<PL, WL> + StrImpliesPost<PR, WR>,
+{
+    const GATE: () = {
+        let () = <U as StrImpliesPost<PL, WL>>::GATE;
+        let () = <U as StrImpliesPost<PR, WR>>::GATE;
+    };
 }
 
 #[cfg(test)]

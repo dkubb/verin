@@ -943,6 +943,95 @@ fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PostAtomKind {
+    TrimUnicode,
+    TrimAscii,
+    AsciiUpper,
+    AsciiLower,
+}
+
+fn char_atom_implies_post(atom: &CharAtom, post: PostAtomKind) -> bool {
+    match (atom, post) {
+        (
+            CharAtom::AsciiUppercase
+            | CharAtom::AsciiLowercase
+            | CharAtom::AsciiDigit
+            | CharAtom::AsciiAlphabetic
+            | CharAtom::AsciiAlphanumeric
+            | CharAtom::AsciiHexDigit
+            | CharAtom::AsciiHexLower
+            | CharAtom::AsciiHexUpper,
+            PostAtomKind::TrimUnicode | PostAtomKind::TrimAscii,
+        )
+        | (
+            CharAtom::AsciiUppercase | CharAtom::AsciiDigit | CharAtom::AsciiHexUpper,
+            PostAtomKind::AsciiUpper,
+        )
+        | (
+            CharAtom::AsciiLowercase | CharAtom::AsciiDigit | CharAtom::AsciiHexLower,
+            PostAtomKind::AsciiLower,
+        ) => true,
+        (CharAtom::Literal(c), PostAtomKind::TrimUnicode) => c.is_ascii() && !c.is_whitespace(),
+        (CharAtom::Literal(c), PostAtomKind::TrimAscii) => !c.is_ascii_whitespace(),
+        (CharAtom::Literal(c), PostAtomKind::AsciiUpper) => !c.is_ascii_lowercase(),
+        (CharAtom::Literal(c), PostAtomKind::AsciiLower) => !c.is_ascii_uppercase(),
+        _ => false,
+    }
+}
+
+fn single_pred_implies_post(pred: &StrPredSpec, post: PostAtomKind) -> bool {
+    match pred {
+        StrPredSpec::EachChar(first, rest) => {
+            core::iter::once(first).chain(rest).all(|atom| char_atom_implies_post(atom, post))
+        }
+        _ => false,
+    }
+}
+
+fn witness_for_single_post(
+    first: &StrPredSpec,
+    rest: &[&StrPredSpec],
+    post: PostAtomKind,
+) -> Option<TokenStream> {
+    let [next, tail @ ..] = rest else {
+        return single_pred_implies_post(first, post)
+            .then(|| quote!(::verin::__private::StrImpliesHere));
+    };
+    if single_pred_implies_post(first, post) {
+        return Some(quote!(
+            ::verin::__private::StrImpliesLeft<::verin::__private::StrImpliesHere>
+        ));
+    }
+    let inner = witness_for_single_post(next, tail, post)?;
+    Some(quote!(::verin::__private::StrImpliesRight<#inner>))
+}
+
+fn plan_implied_post_witness(
+    first: &StrPredSpec,
+    rest: &[&StrPredSpec],
+    plan: Option<&EffectiveNormPlan>,
+) -> Option<TokenStream> {
+    let trim_kind = plan.and_then(|p| p.trim).map(|t| match t {
+        EffectiveTrim::Unicode => PostAtomKind::TrimUnicode,
+        EffectiveTrim::Ascii => PostAtomKind::TrimAscii,
+    });
+    let case_kind = plan.and_then(|p| p.case).map(|c| match c {
+        EffectiveCase::Upper => PostAtomKind::AsciiUpper,
+        EffectiveCase::Lower => PostAtomKind::AsciiLower,
+    });
+    match (trim_kind, case_kind) {
+        (Some(tk), Some(ck)) => {
+            let wl = witness_for_single_post(first, rest, tk)?;
+            let wr = witness_for_single_post(first, rest, ck)?;
+            Some(quote!(::verin::__private::StrImpliesPair<#wl, #wr>))
+        }
+        (Some(tk), None) => witness_for_single_post(first, rest, tk),
+        (None, Some(ck)) => witness_for_single_post(first, rest, ck),
+        (None, None) => None,
+    }
+}
+
 fn guarantees_non_empty(pred: &StrPredSpec) -> bool {
     match pred {
         StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
@@ -1094,6 +1183,8 @@ pub fn expand_string_domain_with_emit(
 
     let norm_plan = plan_effective_normalizers(&args.normalizers);
     let post_pred_ty = norm_plan.as_ref().map(|p| p.post_pred_ty.clone());
+    let implied_post_witness =
+        plan_implied_post_witness(&args.first_pred, &pruned_rest, norm_plan.as_ref());
     let carried_pred_ty = match &post_pred_ty {
         Some(post) => quote!(::verin::And<#str_pred_ty, #post>),
         None => str_pred_ty.clone(),
@@ -1357,8 +1448,28 @@ pub fn expand_string_domain_with_emit(
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
-        let (ref_err_def, ref_err_ty, ref_fold_helper, ref_map_fn) =
-            if let Some(ref_err) = &ref_err_name {
+        let (ref_err_def, ref_err_ty, ref_fold_helper, ref_try_new_call, ref_map_fn) = if let Some(
+            ref_err,
+        ) =
+            &ref_err_name
+        {
+            if let Some(witness) = &implied_post_witness {
+                (
+                    quote! {
+                        /// Borrowed view validation error returned when constructing this view without allocation.
+                        #err_derives
+                        #[allow(clippy::exhaustive_enums)]
+                        #vis enum #ref_err {
+                            /// Borrowed input violated a domain predicate.
+                            Domain(#err_name),
+                        }
+                    },
+                    quote!(#ref_err),
+                    TokenStream::new(),
+                    quote!(::verin::Refined::<&'a ::core::primitive::str, #rule_alias>::try_new_implied_post::<#witness>(#raw_var)),
+                    quote! { |#err_var| #ref_err::Domain((#map_fn)(#err_var)) },
+                )
+            } else {
                 let l_ty = crate::hygienic_ident("__VerinL");
                 let r_ty = crate::hygienic_ident("__VerinR");
                 let m_ty = crate::hygienic_ident("__VerinMid");
@@ -1395,6 +1506,7 @@ pub fn expand_string_domain_with_emit(
                             }
                         }
                     },
+                    quote!(::verin::Refined::<&'a ::core::primitive::str, #rule_alias>::try_new(#raw_var)),
                     quote! {
                         |#err_var| #fold_ref_fn(
                             #err_var,
@@ -1404,9 +1516,16 @@ pub fn expand_string_domain_with_emit(
                         )
                     },
                 )
-            } else {
-                (TokenStream::new(), quote!(#err_name), TokenStream::new(), map_fn.clone())
-            };
+            }
+        } else {
+            (
+                TokenStream::new(),
+                quote!(#err_name),
+                TokenStream::new(),
+                quote!(::verin::Refined::<&'a ::core::primitive::str, #rule_alias>::try_new(#raw_var)),
+                map_fn.clone(),
+            )
+        };
         let plain_borrowed_struct_and_impl = quote! {
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
             #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
@@ -1432,7 +1551,7 @@ pub fn expand_string_domain_with_emit(
                             #ref_fold_helper
                             ::core::result::Result::map_err(
                                 ::core::result::Result::map(
-                                    ::verin::Refined::<&'a ::core::primitive::str, #rule_alias>::try_new(#raw_var),
+                                    #ref_try_new_call,
                                     Self,
                                 ),
                                 #ref_map_fn,
@@ -1464,14 +1583,21 @@ pub fn expand_string_domain_with_emit(
             plain_borrowed_struct_and_impl
         };
         let ref_err_trait_impls = if let Some(ref_err) = &ref_err_name {
+            let not_norm_arm = if implied_post_witness.is_some() {
+                TokenStream::new()
+            } else {
+                quote! {
+                    Self::NotNormalized => ::core::fmt::Formatter::write_str(
+                        #f_var,
+                        "string is not in canonical normalized form",
+                    ),
+                }
+            };
             quote! {
                 impl ::core::fmt::Display for #ref_err {
                     fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                         match self {
-                            Self::NotNormalized => ::core::fmt::Formatter::write_str(
-                                #f_var,
-                                "string is not in canonical normalized form",
-                            ),
+                            #not_norm_arm
                             Self::Domain(#inner_var) => ::core::fmt::Display::fmt(#inner_var, #f_var),
                         }
                     }
@@ -1615,6 +1741,7 @@ pub fn expand_string_domain_with_emit(
             post_pred_ty.as_ref(),
             &err_name,
             ref_err_name.as_ref(),
+            implied_post_witness.as_ref(),
             &map_arms,
             &norm_fns,
             args.borrowed.as_ref(),
@@ -2646,6 +2773,107 @@ mod tests {
                     expect_non_empty_pred,
                     "got: {rendered}",
                 );
+            }
+
+            // Implied normalization postconditions omit dead `NotNormalized` on borrowed error enums.
+            let implied_cases = [
+                (
+                    vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                    StrPredSpec::EachChar(
+                        CharAtom::AsciiUppercase,
+                        vec![CharAtom::AsciiDigit, CharAtom::Literal('-')],
+                    ),
+                    vec![],
+                    true,
+                ),
+                (
+                    vec![StrNorm::TrimAscii, StrNorm::AsciiLowercase],
+                    StrPredSpec::NonEmpty,
+                    vec![StrPredSpec::EachChar(
+                        CharAtom::AsciiLowercase,
+                        vec![CharAtom::AsciiHexLower, CharAtom::Literal('é')],
+                    )],
+                    true,
+                ),
+                (
+                    vec![StrNorm::Trim],
+                    StrPredSpec::EachChar(CharAtom::AsciiAlphanumeric, vec![]),
+                    vec![StrPredSpec::NonEmpty],
+                    true,
+                ),
+                (
+                    vec![StrNorm::AsciiUppercase],
+                    StrPredSpec::EachChar(CharAtom::AsciiHexUpper, vec![]),
+                    vec![],
+                    true,
+                ),
+                (
+                    vec![StrNorm::AsciiLowercase],
+                    StrPredSpec::EachChar(CharAtom::Literal('-'), vec![]),
+                    vec![],
+                    true,
+                ),
+                (
+                    vec![StrNorm::Trim],
+                    StrPredSpec::EachChar(CharAtom::Literal('\x0b'), vec![]),
+                    vec![],
+                    false,
+                ),
+                (
+                    vec![StrNorm::TrimAscii],
+                    StrPredSpec::EachChar(CharAtom::Literal('\x0b'), vec![]),
+                    vec![],
+                    true,
+                ),
+                (
+                    vec![StrNorm::Trim],
+                    StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                    vec![],
+                    false,
+                ),
+                (
+                    vec![StrNorm::TrimAscii],
+                    StrPredSpec::EachChar(CharAtom::Literal(' '), vec![]),
+                    vec![],
+                    false,
+                ),
+                (
+                    vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                    StrPredSpec::EachChar(CharAtom::AsciiAlphabetic, vec![]),
+                    vec![],
+                    false,
+                ),
+                (
+                    vec![StrNorm::Trim, StrNorm::AsciiLowercase],
+                    StrPredSpec::EachChar(CharAtom::Literal('A'), vec![]),
+                    vec![],
+                    false,
+                ),
+                (
+                    vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                    StrPredSpec::EachChar(CharAtom::Literal('a'), vec![]),
+                    vec![],
+                    false,
+                ),
+            ];
+            for (normalizers, first_pred, rest_preds, expect_implied) in implied_cases {
+                let rendered = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers,
+                        first_pred,
+                        rest_preds,
+                        borrowed: Some(format_ident!("CodeRef")),
+                        no_proptest: true,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                assert_eq!(rendered.contains("try_new_implied_post"), expect_implied);
+                assert_eq!(!rendered.contains("NotNormalized"), expect_implied);
             }
         }
 
@@ -4692,6 +4920,106 @@ mod proptests {
                     prop_assert!(custom_hints.contains("fn __str_sample_hint"));
                     prop_assert!(custom_hints.contains("intersect_str_sample_hints"));
                     prop_assert!(custom_hints.contains("IsAsciiTrimmed"));
+                }
+
+                let implied_ref = format_ident!("Dom{suffix}Ref");
+                for (normalizers, first_pred, rest_preds, expect_implied) in [
+                    (
+                        vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                        StrPredSpec::EachChar(
+                            CharAtom::AsciiUppercase,
+                            vec![CharAtom::AsciiDigit, CharAtom::Literal('-')],
+                        ),
+                        vec![],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::TrimAscii, StrNorm::AsciiLowercase],
+                        StrPredSpec::NonEmpty,
+                        vec![StrPredSpec::EachChar(
+                            CharAtom::AsciiLowercase,
+                            vec![CharAtom::AsciiHexLower, CharAtom::Literal('é')],
+                        )],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::Trim],
+                        StrPredSpec::EachChar(CharAtom::AsciiAlphanumeric, vec![]),
+                        vec![StrPredSpec::NonEmpty],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::AsciiUppercase],
+                        StrPredSpec::EachChar(CharAtom::AsciiHexUpper, vec![]),
+                        vec![],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::AsciiLowercase],
+                        StrPredSpec::EachChar(CharAtom::Literal('-'), vec![]),
+                        vec![],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::Trim],
+                        StrPredSpec::EachChar(CharAtom::Literal('\x0b'), vec![]),
+                        vec![],
+                        false,
+                    ),
+                    (
+                        vec![StrNorm::TrimAscii],
+                        StrPredSpec::EachChar(CharAtom::Literal('\x0b'), vec![]),
+                        vec![],
+                        true,
+                    ),
+                    (
+                        vec![StrNorm::Trim],
+                        StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                        vec![],
+                        false,
+                    ),
+                    (
+                        vec![StrNorm::TrimAscii],
+                        StrPredSpec::EachChar(CharAtom::Literal(' '), vec![]),
+                        vec![],
+                        false,
+                    ),
+                    (
+                        vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                        StrPredSpec::EachChar(CharAtom::AsciiAlphabetic, vec![]),
+                        vec![],
+                        false,
+                    ),
+                    (
+                        vec![StrNorm::Trim, StrNorm::AsciiLowercase],
+                        StrPredSpec::EachChar(CharAtom::Literal('A'), vec![]),
+                        vec![],
+                        false,
+                    ),
+                    (
+                        vec![StrNorm::Trim, StrNorm::AsciiUppercase],
+                        StrPredSpec::EachChar(CharAtom::Literal('a'), vec![]),
+                        vec![],
+                        false,
+                    ),
+                ] {
+                    let rendered = expand_string_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &str_ty,
+                        &StrDomainArgs {
+                            normalizers,
+                            first_pred,
+                            rest_preds,
+                            borrowed: Some(implied_ref.clone()),
+                            no_proptest: true,
+                            error_copy: false,
+                        },
+                    )
+                    .to_string();
+                    prop_assert_eq!(rendered.contains("try_new_implied_post"), expect_implied);
+                    prop_assert_eq!(!rendered.contains("NotNormalized"), expect_implied);
                 }
             }
         }

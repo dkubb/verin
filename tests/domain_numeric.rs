@@ -701,3 +701,96 @@ fn nonzero_carriers_preserve_niche_and_exclude_zero_across_all_surfaces() {
         assert_eq!(at_most_calls.get(), 64);
     }
 }
+
+/// Regression test (`L116`): aliased `NonZero*` carriers and shadowed `NonZero*`
+/// integer type names both compile and support `try_new` and `const_new`.
+#[test]
+fn aliased_and_shadowed_nonzero_const_new_and_runtime() {
+    use core::num::{
+        NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+        NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+    };
+
+    type NzU8 = NonZeroU8;
+    type NzU16 = NonZeroU16;
+    type NzU32 = NonZeroU32;
+    type NzU64 = NonZeroU64;
+    type NzUsize = NonZeroUsize;
+    type NzI8 = NonZeroI8;
+    type NzI16 = NonZeroI16;
+    type NzI32 = NonZeroI32;
+    type NzI64 = NonZeroI64;
+    type NzI128 = NonZeroI128;
+    type NzIsize = NonZeroIsize;
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzU8(NzU8);
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzU16(NzU16);
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzU32(NzU32);
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzU64(NzU64);
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzUsize(NzUsize);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzI8(NzI8);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzI16(NzI16);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzI32(NzI32);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzI64(NzI64);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzI128(NzI128);
+    #[verin::domain(-5..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DomNzIsize(NzIsize);
+
+    mod shadowed {
+        type NonZeroI8 = i8;
+        type NonZeroU8 = u8;
+
+        #[verin::domain(-5..=5)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ShadowSigned(NonZeroI8);
+
+        #[verin::domain(2..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ShadowUnsigned(NonZeroU8);
+    }
+
+    assert_eq!(DomNzU8::const_new::<42>().as_inner().get(), 42);
+    assert_eq!(DomNzU16::const_new::<42>().as_inner().get(), 42);
+    assert_eq!(DomNzU32::const_new::<42>().as_inner().get(), 42);
+    assert_eq!(DomNzU64::const_new::<42>().as_inner().get(), 42);
+    assert_eq!(DomNzUsize::const_new::<42>().as_inner().get(), 42);
+    assert_eq!(DomNzI8::const_new::<-3>().as_inner().get(), -3);
+    assert_eq!(DomNzI16::const_new::<-3>().as_inner().get(), -3);
+    assert_eq!(DomNzI32::const_new::<-3>().as_inner().get(), -3);
+    assert_eq!(DomNzI64::const_new::<-3>().as_inner().get(), -3);
+    assert_eq!(DomNzI128::const_new::<-3>().as_inner().get(), -3);
+    assert_eq!(DomNzIsize::const_new::<-3>().as_inner().get(), -3);
+
+    assert_eq!(DomNzU8::try_new(NonZeroU8::new(7).unwrap()).unwrap().as_inner().get(), 7);
+    assert_eq!(DomNzI8::try_new(NonZeroI8::new(-2).unwrap()).unwrap().as_inner().get(), -2);
+
+    assert_eq!(*shadowed::ShadowSigned::const_new::<0>().as_inner(), 0);
+    assert_eq!(*shadowed::ShadowSigned::const_new::<-5>().as_inner(), -5);
+    assert_eq!(*shadowed::ShadowSigned::try_new(0).unwrap().as_inner(), 0);
+    assert!(shadowed::ShadowSigned::try_new(6).is_err());
+
+    assert_eq!(*shadowed::ShadowUnsigned::const_new::<5>().as_inner(), 5);
+    assert_eq!(*shadowed::ShadowUnsigned::try_new(2).unwrap().as_inner(), 2);
+    assert!(shadowed::ShadowUnsigned::try_new(0).is_err());
+}

@@ -3411,3 +3411,130 @@ mod unused_deprecated_declarations {
         non_deprecated_forbid_control::exercise();
     }
 }
+
+/// Regression test (`L112`): normalized string domains whose alphabet implies
+/// the normalization postcondition omit the unreachable `NotNormalized` variant
+/// on their borrowed `RefError` enum, while non-implied domains keep it.
+mod implied_borrowed_normalization_error {
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        chars(2..=3),
+        each_char(ascii_uppercase | ascii_digit),
+        borrowed = CarrierCodeRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CarrierCode(String);
+
+    #[verin::domain(
+        normalize(trim_ascii, ascii_lowercase),
+        non_empty,
+        each_char(ascii_hexdigit_lower | '-'),
+        borrowed = HexSlugRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HexSlug(String);
+
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        each_char(ascii_uppercase | '-'),
+        each_char(ascii_alphanumeric | '-'),
+        borrowed = SplitAlphaRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SplitAlpha(String);
+
+    pub struct StartsWithA;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MustStartWithA;
+    impl core::fmt::Display for MustStartWithA {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("must start with A")
+        }
+    }
+    impl core::error::Error for MustStartWithA {}
+    impl verin::Predicate<str> for StartsWithA {
+        type Error = MustStartWithA;
+        fn check(value: &str) -> Result<(), Self::Error> {
+            if value.starts_with('A') { Ok(()) } else { Err(MustStartWithA) }
+        }
+    }
+
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        each_char(ascii_uppercase | ascii_digit),
+        predicate(StartsWithA),
+        borrowed = PrefixedCodeRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PrefixedCode(String);
+
+    // Control: `ascii_alphabetic` allows lowercase, so `NotNormalized` IS reachable!
+    #[verin::domain(
+        normalize(trim, ascii_uppercase),
+        non_empty,
+        each_char(ascii_alphabetic),
+        borrowed = MixedCaseRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MixedCase(String);
+
+    // Soundness regression: ASCII vertical tab `\x0b` IS trimmed by Unicode `str::trim`
+    // (`IsTrimmed`), so `NotNormalized` MUST remain reachable under `normalize(trim)`,
+    // whereas `str::trim_ascii` (`IsAsciiTrimmed`) does NOT trim `\x0b`.
+    #[verin::domain(
+        normalize(trim),
+        each_char(ascii_uppercase | '\x0b'),
+        borrowed = VtTrimRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct VtTrim(String);
+
+    #[verin::domain(
+        normalize(trim_ascii),
+        each_char(ascii_uppercase | '\x0b'),
+        borrowed = VtTrimAsciiRef,
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct VtTrimAscii(String);
+
+    #[test]
+    fn exhaustive_domain_only_match_when_implied_and_not_normalized_kept_when_reachable() {
+        // Exhaustive proof over all 128 ASCII bytes that `(!is_ascii_whitespace && b != 0x0B)`
+        // matches Unicode `!char::is_whitespace` identically.
+        for b in 0_u8..128_u8 {
+            assert_eq!(!b.is_ascii_whitespace() && b != 0x0B, !(b as char).is_whitespace());
+        }
+        assert_eq!(VtTrimRef::try_new("\x0b").unwrap_err(), VtTrimRefError::NotNormalized);
+        assert_eq!(VtTrimRef::try_new("A\x0bB").unwrap().as_str(), "A\x0bB");
+        assert_eq!(VtTrimAsciiRef::try_new("\x0b").unwrap().as_str(), "\x0b");
+        let VtTrimAsciiRefError::Domain(vt_err) = VtTrimAsciiRef::try_new("a").unwrap_err();
+        assert_eq!(vt_err, VtTrimAsciiError::InvalidChar { byte_offset: 0, ch: 'a' });
+        let ok = CarrierCodeRef::try_new("AA1").unwrap();
+        assert_eq!(ok.as_str(), "AA1");
+        // Irrefutable `let` destructuring proves `Domain` is the sole variant
+        // (i.e. `NotNormalized` does not exist on `CarrierCodeRefError`).
+        let CarrierCodeRefError::Domain(e1) = CarrierCodeRef::try_new("aa").unwrap_err();
+        assert_eq!(e1, CarrierCodeError::InvalidChar { byte_offset: 0, ch: 'a' });
+        let CarrierCodeRefError::Domain(e2) = CarrierCodeRef::try_new("A").unwrap_err();
+        assert_eq!(e2, CarrierCodeError::CharLen { actual: 1 });
+        let owned = CarrierCode::try_new("  aa1  ".to_owned()).unwrap();
+        assert_eq!(owned.as_domain_ref().as_str(), "AA1");
+
+        assert_eq!(HexSlugRef::try_new("0a-f").unwrap().as_str(), "0a-f");
+        let HexSlugRefError::Domain(hex_err) = HexSlugRef::try_new("0A").unwrap_err();
+        assert_eq!(hex_err, HexSlugError::InvalidChar { byte_offset: 1, ch: 'A' });
+
+        assert_eq!(SplitAlphaRef::try_new("AB-C").unwrap().as_str(), "AB-C");
+        let SplitAlphaRefError::Domain(split_err) = SplitAlphaRef::try_new("aB").unwrap_err();
+        assert_eq!(split_err, SplitAlphaError::InvalidChar { byte_offset: 0, ch: 'a' });
+
+        assert_eq!(PrefixedCodeRef::try_new("A1").unwrap().as_str(), "A1");
+        let PrefixedCodeRefError::Domain(pref_err) = PrefixedCodeRef::try_new("B1").unwrap_err();
+        assert_eq!(pref_err, PrefixedCodeError::StartsWithA(MustStartWithA));
+
+        // Control: `MixedCaseRef` accepts "ab" under `each_char(ascii_alphabetic)`,
+        // so `NotNormalized` is genuinely reachable and preserved.
+        assert_eq!(MixedCaseRef::try_new("ab").unwrap_err(), MixedCaseRefError::NotNormalized);
+        assert_eq!(MixedCaseRef::try_new("AB").unwrap().as_str(), "AB");
+    }
+}

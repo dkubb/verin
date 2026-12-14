@@ -158,13 +158,13 @@ pub mod __private {
     #[cfg(all(feature = "proptest", feature = "url"))]
     pub use verin_core::http_url_strategy;
     pub use verin_core::kernel::{
-        AssertValue, CheckValueFields, CheckedModelSeal, Gate, Implies, ModelSeal,
+        AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, Gate, Implies, ModelSeal,
         SelfRefModelSeal, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
-        IntBoundScalar, LenEitherGate, LenGate, NonEmptyGate, WithinGate, assert_int_bound,
-        const_value_gate,
+        IntBoundScalar, LenEitherGate, LenGate, NonEmptyGate, StrImpliesHere, StrImpliesLeft,
+        StrImpliesPair, StrImpliesRight, WithinGate, assert_int_bound, const_value_gate,
     };
     #[cfg(all(feature = "schemars", feature = "uuid"))]
     pub use verin_core::uuid_version_schemars;

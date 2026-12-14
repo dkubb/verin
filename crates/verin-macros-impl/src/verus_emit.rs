@@ -2129,6 +2129,7 @@ pub fn emit_str_verus(
     post_pred_ty: Option<&TokenStream>,
     err_name: &Ident,
     ref_err_name: Option<&Ident>,
+    implied_post_witness: Option<&TokenStream>,
     map_arms: &[TokenStream],
     verus_norm_fns: &[(TokenStream, TokenStream)],
     borrowed: Option<&Ident>,
@@ -2225,21 +2226,43 @@ pub fn emit_str_verus(
     let (borrowed_struct_def, borrowed_verus_impl, as_domain_ref_method) = if let Some(ref_name) =
         borrowed
     {
-        let (borrowed_err_ty, borrowed_err_match) = if let Some(ref_err) = ref_err_name {
-            (
-                quote!(#ref_err),
-                quote! {
-                    match #err_var {
-                        ::verin::Either::Left(#inner_var) => #ref_err::Domain(match #inner_var {
+        let (borrowed_err_ty, borrowed_try_new_call, borrowed_err_match) = if let Some(ref_err) =
+            ref_err_name
+        {
+            if let Some(witness) = implied_post_witness {
+                (
+                    quote!(#ref_err),
+                    quote!(
+                        ::verin::Refined::<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref_implied_post::<#witness>(#raw_var)
+                    ),
+                    quote! {
+                        #ref_err::Domain(match #err_var {
                             #(#map_arms)*
-                        }),
-                        ::verin::Either::Right(_) => #ref_err::NotNormalized,
-                    }
-                },
-            )
+                        })
+                    },
+                )
+            } else {
+                (
+                    quote!(#ref_err),
+                    quote!(
+                        ::verin::Refined::<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(#raw_var)
+                    ),
+                    quote! {
+                        match #err_var {
+                            ::verin::Either::Left(#inner_var) => #ref_err::Domain(match #inner_var {
+                                #(#map_arms)*
+                            }),
+                            ::verin::Either::Right(_) => #ref_err::NotNormalized,
+                        }
+                    },
+                )
+            }
         } else {
             (
                 quote!(#err_name),
+                quote!(
+                    ::verin::Refined::<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(#raw_var)
+                ),
                 quote! {
                     match #err_var {
                         #(#map_arms)*
@@ -2292,7 +2315,7 @@ pub fn emit_str_verus(
                                 #raw_var@
                             ),
                     {
-                        match ::verin::Refined::<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>::verus_try_new_ref(#raw_var) {
+                        match #borrowed_try_new_call {
                             ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                             ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#borrowed_err_match),
                         }
@@ -4741,6 +4764,7 @@ mod tests {
         use super::super::emit_str_verus;
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn emits_str_verus_with_and_without_verified_clone() {
             let vis: syn::Visibility = syn::parse_quote!(pub);
             let name = format_ident!("Code");
@@ -4761,6 +4785,7 @@ mod tests {
                 &pred_ty,
                 None,
                 &err_name,
+                None,
                 None,
                 &map_arms,
                 &[],
@@ -4795,6 +4820,7 @@ mod tests {
                 Some(&post_ty),
                 &err_name,
                 Some(&ref_err_name),
+                None,
                 &map_arms,
                 &norm_fns,
                 Some(&ref_name),
@@ -4806,6 +4832,24 @@ mod tests {
             assert!(!with_norm.contains("pub enum CodeRefError"));
             assert!(with_norm.contains("verus_ascii_uppercase_string"));
 
+            let witness = quote!(::verin::__private::StrImpliesHere);
+            let with_implied = emit_str_verus(
+                &vis,
+                &name,
+                &attrs_plain,
+                &pred_ty,
+                Some(&post_ty),
+                &err_name,
+                Some(&ref_err_name),
+                Some(&witness),
+                &map_arms,
+                &norm_fns,
+                Some(&ref_name),
+            )
+            .to_string();
+            assert!(with_implied.contains("verus_try_new_ref_implied_post"));
+            assert!(!with_implied.contains("NotNormalized"));
+
             let with_norm_no_ref = emit_str_verus(
                 &vis,
                 &name,
@@ -4813,6 +4857,7 @@ mod tests {
                 &pred_ty,
                 Some(&post_ty),
                 &err_name,
+                None,
                 None,
                 &map_arms,
                 &norm_fns,
@@ -4830,6 +4875,7 @@ mod tests {
                 &pred_ty,
                 None,
                 &err_name,
+                None,
                 None,
                 &map_arms,
                 &[],
@@ -6252,6 +6298,7 @@ mod proptests {
                     None,
                     &err_name,
                     None,
+                    None,
                     &map_arms,
                     &[],
                     Some(&ref_name),
@@ -6280,6 +6327,7 @@ mod proptests {
                     Some(&post_ty),
                     &err_name,
                     Some(&ref_err_name),
+                    None,
                     &map_arms,
                     &norm_fns,
                     Some(&ref_name),
@@ -6291,6 +6339,25 @@ mod proptests {
                 prop_assert!(with_norm.contains("verus_try_new_post"));
                 prop_assert!(with_norm.contains("verus_ascii_uppercase_string"));
                 prop_assert!(with_norm.contains("verin_type_invariant"));
+                prop_assert!(with_norm.contains("NotNormalized"));
+
+                let implied_witness = quote!(::verin::__private::StrImpliesHere);
+                let with_implied = emit_str_verus(
+                    &vis,
+                    &name,
+                    &attrs_plain,
+                    &pred_ty,
+                    Some(&post_ty),
+                    &err_name,
+                    Some(&ref_err_name),
+                    Some(&implied_witness),
+                    &map_arms,
+                    &norm_fns,
+                    Some(&ref_name),
+                )
+                .to_string();
+                prop_assert!(with_implied.contains("verus_try_new_ref_implied_post"));
+                prop_assert!(!with_implied.contains("NotNormalized"));
 
                 let with_norm_no_ref = emit_str_verus(
                     &vis,
@@ -6299,6 +6366,7 @@ mod proptests {
                     &pred_ty,
                     Some(&post_ty),
                     &err_name,
+                    None,
                     None,
                     &map_arms,
                     &norm_fns,
@@ -6315,6 +6383,7 @@ mod proptests {
                     &pred_ty,
                     None,
                     &err_name,
+                    None,
                     None,
                     &map_arms,
                     &[],

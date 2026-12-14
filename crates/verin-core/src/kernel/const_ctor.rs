@@ -10,6 +10,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use alloc::vec::Vec;
+use core::marker::PhantomData;
 use core::time::Duration;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::laws_eq::obeys_concrete_eq;
@@ -37,7 +38,93 @@ use crate::primitive::{
     Distinct, DuplicateError, LenEntries, LenError, LenGate, LenItems, NonEmptyGate,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
-use crate::verus_proofs::{VerusStrPred, spec_distinct};
+use crate::verus_proofs::{VerusStrImpliesPost, VerusStrPred, spec_distinct};
+
+/// Const-time carrier conversion bridge used by `#[verin::domain]` `const_new`
+/// so aliased `NonZero*` carriers and shadowed integer type names convert from
+/// primitive const parameters without `E0741` or wrong-carrier mismatches.
+#[doc(hidden)]
+pub struct ConstCtor<T>(PhantomData<fn() -> T>);
+
+impl ConstCtor<i128> {
+    /// Convert an `i128` constant directly into `i128`.
+    #[inline]
+    #[must_use]
+    pub const fn try_from_i128(raw: i128) -> Option<i128> {
+        Some(raw)
+    }
+}
+
+impl ConstCtor<core::num::NonZeroI128> {
+    /// Convert a non-zero `i128` constant into `NonZeroI128`.
+    #[inline]
+    #[must_use]
+    pub const fn try_from_i128(raw: i128) -> Option<core::num::NonZeroI128> {
+        core::num::NonZeroI128::new(raw)
+    }
+}
+
+macro_rules! impl_const_ctor_int {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl ConstCtor<$ty> {
+                /// Convert an `i128` constant into `$ty` if in range.
+                #[inline]
+                #[must_use]
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_lossless
+                )]
+                pub const fn try_from_i128(raw: i128) -> Option<$ty> {
+                    if raw >= (<$ty>::MIN as i128) && raw <= (<$ty>::MAX as i128) {
+                        Some(raw as $ty)
+                    } else {
+                        None
+                    }
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_const_ctor_nonzero {
+    ($($nz:ty => $prim:ty),* $(,)?) => {
+        $(
+            impl ConstCtor<$nz> {
+                /// Convert a non-zero in-range `i128` constant into `$nz`.
+                #[inline]
+                #[must_use]
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_lossless
+                )]
+                pub const fn try_from_i128(raw: i128) -> Option<$nz> {
+                    if raw >= (<$prim>::MIN as i128) && raw <= (<$prim>::MAX as i128) {
+                        <$nz>::new(raw as $prim)
+                    } else {
+                        None
+                    }
+                }
+            }
+        )*
+    };
+}
+
+impl_const_ctor_int!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+impl_const_ctor_nonzero!(
+    core::num::NonZeroI8 => i8,
+    core::num::NonZeroI16 => i16,
+    core::num::NonZeroI32 => i32,
+    core::num::NonZeroI64 => i64,
+    core::num::NonZeroIsize => isize,
+    core::num::NonZeroU8 => u8,
+    core::num::NonZeroU16 => u16,
+    core::num::NonZeroU32 => u32,
+    core::num::NonZeroU64 => u64,
+    core::num::NonZeroUsize => usize,
+);
 
 /// Construct a character-bounded `Refined<String, StrRule<LenChars<0, MAX>>>`
 /// by retaining at most `MAX` Unicode scalar values from `raw`.
@@ -763,6 +850,39 @@ vstd::prelude::verus! {
         }
     }
 
+    impl<'a, U: VerusStrPred, Post: VerusStrPred> Refined<&'a str, StrRule<And<U, Post>>> {
+        /// Verified borrowed `&'a str` constructor using a Z3-proved
+        /// implication witness `U: VerusStrImpliesPost<Post, W>`, returning
+        /// only `U::VerusErr` with zero unreachable `NotNormalized` arm.
+        #[doc(hidden)]
+        #[inline]
+        pub fn verus_try_new_ref_implied_post<W>(raw: &'a str) -> (out: Result<Self, U::VerusErr>)
+            where
+                U: VerusStrImpliesPost<Post, W>,
+            requires
+                <U as VerusStrImpliesPost<Post, W>>::spec_gate(),
+            ensures
+                out matches Ok(v) ==> (
+                    v.spec_inner()@ == raw@
+                    && <And<U, Post> as VerusStrPred>::spec_str_holds(raw@)
+                ),
+                out matches Err(err) ==> (
+                    !<And<U, Post> as VerusStrPred>::spec_str_holds(raw@)
+                    && U::spec_str_err(raw@, err)
+                ),
+        {
+            match U::verus_check_str(raw) {
+                Ok(()) => {
+                    proof {
+                        <U as VerusStrImpliesPost<Post, W>>::lemma_implies(raw@);
+                    }
+                    Ok(Self::from_proven(raw))
+                }
+                Err(err) => Err(err),
+            }
+        }
+    }
+
     impl<T: Value + Clone, P> Refined<Vec<T>, P> {
         /// Verified element-preserving clone for `Clone` element `Vec<T>` domains
         /// whose element `Clone` obeys equality (`obeys_clone_eq::<T>()`).
@@ -1192,6 +1312,93 @@ vstd::prelude::verus! {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod const_ctor {
+        pub(super) mod try_from_i128 {
+            use core::num::{
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
+                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+            };
+
+            use super::super::super::ConstCtor;
+
+            #[test]
+            #[allow(clippy::cast_lossless)]
+            fn converts_in_range_and_rejects_out_of_range_and_zero_for_all_carriers() {
+                assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MIN), Some(i128::MIN));
+                assert_eq!(ConstCtor::<i128>::try_from_i128(0), Some(0));
+                assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MAX), Some(i128::MAX));
+
+                assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
+                assert_eq!(
+                    ConstCtor::<NonZeroI128>::try_from_i128(i128::MIN).map(NonZeroI128::get),
+                    Some(i128::MIN)
+                );
+                assert_eq!(
+                    ConstCtor::<NonZeroI128>::try_from_i128(i128::MAX).map(NonZeroI128::get),
+                    Some(i128::MAX)
+                );
+
+                macro_rules! check_int {
+                    ($ty:ty) => {{
+                        let min = <$ty>::MIN as i128;
+                        let max = <$ty>::MAX as i128;
+                        assert_eq!(ConstCtor::<$ty>::try_from_i128(min), Some(<$ty>::MIN));
+                        assert_eq!(ConstCtor::<$ty>::try_from_i128(0), Some(0));
+                        assert_eq!(ConstCtor::<$ty>::try_from_i128(max), Some(<$ty>::MAX));
+                        assert_eq!(ConstCtor::<$ty>::try_from_i128(min - 1), None);
+                        assert_eq!(ConstCtor::<$ty>::try_from_i128(max + 1), None);
+                    }};
+                }
+
+                check_int!(i8);
+                check_int!(i16);
+                check_int!(i32);
+                check_int!(i64);
+                check_int!(isize);
+                check_int!(u8);
+                check_int!(u16);
+                check_int!(u32);
+                check_int!(u64);
+                check_int!(usize);
+
+                macro_rules! check_nz {
+                    ($nz:ty, $prim:ty) => {{
+                        let min = <$prim>::MIN as i128;
+                        let max = <$prim>::MAX as i128;
+                        assert_eq!(ConstCtor::<$nz>::try_from_i128(0), None);
+                        assert_eq!(
+                            ConstCtor::<$nz>::try_from_i128(1).map(<$nz>::get),
+                            Some(1 as $prim)
+                        );
+                        assert_eq!(
+                            ConstCtor::<$nz>::try_from_i128(max).map(<$nz>::get),
+                            Some(<$prim>::MAX)
+                        );
+                        if min < 0 {
+                            assert_eq!(
+                                ConstCtor::<$nz>::try_from_i128(min).map(<$nz>::get),
+                                Some(<$prim>::MIN)
+                            );
+                        }
+                        assert_eq!(ConstCtor::<$nz>::try_from_i128(min - 1), None);
+                        assert_eq!(ConstCtor::<$nz>::try_from_i128(max + 1), None);
+                    }};
+                }
+
+                check_nz!(NonZeroI8, i8);
+                check_nz!(NonZeroI16, i16);
+                check_nz!(NonZeroI32, i32);
+                check_nz!(NonZeroI64, i64);
+                check_nz!(NonZeroIsize, isize);
+                check_nz!(NonZeroU8, u8);
+                check_nz!(NonZeroU16, u16);
+                check_nz!(NonZeroU32, u32);
+                check_nz!(NonZeroU64, u64);
+                check_nz!(NonZeroUsize, usize);
+            }
+        }
+    }
+
     mod refined_truncated_chars {
         use super::super::refined_truncated_chars;
 
@@ -1369,6 +1576,101 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod const_ctor {
+        pub(super) mod try_from_i128 {
+            use core::num::{
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
+                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+            };
+
+            use proptest::prelude::*;
+
+            use super::super::super::ConstCtor;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                #[allow(clippy::cast_lossless)]
+                fn matches_try_from_and_nonzero_semantics_across_all_carriers(
+                    raw in any::<i128>(),
+                    small_i8 in any::<i8>(),
+                    small_u8 in any::<u8>(),
+                ) {
+                    prop_assert_eq!(ConstCtor::<i128>::try_from_i128(raw), Some(raw));
+                    prop_assert_eq!(
+                        ConstCtor::<NonZeroI128>::try_from_i128(raw),
+                        NonZeroI128::new(raw)
+                    );
+                    prop_assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
+
+                    macro_rules! prop_int {
+                        ($ty:ty, $sample:expr) => {{
+                            let min = <$ty>::MIN as i128;
+                            let max = <$ty>::MAX as i128;
+                            prop_assert_eq!(
+                                ConstCtor::<$ty>::try_from_i128(raw),
+                                <$ty>::try_from(raw).ok()
+                            );
+                            let s = i128::from($sample);
+                            prop_assert_eq!(
+                                ConstCtor::<$ty>::try_from_i128(s),
+                                <$ty>::try_from(s).ok()
+                            );
+                            prop_assert_eq!(ConstCtor::<$ty>::try_from_i128(min - 1), None);
+                            prop_assert_eq!(ConstCtor::<$ty>::try_from_i128(max + 1), None);
+                        }};
+                    }
+
+                    prop_int!(i8, small_i8);
+                    prop_int!(i16, small_i8);
+                    prop_int!(i32, small_i8);
+                    prop_int!(i64, small_i8);
+                    prop_int!(isize, small_i8);
+                    prop_int!(u8, small_u8);
+                    prop_int!(u16, small_u8);
+                    prop_int!(u32, small_u8);
+                    prop_int!(u64, small_u8);
+                    prop_int!(usize, small_u8);
+
+                    macro_rules! prop_nz {
+                        ($nz:ty, $prim:ty, $sample:expr) => {{
+                            let min = <$prim>::MIN as i128;
+                            let max = <$prim>::MAX as i128;
+                            prop_assert_eq!(
+                                ConstCtor::<$nz>::try_from_i128(raw),
+                                <$prim>::try_from(raw).ok().and_then(<$nz>::new)
+                            );
+                            let s = i128::from($sample);
+                            prop_assert_eq!(
+                                ConstCtor::<$nz>::try_from_i128(s),
+                                <$prim>::try_from(s).ok().and_then(<$nz>::new)
+                            );
+                            prop_assert_eq!(ConstCtor::<$nz>::try_from_i128(0), None);
+                            prop_assert_eq!(ConstCtor::<$nz>::try_from_i128(min - 1), None);
+                            prop_assert_eq!(ConstCtor::<$nz>::try_from_i128(max + 1), None);
+                        }};
+                    }
+
+                    prop_nz!(NonZeroI8, i8, small_i8);
+                    prop_nz!(NonZeroI16, i16, small_i8);
+                    prop_nz!(NonZeroI32, i32, small_i8);
+                    prop_nz!(NonZeroI64, i64, small_i8);
+                    prop_nz!(NonZeroIsize, isize, small_i8);
+                    prop_nz!(NonZeroU8, u8, small_u8);
+                    prop_nz!(NonZeroU16, u16, small_u8);
+                    prop_nz!(NonZeroU32, u32, small_u8);
+                    prop_nz!(NonZeroU64, u64, small_u8);
+                    prop_nz!(NonZeroUsize, usize, small_u8);
+                }
+            }
+        }
+    }
+
     mod refined_truncated_chars {
         use alloc::string::String;
         use proptest::prelude::*;

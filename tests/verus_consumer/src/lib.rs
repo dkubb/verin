@@ -4501,6 +4501,35 @@ pub mod s16_e3 {
             }
         }
     }
+
+    /// Regression proof (`L112`): Verus-verified normalized string domain whose
+    /// alphabet implies normalization omits `NotNormalized` on its borrowed error enum.
+    pub mod s17_b_implied_post {
+        use alloc::string::String;
+
+        #[verin::domain(
+            normalize(trim_ascii, ascii_uppercase),
+            chars(2..=3),
+            each_char(ascii_uppercase | ascii_digit),
+            borrowed = ImpliedCodeRef,
+        )]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ImpliedCode(String);
+
+        verin::verus! {
+            pub fn parse_implied_code<'a>(raw: &'a str) -> (out: Option<ImpliedCodeRef<'a>>)
+                ensures
+                    out matches Some(code) ==> (
+                        2 <= code.spec_chars().len() && code.spec_chars().len() <= 3
+                    ),
+            {
+                match ImpliedCodeRef::try_new(raw) {
+                    Ok(code) => Some(code),
+                    Err(ImpliedCodeRefError::Domain(_)) => None,
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

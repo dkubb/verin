@@ -558,6 +558,17 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
     }
 }
 
+const KNOWN_NUMERIC_PRIMS: [&str; 11] =
+    ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+
+fn extract_numeric_const_param_prim(ty: &Type) -> Option<&'static str> {
+    if let Some(prim) = crate::verus_emit::extract_nonzero_primitive(ty) {
+        return Some(prim);
+    }
+    let name = crate::verus_emit::extract_primitive_ident(ty).map(crate::unraw_ident)?;
+    KNOWN_NUMERIC_PRIMS.iter().copied().find(|&p| p == name.as_str())
+}
+
 /// Expand `#[verin::domain(...)]` on a single-field tuple struct.
 ///
 /// # Errors
@@ -1107,11 +1118,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let schema_impls = args.emit.schemars.apply(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
-        Some(expected_min @ (0 | 1)) => (
+        Some(0 | 1) => (
             IntSignedness::Unsigned,
             quote! {
                 const _: () = ::core::assert!(
-                    <#inner_ty as ::verin::Numeric>::MIN_I128 == #expected_min,
+                    <#inner_ty as ::verin::Numeric>::MIN_I128 >= 0,
                     "unsigned integer carrier expected; shadowed signed type alias is not allowed"
                 );
             },
@@ -1124,24 +1135,23 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     } else {
         TokenStream::new()
     };
-    let const_new_method = if let Some(prim) =
-        crate::verus_emit::extract_nonzero_primitive(inner_ty)
-    {
+    let const_new_method = if let Some(prim) = extract_numeric_const_param_prim(inner_ty) {
         let prim_ident = format_ident!("{prim}");
         quote! {
             /// Compile-time checked constant constructor.
             ///
-            /// Zero and out-of-range constants fail to compile with zero runtime overhead.
+            /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
             #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
                 Self(const {
-                    #[allow(clippy::panic)]
-                    let #raw_var: #raw_alias =
-                        match ::core::num::NonZero::<::core::primitive::#prim_ident>::new(#const_param) {
-                            ::core::option::Option::Some(#val_var) => #val_var,
-                            ::core::option::Option::None => ::core::panic!(#panic_msg),
-                        };
+                    #[allow(clippy::panic, clippy::cast_lossless)]
+                    let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
+                        #const_param as ::core::primitive::i128,
+                    ) {
+                        ::core::option::Option::Some(#val_var) => #val_var,
+                        ::core::option::Option::None => ::core::panic!(#panic_msg),
+                    };
                     #[allow(clippy::panic)]
                     match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
                         ::core::result::Result::Ok(#val_var) => #val_var,
@@ -1157,10 +1167,17 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             /// Invalid constants fail to compile with zero runtime overhead.
             #[inline]
             #[must_use]
-            #vis const fn const_new<const #const_param: #raw_alias>() -> Self {
+            #vis const fn const_new<const #const_param: ::core::primitive::i128>() -> Self {
                 Self(const {
                     #[allow(clippy::panic)]
-                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#const_param) {
+                    let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
+                        #const_param,
+                    ) {
+                        ::core::option::Option::Some(#val_var) => #val_var,
+                        ::core::option::Option::None => ::core::panic!(#panic_msg),
+                    };
+                    #[allow(clippy::panic)]
+                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
                         ::core::result::Result::Ok(#val_var) => #val_var,
                         ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
                     }
@@ -1859,7 +1876,7 @@ mod tests {
             .to_string();
             assert!(pos_u8.contains(":: verin :: Within < 1i128 , 100i128 >"));
             assert!(!pos_u8.contains("fn widen"));
-            assert!(pos_u8.contains("MIN_I128 == 0"));
+            assert!(pos_u8.contains("MIN_I128 >= 0"));
 
             let off = expand(
                 quote!(-10..=10),
@@ -1870,7 +1887,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(off.contains(":: verin :: Within < - 10i128 , 10i128 >"));
-            assert!(!off.contains("MIN_I128 == 0"));
+            assert!(!off.contains("MIN_I128 >= 0"));
 
             let min = expand(
                 quote!(5..),
@@ -1983,6 +2000,29 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(str_dom.contains("struct Str"));
+
+            let nz_dom = expand(
+                quote!(2..=10),
+                quote!(
+                    pub struct NzDom(NonZeroU8);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(nz_dom.contains("const_new < const N : :: core :: primitive :: u8 >"));
+            assert!(nz_dom.contains("ConstCtor"));
+            assert!(nz_dom.contains("MIN_I128 >= 0"));
+
+            let alias_nz_dom = expand(
+                quote!(1..=10),
+                quote!(
+                    pub struct AliasNzDom(MyNz);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(alias_nz_dom.contains("const_new < const N : :: core :: primitive :: i128 >"));
+            assert!(alias_nz_dom.contains("ConstCtor"));
 
             let vec_dom = expand(
                 quote!(len(1..=4)),
@@ -2657,7 +2697,7 @@ mod proptests {
                 let at_most =
                     expand(quote!(..=#hi_lit), quote!(pub struct #name(u8);)).unwrap().to_string();
                 prop_assert!(at_most.contains(":: verin :: AtMost"));
-                prop_assert!(at_most.contains("MIN_I128 == 0"));
+                prop_assert!(at_most.contains("MIN_I128 >= 0"));
                 prop_assert!(!at_most.contains("fn widen"));
 
                 let at_least =
@@ -2753,6 +2793,24 @@ mod proptests {
                 let str_dom =
                     expand(quote!(non_empty), quote!(pub struct #name(String);)).unwrap().to_string();
                 prop_assert!(str_dom.contains(&struct_sig));
+
+                let nz_dom = expand(quote!(2..=100), quote!(pub struct #name(NonZeroU8);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(
+                    nz_dom.contains("const_new < const N : :: core :: primitive :: u8 >")
+                );
+                prop_assert!(nz_dom.contains("ConstCtor"));
+                prop_assert!(nz_dom.contains("MIN_I128 >= 0"));
+
+                let alias_nz_dom = expand(quote!(1..=100), quote!(pub struct #name(MyNz);))
+                    .unwrap()
+                    .to_string();
+                prop_assert!(
+                    alias_nz_dom
+                        .contains("const_new < const N : :: core :: primitive :: i128 >")
+                );
+                prop_assert!(alias_nz_dom.contains("ConstCtor"));
 
                 let vec_dom = expand(quote!(len(1..=4)), quote!(pub struct #name(Vec<u8>);))
                     .unwrap()

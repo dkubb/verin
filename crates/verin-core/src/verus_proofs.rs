@@ -25,7 +25,8 @@ use crate::primitive::{
     IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, LenBytes, LenBytesEither, LenChars,
     LenEitherGate, LenEntries, LenError, LenGate, LenItems, NonEmpty, NonEmptyGate,
     NormalRelativePath, NotNormalizedError, Numeric, PathError, PrintableLineChar, RangeError,
-    StrRule, TotalMapError, Within, WithinGate,
+    StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesRight, StrRule, TotalMapError,
+    Within, WithinGate,
 };
 
 verus! {
@@ -811,6 +812,263 @@ impl<A: VerusStrPred, B: VerusStrPred> VerusStrPred for And<A, B> {
             Ok(()) => Ok(()),
             Err(e) => Err(Either::Right(e)),
         }
+    }
+}
+
+proof fn lemma_ascii_bytes_match_chars(chars: Seq<char>)
+    requires
+        forall|i: int| 0 <= i && i < encode_utf8(chars).len() ==> (#[trigger] encode_utf8(chars)[i]) < 128u8,
+    ensures
+        encode_utf8(chars).len() == chars.len(),
+        forall|i: int| 0 <= i && i < chars.len() ==> ((#[trigger] chars[i]) as u32) == (encode_utf8(chars)[i] as u32),
+    decreases chars.len(),
+{
+    if chars.len() == 0 {
+        assert(encode_utf8(chars) =~= Seq::<u8>::empty());
+    } else {
+        let head = vstd::utf8::encode_scalar(chars[0] as u32);
+        let tail = chars.drop_first();
+        assert(encode_utf8(chars) == head + encode_utf8(tail));
+        let sc: u32 = chars[0] as u32;
+        assert(encode_utf8(chars)[0] < 128u8);
+        assert(head[0] == encode_utf8(chars)[0]);
+        assert((0xC0u8 | ((sc >> 6u32) & 0x1Fu32) as u8) >= 128u8) by (bit_vector);
+        assert((0xE0u8 | ((sc >> 12u32) & 0x0Fu32) as u8) >= 128u8) by (bit_vector);
+        assert((0xF0u8 | ((sc >> 18u32) & 0x07u32) as u8) >= 128u8) by (bit_vector);
+        assert(sc < 0x80u32);
+        assert(sc < 0x80u32 ==> ((sc & 0x7Fu32) as u8) as u32 == sc) by (bit_vector);
+        assert(head.len() == 1);
+        assert(head[0] == (sc & 0x7Fu32) as u8);
+        assert forall|j: int| 0 <= j && j < encode_utf8(tail).len()
+            implies (#[trigger] encode_utf8(tail)[j]) < 128u8 by {
+            assert(encode_utf8(tail)[j] == encode_utf8(chars)[j + 1]);
+        };
+        lemma_ascii_bytes_match_chars(tail);
+        assert forall|i: int| 0 <= i && i < chars.len()
+            implies ((#[trigger] chars[i]) as u32) == (encode_utf8(chars)[i] as u32) by {
+            if i == 0 {
+                assert((chars[0] as u32) == (encode_utf8(chars)[0] as u32));
+            } else {
+                assert(chars[i] == tail[i - 1]);
+                assert(encode_utf8(chars)[i] == encode_utf8(tail)[i - 1]);
+            }
+        };
+    }
+}
+
+/// Verus byte-level postcondition bridge for normalization predicates implied by
+/// ASCII `EachChar` predicates (zero TCB).
+pub trait VerusBytePost: VerusStrPred {
+    spec fn spec_byte_post(b: u8) -> bool;
+
+    proof fn lemma_all_bytes_imply_str(chars: Seq<char>)
+        requires
+            forall|i: int| 0 <= i && i < encode_utf8(chars).len()
+                ==> (#[trigger] encode_utf8(chars)[i]) < 128u8
+                    && Self::spec_byte_post(encode_utf8(chars)[i]),
+        ensures
+            Self::spec_str_holds(chars);
+}
+
+impl VerusBytePost for IsAsciiTrimmed {
+    open spec fn spec_byte_post(b: u8) -> bool {
+        b != 0x20u8 && b != 0x09u8 && b != 0x0Au8 && b != 0x0Cu8 && b != 0x0Du8
+    }
+
+    proof fn lemma_all_bytes_imply_str(chars: Seq<char>) {
+        lemma_ascii_bytes_match_chars(chars);
+        if chars.len() > 0 {
+            let b0 = encode_utf8(chars)[0];
+            let bl = encode_utf8(chars)[chars.len() - 1];
+            assert(Self::spec_byte_post(b0));
+            assert(Self::spec_byte_post(bl));
+        }
+    }
+}
+
+impl VerusBytePost for IsAsciiUppercase {
+    open spec fn spec_byte_post(b: u8) -> bool {
+        !(b'a' <= b && b <= b'z')
+    }
+
+    proof fn lemma_all_bytes_imply_str(chars: Seq<char>) {
+        lemma_ascii_bytes_match_chars(chars);
+        assert forall|i: int| 0 <= i && i < chars.len()
+            implies !('a' <= #[trigger] chars[i] && chars[i] <= 'z') by {
+            let b = encode_utf8(chars)[i];
+            assert(Self::spec_byte_post(b));
+        };
+    }
+}
+
+impl VerusBytePost for IsAsciiLowercase {
+    open spec fn spec_byte_post(b: u8) -> bool {
+        !(b'A' <= b && b <= b'Z')
+    }
+
+    proof fn lemma_all_bytes_imply_str(chars: Seq<char>) {
+        lemma_ascii_bytes_match_chars(chars);
+        assert forall|i: int| 0 <= i && i < chars.len()
+            implies !('A' <= #[trigger] chars[i] && chars[i] <= 'Z') by {
+            let b = encode_utf8(chars)[i];
+            assert(Self::spec_byte_post(b));
+        };
+    }
+}
+
+/// Verus proof trait witnessing that every byte accepted by `Self` satisfies
+/// normalization postcondition `Post` (zero TCB).
+pub trait VerusCharImplies<Post: VerusBytePost>: VerusAsciiCharPred {
+    open spec fn spec_gate() -> bool {
+        true
+    }
+
+    proof fn lemma_byte_implies(b: u8)
+        requires
+            Self::spec_gate(),
+            Self::spec_byte_ok(b),
+        ensures
+            b < 128u8 && Post::spec_byte_post(b);
+}
+
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiUppercase {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiLowercase {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiDigit {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiAlphabetic {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiAlphanumeric {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiHexDigit {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiHexLower {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiTrimmed> for AsciiHexUpper {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiUppercase> for AsciiUppercase {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiUppercase> for AsciiDigit {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiUppercase> for AsciiHexUpper {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiLowercase> for AsciiLowercase {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiLowercase> for AsciiDigit {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+impl VerusCharImplies<IsAsciiLowercase> for AsciiHexLower {
+    proof fn lemma_byte_implies(b: u8) {}
+}
+
+impl<const B: u8, Post: VerusBytePost> VerusCharImplies<Post> for AsciiByte<B> {
+    open spec fn spec_gate() -> bool {
+        B < 128u8 && Post::spec_byte_post(B)
+    }
+
+    proof fn lemma_byte_implies(b: u8) {}
+}
+
+impl<A: VerusCharImplies<Post>, B: VerusCharImplies<Post>, Post: VerusBytePost>
+    VerusCharImplies<Post> for CharOr<A, B>
+{
+    open spec fn spec_gate() -> bool {
+        A::spec_gate() && B::spec_gate()
+    }
+
+    proof fn lemma_byte_implies(b: u8) {
+        if A::spec_byte_ok(b) {
+            A::lemma_byte_implies(b);
+        } else {
+            B::lemma_byte_implies(b);
+        }
+    }
+}
+
+/// Verus proof trait witnessing that string predicate `Self` implies
+/// normalization postcondition `Post` along witness path `W` (zero TCB).
+pub trait VerusStrImpliesPost<Post: VerusStrPred, W>: VerusStrPred {
+    spec fn spec_gate() -> bool;
+
+    proof fn lemma_implies(chars: Seq<char>)
+        requires
+            Self::spec_gate(),
+            Self::spec_str_holds(chars),
+        ensures
+            Post::spec_str_holds(chars);
+}
+
+impl<C: VerusCharImplies<Post>, Post: VerusBytePost>
+    VerusStrImpliesPost<Post, StrImpliesHere> for EachChar<C>
+{
+    open spec fn spec_gate() -> bool {
+        C::spec_gate()
+    }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        let bytes = encode_utf8(chars);
+        assert forall|i: int| 0 <= i && i < bytes.len()
+            implies (#[trigger] bytes[i]) < 128u8 && Post::spec_byte_post(bytes[i]) by {
+            assert(C::spec_byte_ok(bytes[i]));
+            C::lemma_byte_implies(bytes[i]);
+        };
+        Post::lemma_all_bytes_imply_str(chars);
+    }
+}
+
+impl<L: VerusStrImpliesPost<Post, W>, R: VerusStrPred, Post: VerusStrPred, W>
+    VerusStrImpliesPost<Post, StrImpliesLeft<W>> for And<L, R>
+{
+    open spec fn spec_gate() -> bool {
+        L::spec_gate()
+    }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        L::lemma_implies(chars);
+    }
+}
+
+impl<L: VerusStrPred, R: VerusStrImpliesPost<Post, W>, Post: VerusStrPred, W>
+    VerusStrImpliesPost<Post, StrImpliesRight<W>> for And<L, R>
+{
+    open spec fn spec_gate() -> bool {
+        R::spec_gate()
+    }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        R::lemma_implies(chars);
+    }
+}
+
+impl<
+    U: VerusStrImpliesPost<PL, WL> + VerusStrImpliesPost<PR, WR>,
+    PL: VerusStrPred,
+    PR: VerusStrPred,
+    WL,
+    WR,
+> VerusStrImpliesPost<And<PL, PR>, StrImpliesPair<WL, WR>> for U
+{
+    open spec fn spec_gate() -> bool {
+        <U as VerusStrImpliesPost<PL, WL>>::spec_gate()
+            && <U as VerusStrImpliesPost<PR, WR>>::spec_gate()
+    }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        <U as VerusStrImpliesPost<PL, WL>>::lemma_implies(chars);
+        <U as VerusStrImpliesPost<PR, WR>>::lemma_implies(chars);
     }
 }
 
