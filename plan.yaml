@@ -100,8 +100,8 @@ tasks:
     - L66  | Generated names and proof consumers | A caller constant can capture a generated proof parameter.
 
     Acceptance: All 11 Verus proof-helper hygiene, pub(self)/local visibility, and primitive-alias regressions verify cleanly in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://primary/1
   depends_on:
   - S16-D4
 - id: S16-E2
@@ -169,10 +169,11 @@ tasks:
     - L89  | Macros and construction | A generated const parameter can still capture a constant hidden in a macro.
 
     Acceptance: All 9 hygiene and singleton-cap wire-writer regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-D4
+  evidence: 'commit ade2bed: fmt-check, lint, verify (67 TCB, 0 violations), verus (1821 verified, 0 errors), coverage (100.00% 4-axis: 34896R/2408F/32416L/3206B), 13/13 RTI PASS, consumers, msrv 1.85.0, feature-matrix all passed'
 - id: S17-B
   title: Harden model field identity, derives, lints, NonZero alias, and Serde generics
   description: |-
