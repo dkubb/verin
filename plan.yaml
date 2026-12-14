@@ -194,10 +194,11 @@ tasks:
     - L135 | Schemas and serialization | Trailing generic commas break the generated Serde impl.
 
     Acceptance: All 9 error/derive/lint/NonZero/Serde regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S17-A
+  evidence: 'commits d45d13a, 55d43de, 32aead6, 1e098fa, d2a0d45 (plus independent sibling sweep): fmt-check, lint, verify (65 pinned TCB, 0 violations), verus (2,252 verified, 0 errors, 0 auto triggers), consumers (3/3), feature-matrix, msrv 1.85.0, test --skip-ui, skill-diff (17/17), coverage (100.00% 4-axis: 37804R/2561F/35540L/3472B, 0 missed), sequential independent RTI PASS (unit=true AND property=true, 0 missed)'
 - id: S17-C
   title: Harden named bounds, emission gates, and dead-error pruning
   description: |-
