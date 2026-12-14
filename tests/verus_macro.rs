@@ -1969,3 +1969,213 @@ fn verus_s16_d2_spec_types_modifiers_and_paths() {
     );
     assert!(m::child::param_scope::check_open_param(true));
 }
+
+#[allow(
+    non_camel_case_types,
+    non_upper_case_globals,
+    unused_braces,
+    unused_macros,
+    unused_must_use,
+    unused_parens,
+    unused_variables,
+    clippy::all,
+    clippy::pedantic
+)]
+mod verus_s16_e2_regressions {
+    macro_rules! wrap_turbo {
+        ($m:ty) => {
+            verin::verus! {
+                spec fn v(x: $m) -> $m { x }
+                pub const KEEP: u8 = 7;
+            }
+        };
+    }
+
+    macro_rules! emit_saved {
+        () => {
+            pub const SAVED: u8 = 7;
+        };
+    }
+
+    macro_rules! yes {
+        () => {
+            true
+        };
+    }
+
+    pub mod fwd_turbo {
+        wrap_turbo!(Option::<u8>);
+    }
+
+    pub struct proof {}
+
+    impl proof {
+        pub fn touch(self) {}
+    }
+
+    impl core::ops::Index<usize> for proof {
+        type Output = usize;
+        fn index(&self, idx: usize) -> &usize {
+            &[7usize, 11][idx]
+        }
+    }
+
+    fn id_p(p: proof) -> proof {
+        p
+    }
+
+    fn id_b(b: bool) -> bool {
+        b
+    }
+
+    verin::verus! {
+        pub struct HasUnion {
+            pub union: bool,
+        }
+
+        pub fn exec_union_bare(union: bool) -> (v: bool)
+            requires union
+            ensures v
+        {
+            union
+        }
+
+        pub fn member_union(x: HasUnion) -> (v: bool)
+            requires x.union
+            ensures v
+        {
+            x.union
+        }
+
+        proof fn proof_union_bare(union: bool)
+            requires union
+            ensures union
+        {}
+
+        spec fn spec_union_bare(union: bool) -> bool
+            recommends union
+            decreases 1
+        {
+            union
+        }
+
+        spec const union: Option<u8> = Some(7u8);
+        spec const TEST_UNION_IS: bool = union is Some;
+        spec const TURBO_DIRECT: Option::<u8> = None;
+
+        pub struct MacroHost;
+        impl MacroHost {
+            spec const TEST: bool = 1 < 2;
+            emit_saved!();
+        }
+
+        pub struct MacroExprHost;
+        impl MacroExprHost {
+            spec const TEST: bool = yes!();
+            emit_saved!();
+        }
+
+        pub struct TypeParenBare(pub [u8; { proof {} (7) }]);
+        pub struct TypeIndexBare(pub [u8; { proof {} [7usize][0] }]);
+
+        pub fn tail_paren_bare() -> usize { proof {} (7) }
+        pub fn tail_index_bare() -> usize { proof {} [7usize][0] }
+        pub fn tail_index_struct() -> usize { proof {} [1usize] }
+
+        pub fn ending_assignment_check() -> usize {
+            let mut n = 0;
+            for _ in 0usize..2 invariant true, { n += 1; () }
+            [n] = { [n + 10] };
+            n
+        }
+
+        pub fn bare_unit_loop_check() -> (hit: bool)
+            ensures !hit
+        {
+            let invariant = 1usize;
+            for _ in 0usize..invariant { () }
+            && for _ in 0usize..0 { return true; };
+            false
+        }
+
+        pub fn bare_unit_annotated_loop_check() -> (hit: bool)
+            ensures !hit
+        {
+            let invariant = 1usize;
+            for _ in it: 0usize..invariant { () }
+            && for _ in 0usize..0 { return true; };
+            false
+        }
+
+        pub fn if_inner_assert_bare(b: bool) -> u8 {
+            if ({ proof { assert(true); } b }) { proof {} };
+            7
+        }
+
+        pub fn guard_call_assert(p: proof, b: bool) -> u8 {
+            match id_p({ proof { assert(true); } p }) {
+                proof {} if b => 1,
+                _ => 0,
+            }
+        }
+
+        pub fn guard_paren_assert(p: proof, b: bool) -> u8 {
+            match ({ proof { assert(true); } p }) {
+                proof {} if b => 1,
+                _ => 0,
+            }
+        }
+
+        pub fn guard_call_condition_assert(p: proof, b: bool) -> u8 {
+            match if id_b({ proof { assert(true); } b }) { p } else { p } {
+                proof {} if b => 1,
+                _ => 0,
+            }
+        }
+
+        pub fn explicit_unit_positions(b: bool) -> u8 {
+            let () = if b { proof {} } else {};
+            let () = if b {} else { proof {} };
+            let _: () = if b { proof {} } else {};
+            let () = match b {
+                true => if b { proof {} } else {},
+                false => {},
+            };
+            let () = ({ proof {} });
+            let f = || -> (()) { proof {} };
+            f();
+            let () = { proof {} }.touch();
+            let _ = ({ proof {} });
+            7
+        }
+    }
+}
+
+#[test]
+fn verus_s16_e2_parser_loops_and_proof_erasure() {
+    use verus_s16_e2_regressions as m;
+
+    assert_eq!(m::fwd_turbo::KEEP, 7);
+    assert!(m::exec_union_bare(true));
+    assert!(m::member_union(m::HasUnion { union: true }));
+    assert_eq!(m::MacroHost::SAVED, 7);
+    assert_eq!(m::MacroExprHost::SAVED, 7);
+    assert_eq!(m::TypeParenBare([0; 7]).0.len(), 7);
+    assert_eq!(m::TypeIndexBare([0; 7]).0.len(), 7);
+    assert_eq!(m::tail_paren_bare(), 7);
+    assert_eq!(m::tail_index_bare(), 7);
+    assert_eq!(m::tail_index_struct(), 11);
+    assert_eq!(m::ending_assignment_check(), 12);
+    assert!(!m::bare_unit_loop_check());
+    assert!(!m::bare_unit_annotated_loop_check());
+    assert_eq!(m::if_inner_assert_bare(true), 7);
+    assert_eq!(m::if_inner_assert_bare(false), 7);
+    assert_eq!(m::guard_call_assert(m::proof {}, true), 1);
+    assert_eq!(m::guard_call_assert(m::proof {}, false), 0);
+    assert_eq!(m::guard_paren_assert(m::proof {}, true), 1);
+    assert_eq!(m::guard_paren_assert(m::proof {}, false), 0);
+    assert_eq!(m::guard_call_condition_assert(m::proof {}, true), 1);
+    assert_eq!(m::guard_call_condition_assert(m::proof {}, false), 0);
+    assert_eq!(m::explicit_unit_positions(true), 7);
+    assert_eq!(m::explicit_unit_positions(false), 7);
+}

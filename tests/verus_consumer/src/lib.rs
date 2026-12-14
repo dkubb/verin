@@ -3891,3 +3891,117 @@ pub mod s16_e1 {
         }
     }
 }
+
+/// S16-E2 regressions: `verin::verus!` parser, loop-tail, union, turbofish, and proof erasure.
+#[allow(
+    missing_docs,
+    non_camel_case_types,
+    non_upper_case_globals,
+    unused_braces,
+    unused_must_use,
+    unused_parens,
+    unused_variables
+)]
+pub mod s16_e2 {
+    macro_rules! wrap_turbo {
+        ($m:ty) => {
+            verin::verus! {
+                spec fn v(x: $m) -> $m { x }
+                pub const KEEP: u8 = 7;
+            }
+        };
+    }
+
+    pub mod fwd_turbo {
+        wrap_turbo!(Option::<u8>);
+    }
+
+    pub mod union_const {
+        verin::verus! {
+            spec const union: Option<u8> = Some(7u8);
+            spec const TEST_UNION_IS: bool = union is Some;
+
+            proof fn prove_union_const() {
+                assert(TEST_UNION_IS);
+            }
+        }
+    }
+
+    verin::verus! {
+        pub struct HasUnion {
+            pub union: bool,
+        }
+
+        pub fn exec_union_bare(union: bool) -> (v: bool)
+            requires union
+            ensures v
+        {
+            union
+        }
+
+        pub fn member_union(x: HasUnion) -> (v: bool)
+            requires x.union
+            ensures v
+        {
+            x.union
+        }
+
+        proof fn proof_union_bare(union: bool)
+            requires union
+            ensures union
+        {}
+
+        spec fn spec_union_bare(union: bool) -> bool
+            recommends union
+            decreases 1int
+        {
+            union
+        }
+
+        spec const TURBO_DIRECT: Option::<u8> = None;
+
+        pub fn tail_paren_bare() -> (out: usize)
+            ensures out == 7
+        {
+            proof {} (7)
+        }
+
+        pub fn tail_index_bare() -> (out: usize)
+            ensures out == 7
+        {
+            proof {} [7usize][0]
+        }
+
+        pub fn bare_unit_loop_check() -> (hit: bool)
+            ensures !hit
+        {
+            let invariant = 1usize;
+            for _ in 0usize..invariant { () }
+            && for _ in 0usize..0 { return true; };
+            false
+        }
+
+        pub fn if_inner_assert_bare(b: bool) -> (out: u8)
+            ensures out == 7
+        {
+            if ({ proof { assert(true); } b }) { proof {} };
+            7
+        }
+
+        pub fn explicit_unit_positions(b: bool) -> (out: u8)
+            ensures out == 7
+        {
+            let () = if b { proof {} } else {};
+            let () = if b {} else { proof {} };
+            let _: () = if b { proof {} } else {};
+            let () = match b {
+                true => if b { proof {} } else {},
+                false => {},
+            };
+            let () = ({ proof {} });
+            let f = || -> (()) { proof {} };
+            f();
+            7
+        }
+    }
+}
