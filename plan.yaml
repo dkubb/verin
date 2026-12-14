@@ -199,6 +199,13 @@ tasks:
   depends_on:
   - S17-A
   evidence: 'commits d45d13a, 55d43de, 32aead6, 1e098fa, d2a0d45 (plus independent sibling sweep): fmt-check, lint, verify (65 pinned TCB, 0 violations), verus (2,252 verified, 0 errors, 0 auto triggers), consumers (3/3), feature-matrix, msrv 1.85.0, test --skip-ui, skill-diff (17/17), coverage (100.00% 4-axis: 37804R/2561F/35540L/3472B, 0 missed), sequential independent RTI PASS (unit=true AND property=true, 0 missed)'
+- id: S17-B2
+  title: Encapsulate vstd pin and Verus setup in .github/actions with shell-lint support
+  description: Extract .github/actions/pin-vstd/action.yml and .github/actions/setup-verus/action.yml as single sources of truth for vstd pin parity and Verus installation across CI/mutants workflows; extend cargo xtask shell-lint to verify composite action runs.steps (strict bash shell, shellcheck, shfmt); refresh actions.lock via gh actions-lock; pass full gates, 100% 4-axis coverage, independent RTI, and 12/12 green CI.
+  status: active
+  assignee: antigravity://primary/1
+  depends_on:
+  - S17-B
 - id: S17-C
   title: Harden named bounds, emission gates, and dead-error pruning
   description: |-
