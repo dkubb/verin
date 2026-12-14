@@ -83,6 +83,77 @@ tasks:
   - S16-D2
   - S16-D3
   evidence: commit b1d3123; verus 1814 verified/0 err; verify 67 TCB/0 violations; coverage 100.00% (34361R/2397F/31836L/3162B); RTI PASS (emit_vec_verus, emit_map_verus); consumers+msrv+feature-matrix PASS
+- id: S16-E1
+  title: Fix Verus proof-helper hygiene, visibility, and primitive-alias proofs
+  description: |-
+    LEDGER.md items:
+    - L27  | Generated names and proof consumers | A generated map proof helper can shadow a trait bound.
+    - L29  | Generated names and proof consumers | Proof helper constructors can hide constants used as domain bounds.
+    - L31  | Generated names and proof consumers | A generated proof helper can shadow the target of a widening conversion.
+    - L33  | Generated names and proof consumers | Explicitly local normalized borrowed strings can fail verification.
+    - L35  | Generated names and proof consumers | Explicitly local vector visibility can prevent verification.
+    - L37  | Generated names and proof consumers | A domain name can resolve to a generated proof helper.
+    - L39  | Generated names and proof consumers | A primitive-looking vector element alias can select an invalid equality proof.
+    - L41  | Generated names and proof consumers | A primitive-looking map key alias can invalidate generated model proofs.
+    - L43  | Generated names and proof consumers | An integer alias can select an incompatible numeric model proof.
+    - L47  | Generated names and proof consumers | Explicitly local model visibility can prevent verification.
+    - L66  | Generated names and proof consumers | A caller constant can capture a generated proof parameter.
+
+    Acceptance: All 11 Verus proof-helper hygiene, pub(self)/local visibility, and primitive-alias regressions verify cleanly in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - S16-D4
+- id: S16-E2
+  title: Fix verus! parser, loop-tail, and proof-erasure edge cases
+  description: |-
+    LEDGER.md items:
+    - L45  | Generated names and proof consumers | A trailing unit expression can make a loop reject the following assignment.
+    - L49  | Generated names and proof consumers | A missing specification constant terminator can swallow an associated macro.
+    - L51  | Generated names and proof consumers | A parameter named union can end a requires clause early.
+    - L53  | Generated names and proof consumers | Empty proofs before a grouped or indexed array length can survive erasure.
+    - L57  | Generated names and proof consumers | An explicit generic argument list can break a specification type.
+    - L59  | Generated names and proof consumers | Grouping a condition containing a proof can leave a second proof in a no-else branch.
+    - L61  | Generated names and proof consumers | A unit tail can make an empty following loop execute.
+    - L63  | Generated names and proof consumers | A nested proof in a match scrutinee can erase the guarded pattern.
+
+    Acceptance: All 8 verus! parser, loop-tail, and proof-erasure regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - S16-E1
+- id: S16-E3
+  title: Fix proof error/wire/getter collisions and derive-alias hygiene
+  description: |-
+    LEDGER.md items:
+    - L55  | Generated names and proof consumers | A model field can hide a proof method on the generated error type.
+    - L68  | Generated names and proof consumers | A closed-set wire method can conflict with a callback or change trait lookup.
+    - L76  | Generated names and proof consumers | Importing Debug as Clone can make verification prove the opposite dispatch result.
+    - L82  | Generated names and proof consumers | An unrelated uppercase module can rename a proof getter or invariant.
+    - L105 | Macros and construction | A caller import can change the derives on generated error types.
+    - L107 | Macros and construction | A permitted derive imported as Default or Deserialize is rejected by its alias.
+
+    Acceptance: All 6 proof-collision and derive-alias regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - S16-E2
+- id: S16-E4
+  title: Harden Verus Clone/closed-set/error tests, bundled docs, and consumer fmt
+  description: |-
+    LEDGER.md items:
+    - L196 | Tests and execution costs | The fake Clone fixture does not detect an added Clone implementation.
+    - L198 | Tests and execution costs | The bundled reference omits the updated Clone guidance.
+    - L200 | Tests and execution costs | Model error tests miss the case where only the expected-tags name collides.
+    - L201 | Tests and execution costs | Closed-set tests can confuse the wire trait method with its inherent forwarding method.
+    - L202 | Tests and execution costs | The closed-set property can miss an incorrect first differing byte.
+    - L282 | Tests and execution costs after the S15–S21 plan | The standalone Verus consumer still fails its formatting check.
+
+    Acceptance: All 6 test, doc, and standalone verus_consumer formatting fixes pass; full gates + 100% 4-axis coverage + RTI pass.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - S16-E3
 - id: S17-A
   title: Harden macro binder, local helper, lifetime, wire-marker, and Serde hygiene
   description: |-
@@ -485,3 +556,4 @@ tasks:
   - S21-B
   - S21-D
   - S20-C
+  - S16-E4
