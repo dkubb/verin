@@ -50,6 +50,5 @@ help: the trait `WireInjective` is not implemented for `TaggedScalar`
            and $N others
    = note: required for `Distinct` to implement `DeserializeRule<'_, Vec<TaggedScalar>>`
    = note: 1 redundant requirement hidden
-   = note: required for `And<LenItems<2, 2>, Distinct>` to implement `DeserializeRule<'_, Vec<TaggedScalar>>`
-   = note: required for `Refined<Vec<TaggedScalar>, And<LenItems<2, 2>, Distinct>>` to implement `_::_serde::Deserialize<'de>`
+   = note: required for `And<LenItems<2, 2>, Distinct>` to implement `DeserializeRule<'de, Vec<TaggedScalar>>`
    = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

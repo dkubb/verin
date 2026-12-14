@@ -24,6 +24,5 @@ error[E0277]: the trait bound `(): NonNullWire` is not satisfied
   = note: required for `Option<()>` to implement `WireInjective`
   = note: required for `Distinct` to implement `DeserializeRule<'_, Vec<Option<()>>>`
   = note: 1 redundant requirement hidden
-  = note: required for `And<LenItems<2, 2>, Distinct>` to implement `DeserializeRule<'_, Vec<Option<()>>>`
-  = note: required for `Refined<Vec<Option<()>>, And<LenItems<2, 2>, Distinct>>` to implement `verin::__private::serde::Deserialize<'de>`
+  = note: required for `And<LenItems<2, 2>, Distinct>` to implement `DeserializeRule<'de, Vec<Option<()>>>`
   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
