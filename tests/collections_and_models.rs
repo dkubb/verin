@@ -1947,3 +1947,271 @@ fn s14_2_composite_collection_and_serde_caps_soundness_regressions() {
         );
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
+    use std::collections::BTreeMap;
+
+    struct Compact<D>(D);
+    impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for Compact<D> {
+        type Error = D::Error;
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.deserialize_any(visitor)
+        }
+    }
+    fn from_compact<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, serde_json::Error> {
+        let mut de = serde_json::Deserializer::from_str(raw);
+        let value = T::deserialize(Compact(&mut de))?;
+        de.end()?;
+        Ok(value)
+    }
+
+    #[verin::domain(1..=65535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[verin::domain(bytes(1..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SmallText(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Status {
+        #[verin(wire = "ok")]
+        Ok,
+        #[verin(wire = "err")]
+        Err,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Pair {
+        from: Port,
+        to: Port,
+    }
+
+    #[verin::model]
+    #[verin::check(
+        Inverted,
+        "from must precede to",
+        exec = |from: &Port, to: &Port| from.as_inner() < to.as_inner()
+    )]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CheckedPair {
+        from: Port,
+        to: Port,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Outer {
+        left: Pair,
+        right: Pair,
+        checked: CheckedPair,
+        route: Option<Pair>,
+        boxed: Box<Port>,
+        list: Vec<Port>,
+        by_key: BTreeMap<String, Pair>,
+        text_a: SmallText,
+        text_b: SmallText,
+        tag_a: Status,
+        tag_b: Status,
+        plain: u8,
+    }
+
+    // Nominal Pair: JSON and compact sequence (MessagePack-style) identify BOTH `from` and `to`.
+    let e_from = serde_json::from_str::<Pair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
+    assert!(e_from.contains("field `from`: ") && e_from.contains("BelowMin"), "{e_from}");
+    assert!(!e_from.contains("field `to`: "), "{e_from}");
+
+    let e_to = serde_json::from_str::<Pair>(r#"{"from":1,"to":0}"#).unwrap_err().to_string();
+    assert!(e_to.contains("field `to`: ") && e_to.contains("BelowMin"), "{e_to}");
+    assert!(!e_to.contains("field `from`: "), "{e_to}");
+
+    let seq_from = from_compact::<Pair>("[0, 1]").unwrap_err().to_string();
+    assert!(seq_from.contains("field `from`: ") && seq_from.contains("BelowMin"), "{seq_from}");
+    assert!(!seq_from.contains("field `to`: "), "{seq_from}");
+    let seq_to = from_compact::<Pair>("[1, 0]").unwrap_err().to_string();
+    assert!(seq_to.contains("field `to`: ") && seq_to.contains("BelowMin"), "{seq_to}");
+    assert!(!seq_to.contains("field `from`: "), "{seq_to}");
+    assert_eq!(
+        from_compact::<Pair>("[1, 2]").unwrap(),
+        Pair::new(Port::const_new::<1>(), Port::const_new::<2>())
+    );
+
+    // CheckedPair: field failure carries field label; cross-field failure carries check message.
+    let chk_from =
+        serde_json::from_str::<CheckedPair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
+    assert!(chk_from.contains("field `from`: ") && chk_from.contains("BelowMin"), "{chk_from}");
+    let chk_cross =
+        serde_json::from_str::<CheckedPair>(r#"{"from":3,"to":1}"#).unwrap_err().to_string();
+    assert!(chk_cross.contains("from must precede to"), "{chk_cross}");
+
+    // Valid Outer round-trips through JSON cleanly.
+    let valid_outer = r#"{"left":{"from":1,"to":2},"right":{"from":3,"to":4},"checked":{"from":1,"to":5},"route":{"from":2,"to":3},"boxed":7,"list":[1,2],"by_key":{"k":{"from":1,"to":2}},"text_a":"hi","text_b":"yo","tag_a":"ok","tag_b":"err","plain":9}"#;
+    let parsed: Outer = serde_json::from_str(valid_outer).unwrap();
+    assert_eq!(*parsed.plain(), 9);
+    assert_eq!(
+        serde_json::from_str::<Outer>(&serde_json::to_string(&parsed).unwrap()).unwrap(),
+        parsed
+    );
+
+    // Nested Pair inside Outer distinguishes `left.to` vs `right.to`, plus cross-field `checked`,
+    // `Option<Pair>`, `Box<Port>`, `Vec<Port>`, `BTreeMap<_, Pair>`, `SmallText`, and `ClosedSet`.
+    for (needle_label, needle_cause, json) in [
+        (
+            "field `left`: field `to`: ",
+            "BelowMin",
+            valid_outer.replace(r#""left":{"from":1,"to":2}"#, r#""left":{"from":1,"to":0}"#),
+        ),
+        (
+            "field `right`: field `to`: ",
+            "BelowMin",
+            valid_outer.replace(r#""right":{"from":3,"to":4}"#, r#""right":{"from":3,"to":0}"#),
+        ),
+        (
+            "field `checked`: ",
+            "from must precede to",
+            valid_outer.replace(r#""checked":{"from":1,"to":5}"#, r#""checked":{"from":5,"to":1}"#),
+        ),
+        (
+            "field `route`: field `from`: ",
+            "BelowMin",
+            valid_outer.replace(r#""route":{"from":2,"to":3}"#, r#""route":{"from":0,"to":3}"#),
+        ),
+        ("field `boxed`: ", "BelowMin", valid_outer.replace(r#""boxed":7"#, r#""boxed":0"#)),
+        ("field `list`: ", "BelowMin", valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#)),
+        (
+            "field `by_key`: field `from`: ",
+            "BelowMin",
+            valid_outer.replace(
+                r#""by_key":{"k":{"from":1,"to":2}}"#,
+                r#""by_key":{"k":{"from":0,"to":2}}"#,
+            ),
+        ),
+        (
+            "field `text_a`: ",
+            "ingress cap",
+            valid_outer.replace(r#""text_a":"hi""#, r#""text_a":"123456789""#),
+        ),
+        (
+            "field `text_b`: ",
+            "ingress cap",
+            valid_outer.replace(r#""text_b":"yo""#, r#""text_b":"123456789""#),
+        ),
+        (
+            "field `tag_a`: ",
+            "ingress cap",
+            valid_outer.replace(r#""tag_a":"ok""#, r#""tag_a":"toolong""#),
+        ),
+        (
+            "field `tag_b`: ",
+            "unrecognized",
+            valid_outer.replace(r#""tag_b":"err""#, r#""tag_b":"no""#),
+        ),
+    ] {
+        let err = serde_json::from_str::<Outer>(&json).unwrap_err().to_string();
+        assert!(err.contains(needle_label), "expected `{needle_label}` in `{err}`");
+        assert!(err.contains(needle_cause), "expected `{needle_cause}` in `{err}`");
+    }
+
+    // Native Serde EOF/syntax error categories propagate untouched.
+    let eof = serde_json::from_str::<Pair>(r#"{"from":"#).unwrap_err();
+    assert!(eof.is_eof(), "expected native EOF category: {eof}");
+    let syntax = serde_json::from_str::<Pair>(r#"{"from": !}"#).unwrap_err();
+    assert!(syntax.is_syntax(), "expected native syntax category: {syntax}");
+
+    // Nominal UUID (37-byte cap) & URL (2,049-byte cap) preserve field identity in BOTH positions.
+    #[cfg(feature = "uuid-serde")]
+    {
+        #[verin::domain(uuid_v4)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct EntityUuid(uuid::Uuid);
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct UuidPair {
+            left: EntityUuid,
+            right: EntityUuid,
+        }
+
+        let ok_uuid = "00000000-0000-4000-8000-000000000001";
+        let long_uuid = "00000000-0000-4000-8000-000000000001x";
+        let el = serde_json::from_str::<UuidPair>(&format!(
+            r#"{{"left":"{long_uuid}","right":"{ok_uuid}"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(el.contains("field `left`: ") && el.contains("ingress cap"), "{el}");
+        let er = serde_json::from_str::<UuidPair>(&format!(
+            r#"{{"left":"{ok_uuid}","right":"{long_uuid}"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(er.contains("field `right`: ") && er.contains("ingress cap"), "{er}");
+        let ebad = serde_json::from_str::<UuidPair>(&format!(
+            r#"{{"left":"{ok_uuid}","right":"not-a-uuid"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(ebad.contains("field `right`: "), "{ebad}");
+    }
+
+    #[cfg(feature = "url-serde")]
+    {
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct WebhookUrl(url::Url);
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UrlPair {
+            left: WebhookUrl,
+            right: WebhookUrl,
+        }
+
+        let ok_url = "https://example.com/";
+        let long_url = format!("https://example.com/{}", "a".repeat(2029));
+        assert_eq!(long_url.len(), 2049);
+        let el = serde_json::from_str::<UrlPair>(&format!(
+            r#"{{"left":"{long_url}","right":"{ok_url}"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(el.contains("field `left`: ") && el.contains("ingress cap"), "{el}");
+        let er = serde_json::from_str::<UrlPair>(&format!(
+            r#"{{"left":"{ok_url}","right":"{long_url}"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(er.contains("field `right`: ") && er.contains("ingress cap"), "{er}");
+        let ebad = serde_json::from_str::<UrlPair>(&format!(
+            r#"{{"left":"{ok_url}","right":"ftp://example.com/"}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(ebad.contains("field `right`: "), "{ebad}");
+    }
+
+    // Trailing generic commas in generic Serde collections (L135).
+    #[rustfmt::skip]
+    #[verin::domain(len(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrailingGenericVec<T = u8,>(Vec<T>);
+
+    let tgv: TrailingGenericVec = serde_json::from_str("[1,2]").unwrap();
+    assert_eq!(tgv.as_inner(), &[1, 2]);
+}

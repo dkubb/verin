@@ -155,7 +155,8 @@ pub(crate) fn emit_refined_serde_with_generics(
     let de_ty = crate::fresh_hygienic_ident("__VerinDe", &reserved);
     let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
     let deserializer = crate::fresh_hygienic_ident("__verin_deserializer", &reserved);
-    let masks = crate::emit_local_masks(&[&serializer, &deserializer]);
+    let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &label_var]);
     if generics.params.is_empty() {
         let wire_elem_guard = require_elem_wire_injective.map(|elem_ty| {
             let assert_fn = crate::fresh_hygienic_ident("__verin_assert_wire_elem", &reserved);
@@ -183,19 +184,33 @@ pub(crate) fn emit_refined_serde_with_generics(
                         }
                     }
 
-                    impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                    impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                         #[inline]
-                        fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                        fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
                             #deserializer: #de_ty,
+                            #label_var: ::verin::__private::FieldLabel<'_>,
                         ) -> ::core::result::Result<Self, #de_ty::Error> {
                             ::core::result::Result::map(
                                 <::verin::Refined<
                                     <Self as ::verin::DomainType>::Raw,
                                     <Self as ::verin::DomainType>::Predicate
-                                > as ::verin::__private::serde::Deserialize<'de>>::deserialize(
+                                > as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
                                     #deserializer,
+                                    #label_var,
                                 ),
                                 Self,
+                            )
+                        }
+                    }
+
+                    impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                        #[inline]
+                        fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                            #deserializer: #de_ty,
+                        ) -> ::core::result::Result<Self, #de_ty::Error> {
+                            <Self as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
+                                #deserializer,
+                                ::verin::__private::FieldLabel::None,
                             )
                         }
                     }
@@ -234,7 +249,7 @@ pub(crate) fn emit_refined_serde_with_generics(
         de_extra.push(quote! { #elem_ty: ::verin::WireInjective });
     }
     de_extra.push(
-        quote! { ::verin::Refined<#inner_ty, #pred_alias>: ::verin::__private::serde::Deserialize<#de_lt> },
+        quote! { ::verin::Refined<#inner_ty, #pred_alias>: ::verin::__private::DeserializeLabeled<#de_lt> },
     );
     let de_where = crate::extend_where_clause(base_where, &de_extra);
     quote! {
@@ -257,6 +272,24 @@ pub(crate) fn emit_refined_serde_with_generics(
                     }
                 }
 
+                impl #de_impl_generics ::verin::__private::DeserializeLabeled<#de_lt> for #self_ref #ty_generics
+                #de_where
+                {
+                    #[inline]
+                    fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<#de_lt>>(
+                        #deserializer: #de_ty,
+                        #label_var: ::verin::__private::FieldLabel<'_>,
+                    ) -> ::core::result::Result<Self, #de_ty::Error> {
+                        ::core::result::Result::map(
+                            <::verin::Refined<#inner_ty, #pred_alias> as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
+                                #deserializer,
+                                #label_var,
+                            ),
+                            Self,
+                        )
+                    }
+                }
+
                 impl #de_impl_generics ::verin::__private::serde::Deserialize<#de_lt> for #self_ref #ty_generics
                 #de_where
                 {
@@ -264,11 +297,9 @@ pub(crate) fn emit_refined_serde_with_generics(
                     fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<#de_lt>>(
                         #deserializer: #de_ty,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
-                        ::core::result::Result::map(
-                            <::verin::Refined<#inner_ty, #pred_alias> as ::verin::__private::serde::Deserialize<#de_lt>>::deserialize(
-                                #deserializer,
-                            ),
-                            Self,
+                        <Self as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
+                            #deserializer,
+                            ::verin::__private::FieldLabel::None,
                         )
                     }
                 }
@@ -310,6 +341,9 @@ pub fn emit_string_serde(
     let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
     let deserializer = crate::fresh_hygienic_ident("__verin_deserializer", &reserved);
     let raw = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
+    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let effective_cap = if has_normalizers {
         quote! { ::verin::__private::StrCap::with_normalization_slack(#cap_expr) }
     } else {
@@ -323,12 +357,7 @@ pub fn emit_string_serde(
             const #cap_const: ::verin::__private::StrCap = #effective_cap;
 
             const _: () = {
-                #[allow(dead_code)]
-                fn #serializer() {}
-                #[allow(dead_code)]
-                fn #deserializer() {}
-                #[allow(dead_code)]
-                fn #raw() {}
+                #masks
 
                 impl ::verin::__private::serde::Serialize for #name {
                     #[inline]
@@ -343,18 +372,32 @@ pub fn emit_string_serde(
                     }
                 }
 
+                impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
+                    #[inline]
+                    fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                        #deserializer: #de_ty,
+                        #label_var: ::verin::__private::FieldLabel<'_>,
+                    ) -> ::core::result::Result<Self, #de_ty::Error> {
+                        let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                            #deserializer,
+                            #cap_const,
+                            #label_var,
+                        )?;
+                        ::core::result::Result::map_err(
+                            Self::try_new(#raw),
+                            |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
+                        )
+                    }
+                }
+
                 impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
                     #[inline]
                     fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
                         #deserializer: #de_ty,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
-                        let #raw = ::verin::__private::deserialize_capped_string(
+                        <Self as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
                             #deserializer,
-                            #cap_const,
-                        )?;
-                        ::core::result::Result::map_err(
-                            Self::try_new(#raw),
-                            ::verin::__private::serde::de::Error::custom,
+                            ::verin::__private::FieldLabel::None,
                         )
                     }
                 }
@@ -397,17 +440,15 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
     let raw = crate::hygienic_ident("__verin_raw");
+    let label_var = crate::hygienic_ident("__verin_label");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let wire_impls = emit_wire_injective(name);
     quote! {
         #wire_impls
 
         const _: () = {
-            #[allow(dead_code)]
-            fn #serializer() {}
-            #[allow(dead_code)]
-            fn #deserializer() {}
-            #[allow(dead_code)]
-            fn #raw() {}
+            #masks
 
             impl ::verin::__private::serde::Serialize for #name {
                 #[inline]
@@ -422,18 +463,32 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
                 }
             }
 
+            impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
+                #[inline]
+                fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                    #label_var: ::verin::__private::FieldLabel<'_>,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                        #deserializer,
+                        ::verin::__private::StrCap::Bytes(::verin::HTTP_URL_MAX_LEN),
+                        #label_var,
+                    )?;
+                    ::core::result::Result::map_err(
+                        <Self as ::core::str::FromStr>::from_str(&#raw),
+                        |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
+                    )
+                }
+            }
+
             impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
                 #[inline]
                 fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
                     #deserializer: #de_ty,
                 ) -> ::core::result::Result<Self, #de_ty::Error> {
-                    let #raw = ::verin::__private::deserialize_capped_string(
+                    <Self as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
                         #deserializer,
-                        ::verin::__private::StrCap::Bytes(::verin::HTTP_URL_MAX_LEN),
-                    )?;
-                    ::core::result::Result::map_err(
-                        <Self as ::core::str::FromStr>::from_str(&#raw),
-                        ::verin::__private::serde::de::Error::custom,
+                        ::verin::__private::FieldLabel::None,
                     )
                 }
             }
@@ -470,17 +525,15 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
     let raw = crate::hygienic_ident("__verin_raw");
+    let label_var = crate::hygienic_ident("__verin_label");
+    let err_var = crate::hygienic_ident("__verin_err");
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let wire_impls = emit_wire_injective(name);
     quote! {
         #wire_impls
 
         const _: () = {
-            #[allow(dead_code)]
-            fn #serializer() {}
-            #[allow(dead_code)]
-            fn #deserializer() {}
-            #[allow(dead_code)]
-            fn #raw() {}
+            #masks
 
             impl ::verin::__private::serde::Serialize for #name {
                 #[inline]
@@ -495,18 +548,32 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
                 }
             }
 
+            impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
+                #[inline]
+                fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                    #deserializer: #de_ty,
+                    #label_var: ::verin::__private::FieldLabel<'_>,
+                ) -> ::core::result::Result<Self, #de_ty::Error> {
+                    let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                        #deserializer,
+                        ::verin::__private::StrCap::Bytes(#max_wire_bytes),
+                        #label_var,
+                    )?;
+                    ::core::result::Result::map_err(
+                        <Self as ::verin::ClosedSet>::parse(&#raw),
+                        |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
+                    )
+                }
+            }
+
             impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
                 #[inline]
                 fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
                     #deserializer: #de_ty,
                 ) -> ::core::result::Result<Self, #de_ty::Error> {
-                    let #raw = ::verin::__private::deserialize_capped_string(
+                    <Self as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
                         #deserializer,
-                        ::verin::__private::StrCap::Bytes(#max_wire_bytes),
-                    )?;
-                    ::core::result::Result::map_err(
-                        <Self as ::verin::ClosedSet>::parse(&#raw),
-                        ::verin::__private::serde::de::Error::custom,
+                        ::verin::__private::FieldLabel::None,
                     )
                 }
             }
@@ -572,6 +639,8 @@ pub fn emit_model_serde(
     let other_var = crate::fresh_hygienic_ident("__verin_other", &reserved);
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let hr_var = crate::fresh_hygienic_ident("__verin_human_readable", &reserved);
+    let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
+    let dispatch_var = crate::fresh_hygienic_ident("__verin_dispatch", &reserved);
 
     let struct_name_str = crate::unraw_ident(name);
     let field_count = fields.len();
@@ -591,6 +660,15 @@ pub fn emit_model_serde(
                 .map(|_| crate::fresh_hygienic_ident(&format!("__VerinFieldPred{idx}"), &reserved))
         })
         .collect();
+    let seed_idents: Vec<Option<Ident>> = fields
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            f.pred_ty
+                .is_none()
+                .then(|| crate::fresh_hygienic_ident(&format!("__VerinFieldSeed{idx}"), &reserved))
+        })
+        .collect();
     let mut outer_type_defs = Vec::with_capacity(fields.len() * 2);
     for (idx, f) in fields.iter().enumerate() {
         let ty_alias = &ty_aliases[idx];
@@ -600,6 +678,30 @@ pub fn emit_model_serde(
             outer_type_defs.push(quote! { type #pred_alias = #pred_ty; });
         }
     }
+    let field_seed_defs: Vec<TokenStream> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, _)| {
+            let seed_ident = seed_idents[idx].as_ref()?;
+            let ty = &ty_aliases[idx];
+            Some(quote! {
+                struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
+                impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #seed_ident<'_> {
+                    type Value = #ty;
+
+                    #[inline]
+                    fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                        self,
+                        #deserializer: #key_de_ty,
+                    ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
+                        use ::verin::__private::LabeledRead as _;
+                        let #dispatch_var = &::verin::__private::LabeledDispatch::<#ty>::new();
+                        #dispatch_var.__verin_read_labeled(#deserializer, self.0)
+                    }
+                }
+            })
+        })
+        .collect();
     let ser_map_fields: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -648,12 +750,18 @@ pub fn emit_model_serde(
                 quote! {
                     ::verin::__private::serde::de::MapAccess::next_value_seed(
                         &mut #map,
-                        ::verin::__private::RefinedFieldSeed::<#ty, #pred_ty>::with_label(#key),
+                        ::verin::__private::LabeledRefinedFieldSeed::<#ty, #pred_ty>::with_field_label(
+                            ::verin::__private::FieldLabel::child(&self.label, #key),
+                        ),
                     )?
                 }
             } else {
+                let seed_ident = seed_idents[idx].as_ref();
                 quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value::<#ty>(&mut #map)?
+                    ::verin::__private::serde::de::MapAccess::next_value_seed(
+                        &mut #map,
+                        #seed_ident(::verin::__private::FieldLabel::child(&self.label, #key)),
+                    )?
                 }
             };
             quote! {
@@ -693,12 +801,18 @@ pub fn emit_model_serde(
                 quote! {
                     ::verin::__private::serde::de::SeqAccess::next_element_seed(
                         &mut #seq,
-                        ::verin::__private::RefinedFieldSeed::<#ty, #pred_ty>::with_label(#key),
+                        ::verin::__private::LabeledRefinedFieldSeed::<#ty, #pred_ty>::with_field_label(
+                            ::verin::__private::FieldLabel::child(&self.label, #key),
+                        ),
                     )?
                 }
             } else {
+                let seed_ident = seed_idents[idx].as_ref();
                 quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element::<#ty>(&mut #seq)?
+                    ::verin::__private::serde::de::SeqAccess::next_element_seed(
+                        &mut #seq,
+                        #seed_ident(::verin::__private::FieldLabel::child(&self.label, #key)),
+                    )?
                 }
             };
             quote! {
@@ -722,164 +836,175 @@ pub fn emit_model_serde(
         quote! {
             ::core::result::Result::map_err(
                 #name::try_new(#(#local_idents),*),
-                ::verin::__private::serde::de::Error::custom,
+                |#err_var| ::verin::__private::FieldLabel::format_err(self.label, #err_var),
             )
         }
     };
+    let mut mask_refs: Vec<&Ident> = vec![
+        &serializer,
+        &deserializer,
+        &state,
+        &map,
+        &seq,
+        &key_var,
+        &val_var,
+        &err_var,
+        &other_var,
+        &fmt_var,
+        &hr_var,
+        &label_var,
+        &dispatch_var,
+    ];
+    mask_refs.extend(local_idents.iter());
+    let masks = crate::emit_local_masks(&mask_refs);
 
     quote! {
         const _: () = {
             #(#outer_type_defs)*
 
             const _: () = {
-                #[allow(dead_code)]
-                fn #serializer() {}
-            #[allow(dead_code)]
-            fn #deserializer() {}
-            #[allow(dead_code)]
-            fn #state() {}
-            #[allow(dead_code)]
-            fn #map() {}
-            #[allow(dead_code)]
-            fn #seq() {}
-            #[allow(dead_code)]
-            fn #key_var() {}
-            #[allow(dead_code)]
-            fn #val_var() {}
-            #[allow(dead_code)]
-            fn #err_var() {}
-            #[allow(dead_code)]
-            fn #other_var() {}
-            #[allow(dead_code)]
-            fn #fmt_var() {}
-            #[allow(dead_code)]
-            fn #hr_var() {}
-            #(#[allow(dead_code)] fn #local_idents() {})*
+                #masks
 
-            impl ::verin::__private::serde::Serialize for #name {
-                fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
-                    &self,
-                    #serializer: #ser_ty,
-                ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
-                    if ::verin::__private::serde::Serializer::is_human_readable(&#serializer) {
-                        let mut #state = ::verin::__private::serde::Serializer::serialize_map(
-                            #serializer,
-                            ::core::option::Option::Some(#field_count),
-                        )?;
-                        #(#ser_map_fields)*
-                        ::verin::__private::serde::ser::SerializeMap::end(#state)
-                    } else {
-                        let mut #state = ::verin::__private::serde::Serializer::serialize_struct(
-                            #serializer,
-                            #struct_name_str,
-                            #field_count,
-                        )?;
-                        #(#ser_fields)*
-                        ::verin::__private::serde::ser::SerializeStruct::end(#state)
+                impl ::verin::__private::serde::Serialize for #name {
+                    fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
+                        &self,
+                        #serializer: #ser_ty,
+                    ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                        if ::verin::__private::serde::Serializer::is_human_readable(&#serializer) {
+                            let mut #state = ::verin::__private::serde::Serializer::serialize_map(
+                                #serializer,
+                                ::core::option::Option::Some(#field_count),
+                            )?;
+                            #(#ser_map_fields)*
+                            ::verin::__private::serde::ser::SerializeMap::end(#state)
+                        } else {
+                            let mut #state = ::verin::__private::serde::Serializer::serialize_struct(
+                                #serializer,
+                                #struct_name_str,
+                                #field_count,
+                            )?;
+                            #(#ser_fields)*
+                            ::verin::__private::serde::ser::SerializeStruct::end(#state)
+                        }
                     }
                 }
-            }
 
-            impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
-                fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                    #deserializer: #de_ty,
-                ) -> ::core::result::Result<Self, #de_ty::Error> {
-                    const #fields_const: &[&::core::primitive::str] = &[#(#field_names),*];
+                impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
+                    fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                        #deserializer: #de_ty,
+                        #label_var: ::verin::__private::FieldLabel<'_>,
+                    ) -> ::core::result::Result<Self, #de_ty::Error> {
+                        const #fields_const: &[&::core::primitive::str] = &[#(#field_names),*];
 
-                    struct #key_seed;
-                    impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #key_seed {
-                        type Value = ::verin::__private::String;
+                        struct #key_seed;
+                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #key_seed {
+                            type Value = ::verin::__private::String;
 
-                        fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                            self,
-                            #deserializer: #key_de_ty,
-                        ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
-                            ::verin::__private::deserialize_capped_string(
-                                #deserializer,
-                                ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
-                            )
-                        }
-                    }
-
-                    struct #visitor {
-                        human_readable: ::core::primitive::bool,
-                    }
-                    impl<'de> ::verin::__private::serde::de::Visitor<'de> for #visitor {
-                        type Value = #name;
-
-                        fn expecting(
-                            &self,
-                            #fmt_var: &mut ::core::fmt::Formatter<'_>,
-                        ) -> ::core::fmt::Result {
-                            ::core::fmt::Formatter::write_str(#fmt_var, #expecting_msg)
-                        }
-
-                        fn visit_seq<#acc_ty: ::verin::__private::serde::de::SeqAccess<'de>>(
-                            self,
-                            mut #seq: #acc_ty,
-                        ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
-                            if self.human_readable {
-                                return ::core::result::Result::Err(
-                                    ::verin::__private::serde::de::Error::invalid_type(
-                                        ::verin::__private::serde::de::Unexpected::Seq,
-                                        &self,
-                                    ),
-                                );
+                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                                self,
+                                #deserializer: #key_de_ty,
+                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
+                                ::verin::__private::deserialize_capped_string(
+                                    #deserializer,
+                                    ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
+                                )
                             }
-                            #(#seq_reads)*
-                            if ::core::option::Option::is_some(
-                                &::verin::__private::serde::de::SeqAccess::next_element::<
-                                    ::verin::__private::serde::de::IgnoredAny,
-                                >(&mut #seq)?,
-                            ) {
-                                return ::core::result::Result::Err(
-                                    ::verin::__private::serde::de::Error::invalid_length(
-                                        #field_count + 1,
-                                        &self,
-                                    ),
-                                );
-                            }
-                            #build_model
                         }
 
-                        fn visit_map<#acc_ty: ::verin::__private::serde::de::MapAccess<'de>>(
-                            self,
-                            mut #map: #acc_ty,
-                        ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
-                            #(#opt_decls)*
-                            while let ::core::option::Option::Some(#key_var) =
-                                ::verin::__private::serde::de::MapAccess::next_key_seed(
-                                    &mut #map,
-                                    #key_seed,
-                                )?
-                            {
-                                match ::verin::__private::String::as_str(&#key_var) {
-                                    #(#match_arms)*
-                                    #other_var => {
-                                        return ::core::result::Result::Err(
-                                            ::verin::__private::serde::de::Error::unknown_field(
-                                                #other_var,
-                                                #fields_const,
-                                            ),
-                                        );
+                        #(#field_seed_defs)*
+
+                        struct #visitor<'a> {
+                            human_readable: ::core::primitive::bool,
+                            label: ::verin::__private::FieldLabel<'a>,
+                        }
+                        impl<'de> ::verin::__private::serde::de::Visitor<'de> for #visitor<'_> {
+                            type Value = #name;
+
+                            fn expecting(
+                                &self,
+                                #fmt_var: &mut ::core::fmt::Formatter<'_>,
+                            ) -> ::core::fmt::Result {
+                                ::core::fmt::Formatter::write_str(#fmt_var, #expecting_msg)
+                            }
+
+                            fn visit_seq<#acc_ty: ::verin::__private::serde::de::SeqAccess<'de>>(
+                                self,
+                                mut #seq: #acc_ty,
+                            ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
+                                if self.human_readable {
+                                    return ::core::result::Result::Err(
+                                        ::verin::__private::serde::de::Error::invalid_type(
+                                            ::verin::__private::serde::de::Unexpected::Seq,
+                                            &self,
+                                        ),
+                                    );
+                                }
+                                #(#seq_reads)*
+                                if ::core::option::Option::is_some(
+                                    &::verin::__private::serde::de::SeqAccess::next_element::<
+                                        ::verin::__private::serde::de::IgnoredAny,
+                                    >(&mut #seq)?,
+                                ) {
+                                    return ::core::result::Result::Err(
+                                        ::verin::__private::serde::de::Error::invalid_length(
+                                            #field_count + 1,
+                                            &self,
+                                        ),
+                                    );
+                                }
+                                #build_model
+                            }
+
+                            fn visit_map<#acc_ty: ::verin::__private::serde::de::MapAccess<'de>>(
+                                self,
+                                mut #map: #acc_ty,
+                            ) -> ::core::result::Result<Self::Value, #acc_ty::Error> {
+                                #(#opt_decls)*
+                                while let ::core::option::Option::Some(#key_var) =
+                                    ::verin::__private::serde::de::MapAccess::next_key_seed(
+                                        &mut #map,
+                                        #key_seed,
+                                    )?
+                                {
+                                    match ::verin::__private::String::as_str(&#key_var) {
+                                        #(#match_arms)*
+                                        #other_var => {
+                                            return ::core::result::Result::Err(
+                                                ::verin::__private::serde::de::Error::unknown_field(
+                                                    #other_var,
+                                                    #fields_const,
+                                                ),
+                                            );
+                                        }
                                     }
                                 }
+                                #(#unwrap_fields)*
+                                #build_model
                             }
-                            #(#unwrap_fields)*
-                            #build_model
                         }
-                    }
 
-                    let #hr_var =
-                        ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
-                    ::verin::__private::serde::Deserializer::deserialize_struct(
-                        #deserializer,
-                        #struct_name_str,
-                        #fields_const,
-                        #visitor { human_readable: #hr_var },
-                    )
+                        let #hr_var =
+                            ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
+                        ::verin::__private::serde::Deserializer::deserialize_struct(
+                            #deserializer,
+                            #struct_name_str,
+                            #fields_const,
+                            #visitor { human_readable: #hr_var, label: #label_var },
+                        )
+                    }
                 }
-            }
+
+                impl<'de> ::verin::__private::serde::Deserialize<'de> for #name {
+                    #[inline]
+                    fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                        #deserializer: #de_ty,
+                    ) -> ::core::result::Result<Self, #de_ty::Error> {
+                        <Self as ::verin::__private::DeserializeLabeled<'de>>::deserialize_labeled(
+                            #deserializer,
+                            ::verin::__private::FieldLabel::None,
+                        )
+                    }
+                }
             };
         };
     }
@@ -1046,8 +1171,8 @@ mod tests {
                 );
                 assert!(generic.contains("Serialize for __VerinSelf < T >"));
                 assert!(generic.contains("Deserialize < 'de > for __VerinSelf < T >"));
-                // Both `Serialize` and `Deserialize` require `WireInjective` (L13).
-                assert_eq!(generic.matches("T : :: verin :: WireInjective").count(), 2);
+                // `Serialize`, `DeserializeLabeled`, and `Deserialize` all require `WireInjective` (L13).
+                assert_eq!(generic.matches("T : :: verin :: WireInjective").count(), 3);
                 assert!(concrete_wire.contains("WireInjective"));
                 // Higher-ranked `for<'de>` in `where` allocates fresh `'de_` (L74).
                 assert!(hrtb.contains("Deserialize < 'de_ > for __VerinSelf < T >"));
@@ -1195,9 +1320,11 @@ mod tests {
             #[cfg(feature = "serde")]
             {
                 assert!(plain_out.contains("Serialize for Booking"));
+                assert!(plain_out.contains("DeserializeLabeled < 'de > for Booking"));
                 assert!(plain_out.contains("Booking :: try_new"));
                 assert!(plain_out.contains("next_value_seed"));
-                assert!(plain_out.contains("next_value ::"));
+                assert!(plain_out.contains("LabeledDispatch"));
+                assert!(plain_out.contains("__verin_read_labeled"));
                 assert!(infallible_out.contains("Booking :: new"));
                 assert!(!infallible_out.contains("try_new"));
                 assert!(empty_out.contains("Serialize for Booking"));
@@ -1597,8 +1724,9 @@ mod proptests {
                     {
                         let expected = format!("Serialize for {name}");
                         prop_assert!(rendered.contains(&expected));
+                        prop_assert!(rendered.contains("DeserializeLabeled"));
                         prop_assert!(rendered.contains("next_value_seed"));
-                        prop_assert!(rendered.contains("next_value ::"));
+                        prop_assert!(rendered.contains("LabeledDispatch"));
                         let expected_new = format!("{name} :: new");
                         prop_assert!(infallible_rendered.contains(&expected_new));
                         let expected_empty = format!("Serialize for {name}");
