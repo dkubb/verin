@@ -3412,3 +3412,482 @@ pub mod s14_scope {
         }
     }
 }
+
+/// S16-E1 Verus proof-consumer regressions: isolated `external_type_specification`,
+/// `pub(self)`/`pub(in ...)` payload error enums, primitive-looking `NonZeroU8`
+/// type aliases, and caller-constant hygiene across all proof emitters.
+pub mod s16_e1 {
+    /// L29: `ExMapDomainErr` / `__VerinExErr` trait alias in inline and `where` bounds.
+    pub mod trait_bound_shadowing {
+        use alloc::collections::BTreeMap;
+        use core::clone::Clone as ExMapDomainErr;
+        use core::clone::Clone as __VerinExErr;
+
+        /// Inline bound named `ExMapDomainErr`.
+        #[verin::domain(len_entries(0..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct InlineExMap<V: ExMapDomainErr>(BTreeMap<u32, V>);
+
+        /// Where-clause bound named `ExMapDomainErr` and `__VerinExErr`.
+        #[verin::domain(len_entries(0..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct WhereExMap<V>(BTreeMap<u32, V>)
+        where
+            V: ExMapDomainErr + __VerinExErr;
+
+        verin::verus! {
+            /// Proves both generic maps verify cleanly under shadowed helper names.
+            pub fn prove_shadowed_map_bounds<V: verin::Value + Clone>(
+                a: &InlineExMap<V>,
+                b: &WhereExMap<V>,
+            ) -> (out: (usize, usize))
+                ensures
+                    out.0 <= 4,
+                    out.1 <= 4,
+            {
+                (a.len(), b.len())
+            }
+        }
+    }
+
+    /// L31: constants named `ExDomainErr`, `ExStrDomainErr`, `ExMapDomainErr`, `__VerinExErr`
+    /// used directly as domain bounds.
+    pub mod const_bound_shadowing {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+
+        verin::verus! {
+            /// Numeric upper bound literally named `ExDomainErr`.
+            #[allow(non_upper_case_globals)]
+            pub const ExDomainErr: u8 = 10;
+
+            /// Numeric upper bound literally named `__VerinExErr`.
+            #[allow(non_upper_case_globals)]
+            pub const __VerinExErr: u8 = 12;
+
+            /// String bound literally named `ExStrDomainErr`.
+            #[allow(non_upper_case_globals)]
+            pub const ExStrDomainErr: usize = 8;
+
+            /// Map bound literally named `ExMapDomainErr`.
+            #[allow(non_upper_case_globals)]
+            pub const ExMapDomainErr: usize = 4;
+        }
+
+        /// Index bound literally named `ExDomainErr` in nested mod.
+        pub mod idx {
+            verin::verus! {
+                /// Index bound literally named `ExDomainErr`.
+                #[allow(non_upper_case_globals)]
+                pub const ExDomainErr: usize = 4;
+            }
+
+            /// Index domain bounded by `ExDomainErr`.
+            #[verin::domain(index_below(ExDomainErr))]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct IdxByEx(usize);
+
+            verin::verus! {
+                /// Proves index bound named `ExDomainErr` verifies.
+                pub fn prove_idx(i: IdxByEx, arr: &[u8; ExDomainErr]) -> (out: u8)
+                    ensures
+                        out == arr[i@],
+                {
+                    *i.get_from(arr)
+                }
+            }
+        }
+
+        /// Numeric domain bounded by `ExDomainErr`.
+        #[verin::domain(1..=ExDomainErr)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NumByEx(u8);
+
+        /// Numeric domain bounded by `__VerinExErr`.
+        #[verin::domain(1..=__VerinExErr)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NumByGenEx(u8);
+
+        /// String domain bounded by `ExStrDomainErr`.
+        #[verin::domain(chars(1..=ExStrDomainErr))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct StrByEx(String);
+
+        /// Map domain bounded by `ExMapDomainErr`.
+        #[verin::domain(len_entries(0..=ExMapDomainErr))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct MapByEx(BTreeMap<u32, u8>);
+
+        verin::verus! {
+            /// Proves all const-bound domains verify under helper-named constants.
+            pub fn prove_const_bounds(
+                n1: NumByEx,
+                n2: NumByGenEx,
+                s: &StrByEx,
+                m: &MapByEx,
+            ) -> (out: (u8, u8, usize))
+                ensures
+                    1 <= out.0 && out.0 <= 10,
+                    1 <= out.1 && out.1 <= 12,
+                    out.2 <= 4,
+            {
+                let _ = s.as_str();
+                (*n1.as_inner(), *n2.as_inner(), m.len())
+            }
+        }
+    }
+
+    /// L33: widening targets aliased as `ExDomainErr` and `__VerinExErr`.
+    pub mod widen_target_shadowing {
+        mod inner {
+            /// Wider target domain.
+            #[verin::domain(0..=100)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct Wide(u8);
+        }
+
+        pub use inner::Wide as ExDomainErr;
+        pub use inner::Wide as __VerinExErr;
+
+        /// Narrow domain widening to `ExDomainErr`.
+        #[verin::domain(1..=50, widens_to(ExDomainErr))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NarrowToEx(u8);
+
+        /// Narrow domain widening to `__VerinExErr`.
+        #[verin::domain(1..=50, widens_to(__VerinExErr))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NarrowToGenEx(u8);
+
+        verin::verus! {
+            /// Proves widening to `ExDomainErr` and `__VerinExErr` verifies.
+            pub fn prove_widen_shadowed(a: NarrowToEx, b: NarrowToGenEx) -> (out: (u8, u8))
+                ensures
+                    out.0 == a@,
+                    out.1 == b@,
+            {
+                (*a.widen().as_inner(), *b.widen().as_inner())
+            }
+        }
+    }
+
+    /// L35, L37, L49: `pub(self)`, `pub(in self)`, and `pub(in crate::s16_e1::local_vis)`
+    /// visibility on normalized borrowed strings, vectors, and checked models.
+    pub mod local_vis {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        #[verin::domain(normalize(trim_ascii), chars(1..=8), borrowed = LocalStrSelfRef)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(self) struct LocalStrSelf(String);
+
+        #[verin::domain(normalize(trim_ascii), chars(1..=8), borrowed = LocalStrInSelfRef)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(in self) struct LocalStrInSelf(String);
+
+        #[verin::domain(normalize(trim_ascii), chars(1..=8), borrowed = LocalStrPathRef)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(in crate::s16_e1::local_vis) struct LocalStrPath(String);
+
+        #[verin::domain(len(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(self) struct LocalVecSelf(Vec<u8>);
+
+        #[verin::domain(len(1..=4), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(in self) struct LocalDistinctVecInSelf(Vec<u8>);
+
+        #[verin::domain(distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub(in crate::s16_e1::local_vis) struct LocalDistinctVecPath(Vec<u8>);
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(self) struct LocalModelSelf {
+            #[verin(1..=10)]
+            x: u8,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(in self) struct LocalModelInSelf {
+            #[verin(1..=10)]
+            x: u8,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(in crate::s16_e1::local_vis) struct LocalModelPath {
+            #[verin(1..=10)]
+            x: u8,
+        }
+
+        verin::verus! {
+            /// Proves all `pub(self)` / `pub(in self)` / `pub(in crate::...)` types verify.
+            pub fn prove_local_vis_items() -> (out: u8)
+                ensures
+                    out == 15,
+            {
+                let a = LocalModelSelf::try_new(5);
+                let b = LocalModelInSelf::try_new(5);
+                let c = LocalModelPath::try_new(5);
+                let _ = LocalStrSelfRef::try_new("ok");
+                let _ = LocalStrInSelfRef::try_new("ok");
+                let _ = LocalStrPathRef::try_new("ok");
+                let _ = LocalVecSelf::try_new(alloc::vec![1u8]);
+                let _ = LocalDistinctVecInSelf::try_new(alloc::vec![1u8]);
+                let _ = LocalDistinctVecPath::try_new(alloc::vec![1u8]);
+                match (a, b, c) {
+                    (Ok(x), Ok(y), Ok(z)) => *x.x() + *y.x() + *z.x(),
+                    _ => 0,
+                }
+            }
+        }
+    }
+
+    /// L39: domain and borrowed types literally named `ExDomainErr`, `ExMapDomainErr`,
+    /// `ExStrDomainErr`, and `__VerinExErr`.
+    pub mod domain_name_shadowing {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+
+        /// Numeric domain literally named `ExDomainErr`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ExDomainErr(u8);
+
+        /// Numeric domain literally named `__VerinExErr`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct __VerinExErr(u8);
+
+        /// Map domain literally named `ExMapDomainErr`.
+        #[verin::domain(len_entries(0..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ExMapDomainErr(BTreeMap<u32, u8>);
+
+        /// String domain literally named `ExStrDomainErr`.
+        #[verin::domain(chars(1..=8))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ExStrDomainErr(String);
+
+        /// Separate submodule testing borrowed view named `ExStrDomainErr`.
+        pub mod borrowed_ex {
+            use alloc::string::String;
+
+            /// String domain whose borrowed view is literally named `ExStrDomainErr`.
+            #[verin::domain(chars(1..=8), borrowed = ExStrDomainErr)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct OwnedWithExRef(String);
+
+            verin::verus! {
+                /// Proves borrowed view named `ExStrDomainErr` verifies.
+                pub fn prove_borrowed_ex(v: &OwnedWithExRef) -> (out: usize)
+                    ensures
+                        out == v@.len(),
+                {
+                    let view: ExStrDomainErr<'_> = v.as_domain_ref();
+                    view.as_str().as_bytes().len()
+                }
+            }
+        }
+
+        verin::verus! {
+            /// Proves helper-named domain structs carry their own invariants.
+            pub fn prove_helper_named_domains(
+                n1: ExDomainErr,
+                n2: __VerinExErr,
+                m: &ExMapDomainErr,
+                s: &ExStrDomainErr,
+            ) -> (out: (u8, u8, usize))
+                ensures
+                    1 <= out.0 && out.0 <= 10,
+                    1 <= out.1 && out.1 <= 10,
+                    out.2 <= 4,
+            {
+                let _ = s.as_str();
+                (*n1.as_inner(), *n2.as_inner(), m.len())
+            }
+        }
+    }
+
+    /// L41, L43, L45: primitive-looking type alias `type u64 = core::num::NonZeroU8;`
+    /// across distinct `Vec`, length-only `Vec`, `#[verin::model]` `BTreeMap`, and
+    /// `#[verin::model]` numeric (`Within`, `AtLeast`, `AtMost`) fields.
+    pub mod nonzero_primitive_alias {
+        use alloc::collections::BTreeMap;
+        use alloc::vec::Vec;
+
+        #[allow(non_camel_case_types)]
+        type u64 = core::num::NonZeroU8;
+
+        /// Distinct vector over aliased `u64 = NonZeroU8` (L41).
+        #[verin::domain(distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct DistinctAliasedVec(Vec<u64>);
+
+        /// Bounded distinct vector over aliased `u64 = NonZeroU8` (L41).
+        #[verin::domain(len(1..=4), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct BoundedDistinctAliasedVec(Vec<u64>);
+
+        /// Length-only vector over aliased `u64 = NonZeroU8` (L41 control).
+        #[verin::domain(len(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct LenAliasedVec(Vec<u64>);
+
+        /// Model with `BTreeMap<u64, u8>` where `type u64 = NonZeroU8` (L43).
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct AliasedMapModel {
+            #[verin(len_entries(1..=4))]
+            entries: BTreeMap<u64, u8>,
+        }
+
+        /// Model with `Within`, `AtLeast`, and `AtMost` over `type u64 = NonZeroU8` (L45).
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct AliasedNumericModel {
+            #[verin(1..=100)]
+            within_f: u64,
+            #[verin(2..)]
+            at_least_f: r#u64,
+            #[verin(..=200)]
+            at_most_f: u64,
+        }
+
+        verin::verus! {
+            /// Proves `AliasedNumericModel` carries exact `NonZeroU8` numeric bounds into Z3.
+            pub fn prove_aliased_numeric_model(m: AliasedNumericModel) -> (out: (u8, u8, u8))
+                ensures
+                    1 <= out.0 && out.0 <= 100,
+                    2 <= out.1,
+                    out.2 <= 200,
+            {
+                (m.within_f().get(), m.at_least_f().get(), m.at_most_f().get())
+            }
+        }
+    }
+
+    /// L68: caller constants colliding with generated Verus parameter, local, and
+    /// quantifier names across closed set, numeric, index, string, vec, map, and model.
+    pub mod caller_const_capture {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        #[allow(non_upper_case_globals, dead_code)]
+        const idx: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const m: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const seq: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const raw: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const out: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const res: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const collector: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const limit: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_arg_0: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_out: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_collector: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_max_errors: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_raw: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_idx: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_seq: usize = 0;
+        #[allow(non_upper_case_globals, dead_code)]
+        const __verin_m: usize = 0;
+
+        /// Closed set beside `const idx` and `const __verin_idx`.
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ConstSafeSet {
+            /// First variant.
+            #[verin(wire = "aa")]
+            First,
+            /// Second variant.
+            #[verin(wire = "ab")]
+            Second,
+        }
+
+        /// Numeric domain beside `const raw` and `const __verin_raw`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ConstSafeNum(u8);
+
+        /// Index domain beside `const idx`, `const raw`, and `const __verin_raw`.
+        #[verin::domain(index_below(4))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ConstSafeIdx(usize);
+
+        /// String domain beside `const raw` and `const __verin_raw`.
+        #[verin::domain(chars(1..=8), borrowed = ConstSafeStrRef)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ConstSafeStr(String);
+
+        /// Vector domain beside `const seq` and `const __verin_seq`.
+        #[verin::domain(len(1..=4), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ConstSafeVec(Vec<u8>);
+
+        /// Map domain beside `const m` and `const __verin_m`.
+        #[verin::domain(len_entries(0..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ConstSafeMap(BTreeMap<u32, u8>);
+
+        /// Checked model beside `const collector`, `const limit`, `__verin_arg_0`,
+        /// `__verin_out`, `__verin_collector`, and `__verin_max_errors`.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ConstSafeModel {
+            #[verin(1..=10)]
+            a: u8,
+            #[verin(1..=20)]
+            b: u8,
+        }
+
+        /// Composite model beside `const __verin_arg_0` and `const __verin_out`.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ConstSafeComposite {
+            val: ConstSafeNum,
+        }
+
+        verin::verus! {
+            /// Proves all domains, closed sets, and models verify beside colliding constants.
+            pub fn prove_const_safe(
+                n: ConstSafeNum,
+                i: ConstSafeIdx,
+                arr: &[u8; 4],
+                s: &ConstSafeStr,
+                v: &ConstSafeVec,
+                mp: &ConstSafeMap,
+                cm: ConstSafeModel,
+                comp: ConstSafeComposite,
+            ) -> (res_out: u8)
+                ensures
+                    1 <= res_out && res_out <= 10,
+            {
+                let _ = ConstSafeSet::First.verus_as_bytes();
+                let _ = arr[*i.as_inner()];
+                let _ = s.as_str();
+                let _ = v.first();
+                let _ = mp.len();
+                let _ = cm.a();
+                let _ = comp.val();
+                *n.as_inner()
+            }
+        }
+    }
+}

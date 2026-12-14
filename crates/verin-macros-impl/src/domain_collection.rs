@@ -923,52 +923,19 @@ fn expand_vec_domain(
         }
     };
 
-    let (err_decl_plain, struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
-        let verus_map_err = match spec {
-            VecSpec::Len(_, _, Some(_)) => quote! {
-                match err {
-                    ::verin::Either::Left(::verin::LenError { actual }) => #err_name::Len { actual },
-                    ::verin::Either::Right(::verin::DuplicateError { index }) => #err_name::Duplicate { index },
-                }
-            },
-            VecSpec::Len(_, _, None) => quote! {
-                match err {
-                    ::verin::LenError { actual } => #err_name::Len { actual },
-                }
-            },
-            VecSpec::DistinctOnly(_) => quote! {
-                match err {
-                    ::verin::DuplicateError { index } => #err_name::Duplicate { index },
-                }
-            },
-        };
-        let verus_tokens = emit_vec_verus(
-            vis,
-            name,
-            generics,
-            attrs,
-            inner_ty,
-            v_elem,
-            &pred_ty,
-            err_name,
-            &err_variants,
-            vk,
-            &verus_map_err,
-        );
-        (
-            quote! { ::verin::__verin_if_not_verus! { #err_enum_decl } },
-            quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } },
-            verus_tokens,
-        )
+    let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
+        let verus_tokens =
+            emit_vec_verus(vis, name, generics, attrs, inner_ty, v_elem, &pred_ty, err_name, vk);
+        (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
-        (err_enum_decl, plain_struct_and_impl, TokenStream::new())
+        (plain_struct_and_impl, TokenStream::new())
     };
 
     quote! {
         #(#gates)*
         #(#helper_items)*
 
-        #err_decl_plain
+        #err_enum_decl
         #struct_and_impl
         #verus_block
 

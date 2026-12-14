@@ -506,16 +506,28 @@ struct CompiledPred {
     map_fn: TokenStream,
 }
 
+struct StrBinders<'a> {
+    fmt: &'a Ident,
+    err: &'a Ident,
+    actual: &'a Ident,
+    byte_offset: &'a Ident,
+    byte: &'a Ident,
+    ch: &'a Ident,
+}
+
 fn compile_path_pred(
     err_name: &Ident,
-    f_var: &Ident,
+    binders: &StrBinders<'_>,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
-    let err_var = crate::hygienic_ident("__verin_err");
-    let byte_offset_var = crate::hygienic_ident("__verin_byte_offset");
-    let byte_var = crate::hygienic_ident("__verin_byte");
+    let f_var = binders.fmt;
+    let err_var = binders.err;
+    let byte_offset_var = binders.byte_offset;
+    let byte_var = binders.byte;
     let p_empty = wrapper(quote!(::verin::PathError::Empty));
-    let p_byte = wrapper(quote!(::verin::PathError::ForbiddenByte { byte_offset, byte }));
+    let p_byte = wrapper(
+        quote!(::verin::PathError::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }),
+    );
     let p_abs = wrapper(quote!(::verin::PathError::AbsoluteRoot));
     let p_eseg = wrapper(quote!(::verin::PathError::EmptySegment));
     let p_cur = wrapper(quote!(::verin::PathError::CurrentSegment));
@@ -568,7 +580,7 @@ fn compile_path_pred(
         ],
         map_arms: vec![
             quote! { #p_empty => #err_name::Empty, },
-            quote! { #p_byte => #err_name::ForbiddenByte { byte_offset, byte }, },
+            quote! { #p_byte => #err_name::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }, },
             quote! { #p_abs => #err_name::AbsoluteRoot, },
             quote! { #p_eseg => #err_name::EmptySegment, },
             quote! { #p_cur => #err_name::CurrentSegment, },
@@ -594,18 +606,19 @@ fn compile_single_pred(
     spec: &StrPredSpec,
     owner: &Ident,
     err_name: &Ident,
-    f_var: &Ident,
+    binders: &StrBinders<'_>,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
-    let actual_var = crate::hygienic_ident("__verin_actual");
-    let byte_offset_var = crate::hygienic_ident("__verin_byte_offset");
-    let ch_var = crate::hygienic_ident("__verin_ch");
-    let err_var = crate::hygienic_ident("__verin_err");
+    let f_var = binders.fmt;
+    let actual_var = binders.actual;
+    let byte_offset_var = binders.byte_offset;
+    let ch_var = binders.ch;
+    let err_var = binders.err;
     match spec {
         StrPredSpec::Chars(min, max) => {
             let min = min.const_usize_arg(owner);
             let max = max.const_usize_arg(owner);
-            let pat = wrapper(quote!(::verin::CharLenError { actual }));
+            let pat = wrapper(quote!(::verin::CharLenError { actual: #actual_var }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenChars<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
@@ -625,7 +638,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::CharLen { actual },
+                    #pat => #err_name::CharLen { actual: #actual_var },
                 }],
                 map_fn: quote! {
                     |::verin::CharLenError { actual: #actual_var }| #err_name::CharLen { actual: #actual_var }
@@ -635,7 +648,7 @@ fn compile_single_pred(
         StrPredSpec::Bytes(min, max) => {
             let min = min.const_usize_arg(owner);
             let max = max.const_usize_arg(owner);
-            let pat = wrapper(quote!(::verin::ByteLenError { actual }));
+            let pat = wrapper(quote!(::verin::ByteLenError { actual: #actual_var }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytes<#min, #max>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();),
@@ -655,7 +668,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::ByteLen { actual },
+                    #pat => #err_name::ByteLen { actual: #actual_var },
                 }],
                 map_fn: quote! {
                     |::verin::ByteLenError { actual: #actual_var }| #err_name::ByteLen { actual: #actual_var }
@@ -664,7 +677,7 @@ fn compile_single_pred(
         }
         StrPredSpec::BytesEither(pair) => {
             let (a, b) = (pair.first(), pair.second());
-            let pat = wrapper(quote!(::verin::ByteLenError { actual }));
+            let pat = wrapper(quote!(::verin::ByteLenError { actual: #actual_var }));
             CompiledPred {
                 pred_ty: quote!(::verin::LenBytesEither<#a, #b>),
                 gate_assert: quote!(const _: () = ::verin::__private::force_gate::<::verin::__private::LenEitherGate<#a, #b>>();),
@@ -684,7 +697,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::ByteLen { actual },
+                    #pat => #err_name::ByteLen { actual: #actual_var },
                 }],
                 map_fn: quote! {
                     |::verin::ByteLenError { actual: #actual_var }| #err_name::ByteLen { actual: #actual_var }
@@ -716,7 +729,9 @@ fn compile_single_pred(
         }
         StrPredSpec::EachChar(first, rest) => {
             let char_ty = char_pred_tokens(first, rest);
-            let pat = wrapper(quote!(::verin::InvalidCharError { byte_offset, ch }));
+            let pat = wrapper(
+                quote!(::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }),
+            );
             CompiledPred {
                 pred_ty: quote!(::verin::EachChar<#char_ty>),
                 gate_assert: quote! {},
@@ -738,7 +753,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::InvalidChar { byte_offset, ch },
+                    #pat => #err_name::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var },
                 }],
                 map_fn: quote! {
                     |::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }| {
@@ -748,7 +763,9 @@ fn compile_single_pred(
             }
         }
         StrPredSpec::PrintableLine => {
-            let pat = wrapper(quote!(::verin::InvalidCharError { byte_offset, ch }));
+            let pat = wrapper(
+                quote!(::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }),
+            );
             CompiledPred {
                 pred_ty: quote!(::verin::PrintableLine),
                 gate_assert: quote! {},
@@ -770,7 +787,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::InvalidChar { byte_offset, ch },
+                    #pat => #err_name::InvalidChar { byte_offset: #byte_offset_var, ch: #ch_var },
                 }],
                 map_fn: quote! {
                     |::verin::InvalidCharError { byte_offset: #byte_offset_var, ch: #ch_var }| {
@@ -779,9 +796,9 @@ fn compile_single_pred(
                 },
             }
         }
-        StrPredSpec::NormalRelativePath => compile_path_pred(err_name, f_var, wrapper),
+        StrPredSpec::NormalRelativePath => compile_path_pred(err_name, binders, wrapper),
         StrPredSpec::Custom(variant_ident, ty) => {
-            let pat = wrapper(quote!(err));
+            let pat = wrapper(quote!(#err_var));
             CompiledPred {
                 pred_ty: quote!(#ty),
                 gate_assert: quote! {},
@@ -796,7 +813,7 @@ fn compile_single_pred(
                     },
                 }],
                 map_arms: vec![quote! {
-                    #pat => #err_name::#variant_ident(err),
+                    #pat => #err_name::#variant_ident(#err_var),
                 }],
                 map_fn: quote!(#err_name::#variant_ident),
             }
@@ -809,18 +826,18 @@ fn compile_pred_list(
     rest: &[&StrPredSpec],
     owner: &Ident,
     err_name: &Ident,
-    f_var: &Ident,
+    binders: &StrBinders<'_>,
     fold_fn: &Ident,
     wrapper: &dyn Fn(TokenStream) -> TokenStream,
 ) -> CompiledPred {
     let [next, tail @ ..] = rest else {
-        return compile_single_pred(first, owner, err_name, f_var, wrapper);
+        return compile_single_pred(first, owner, err_name, binders, wrapper);
     };
     let left_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Left(#inner)));
     let right_wrap = |inner: TokenStream| wrapper(quote!(::verin::Either::Right(#inner)));
 
-    let left = compile_single_pred(first, owner, err_name, f_var, &left_wrap);
-    let right = compile_pred_list(next, tail, owner, err_name, f_var, fold_fn, &right_wrap);
+    let left = compile_single_pred(first, owner, err_name, binders, &left_wrap);
+    let right = compile_pred_list(next, tail, owner, err_name, binders, fold_fn, &right_wrap);
 
     let l_ty = left.pred_ty;
     let r_ty = right.pred_ty;
@@ -828,7 +845,7 @@ fn compile_pred_list(
     let r_gate = right.gate_assert;
     let l_fn = left.map_fn;
     let r_fn = right.map_fn;
-    let err_var = crate::hygienic_ident("__verin_err");
+    let err_var = binders.err;
 
     let mut variants = left.variants;
     for spec in right.variants {
@@ -981,15 +998,38 @@ pub fn expand_string_domain_with_emit(
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
-    let f_var = crate::hygienic_ident("__verin_fmt");
-    let raw_var = crate::hygienic_ident("__verin_raw");
-    let refined_var = crate::hygienic_ident("__verin_refined");
-    let err_var = crate::hygienic_ident("__verin_err");
-    let inner_var = crate::hygienic_ident("__verin_inner");
-    let actual_mask = crate::hygienic_ident("__verin_actual");
-    let byte_offset_mask = crate::hygienic_ident("__verin_byte_offset");
-    let byte_mask = crate::hygienic_ident("__verin_byte");
-    let ch_mask = crate::hygienic_ident("__verin_ch");
+    let mut binder_reserved = std::collections::BTreeSet::new();
+    binder_reserved.insert(crate::unraw_ident(name));
+    binder_reserved.insert(crate::unraw_ident(&err_name));
+    if let Some(ref_name) = &args.borrowed {
+        binder_reserved.insert(crate::unraw_ident(ref_name));
+        binder_reserved.insert(format!("{}Error", crate::unraw_ident(ref_name)));
+    }
+    for pred in args.predicates() {
+        match pred {
+            StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
+                lo.collect_idents(&mut binder_reserved);
+                hi.collect_idents(&mut binder_reserved);
+            }
+            StrPredSpec::Custom(_, ty) => {
+                crate::verus_emit::collect_token_idents(quote!(#ty), &mut binder_reserved);
+            }
+            StrPredSpec::BytesEither(_)
+            | StrPredSpec::NonEmpty
+            | StrPredSpec::EachChar(_, _)
+            | StrPredSpec::PrintableLine
+            | StrPredSpec::NormalRelativePath => {}
+        }
+    }
+    let f_var = crate::fresh_hygienic_ident("__verin_fmt", &binder_reserved);
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &binder_reserved);
+    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &binder_reserved);
+    let err_var = crate::fresh_hygienic_ident("__verin_err", &binder_reserved);
+    let inner_var = crate::fresh_hygienic_ident("__verin_inner", &binder_reserved);
+    let actual_mask = crate::fresh_hygienic_ident("__verin_actual", &binder_reserved);
+    let byte_offset_mask = crate::fresh_hygienic_ident("__verin_byte_offset", &binder_reserved);
+    let byte_mask = crate::fresh_hygienic_ident("__verin_byte", &binder_reserved);
+    let ch_mask = crate::fresh_hygienic_ident("__verin_ch", &binder_reserved);
     let local_masks = crate::emit_local_masks(&[
         &f_var,
         &raw_var,
@@ -1001,6 +1041,14 @@ pub fn expand_string_domain_with_emit(
         &byte_mask,
         &ch_mask,
     ]);
+    let binders = StrBinders {
+        fmt: &f_var,
+        err: &err_var,
+        actual: &actual_mask,
+        byte_offset: &byte_offset_mask,
+        byte: &byte_mask,
+        ch: &ch_mask,
+    };
     let fold_fn = crate::hygienic_ident("__verin_fold");
     let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
     let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
@@ -1009,7 +1057,7 @@ pub fn expand_string_domain_with_emit(
         &pruned_rest,
         name,
         &err_name,
-        &f_var,
+        &binders,
         &fold_fn,
         &|inner| inner,
     );
@@ -1358,8 +1406,6 @@ pub fn expand_string_domain_with_emit(
                 (TokenStream::new(), quote!(#err_name), TokenStream::new(), map_fn.clone())
             };
         let plain_borrowed_struct_and_impl = quote! {
-            #ref_err_def
-
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
             #[repr(transparent)]
@@ -1441,6 +1487,7 @@ pub fn expand_string_domain_with_emit(
             TokenStream::new()
         };
         quote! {
+            #ref_err_def
             #gated_borrowed
 
             const _: () = {

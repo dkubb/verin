@@ -138,12 +138,41 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         }
     }
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    for id in &idents {
+        reserved.insert(crate::unraw_ident(id));
+    }
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let idx_var = crate::fresh_hygienic_ident("__verin_idx", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_v", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
+    let a_var = crate::fresh_hygienic_ident("__verin_a", &reserved);
+    let b_var = crate::fresh_hygienic_ident("__verin_b", &reserved);
+    let lhs_bytes_var = crate::fresh_hygienic_ident("__verin_sa", &reserved);
+    let rhs_bytes_var = crate::fresh_hygienic_ident("__verin_sb", &reserved);
+    let parsed_var = crate::fresh_hygienic_ident("__verin_parsed", &reserved);
+    let w_var = crate::fresh_hygienic_ident("__verin_w", &reserved);
+    let local_masks = crate::emit_local_masks(&[&raw_var, &idx_var, &val_var, &fmt_var]);
+    let verus_masks = crate::emit_local_masks(&[
+        &raw_var,
+        &idx_var,
+        &val_var,
+        &out_var,
+        &a_var,
+        &b_var,
+        &lhs_bytes_var,
+        &rhs_bytes_var,
+        &parsed_var,
+        &w_var,
+    ]);
     let wire_diff_asserts: Vec<TokenStream> = wire_diff_indices
         .into_iter()
         .map(|pos| {
             quote! {
-                if (#pos as ::verin::__private::vstd::prelude::int) < sa.len() {
-                    assert(sa[#pos as ::verin::__private::vstd::prelude::int] == sb[#pos as ::verin::__private::vstd::prelude::int]);
+                if (#pos as ::verin::__private::vstd::prelude::int) < #lhs_bytes_var.len() {
+                    assert(#lhs_bytes_var[#pos as ::verin::__private::vstd::prelude::int] == #rhs_bytes_var[#pos as ::verin::__private::vstd::prelude::int]);
                 }
             }
         })
@@ -152,7 +181,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let spec_member_body = idents.iter().zip(indices.iter()).rev().fold(
         quote!(Self::#first_ident),
         |acc, (id, idx)| {
-            quote!(if idx == (#idx as ::verin::__private::vstd::prelude::nat) { Self::#id } else { #acc })
+            quote!(if #idx_var == (#idx as ::verin::__private::vstd::prelude::nat) { Self::#id } else { #acc })
         },
     );
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
@@ -178,13 +207,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
         }
     };
-    let mut reserved = std::collections::BTreeSet::new();
-    reserved.insert(crate::unraw_ident(name));
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let idx_var = crate::fresh_hygienic_ident("__verin_idx", &reserved);
-    let val_var = crate::fresh_hygienic_ident("__verin_v", &reserved);
-    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
-    let local_masks = crate::emit_local_masks(&[&raw_var, &idx_var, &val_var, &fmt_var]);
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -198,6 +220,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
             const _: () = {
                 #anon_traits
+                #verus_masks
 
                 ::verin::__private::verus! {
                     impl ::verin::__private::vstd::view::View for #name {
@@ -221,7 +244,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             }
                         }
 
-                        #view_spec_vis spec fn spec_member(idx: ::verin::__private::vstd::prelude::nat) -> Self {
+                        #view_spec_vis spec fn spec_member(#idx_var: ::verin::__private::vstd::prelude::nat) -> Self {
                             #spec_member_body
                         }
 
@@ -231,18 +254,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             }
                         }
 
-                        fn verus_count() -> (out: ::core::primitive::usize) {
+                        fn verus_count() -> (#out_var: ::core::primitive::usize) {
                             #count
                         }
 
-                        fn verus_index(self) -> (out: ::core::primitive::usize) {
+                        fn verus_index(self) -> (#out_var: ::core::primitive::usize) {
                             match self {
                                 #(Self::#idents => #indices,)*
                             }
                         }
 
-                        fn verus_member(idx: ::core::primitive::usize) -> (out: Self) {
-                            match idx {
+                        fn verus_member(#idx_var: ::core::primitive::usize) -> (#out_var: Self) {
+                            match #idx_var {
                                 #(#indices => Self::#idents,)*
                                 _ => {
                                     proof {
@@ -260,11 +283,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified zero-based variant index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #vis const fn verus_index(&self) -> (out: ::core::primitive::usize)
+                        #vis const fn verus_index(&self) -> (#out_var: ::core::primitive::usize)
                             ensures
-                                (out as ::verin::__private::vstd::prelude::int) == self@,
-                                0 <= (out as ::verin::__private::vstd::prelude::int)
-                                    && (out as ::verin::__private::vstd::prelude::int) < (#count as ::verin::__private::vstd::prelude::int),
+                                (#out_var as ::verin::__private::vstd::prelude::int) == self@,
+                                0 <= (#out_var as ::verin::__private::vstd::prelude::int)
+                                    && (#out_var as ::verin::__private::vstd::prelude::int) < (#count as ::verin::__private::vstd::prelude::int),
                         {
                             match self {
                                 #(Self::#idents => #indices,)*
@@ -274,12 +297,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified checked lookup from zero-based index to variant.
                         #[inline]
                         #[must_use]
-                        #vis const fn verus_from_index(idx: ::core::primitive::usize) -> (out: ::core::option::Option<Self>)
+                        #vis const fn verus_from_index(#idx_var: ::core::primitive::usize) -> (#out_var: ::core::option::Option<Self>)
                             ensures
-                                out matches ::core::option::Option::Some(v) #imp (v@ == idx as ::verin::__private::vstd::prelude::int && idx < #count),
-                                out.is_none() #imp idx >= #count,
+                                #out_var matches ::core::option::Option::Some(#val_var) #imp (#val_var@ == #idx_var as ::verin::__private::vstd::prelude::int && #idx_var < #count),
+                                #out_var.is_none() #imp #idx_var >= #count,
                         {
-                            match idx {
+                            match #idx_var {
                                 #(#indices => ::core::option::Option::Some(Self::#idents),)*
                                 _ => ::core::option::Option::None,
                             }
@@ -288,9 +311,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire bytes for this variant.
                         #[inline]
                         #[must_use]
-                        #vis const fn verus_as_bytes(&self) -> (out: &'static [::core::primitive::u8])
+                        #vis const fn verus_as_bytes(&self) -> (#out_var: &'static [::core::primitive::u8])
                             ensures
-                                out@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(*self),
+                                #out_var@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(*self),
                         {
                             match self {
                                 #(Self::#idents => #wire_byte_lits,)*
@@ -300,16 +323,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified proof-carrying zero-based index in `0..COUNT`.
                         #[inline]
                         #[must_use]
-                        #vis const fn refined_index(self) -> (out: ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>>)
+                        #vis const fn refined_index(self) -> (#out_var: ::verin::Refined<::core::primitive::usize, ::verin::IndexBelow<#count>>)
                             ensures
-                                out.spec_inner() as ::verin::__private::vstd::prelude::nat
+                                #out_var.spec_inner() as ::verin::__private::vstd::prelude::nat
                                     == <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(self),
-                                (out.spec_inner() as ::verin::__private::vstd::prelude::nat)
+                                (#out_var.spec_inner() as ::verin::__private::vstd::prelude::nat)
                                     < <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
                         {
-                            let idx = Self::verus_index(&self);
-                            match ::verin::Refined::<::core::primitive::usize, ::verin::IndexBelow<#count>>::const_try_new(idx) {
-                                ::core::result::Result::Ok(v) => v,
+                            let #idx_var = Self::verus_index(&self);
+                            match ::verin::Refined::<::core::primitive::usize, ::verin::IndexBelow<#count>>::const_try_new(#idx_var) {
+                                ::core::result::Result::Ok(#val_var) => #val_var,
                                 ::core::result::Result::Err(_) => {
                                     proof {
                                         assert(false);
@@ -326,21 +349,21 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Verified canonical wire-byte parser matching `VerusClosedSet::spec_wire_bytes`.
                         #[inline]
                         #[must_use]
-                        #vis fn verus_parse_bytes(raw: &[::core::primitive::u8]) -> (out: ::core::option::Option<Self>)
+                        #vis fn verus_parse_bytes(#raw_var: &[::core::primitive::u8]) -> (#out_var: ::core::option::Option<Self>)
                             ensures
-                                out matches ::core::option::Option::Some(v) #imp raw@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
-                                out.is_none() #imp forall|v: Self| raw@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v),
+                                #out_var matches ::core::option::Option::Some(#val_var) #imp #raw_var@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var),
+                                #out_var.is_none() #imp forall|#val_var: Self| #raw_var@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var),
                         {
                             #(
-                                if ::verin::bytes_eq(raw, #wire_byte_lits) {
+                                if ::verin::bytes_eq(#raw_var, #wire_byte_lits) {
                                     return ::core::option::Option::Some(Self::#idents);
                                 }
                             )*
                             proof {
-                                assert forall|v: Self| raw@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v) by {
-                                    match v {
+                                assert forall|#val_var: Self| #raw_var@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var) by {
+                                    match #val_var {
                                         #(Self::#idents => {
-                                            assert(raw@ != (#wire_byte_lits)@);
+                                            assert(#raw_var@ != (#wire_byte_lits)@);
                                             assert((#wire_byte_lits)@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(Self::#idents));
                                         })*
                                     }
@@ -351,46 +374,46 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     /// Auto-generated bijection proof: `spec_member(v.spec_index()) == v`.
-                    proof fn __verin_lemma_index_bijection(v: #name)
+                    proof fn __verin_lemma_index_bijection(#val_var: #name)
                         ensures
-                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(v)
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(#val_var)
                                 < <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
                             <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_member(
-                                <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(v)
-                            ) == v,
+                                <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(#val_var)
+                            ) == #val_var,
                     {
                     }
 
                     /// Auto-generated injectivity proof: distinct variants have distinct wire bytes.
-                    proof fn __verin_lemma_wire_injective(a: #name, b: #name)
+                    proof fn __verin_lemma_wire_injective(#a_var: #name, #b_var: #name)
                         requires
-                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(a)
-                                #ext_eq <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(b),
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#a_var)
+                                #ext_eq <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#b_var),
                         ensures
-                            a == b,
+                            #a_var == #b_var,
                     {
-                        let sa = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(a);
-                        let sb = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(b);
-                        assert(sa.len() == sb.len());
+                        let #lhs_bytes_var = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#a_var);
+                        let #rhs_bytes_var = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#b_var);
+                        assert(#lhs_bytes_var.len() == #rhs_bytes_var.len());
                         #(#wire_diff_asserts)*
                     }
 
                     /// Auto-generated round-trip proof: `verus_parse_bytes(v.verus_as_bytes()) == Some(v)`.
-                    fn __verin_proof_wire_roundtrip(v: #name) -> (out: ::core::option::Option<#name>)
+                    fn __verin_proof_wire_roundtrip(#val_var: #name) -> (#out_var: ::core::option::Option<#name>)
                         ensures
-                            out == ::core::option::Option::Some(v),
+                            #out_var == ::core::option::Option::Some(#val_var),
                     {
-                        let raw = #name::verus_as_bytes(&v);
-                        let parsed = #name::verus_parse_bytes(raw);
+                        let #raw_var = #name::verus_as_bytes(&#val_var);
+                        let #parsed_var = #name::verus_parse_bytes(#raw_var);
                         proof {
-                            match parsed {
-                                ::core::option::Option::Some(w) => __verin_lemma_wire_injective(v, w),
+                            match #parsed_var {
+                                ::core::option::Option::Some(#w_var) => __verin_lemma_wire_injective(#val_var, #w_var),
                                 ::core::option::Option::None => assert(
-                                    raw@ != <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(v)
+                                    #raw_var@ != <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var)
                                 ),
                             }
                         }
-                        parsed
+                        #parsed_var
                     }
                 }
             };
@@ -695,7 +718,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(utf8_out.contains("\"🦀\""));
-            assert!(!utf8_out.contains("assert (sa ["));
+            assert!(!utf8_out.contains("assert (__verin_sa ["));
             #[cfg(feature = "serde")]
             assert!(utf8_out.contains("4usize"));
 
@@ -716,10 +739,10 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(shared_out.contains(
-                "assert (sa [1usize as :: verin :: __private :: vstd :: prelude :: int] == sb [1usize as :: verin :: __private :: vstd :: prelude :: int])"
+                "assert (__verin_sa [1usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [1usize as :: verin :: __private :: vstd :: prelude :: int])"
             ));
             assert!(!shared_out.contains(
-                "assert (sa [0usize as :: verin :: __private :: vstd :: prelude :: int] == sb [0usize as :: verin :: __private :: vstd :: prelude :: int])"
+                "assert (__verin_sa [0usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [0usize as :: verin :: __private :: vstd :: prelude :: int])"
             ));
             assert!(!shared_out.contains("mod __verin_verus_"));
             assert!(!shared_out.contains("use vstd :: prelude :: *"));
@@ -1070,7 +1093,7 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(!diff_len_out.contains("assert (sa ["));
+                prop_assert!(!diff_len_out.contains("assert (__verin_sa ["));
 
                 let mut mutated = wire_a.as_bytes().to_vec();
                 let last_idx = mutated.len() - 1;
@@ -1090,7 +1113,7 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 let expected_last = format!(
-                    "assert (sa [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int] == sb [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                    "assert (__verin_sa [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
                 );
                 prop_assert!(same_len_out.contains(&expected_last));
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));

@@ -715,9 +715,13 @@ fn verus_field_spec(
                     );
                 }
             },
+            requires: None,
         };
 
-    let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream| {
+    let mk_len_bounds = |min: usize,
+                         max: usize,
+                         len_expr: TokenStream,
+                         requires: Option<TokenStream>| {
         let spec_fn = |expr: &TokenStream| {
             quote! {
                 (#min as ::verin::__private::vstd::prelude::int) <= (#expr)@.len()
@@ -750,6 +754,7 @@ fn verus_field_spec(
                     }
                 }
             },
+            requires,
         }
     };
 
@@ -768,8 +773,8 @@ fn verus_field_spec(
                 &|expr| {
                     quote! {
                         (#min as ::verin::__private::vstd::prelude::int)
-                            <= (#expr as ::verin::__private::vstd::prelude::int)
-                            && (#expr as ::verin::__private::vstd::prelude::int)
+                            <= ((#expr)@ as ::verin::__private::vstd::prelude::int)
+                            && ((#expr)@ as ::verin::__private::vstd::prelude::int)
                                 <= (#max as ::verin::__private::vstd::prelude::int)
                     }
                 },
@@ -779,7 +784,7 @@ fn verus_field_spec(
                 &|expr| {
                     quote! {
                         (#min as ::verin::__private::vstd::prelude::int)
-                            <= (#expr as ::verin::__private::vstd::prelude::int)
+                            <= ((#expr)@ as ::verin::__private::vstd::prelude::int)
                     }
                 },
                 quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#verus_arg_ident) },
@@ -787,7 +792,7 @@ fn verus_field_spec(
             IntBound::AtMost(max) => mk_from_check(
                 &|expr| {
                     quote! {
-                        (#expr as ::verin::__private::vstd::prelude::int)
+                        ((#expr)@ as ::verin::__private::vstd::prelude::int)
                             <= (#max as ::verin::__private::vstd::prelude::int)
                     }
                 },
@@ -826,16 +831,21 @@ fn verus_field_spec(
                 range.min(),
                 range.max(),
                 quote! { ::verin::__private::Vec::len(&#verus_arg_ident) },
+                None,
             ))
         }
-        FieldConstraint::LenEntries(range)
-            if extract_map_kv_types_opt(field_ty)
-                .is_some_and(|(k, v)| is_verus_int_key_type(k) && is_verus_builtin_type(v)) =>
-        {
+        FieldConstraint::LenEntries(range) => {
+            let (k, v) = extract_map_kv_types_opt(field_ty)?;
+            if !(is_verus_int_key_type(k) && is_verus_builtin_type(v)) {
+                return None;
+            }
             Some(mk_len_bounds(
                 range.min(),
                 range.max(),
                 quote! { ::verin::__private::BTreeMap::len(&#verus_arg_ident) },
+                Some(
+                    quote! { ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#k>() },
+                ),
             ))
         }
         _ => None,
@@ -912,11 +922,26 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut outer_schema_defs = Vec::new();
 
     let all_field_idents: Vec<Ident> = named.named.iter().filter_map(|f| f.ident.clone()).collect();
+    let all_field_tys: Vec<Type> =
+        named.named.iter().map(|f| crate::peel_type_group(&f.ty).clone()).collect();
     let field_names_set: std::collections::BTreeSet<String> =
         all_field_idents.iter().map(crate::unraw_ident).collect();
-    let mut verus_reserved = field_names_set.clone();
-    let mut verus_method_reserved = field_names_set.clone();
-    let mut plain_reserved = field_names_set.clone();
+    let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
+    let verus_reserved = crate::verus_emit::model_verus_reserved(
+        name,
+        &err_name,
+        &seal_ident,
+        &all_field_idents,
+        &all_field_tys,
+        checks.iter().flat_map(|check| match &check.mode {
+            CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
+                vec![exec_expr.clone(), spec_expr.clone()]
+            }
+            CheckMode::SelfRef(_) | CheckMode::FieldsExecOnly(_) => Vec::new(),
+        }),
+    );
+    let mut verus_method_reserved = field_names_set;
+    let mut plain_reserved = verus_method_reserved.clone();
     plain_reserved.insert(crate::unraw_ident(name));
     for field in &named.named {
         crate::verus_emit::collect_token_idents(field.ty.to_token_stream(), &mut plain_reserved);
@@ -927,8 +952,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 crate::verus_emit::collect_token_idents(expr.clone(), &mut plain_reserved);
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
-                crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut verus_reserved);
-                crate::verus_emit::collect_token_idents(spec_expr.clone(), &mut verus_reserved);
                 crate::verus_emit::collect_self_method_idents(
                     exec_expr.clone(),
                     name,
@@ -946,12 +969,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     }
     let verus_spec_getters =
         crate::verus_emit::allocate_model_spec_getters(&all_field_idents, &verus_method_reserved);
-    let seal_ident = fresh_local("__verin_model_seal", &field_names_set);
-    let verus_collector_ident = fresh_local("__verin_collector", &verus_reserved);
-    let verus_tags_ident = fresh_local("__verin_tags", &verus_reserved);
-    let verus_push_step_fn = fresh_local("__verin_push_step", &verus_reserved);
-    let verus_err_ident = fresh_local("__verin_err", &verus_reserved);
-    let verus_actual_ident = fresh_local("__verin_actual", &verus_reserved);
+    let verus_collector_ident = crate::fresh_hygienic_ident("__verin_collector", &verus_reserved);
+    let verus_tags_ident = crate::fresh_hygienic_ident("__verin_tags", &verus_reserved);
+    let verus_push_step_fn = crate::fresh_hygienic_ident("__verin_push_step", &verus_reserved);
+    let verus_err_ident = crate::fresh_hygienic_ident("__verin_err", &verus_reserved);
+    let verus_actual_ident = crate::fresh_hygienic_ident("__verin_actual", &verus_reserved);
     let collector_ident = crate::fresh_hygienic_ident("__verin_collector", &plain_reserved);
     let candidate_ident = crate::fresh_hygienic_ident("__verin_candidate", &plain_reserved);
     let max_errors_ident = crate::fresh_hygienic_ident("__verin_max_errors", &plain_reserved);
@@ -1094,7 +1116,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     format!("duplicate error variant `{variant}` synthesized in `#[verin::model]`"),
                 ));
             }
-            let verus_arg_ident = fresh_local(&format!("__verin_arg_{idx}"), &verus_reserved);
+            let verus_arg_ident =
+                crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &verus_reserved);
             let verus_spec_getter = &verus_spec_getters[idx];
             if let Some(vf) = verus_field_spec(
                 ident,
@@ -1480,7 +1503,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             &raw_field_tys,
             &seal_ident,
             &err_name,
-            &err_variants,
             &verus_field_checks,
             &verus_checks,
             &into_parts_ret,
@@ -1764,11 +1786,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             #(#err_variants)*
         }
     };
-    let err_enum_item = if verus_eligible {
-        quote! { ::verin::__verin_if_not_verus! { #err_enum_def } }
-    } else {
-        err_enum_def
-    };
 
     Ok(quote! {
         #(#gates)*
@@ -1781,7 +1798,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             let _ = #assert_fields_fn;
         };
 
-        #err_enum_item
+        #err_enum_def
 
         const _: () = {
             #model_masks

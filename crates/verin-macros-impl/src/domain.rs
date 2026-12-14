@@ -762,293 +762,252 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &str_var,
     ]);
 
-    let (pred_ty, gate_ty, err_def, try_new_map, verus_try_new_map, extra_methods) =
-        match &constraint {
-            NumericConstraint::Within { min, max } => {
-                let min_arg = min.const_i128_arg(name);
-                let max_arg = max.const_i128_arg(name);
-                let v_min_arg = min.verus_const_i128_arg(name);
-                let v_max_arg = max.verus_const_i128_arg(name);
-                (
-                    quote! { ::verin::Within<#min_arg, #max_arg> },
-                    quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
-                    quote! {
-                        /// Domain validation error returned when constructing this type.
-                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                        #[allow(clippy::exhaustive_enums)]
-                        #vis enum #err_name {
-                            /// Value fell below the allowed inclusive minimum.
-                            BelowMin {
-                                /// Rejected value.
-                                value: #inner_ty,
-                            },
-                            /// Value exceeded the allowed inclusive maximum.
-                            AboveMax {
-                                /// Rejected value.
-                                value: #inner_ty,
-                            },
-                        }
+    let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match &constraint {
+        NumericConstraint::Within { min, max } => {
+            let min_arg = min.const_i128_arg(name);
+            let max_arg = max.const_i128_arg(name);
+            (
+                quote! { ::verin::Within<#min_arg, #max_arg> },
+                quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
+                quote! {
+                    /// Domain validation error returned when constructing this type.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Value fell below the allowed inclusive minimum.
+                        BelowMin {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                        /// Value exceeded the allowed inclusive maximum.
+                        AboveMax {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                    }
 
-                        const _: () = {
-                            #local_masks
+                    const _: () = {
+                        #local_masks
 
-                            impl ::core::fmt::Display for #err_name {
-                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                    match self {
-                                        Self::BelowMin { value: #val_var } => {
-                                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
-                                        }
-                                        Self::AboveMax { value: #val_var } => {
-                                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
-                                        }
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::BelowMin { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                                    }
+                                    Self::AboveMax { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
                                     }
                                 }
                             }
-
-                            impl ::core::error::Error for #err_name {}
-                        };
-                    },
-                    quote! {
-                        match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                            ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
-                                ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
-                            }
-                            ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
-                                ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
-                            }
-                        }
-                    },
-                    quote! {
-                        match ::verin::Refined::<#inner_ty, ::verin::Within<#v_min_arg, #v_max_arg>>::const_try_new(raw) {
-                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(::verin::RangeError::BelowMin { value }) => {
-                                ::core::result::Result::Err(#err_name::BelowMin { value })
-                            }
-                            ::core::result::Result::Err(::verin::RangeError::AboveMax { value }) => {
-                                ::core::result::Result::Err(#err_name::AboveMax { value })
-                            }
-                        }
-                    },
-                    quote! {},
-                )
-            }
-            NumericConstraint::AtLeast(min) => {
-                let min_arg = min.const_i128_arg(name);
-                let v_min_arg = min.verus_const_i128_arg(name);
-                (
-                    quote! { ::verin::AtLeast<#min_arg> },
-                    quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
-                    quote! {
-                        /// Domain validation error returned when constructing this type.
-                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                        #[allow(clippy::exhaustive_enums)]
-                        #vis enum #err_name {
-                            /// Value fell below the allowed inclusive minimum.
-                            BelowMin {
-                                /// Rejected value.
-                                value: #inner_ty,
-                            },
                         }
 
-                        const _: () = {
-                            #local_masks
+                        impl ::core::error::Error for #err_name {}
+                    };
+                },
+                quote! {
+                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
+                        }
+                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
+                        }
+                    }
+                },
+                quote! {},
+            )
+        }
+        NumericConstraint::AtLeast(min) => {
+            let min_arg = min.const_i128_arg(name);
+            (
+                quote! { ::verin::AtLeast<#min_arg> },
+                quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
+                quote! {
+                    /// Domain validation error returned when constructing this type.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Value fell below the allowed inclusive minimum.
+                        BelowMin {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                    }
 
-                            impl ::core::fmt::Display for #err_name {
-                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                    match self {
-                                        Self::BelowMin { value: #val_var } => {
-                                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
-                                        }
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::BelowMin { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
                                     }
                                 }
                             }
-
-                            impl ::core::error::Error for #err_name {}
-                        };
-                    },
-                    quote! {
-                        match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                            ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
-                                ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
-                            }
-                        }
-                    },
-                    quote! {
-                        match ::verin::Refined::<#inner_ty, ::verin::AtLeast<#v_min_arg>>::const_try_new(raw) {
-                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(::verin::BelowMin { value }) => {
-                                ::core::result::Result::Err(#err_name::BelowMin { value })
-                            }
-                        }
-                    },
-                    quote! {},
-                )
-            }
-            NumericConstraint::AtMost(max) => {
-                let max_arg = max.const_i128_arg(name);
-                let v_max_arg = max.verus_const_i128_arg(name);
-                (
-                    quote! { ::verin::AtMost<#max_arg> },
-                    quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
-                    quote! {
-                        /// Domain validation error returned when constructing this type.
-                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                        #[allow(clippy::exhaustive_enums)]
-                        #vis enum #err_name {
-                            /// Value exceeded the allowed inclusive maximum.
-                            AboveMax {
-                                /// Rejected value.
-                                value: #inner_ty,
-                            },
                         }
 
-                        const _: () = {
-                            #local_masks
+                        impl ::core::error::Error for #err_name {}
+                    };
+                },
+                quote! {
+                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::BelowMin { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
+                        }
+                    }
+                },
+                quote! {},
+            )
+        }
+        NumericConstraint::AtMost(max) => {
+            let max_arg = max.const_i128_arg(name);
+            (
+                quote! { ::verin::AtMost<#max_arg> },
+                quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
+                quote! {
+                    /// Domain validation error returned when constructing this type.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Value exceeded the allowed inclusive maximum.
+                        AboveMax {
+                            /// Rejected value.
+                            value: #inner_ty,
+                        },
+                    }
 
-                            impl ::core::fmt::Display for #err_name {
-                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                    match self {
-                                        Self::AboveMax { value: #val_var } => {
-                                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
-                                        }
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::AboveMax { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
                                     }
                                 }
                             }
-
-                            impl ::core::error::Error for #err_name {}
-                        };
-                    },
-                    quote! {
-                        match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                            ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
-                                ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
-                            }
-                        }
-                    },
-                    quote! {
-                        match ::verin::Refined::<#inner_ty, ::verin::AtMost<#v_max_arg>>::const_try_new(raw) {
-                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(::verin::AboveMax { value }) => {
-                                ::core::result::Result::Err(#err_name::AboveMax { value })
-                            }
-                        }
-                    },
-                    quote! {},
-                )
-            }
-            NumericConstraint::IndexBelow(bound) => {
-                let n = bound.const_usize_arg(name);
-                let v_n = bound.verus_const_usize_arg(name);
-                (
-                    quote! { ::verin::IndexBelow<#n> },
-                    quote! { ::verin::__private::IndexGate<#n> },
-                    quote! {
-                        /// Domain validation error returned when constructing this index.
-                        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                        #[allow(clippy::exhaustive_enums)]
-                        #vis enum #err_name {
-                            /// Index was greater than or equal to the upper bound.
-                            OutOfRange {
-                                /// Rejected index value.
-                                value: ::core::primitive::usize,
-                            },
                         }
 
-                        const _: () = {
-                            #local_masks
+                        impl ::core::error::Error for #err_name {}
+                    };
+                },
+                quote! {
+                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::AboveMax { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
+                        }
+                    }
+                },
+                quote! {},
+            )
+        }
+        NumericConstraint::IndexBelow(bound) => {
+            let n = bound.const_usize_arg(name);
+            (
+                quote! { ::verin::IndexBelow<#n> },
+                quote! { ::verin::__private::IndexGate<#n> },
+                quote! {
+                    /// Domain validation error returned when constructing this index.
+                    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #[allow(clippy::exhaustive_enums)]
+                    #vis enum #err_name {
+                        /// Index was greater than or equal to the upper bound.
+                        OutOfRange {
+                            /// Rejected index value.
+                            value: ::core::primitive::usize,
+                        },
+                    }
 
-                            impl ::core::fmt::Display for #err_name {
-                                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                    match self {
-                                        Self::OutOfRange { value: #val_var } => {
-                                            ::core::write!(#fmt_var, "index {} is out of range", #val_var)
-                                        }
+                    const _: () = {
+                        #local_masks
+
+                        impl ::core::fmt::Display for #err_name {
+                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                match self {
+                                    Self::OutOfRange { value: #val_var } => {
+                                        ::core::write!(#fmt_var, "index {} is out of range", #val_var)
                                     }
                                 }
                             }
-
-                            impl ::core::error::Error for #err_name {}
-                        };
-                    },
-                    quote! {
-                        match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                            ::core::result::Result::Err(::verin::IndexOutOfRange { value: #val_var }) => {
-                                ::core::result::Result::Err(#err_name::OutOfRange { value: #val_var })
-                            }
-                        }
-                    },
-                    quote! {
-                        match ::verin::Refined::<usize, ::verin::IndexBelow<#v_n>>::const_try_new(raw) {
-                            ::core::result::Result::Ok(refined) => ::core::result::Result::Ok(Self(refined)),
-                            ::core::result::Result::Err(::verin::IndexOutOfRange { value }) => {
-                                ::core::result::Result::Err(#err_name::OutOfRange { value })
-                            }
-                        }
-                    },
-                    quote! {
-                        /// Panic-free shared indexing into a fixed-size `[T; N]` array.
-                        #[inline]
-                        #[must_use]
-                        #vis const fn get_from<'a, #elem_ty_param>(
-                            &self,
-                            #arr_var: &'a [#elem_ty_param; #index_n_alias],
-                        ) -> &'a #elem_ty_param {
-                            ::verin::Refined::get_from(&self.0, #arr_var)
                         }
 
-                        /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
-                        #[inline]
-                        #[must_use]
-                        #vis const fn get_mut_from<'a, #elem_ty_param>(
-                            &self,
-                            #arr_var: &'a mut [#elem_ty_param; #index_n_alias],
-                        ) -> &'a mut #elem_ty_param {
-                            ::verin::Refined::get_mut_from(&self.0, #arr_var)
+                        impl ::core::error::Error for #err_name {}
+                    };
+                },
+                quote! {
+                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::IndexOutOfRange { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::OutOfRange { value: #val_var })
                         }
+                    }
+                },
+                quote! {
+                    /// Panic-free shared indexing into a fixed-size `[T; N]` array.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn get_from<'a, #elem_ty_param>(
+                        &self,
+                        #arr_var: &'a [#elem_ty_param; #index_n_alias],
+                    ) -> &'a #elem_ty_param {
+                        ::verin::Refined::get_from(&self.0, #arr_var)
+                    }
 
-                        /// Panic-free in-place element update in a fixed-size `[T; N]` array.
-                        #[inline]
-                        #vis fn set_in<#elem_ty_param>(
-                            &self,
-                            #arr_var: &mut [#elem_ty_param; #index_n_alias],
-                            #val_var: #elem_ty_param,
-                        ) {
-                            ::verin::Refined::set_in(&self.0, #arr_var, #val_var);
-                        }
+                    /// Panic-free mutable indexing into a fixed-size `[T; N]` array.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn get_mut_from<'a, #elem_ty_param>(
+                        &self,
+                        #arr_var: &'a mut [#elem_ty_param; #index_n_alias],
+                    ) -> &'a mut #elem_ty_param {
+                        ::verin::Refined::get_mut_from(&self.0, #arr_var)
+                    }
 
-                        /// Checked addition preserving the `0..N` bound.
-                        #[inline]
-                        #[must_use]
-                        #vis const fn checked_add(
-                            self,
-                            #rhs_var: ::core::primitive::usize,
-                        ) -> ::core::option::Option<Self> {
-                            match ::verin::Refined::checked_add(self.0, #rhs_var) {
-                                ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
-                                ::core::option::Option::None => ::core::option::Option::None,
-                            }
-                        }
+                    /// Panic-free in-place element update in a fixed-size `[T; N]` array.
+                    #[inline]
+                    #vis fn set_in<#elem_ty_param>(
+                        &self,
+                        #arr_var: &mut [#elem_ty_param; #index_n_alias],
+                        #val_var: #elem_ty_param,
+                    ) {
+                        ::verin::Refined::set_in(&self.0, #arr_var, #val_var);
+                    }
 
-                        /// Checked subtraction preserving the `0..N` bound.
-                        #[inline]
-                        #[must_use]
-                        #vis const fn checked_sub(
-                            self,
-                            #rhs_var: ::core::primitive::usize,
-                        ) -> ::core::option::Option<Self> {
-                            match ::verin::Refined::checked_sub(self.0, #rhs_var) {
-                                ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
-                                ::core::option::Option::None => ::core::option::Option::None,
-                            }
+                    /// Checked addition preserving the `0..N` bound.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn checked_add(
+                        self,
+                        #rhs_var: ::core::primitive::usize,
+                    ) -> ::core::option::Option<Self> {
+                        match ::verin::Refined::checked_add(self.0, #rhs_var) {
+                            ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
+                            ::core::option::Option::None => ::core::option::Option::None,
                         }
-                    },
-                )
-            }
-        };
+                    }
+
+                    /// Checked subtraction preserving the `0..N` bound.
+                    #[inline]
+                    #[must_use]
+                    #vis const fn checked_sub(
+                        self,
+                        #rhs_var: ::core::primitive::usize,
+                    ) -> ::core::option::Option<Self> {
+                        match ::verin::Refined::checked_sub(self.0, #rhs_var) {
+                            ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
+                            ::core::option::Option::None => ::core::option::Option::None,
+                        }
+                    }
+                },
+            )
+        }
+    };
 
     let widen_impls: Vec<TokenStream> = widens_to
         .iter()
@@ -1209,7 +1168,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &err_name,
         &constraint,
         signedness,
-        &verus_try_new_map,
         &widens_to,
     );
 

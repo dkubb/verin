@@ -134,7 +134,7 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
     - `verus_syn` / `syn` AST gate (`xtask/src/verify.rs`) verifying zero
       `#[coverage(...)]`, zero `unsafe`, zero `from_proven` outside `kernel/`,
       zero public `*Gate` exports, zero Verus soundness escapes, and exact
-      67-site `TCB_MANIFEST` reconciliation.
+      65-site `TCB_MANIFEST` reconciliation.
     - `trybuild` compile-fail + `.stderr` golden snapshots pinning
       `#[diagnostic::on_unimplemented]` messages, invalid bounds, carrier
       mismatches, forbidden derives, and interior-mutability rejections
