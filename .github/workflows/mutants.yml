@@ -13,7 +13,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  VSTD_PIN: "0.0.0-2026-12-06-0432"
 
 defaults:
   run:
@@ -41,8 +40,8 @@ jobs:
         uses: taiki-e/install-action@v2.90.19
         with:
           tool: cargo-mutants@27.1.0
-      - name: Pin vstd for all-features mutants sweep
-        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
+      - name: Pin vstd
+        uses: $/.github/actions/pin-vstd
       - name: Run cargo-mutants sweep
         run: cargo xtask mutants
       - name: Clean up mutants temporary directory

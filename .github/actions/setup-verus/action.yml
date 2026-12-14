@@ -1,0 +1,25 @@
+name: Setup Verus
+description: Cache and install the pinned Verus 0.2026.12.06.d8ac11a release and export PATH/VERUS_Z3_PATH.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Verus 0.2026.12.06.d8ac11a
+      uses: actions/cache@v6.1.0
+      with:
+        path: .tools/verus-x86-linux
+        key: verus-0.2026.12.06.d8ac11a-${{ runner.os }}-${{ runner.arch }}
+    - name: Install Verus 0.2026.12.06.d8ac11a
+      shell: bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail {0}
+      run: |
+        if [[ ! -x .tools/verus-x86-linux/cargo-verus ]]; then
+            tmp="$(mktemp --directory)"
+            trap 'rm --force --recursive "${tmp}"' EXIT
+            mkdir --parents .tools
+            curl --fail --location --output "${tmp}/verus.zip" --show-error --silent \
+                "https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip"
+            printf '%s  %s\n' "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e" "${tmp}/verus.zip" | sha256sum --check -
+            unzip -q "${tmp}/verus.zip" -d .tools
+        fi
+        printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
+        printf 'VERUS_Z3_PATH=%s\n' "${PWD}/.tools/verus-x86-linux/z3" >> "${GITHUB_ENV:?}"

@@ -1,0 +1,13 @@
+name: Pin vstd
+description: Pin workspace vstd to match the pinned Verus release and verify manifest pin parity.
+
+runs:
+  using: composite
+  steps:
+    - name: Pin vstd and verify manifest pin parity
+      shell: bash --noprofile --norc -o errexit -o errtrace -o nounset -o pipefail {0}
+      run: |
+        vstd_pin="0.0.0-2026-12-06-0432"
+        grep --fixed-strings --quiet "version = \"=${vstd_pin}\"" tests/verus_consumer/Cargo.toml
+        grep --fixed-strings --quiet "version = \"=${vstd_pin}\"" xtask/Cargo.toml
+        cargo update --package vstd --precise "${vstd_pin}"
