@@ -135,7 +135,7 @@ tasks:
     - L107 | Macros and construction | A permitted derive imported as Default or Deserialize is rejected by its alias.
 
     Acceptance: All 7 proof-collision and derive-alias regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E2
@@ -152,7 +152,7 @@ tasks:
     - L284 | Documentation and skill accuracy | The milestone summary still marks S16 done after four new tasks were added.
 
     Acceptance: All 7 test, doc, milestone summary, and standalone verus_consumer formatting fixes pass; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E3
