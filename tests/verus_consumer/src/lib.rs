@@ -216,10 +216,7 @@ pub struct FareSheet(pub verin::TotalMap<CabinClass, u32>);
 /// Helper outside `verus!` proving `TotalMap::try_new` and `Index<CabinClass>`
 /// compile identically under both plain `cargo` and `cargo-verus`.
 #[must_use]
-pub fn try_fare_sheet_lookup(
-    entries: [(CabinClass, u32); 3],
-    cabin: CabinClass,
-) -> Option<u32> {
+pub fn try_fare_sheet_lookup(entries: [(CabinClass, u32); 3], cabin: CabinClass) -> Option<u32> {
     let sheet = FareSheet(verin::TotalMap::try_new(entries).ok()?);
     Some(sheet.0[cabin])
 }
@@ -1840,11 +1837,13 @@ pub mod s14_scope {
         use alloc::vec::Vec;
 
         /// Non-`Copy` numeric domain with `#[r#derive(r#Clone)]`.
+        #[rustfmt::skip]
         #[verin::domain(1..=10)]
         #[r#derive(Debug, r#Clone, PartialEq, Eq)]
         pub struct RawCloneNum(u8);
 
         /// Composite model with `#[r#derive(r#Clone)]` and `try_new` field name.
+        #[rustfmt::skip]
         #[verin::model]
         #[r#derive(Debug, r#Clone, PartialEq, Eq)]
         pub struct RawCloneComposite {
@@ -1853,6 +1852,7 @@ pub mod s14_scope {
         }
 
         /// Checked model with raw/parenthesized `String`, `Vec`, and `BTreeMap` spellings.
+        #[rustfmt::skip]
         #[verin::model]
         #[r#derive(Debug, r#Clone, PartialEq, Eq)]
         pub struct RawSpellingModel {
@@ -1868,11 +1868,13 @@ pub mod s14_scope {
         }
 
         /// Generic collection with default type parameter under Verus.
+        #[rustfmt::skip]
         #[verin::domain(len(0..=4))]
         #[r#derive(Debug, r#Clone, PartialEq, Eq)]
         pub struct DefaultVerusVec<T = u8,>(Vec<T>);
 
         /// Generic map with default type parameters under Verus.
+        #[rustfmt::skip]
         #[verin::domain(len_entries(0..=4))]
         #[r#derive(Debug, r#Clone, PartialEq, Eq)]
         pub struct DefaultVerusMap<K = u8, V = K,>(BTreeMap<K, V>);
@@ -2956,8 +2958,8 @@ pub mod s14_scope {
                 /// Explicit `pub(in ...)` closed set.
                 #[verin::closed_set(spec_wire_bytes)]
                 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-                pub(in crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene) enum ScopedCabin
-                {
+                pub(in crate::s14_scope::s16_d2_verus_regressions::s16_d3_proof_visibility_and_hygiene)
+                enum ScopedCabin {
                     /// First variant.
                     #[verin(wire = "p0")]
                     P0,
@@ -3284,6 +3286,14 @@ pub mod s14_scope {
                 assert_fake_clone_is_debug(v);
             }
 
+            /// Genuine `Clone` model control for negative `Clone` dispatch probing.
+            #[verin::model]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct GenuineCloneControl {
+                #[verin(1..=10)]
+                v: u8,
+            }
+
             verin::verus! {
                 /// Non-`Clone` value tag stored behind `&'static Tag`.
                 #[derive(verin::Value)]
@@ -3378,6 +3388,50 @@ pub mod s14_scope {
                     {
                         true
                     }
+                }
+
+                impl Receipt<FakeCloneIsDebug> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                impl<'a> Receipt<&'a FakeCloneIsDebug> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            !yes,
+                    {
+                        false
+                    }
+                }
+
+                impl Receipt<GenuineCloneControl> {
+                    fn owned(self) -> (yes: bool)
+                        ensures
+                            yes,
+                    {
+                        true
+                    }
+                }
+
+                /// Proves `FakeCloneIsDebug` lacks `Clone` in both plain Rust and Verus
+                /// (adding even a Verus-only `Clone` switches `f.snapshot()` to owned
+                /// `FakeCloneIsDebug` and fails `ensures !out.0`), while `GenuineCloneControl`
+                /// takes the owned `Clone` branch (`out.1 == true`).
+                pub fn prove_fake_clone_lacks_clone(
+                    f: &FakeCloneIsDebug,
+                    g: &GenuineCloneControl,
+                ) -> (out: (bool, bool))
+                    ensures
+                        !out.0,
+                        out.1,
+                {
+                    let rf = f.snapshot();
+                    let rg = g.snapshot();
+                    (Receipt(rf).owned(), Receipt(rg).owned())
                 }
 
                 /// Proves non-`Clone` `NoCloneTag` selects the borrowed branch (`false`) in
@@ -3581,6 +3635,7 @@ pub mod s16_e1 {
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub(self) struct LocalStrSelf(String);
 
+        #[rustfmt::skip]
         #[verin::domain(normalize(trim_ascii), chars(1..=8), borrowed = LocalStrInSelfRef)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub(in self) struct LocalStrInSelf(String);
@@ -3593,6 +3648,7 @@ pub mod s16_e1 {
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub(self) struct LocalVecSelf(Vec<u8>);
 
+        #[rustfmt::skip]
         #[verin::domain(len(1..=4), distinct)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub(in self) struct LocalDistinctVecInSelf(Vec<u8>);
@@ -3608,6 +3664,7 @@ pub mod s16_e1 {
             x: u8,
         }
 
+        #[rustfmt::skip]
         #[verin::model]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub(in self) struct LocalModelInSelf {
@@ -3756,7 +3813,33 @@ pub mod s16_e1 {
             at_most_f: u64,
         }
 
+        /// Genuine `core::primitive::u64` distinct vector control (zero caller premises).
+        #[verin::domain(len(1..=4), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct GenuineU64DistinctVec(Vec<core::primitive::u64>);
+
+        /// Genuine `core::primitive::u64` map model control (zero caller premises).
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct GenuineU64MapModel {
+            #[verin(len_entries(1..=4))]
+            entries: BTreeMap<core::primitive::u64, u8>,
+        }
+
         verin::verus! {
+            /// Local proof of `obeys_concrete_eq` for `core::num::NonZeroU8` (`u64` alias).
+            proof fn lemma_nonzero_u8_obeys_concrete_eq()
+                ensures
+                    vstd::laws_eq::obeys_concrete_eq::<u64>(),
+            {
+                reveal(vstd::laws_eq::obeys_concrete_eq);
+                assert forall|x: u64, y: u64|
+                    vstd::std_specs::cmp::PartialEqSpec::eq_spec(&x, &y) <==> x == y by {
+                    vstd::std_specs::nonzero::axiom_view_nonzero_from_primitive_eq(x);
+                    vstd::std_specs::nonzero::axiom_view_nonzero_from_primitive_eq(y);
+                };
+            }
+
             /// Proves `AliasedNumericModel` carries exact `NonZeroU8` numeric bounds into Z3.
             pub fn prove_aliased_numeric_model(m: AliasedNumericModel) -> (out: (u8, u8, u8))
                 ensures
@@ -3765,6 +3848,103 @@ pub mod s16_e1 {
                     out.2 <= 200,
             {
                 (m.within_f().get(), m.at_least_f().get(), m.at_most_f().get())
+            }
+
+            /// Proves `DistinctAliasedVec::try_new` and `try_push` with local `obeys_concrete_eq`.
+            pub fn prove_distinct_aliased_vec(
+                items: Vec<u64>,
+                extra: u64,
+            ) -> (out: Result<usize, DistinctAliasedVecError>)
+                ensures
+                    match out {
+                        Ok(n) => n == items@.len() + 1,
+                        Err(_) => true,
+                    },
+            {
+                proof {
+                    lemma_nonzero_u8_obeys_concrete_eq();
+                }
+                let mut v = DistinctAliasedVec::try_new(items)?;
+                v.try_push(extra)?;
+                Ok(v.as_inner().len())
+            }
+
+            /// Proves `BoundedDistinctAliasedVec::try_new` and `try_push` with local eq law.
+            pub fn prove_bounded_distinct_aliased_vec(
+                items: Vec<u64>,
+                extra: u64,
+            ) -> (out: Result<usize, BoundedDistinctAliasedVecError>)
+                ensures
+                    match out {
+                        Ok(n) => 1 <= n && n <= 4 && n == items@.len() + 1,
+                        Err(_) => true,
+                    },
+            {
+                proof {
+                    lemma_nonzero_u8_obeys_concrete_eq();
+                }
+                let mut v = BoundedDistinctAliasedVec::try_new(items)?;
+                v.try_push(extra)?;
+                Ok(v.as_inner().len())
+            }
+
+            /// Proves `LenAliasedVec::try_new` and `try_push` need zero extra premises.
+            pub fn prove_len_aliased_vec(
+                items: Vec<u64>,
+                extra: u64,
+            ) -> (out: Result<usize, LenAliasedVecError>)
+                ensures
+                    match out {
+                        Ok(n) => 1 <= n && n <= 4 && n == items@.len() + 1,
+                        Err(_) => true,
+                    },
+            {
+                let mut v = LenAliasedVec::try_new(items)?;
+                v.try_push(extra)?;
+                Ok(v.as_inner().len())
+            }
+
+            /// Proves `AliasedMapModel::try_new`, `try_new_all`, and `try_new_all_capped`
+            /// under explicit `key_obeys_cmp_spec::<u64>()` (`NonZeroU8` lacks a built-in cmp law).
+            pub fn prove_aliased_map_model(
+                a: BTreeMap<u64, u8>,
+                b: BTreeMap<u64, u8>,
+                c: BTreeMap<u64, u8>,
+            ) -> (out: (bool, bool, bool))
+                requires
+                    vstd::std_specs::btree::key_obeys_cmp_spec::<u64>(),
+                ensures
+                    out.0 == (1 <= a@.len() && a@.len() <= 4),
+                    out.1 == (1 <= b@.len() && b@.len() <= 4),
+                    out.2 == (1 <= c@.len() && c@.len() <= 4),
+            {
+                let r1 = AliasedMapModel::try_new(a).is_ok();
+                let r2 = AliasedMapModel::try_new_all(b).is_ok();
+                let r3 = AliasedMapModel::try_new_all_capped(2, c).is_ok();
+                (r1, r2, r3)
+            }
+
+            /// Genuine `core::primitive::u64` controls require zero extra caller premises.
+            pub fn prove_genuine_u64_controls(
+                items: Vec<core::primitive::u64>,
+                extra: core::primitive::u64,
+                a: BTreeMap<core::primitive::u64, u8>,
+                b: BTreeMap<core::primitive::u64, u8>,
+                c: BTreeMap<core::primitive::u64, u8>,
+            ) -> (out: (bool, bool, bool, bool))
+                ensures
+                    out.1 == (1 <= a@.len() && a@.len() <= 4),
+                    out.2 == (1 <= b@.len() && b@.len() <= 4),
+                    out.3 == (1 <= c@.len() && c@.len() <= 4),
+            {
+                let vec_ok = match GenuineU64DistinctVec::try_new(items) {
+                    Ok(mut v) => v.try_push(extra).is_ok(),
+                    Err(_) => false,
+                };
+                let m1 = GenuineU64MapModel::try_new(a).is_ok();
+                let m2 = GenuineU64MapModel::try_new_all(b).is_ok();
+                let m3 = GenuineU64MapModel::try_new_all_capped(2, c).is_ok();
+                (vec_ok, m1, m2, m3)
             }
         }
     }
@@ -4319,6 +4499,69 @@ pub mod s16_e3 {
                 let b2 = b.clone();
                 (*a.n(), *b2.n())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod s16_e4_runtime_and_spelling_checks {
+    use alloc::collections::BTreeMap;
+    use alloc::vec;
+    use core::num::NonZeroU8;
+
+    use crate::s14_scope::s16_d2_verus_regressions::s16_d4_clone_parity::{
+        FakeCloneIsDebug, GenuineCloneControl, check_fake_clone_debug, prove_fake_clone_lacks_clone,
+    };
+    use crate::s16_e1::nonzero_primitive_alias::{
+        prove_aliased_map_model, prove_bounded_distinct_aliased_vec, prove_distinct_aliased_vec,
+        prove_genuine_u64_controls, prove_len_aliased_vec,
+    };
+
+    #[test]
+    fn fake_clone_dispatch_and_nonzero_alias_runtime_controls() {
+        let fake = FakeCloneIsDebug::try_new(5).unwrap();
+        let real = GenuineCloneControl::try_new(5).unwrap();
+        check_fake_clone_debug(&fake);
+        assert_eq!(prove_fake_clone_lacks_clone(&fake, &real), (false, true));
+
+        let nz1 = NonZeroU8::new(1).unwrap();
+        let nz2 = NonZeroU8::new(2).unwrap();
+        assert_eq!(prove_distinct_aliased_vec(vec![nz1], nz2).unwrap(), 2);
+        assert!(prove_distinct_aliased_vec(vec![nz1], nz1).is_err());
+        assert_eq!(prove_bounded_distinct_aliased_vec(vec![nz1], nz2).unwrap(), 2);
+        assert!(prove_bounded_distinct_aliased_vec(vec![nz1], nz1).is_err());
+        assert_eq!(prove_len_aliased_vec(vec![nz1], nz1).unwrap(), 2);
+
+        let mut ok_map = BTreeMap::new();
+        ok_map.insert(nz1, 10);
+        assert_eq!(
+            prove_aliased_map_model(ok_map.clone(), ok_map, BTreeMap::new()),
+            (true, true, false)
+        );
+
+        let mut ok_u64 = BTreeMap::new();
+        ok_u64.insert(1u64, 10);
+        assert_eq!(
+            prove_genuine_u64_controls(vec![1], 2, ok_u64.clone(), ok_u64, BTreeMap::new()),
+            (true, true, true, false)
+        );
+    }
+
+    #[test]
+    fn formatter_preserves_raw_and_local_visibility_fixture_spellings() {
+        let src = include_str!("lib.rs");
+        for needle in [
+            "#[r#derive(Debug, r#Clone, PartialEq, Eq)]",
+            "pub struct DefaultVerusVec<T = u8,>(Vec<T>);",
+            "pub struct DefaultVerusMap<K = u8, V = K,>(BTreeMap<K, V>);",
+            "pub(self) struct LocalStrSelf(String);",
+            "pub(in self) struct LocalStrInSelf(String);",
+            "pub(self) struct LocalVecSelf(Vec<u8>);",
+            "pub(in self) struct LocalDistinctVecInSelf(Vec<u8>);",
+            "pub(self) struct LocalModelSelf {",
+            "pub(in self) struct LocalModelInSelf {",
+        ] {
+            assert!(src.contains(needle), "missing preserved fixture spelling: {needle}");
         }
     }
 }

@@ -22,7 +22,7 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S13** | Done | Verification system hardening: bounded feature-combination compile matrix + MSRV 1.85.0 check, `syn::parse_file` macro AST oracle, `schemars`-vs-`serde_json` differential oracle | Hardened CI & test oracles | `cargo xtask ci`, feature matrix green, MSRV 1.85.0 green, 100.00% 4-axis coverage |
 | **S14** | Done | Codex review regression & soundness wave: `verin::verus!` raw/cfg/const/loop parser fixes, composite & collection hygiene/projection fixes, Wave 17H-3 shrink/schema refinements, history audit & push | Regression & soundness tests | 100.00% 4-axis coverage, RTI 0 survivors, 67 pinned TCB sites, Verus 0 errors |
 | **S15** | Done | Urgent `symbiote` consumer blocker & `ab849fe` regressions: `verin::verus!` `impl` items (`type V`, `#![...]`, item macros), `FromStr` check-before-alloc, `schemars` per-generator/resource isolation, `testing` shrinking & `TestRunner` fixes | `symbiote-context`, schema & shrink regressions | 100.00% 4-axis coverage, RTI 0 survivors, Verus 0 errors |
-| **S16** | In Progress | `verin::verus!` parser, proof erasure, and proof-consumer soundness (47 + 33 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
+| **S16** | Done | `verin::verus!` parser, proof erasure, and proof-consumer soundness (47 + 35 ledger items) | Verus dual-mode & erasure regressions | 100.00% 4-axis coverage, Verus 0 errors, RTI 0 survivors |
 | **S17** | In Progress | Macro hygiene, `Self` scoping, and generic collection/domain soundness (38 ledger items) | Hygiene & generic collection regressions | 100.00% 4-axis coverage, RTI 0 survivors, MSRV 1.85.0 |
 | **S18** | Planned | Serialization, wire injectivity, and schema/carrier boundary soundness (25 items) | Serde & schema boundary regressions | 100.00% 4-axis coverage, 3-way `jsonschema` oracle |
 | **S19** | Planned | Constructive generators, shrinking monotonicity, and numeric bounds (36 items) | Generator & shrink regressions | 100.00% 4-axis coverage, zero-rejection proptest suite |
@@ -207,6 +207,76 @@ All open work is externalized here and worked strictly in order.
   erasure.
 - [x] **S16-47 (L241):** Generic collection Clone bounds can change which method
   runs after verification.
+- [x] **S16-48 (S16-E1):** A generated map proof helper can shadow a trait
+  bound.
+- [x] **S16-49 (S16-E1):** Proof helper constructors can hide constants used as
+  domain bounds.
+- [x] **S16-50 (S16-E1):** A generated proof helper can shadow the target of a
+  widening conversion.
+- [x] **S16-51 (S16-E1):** Explicitly local normalized borrowed strings can fail
+  verification.
+- [x] **S16-52 (S16-E1):** Explicitly local vector visibility can prevent
+  verification.
+- [x] **S16-53 (S16-E1):** A domain name can resolve to a generated proof
+  helper.
+- [x] **S16-54 (S16-E1):** A primitive-looking vector element alias can select
+  an invalid equality proof.
+- [x] **S16-55 (S16-E1):** A primitive-looking map key alias can invalidate
+  generated model proofs.
+- [x] **S16-56 (S16-E1):** An integer alias can select an incompatible numeric
+  model proof.
+- [x] **S16-57 (S16-E1):** Explicitly local model visibility can prevent
+  verification.
+- [x] **S16-58 (S16-E1):** A caller constant can capture a generated proof
+  parameter.
+- [x] **S16-59 (S16-E2):** A trailing unit expression can make a loop reject the
+  following assignment.
+- [x] **S16-60 (S16-E2):** A missing specification constant terminator can
+  swallow an associated macro.
+- [x] **S16-61 (S16-E2):** A parameter named union can end a requires clause
+  early.
+- [x] **S16-62 (S16-E2):** Empty proofs before a grouped or indexed array length
+  can survive erasure.
+- [x] **S16-63 (S16-E2):** An explicit generic argument list can break a
+  specification type.
+- [x] **S16-64 (S16-E2):** Grouping a condition containing a proof can leave a
+  second proof in a no-else branch.
+- [x] **S16-65 (S16-E2):** A unit tail can make an empty following loop execute.
+- [x] **S16-66 (S16-E2):** A nested proof in a match scrutinee can erase the
+  guarded pattern.
+- [x] **S16-67 (S16-E2):** Empty proofs inside explicit unit-typed expressions
+  (`let () = ...`, unit closure return) can survive erasure.
+- [x] **S16-68 (S16-E3):** A Debug alias named Copy can suppress the verified
+  Clone implementation.
+- [x] **S16-69 (S16-E3):** A model field can hide a proof method on the
+  generated error type.
+- [x] **S16-70 (S16-E3):** A closed-set wire method can conflict with a callback
+  or change trait lookup.
+- [x] **S16-71 (S16-E3):** Importing Debug as Clone can make verification prove
+  the opposite dispatch result.
+- [x] **S16-72 (S16-E3):** An unrelated uppercase module can rename a proof
+  getter or invariant.
+- [x] **S16-73 (S16-E3):** A caller import can change the derives on generated
+  error types.
+- [x] **S16-74 (S16-E3):** A permitted derive imported as Default or Deserialize
+  is rejected by its alias.
+- [x] **S16-75 (S16-E4):** The NonZero alias fixtures leave collection calls
+  unproved.
+- [x] **S16-76 (S16-E4):** The fake Clone fixture does not detect an added Clone
+  implementation.
+- [x] **S16-77 (S16-E4):** The bundled reference omits the updated Clone
+  guidance.
+- [x] **S16-78 (S16-E4):** Model error tests miss the case where only the
+  expected-tags name collides.
+- [x] **S16-79 (S16-E4):** Closed-set tests can confuse the wire trait method
+  with its inherent forwarding method.
+- [x] **S16-80 (S16-E4):** The closed-set property can miss an incorrect first
+  differing byte.
+- [x] **S16-81 (S16-E4):** The standalone Verus consumer still fails its
+  formatting check.
+- [x] **S16-82 (S16-E4):** The milestone summary and published S16 backlog omit
+  new S16-E1..S16-E4 tasks, and the E4 ledger line reference pointed to the
+  wrong line.
 
 ### S17 — Macro Hygiene, Self Scoping & Generic Collections
 

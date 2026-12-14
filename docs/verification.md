@@ -157,7 +157,7 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       proc-macros inspect syntax before name resolution, Verus-verified `Clone`
       rewriting recognizes only canonical `derive` attributes (`#[derive(...)]`,
       `#[core::derive(...)]`, `#[std::derive(...)]`,
-      `#[core::prelude::{v1,rust_2015,rust_2018,rust_2021,rust_2024}::derive(...)]`,
+      `#[core::prelude::{v1,rust_2015,rust_2018,rust_2021,rust_2024}::derive]`,
       and `std::prelude::...` / leading-`::` / raw-ident spellings) with
       canonical `Clone` paths (`Clone`, `core::clone::Clone`,
       `std::clone::Clone`, and `core`/`std` prelude edition paths). Every
@@ -181,8 +181,8 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
     `FloatInRange::check`, `f32_inward_bounds`, `rational_to_f64_exact`,
     `Schema::intersect` on `FloatInterval`, `DurationInRange`,
     `DurationAtLeast`, `DurationAtMost`, `UuidVersion`, `parse_uuid_version`,
-    `decimal_le`, and `ymd_to_ce_days` across all IEEE-754 `f32`/`f64` bit
-    patterns (quiet and signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`), all
+    `decimal_le`, and `ymd_to_ce_days` across all IEEE-754 `f32`/`f64` bits
+    (quiet and signaling `NaN`, `-0.0`, `+0.0`, subnormals, `±∞`), all
     `(u64, u32)` `Duration` values, all 128-bit UUID patterns, `decimal_le`
     over 16-bit mantissas (`scale` in `0..=2`) and extreme 96-bit corner
     mantissas (`scale` in `{0, 1, 14, 28}`), and `ymd_to_ce_days` vs

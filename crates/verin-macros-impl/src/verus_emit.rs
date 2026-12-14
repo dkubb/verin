@@ -1123,7 +1123,12 @@ pub(crate) fn collect_token_idents(
     }
 }
 
-fn is_direct_owner_receiver(items: &[TokenTree], head_idx: usize, self_raw: &str) -> bool {
+fn is_direct_owner_receiver(
+    items: &[TokenTree],
+    head_idx: usize,
+    owner_raw: &str,
+    match_self: bool,
+) -> bool {
     let TokenTree::Ident(head) = &items[head_idx] else {
         return false;
     };
@@ -1131,9 +1136,9 @@ fn is_direct_owner_receiver(items: &[TokenTree], head_idx: usize, self_raw: &str
     let preceded_by_colon =
         head_idx > 0 && matches!(&items[head_idx - 1], TokenTree::Punct(p) if p.as_char() == ':');
     if !preceded_by_colon {
-        return head_raw == "Self" || head_raw == self_raw;
+        return (match_self && head_raw == "Self") || head_raw == owner_raw;
     }
-    head_raw == self_raw
+    head_raw == owner_raw
         && head_idx >= 3
         && matches!(
             (&items[head_idx - 3], &items[head_idx - 2]),
@@ -1145,12 +1150,13 @@ fn is_direct_owner_receiver(items: &[TokenTree], head_idx: usize, self_raw: &str
             && matches!(&items[head_idx - 4], TokenTree::Punct(p) if p.as_char() == ':'))
 }
 
-pub(crate) fn collect_self_method_idents(
+fn collect_owner_method_idents(
     tokens: TokenStream,
-    self_name: &Ident,
+    owner_name: &Ident,
+    match_self: bool,
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    let self_raw = crate::unraw_ident(self_name);
+    let owner_raw = crate::unraw_ident(owner_name);
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < items.len() {
@@ -1162,7 +1168,7 @@ pub(crate) fn collect_self_method_idents(
         {
             if c1.as_char() == ':'
                 && c2.as_char() == ':'
-                && is_direct_owner_receiver(&items, i, &self_raw)
+                && is_direct_owner_receiver(&items, i, &owner_raw, match_self)
             {
                 out.insert(crate::unraw_ident(method));
             }
@@ -1177,14 +1183,30 @@ pub(crate) fn collect_self_method_idents(
             let is_arrow = i > 0
                 && matches!(&items[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | '='));
             if gt.as_char() == '>' && !is_arrow && c1.as_char() == ':' && c2.as_char() == ':' {
-                out.insert(crate::unraw_ident(method));
+                let is_angle_self = !match_self
+                    && matches!(
+                        &items[..i],
+                        [.., TokenTree::Punct(lt), TokenTree::Ident(id)]
+                            if lt.as_char() == '<' && crate::unraw_ident(id) == "Self"
+                    );
+                if !is_angle_self {
+                    out.insert(crate::unraw_ident(method));
+                }
             }
         }
         if let TokenTree::Group(g) = &items[i] {
-            collect_self_method_idents(g.stream(), self_name, out);
+            collect_owner_method_idents(g.stream(), owner_name, match_self, out);
         }
         i += 1;
     }
+}
+
+pub(crate) fn collect_self_method_idents(
+    tokens: TokenStream,
+    self_name: &Ident,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    collect_owner_method_idents(tokens, self_name, true, out);
 }
 
 pub(crate) fn allocate_model_spec_getters(
@@ -1515,8 +1537,8 @@ pub fn emit_model_verus(
     }
     for c in checks {
         err_reserved.insert(crate::unraw_ident(c.variant));
-        collect_self_method_idents(c.exec_expr.clone(), err_name, &mut err_reserved);
-        collect_self_method_idents(c.spec_expr.clone(), err_name, &mut err_reserved);
+        collect_owner_method_idents(c.exec_expr.clone(), err_name, false, &mut err_reserved);
+        collect_owner_method_idents(c.spec_expr.clone(), err_name, false, &mut err_reserved);
     }
     let has_err_tag_variant = err_reserved.contains("spec_err_tag");
     let has_expected_tags_variant = err_reserved.contains("spec_expected_err_tags");
@@ -4304,57 +4326,76 @@ mod tests {
             assert!(!colliding_out.contains("Self :: __verin_push_step"));
             assert!(colliding_out.contains("__verin_push_step (& mut __verin_collector_ ,"));
 
-            // Error variants literally named `spec_err_tag` and `spec_expected_err_tags` omit
-            // the colliding inherent forwarding shim(s) while keeping module-level helpers.
+            // Enumerate all 4 collision combinations across all 6 visibilities for both
+            // variant names and `SpanError::...` callbacks so each forwarding shim is emitted
+            // iff its own name is free (L198).
             let tag_v = format_ident!("spec_err_tag");
             let expected_v = format_ident!("spec_expected_err_tags");
-            let both_checks = [
-                ModelVerusCheck { variant: &tag_v, exec_expr: &exec_expr, spec_expr: &spec_expr },
-                ModelVerusCheck {
-                    variant: &expected_v,
-                    exec_expr: &exec_expr,
-                    spec_expr: &spec_expr,
-                },
+            let plain_v = format_ident!("Bad");
+            let all_vis: [(syn::Visibility, &str); 6] = [
+                (syn::parse_quote!(pub), "pub open spec fn"),
+                (syn::parse_quote!(pub(crate)), "pub open (crate) spec fn"),
+                (syn::parse_quote!(pub(super)), "pub open (super) spec fn"),
+                (syn::parse_quote!(pub(self)), "spec fn"),
+                (syn::parse_quote!(pub(in self)), "spec fn"),
+                (syn::parse_quote!(), "spec fn"),
             ];
-            let both_out = emit_model_verus(
-                &vis,
-                &name,
-                &attrs_copy_clone,
-                &colliding_clean,
-                std::slice::from_ref(&colliding_ident),
-                std::slice::from_ref(&usize_ty),
-                &seal_ident,
-                &err_name,
-                &[],
-                &both_checks,
-                &quote!(usize),
-                &quote!(self.__verin_collector),
-            )
-            .to_string();
-            assert!(!both_out.contains("impl SpanError"));
-            assert!(both_out.contains("spec fn __verin_spec_err_tag"));
-            assert!(both_out.contains("spec fn __verin_spec_expected_err_tags"));
-
-            let one_check =
-                [ModelVerusCheck { variant: &tag_v, exec_expr: &exec_expr, spec_expr: &spec_expr }];
-            let one_out = emit_model_verus(
-                &vis,
-                &name,
-                &attrs_copy_clone,
-                &colliding_clean,
-                std::slice::from_ref(&colliding_ident),
-                std::slice::from_ref(&usize_ty),
-                &seal_ident,
-                &err_name,
-                &[],
-                &one_check,
-                &quote!(usize),
-                &quote!(self.__verin_collector),
-            )
-            .to_string();
-            assert!(one_out.contains("impl SpanError"));
-            assert!(!one_out.contains("pub open spec fn spec_err_tag"));
-            assert!(one_out.contains("pub open spec fn spec_expected_err_tags"));
+            for (v, expected_spec_vis) in &all_vis {
+                for (collide_tag, collide_expected) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let mut matrix_checks = Vec::new();
+                    if collide_tag {
+                        matrix_checks.push(ModelVerusCheck {
+                            variant: &tag_v,
+                            exec_expr: &exec_expr,
+                            spec_expr: &spec_expr,
+                        });
+                    }
+                    if collide_expected {
+                        matrix_checks.push(ModelVerusCheck {
+                            variant: &expected_v,
+                            exec_expr: &exec_expr,
+                            spec_expr: &spec_expr,
+                        });
+                    }
+                    if matrix_checks.is_empty() {
+                        matrix_checks.push(ModelVerusCheck {
+                            variant: &plain_v,
+                            exec_expr: &exec_expr,
+                            spec_expr: &spec_expr,
+                        });
+                    }
+                    let rendered = emit_model_verus(
+                        v,
+                        &name,
+                        &attrs_copy_clone,
+                        &colliding_clean,
+                        std::slice::from_ref(&colliding_ident),
+                        std::slice::from_ref(&usize_ty),
+                        &seal_ident,
+                        &err_name,
+                        &[],
+                        &matrix_checks,
+                        &quote!(usize),
+                        &quote!(self.__verin_collector),
+                    )
+                    .to_string();
+                    let expect_tag = !collide_tag;
+                    let expect_expected = !collide_expected;
+                    assert_eq!(rendered.contains("impl SpanError"), expect_tag || expect_expected);
+                    assert_eq!(
+                        rendered.contains(&format!("{expected_spec_vis} spec_err_tag")),
+                        expect_tag
+                    );
+                    assert_eq!(
+                        rendered.contains(&format!("{expected_spec_vis} spec_expected_err_tags")),
+                        expect_expected
+                    );
+                    assert!(rendered.contains("spec fn __verin_spec_err_tag"));
+                    assert!(rendered.contains("spec fn __verin_spec_expected_err_tags"));
+                }
+            }
 
             // Callbacks on `SpanError` referencing `spec_err_tag` or `spec_expected_err_tags` omit
             // those shims; angle-qualified / crate-qualified `Span` callbacks rename `spec_invariant`,
@@ -4392,6 +4433,40 @@ mod tests {
             assert!(!cb_coll_out.contains("impl SpanError"));
             assert!(cb_coll_out.contains("pub open spec fn spec_invariant_"));
             assert!(cb_coll_out.contains("spec fn __verin_type_invariant"));
+
+            // `Self::spec_err_tag` and `<Self>::spec_expected_err_tags` refer to the model
+            // struct (`Span`), never `SpanError`, so `SpanError` keeps both shims intact;
+            // non-`Self` angle-qualified aliases (`<ErrAlias>::...`, `<m::ErrAlias>::...`)
+            // still reserve their matching method name.
+            let self_err_name_checks = [
+                ModelVerusCheck {
+                    variant: &cb_tag_v,
+                    exec_expr: &quote!(Self::spec_err_tag),
+                    spec_expr: &quote!(<Self>::spec_expected_err_tags),
+                },
+                ModelVerusCheck {
+                    variant: &cb_exp_v,
+                    exec_expr: &quote!(<ErrAlias>::other_a),
+                    spec_expr: &quote!(<m::ErrAlias>::other_b),
+                },
+            ];
+            let self_err_name_out = emit_model_verus(
+                &vis,
+                &name,
+                &attrs_copy_clone,
+                &colliding_clean,
+                std::slice::from_ref(&colliding_ident),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &[],
+                &self_err_name_checks,
+                &quote!(usize),
+                &quote!(self.__verin_collector),
+            )
+            .to_string();
+            assert!(self_err_name_out.contains("pub open spec fn spec_err_tag"));
+            assert!(self_err_name_out.contains("pub open spec fn spec_expected_err_tags"));
 
             let field_named_err_tag = format_ident!("spec_err_tag");
             let clean_err_tag = [quote!(spec_err_tag: usize)];
@@ -5789,9 +5864,20 @@ mod proptests {
                 prop_assert!(s_out.contains("spec fn __verin_spec_err_tag"));
                 prop_assert!(s_out.contains("spec fn __verin_spec_expected_err_tags"));
 
-                // Colliding check variant names omit the matching inherent error shims.
+                // All 4 collision combinations across visibility kinds emit each forwarding
+                // shim iff its own name is free (L198).
                 let tag_v = format_ident!("spec_err_tag");
                 let expected_v = format_ident!("spec_expected_err_tags");
+                let vis_variants: [(syn::Visibility, &str); 6] = [
+                    (syn::parse_quote!(pub), "pub open spec fn"),
+                    (syn::parse_quote!(pub(crate)), "pub open (crate) spec fn"),
+                    (syn::parse_quote!(pub(super)), "pub open (super) spec fn"),
+                    (syn::parse_quote!(pub(self)), "spec fn"),
+                    (syn::parse_quote!(pub(in self)), "spec fn"),
+                    (syn::parse_quote!(), "spec fn"),
+                ];
+                let (ref matrix_vis, matrix_spec_vis) =
+                    vis_variants[usize::try_from(suffix).unwrap() % vis_variants.len()];
                 let both_coll_checks = [
                     ModelVerusCheck {
                         variant: &tag_v,
@@ -5804,40 +5890,36 @@ mod proptests {
                         spec_expr: &spec_expr,
                     },
                 ];
-                let both_coll_out = emit_model_verus(
-                    &vis,
-                    &name,
-                    &attrs_clone,
-                    &clean1,
-                    std::slice::from_ref(&f1),
-                    std::slice::from_ref(&usize_ty),
-                    &seal_ident,
-                    &err_name,
-                    &[],
-                    &both_coll_checks,
-                    &quote!(usize),
-                    &quote!(self.#f1),
-                )
-                .to_string();
-                prop_assert!(!both_coll_out.contains(&expected_err_impl));
-                let one_coll_out = emit_model_verus(
-                    &vis,
-                    &name,
-                    &attrs_clone,
-                    &clean1,
-                    std::slice::from_ref(&f1),
-                    std::slice::from_ref(&usize_ty),
-                    &seal_ident,
-                    &err_name,
-                    &[],
-                    &both_coll_checks[..1],
-                    &quote!(usize),
-                    &quote!(self.#f1),
-                )
-                .to_string();
-                prop_assert!(one_coll_out.contains(&expected_err_impl));
-                prop_assert!(!one_coll_out.contains("open spec fn spec_err_tag"));
-                prop_assert!(one_coll_out.contains("open spec fn spec_expected_err_tags"));
+                for (slice, expect_tag, expect_expected) in [
+                    (&checks[..], true, true),
+                    (&both_coll_checks[..1], false, true),
+                    (&both_coll_checks[1..], true, false),
+                    (&both_coll_checks[..], false, false),
+                ] {
+                    let rendered = emit_model_verus(
+                        matrix_vis,
+                        &name,
+                        &attrs_clone,
+                        &clean1,
+                        std::slice::from_ref(&f1),
+                        std::slice::from_ref(&usize_ty),
+                        &seal_ident,
+                        &err_name,
+                        &[],
+                        slice,
+                        &quote!(usize),
+                        &quote!(self.#f1),
+                    )
+                    .to_string();
+                    let expect_tag_sig = format!("{matrix_spec_vis} spec_err_tag");
+                    let expect_exp_sig = format!("{matrix_spec_vis} spec_expected_err_tags");
+                    prop_assert_eq!(
+                        rendered.contains(&expected_err_impl),
+                        expect_tag || expect_expected
+                    );
+                    prop_assert_eq!(rendered.contains(&expect_tag_sig), expect_tag);
+                    prop_assert_eq!(rendered.contains(&expect_exp_sig), expect_expected);
+                }
 
                 let cb_tag_v = format_ident!("CbTag{suffix}");
                 let cb_inv_v = format_ident!("CbInv{suffix}");
@@ -5870,6 +5952,37 @@ mod proptests {
                 .to_string();
                 prop_assert!(!cb_coll_out.contains(&expected_err_impl));
                 prop_assert!(cb_coll_out.contains("open spec fn spec_invariant_"));
+
+                let self_tag_checks = [
+                    ModelVerusCheck {
+                        variant: &cb_tag_v,
+                        exec_expr: &quote!(Self::spec_err_tag),
+                        spec_expr: &quote!(<Self>::spec_expected_err_tags),
+                    },
+                    ModelVerusCheck {
+                        variant: &cb_inv_v,
+                        exec_expr: &quote!(<ErrAlias>::other_a),
+                        spec_expr: &quote!(<m::ErrAlias>::other_b),
+                    },
+                ];
+                let self_tag_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &attrs_copy_clone,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &[],
+                    &self_tag_checks,
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(self_tag_out.contains(&expected_err_impl));
+                prop_assert!(self_tag_out.contains("pub open spec fn spec_err_tag"));
+                prop_assert!(self_tag_out.contains("pub open spec fn spec_expected_err_tags"));
                 prop_assert!(s_out.contains("__VerinCloneWitness"));
                 prop_assert!(s_out.contains("__verin_push_step (& mut __verin_collector ,"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));

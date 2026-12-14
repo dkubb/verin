@@ -689,6 +689,34 @@ mod tests {
 
         use super::super::expand;
 
+        /// Extracts brace-delimited bodies following `header` in token-stream string output.
+        fn extract_impl_bodies<'a>(rendered: &'a str, header: &str) -> Vec<&'a str> {
+            let mut bodies = Vec::new();
+            let mut rest = rendered;
+            while let Some(pos) = rest.find(header) {
+                let after = &rest[pos + header.len()..];
+                let mut depth = 1usize;
+                let mut end = None;
+                for (i, ch) in after.char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let end_idx = end.expect("balanced impl braces");
+                bodies.push(&after[..end_idx]);
+                rest = &after[end_idx + 1..];
+            }
+            bodies
+        }
+
         #[test]
         #[allow(clippy::too_many_lines)]
         fn expands_public_and_private_closed_sets() {
@@ -862,30 +890,120 @@ mod tests {
             #[cfg(feature = "serde")]
             assert!(utf8_out.contains("4usize"));
 
-            // Equal-length wires sharing a prefix emit the exact first differing byte index.
-            let shared_out = expand(
-                &quote!(),
-                quote!(
-                    pub enum SharedPrefix {
-                        #[verin(wire = "aa")]
-                        Aa,
-                        #[verin(wire = "ab")]
-                        Ab,
-                        #[verin(wire = "z")]
-                        Z,
-                    }
-                ),
-            )
-            .unwrap()
-            .to_string();
-            assert!(shared_out.contains(
-                "assert (__verin_sa [1usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [1usize as :: verin :: __private :: vstd :: prelude :: int])"
-            ));
-            assert!(!shared_out.contains(
-                "assert (__verin_sa [0usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [0usize as :: verin :: __private :: vstd :: prelude :: int])"
-            ));
-            assert!(!shared_out.contains("mod __verin_verus_"));
-            assert!(!shared_out.contains("use vstd :: prelude :: *"));
+            // Separate trait (`VerusClosedSet`) vs inherent (`impl #name`) ownership across
+            // all 6 visibilities, opt-in `spec_wire_bytes`, and normal/raw/colliding variants (L199).
+            let vis_cases: [(proc_macro2::TokenStream, &str, &str); 6] = [
+                (quote!(pub), "open", "pub open spec fn"),
+                (quote!(pub(crate)), "open (crate)", "pub open (crate) spec fn"),
+                (quote!(pub(super)), "open (super)", "pub open (super) spec fn"),
+                (quote!(pub(self)), "closed", "spec fn"),
+                (quote!(pub(in self)), "closed", "spec fn"),
+                (quote!(), "closed", "spec fn"),
+            ];
+            for (v, trait_vis, inherent_vis) in &vis_cases {
+                let trait_hdr =
+                    "impl :: verin :: __private :: __verus_internal :: VerusClosedSet for VisSet {";
+                let inherent_hdr = "impl VisSet {";
+                for opt_in in [false, true] {
+                    let attr = if opt_in { quote!(spec_wire_bytes) } else { quote!() };
+                    let rendered = expand(
+                        &attr,
+                        quote!(
+                            #v enum VisSet {
+                                #[verin(wire = "a")]
+                                A,
+                                #[verin(wire = "b")]
+                                B,
+                            }
+                        ),
+                    )
+                    .unwrap()
+                    .to_string();
+                    let trait_bodies = extract_impl_bodies(&rendered, trait_hdr);
+                    assert_eq!(trait_bodies.len(), 1);
+                    assert!(
+                        trait_bodies[0].contains(&format!("{trait_vis} spec fn spec_wire_bytes"))
+                    );
+
+                    let inherent_bodies = extract_impl_bodies(&rendered, inherent_hdr);
+                    let has_inherent_wire = inherent_bodies
+                        .iter()
+                        .any(|b| b.contains(&format!("{inherent_vis} spec_wire_bytes")));
+                    let has_any_inherent_wire =
+                        inherent_bodies.iter().any(|b| b.contains("spec fn spec_wire_bytes"));
+                    assert_eq!(has_inherent_wire, opt_in);
+                    assert_eq!(has_any_inherent_wire, opt_in);
+                }
+
+                // Colliding variant (`spec_wire_bytes` or `r#spec_wire_bytes`) keeps the trait
+                // method without emitting an inherent method, and rejects `spec_wire_bytes`.
+                for variant in [quote!(spec_wire_bytes), quote!(r#spec_wire_bytes)] {
+                    let plain = expand(
+                        &quote!(),
+                        quote!(
+                            #v enum VisSet {
+                                #[verin(wire = "a")]
+                                #variant,
+                                #[verin(wire = "b")]
+                                Other,
+                            }
+                        ),
+                    )
+                    .unwrap()
+                    .to_string();
+                    let trait_bodies = extract_impl_bodies(&plain, trait_hdr);
+                    assert_eq!(trait_bodies.len(), 1);
+                    assert!(
+                        trait_bodies[0].contains(&format!("{trait_vis} spec fn spec_wire_bytes"))
+                    );
+                    let inherent_bodies = extract_impl_bodies(&plain, inherent_hdr);
+                    assert!(!inherent_bodies.iter().any(|b| b.contains("spec fn spec_wire_bytes")));
+
+                    assert!(
+                        expand(
+                            &quote!(spec_wire_bytes),
+                            quote!(
+                                #v enum VisSet {
+                                    #[verin(wire = "a")]
+                                    #variant,
+                                    #[verin(wire = "b")]
+                                    Other,
+                                }
+                            ),
+                        )
+                        .is_err()
+                    );
+                }
+            }
+
+            // Fixed equal-length wire regressions for first, middle, and last differing byte (L200).
+            for (w0, w1, expected_idx, len) in
+                [("aa", "ba", 0usize, 2usize), ("aba", "aca", 1, 3), ("aa", "ab", 1, 2)]
+            {
+                let rendered = expand(
+                    &quote!(),
+                    quote!(
+                        pub enum FixedDiff {
+                            #[verin(wire = #w0)]
+                            A,
+                            #[verin(wire = #w1)]
+                            B,
+                            #[verin(wire = "z")]
+                            Z,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                for idx in 0..len {
+                    let needle = format!(
+                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                    );
+                    assert_eq!(rendered.contains(&needle), idx == expected_idx);
+                }
+                assert!(!rendered.contains("mod __verin_verus_"));
+                assert!(!rendered.contains("use vstd :: prelude :: *"));
+            }
 
             let gated = expand(
                 &quote!(no_proptest, serde_cfg(feature = "s"), no_schemars),
@@ -1142,6 +1260,34 @@ mod proptests {
 
         type LowerWire = Refined<String, StrRule<And<LenChars<1, 6>, EachChar<AsciiLowercase>>>>;
 
+        /// Extracts brace-delimited bodies following `header` in token-stream string output.
+        fn extract_impl_bodies<'a>(rendered: &'a str, header: &str) -> Vec<&'a str> {
+            let mut bodies = Vec::new();
+            let mut rest = rendered;
+            while let Some(pos) = rest.find(header) {
+                let after = &rest[pos + header.len()..];
+                let mut depth = 1usize;
+                let mut end = None;
+                for (i, ch) in after.char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let end_idx = end.expect("balanced impl braces");
+                bodies.push(&after[..end_idx]);
+                rest = &after[end_idx + 1..];
+            }
+            bodies
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
@@ -1152,14 +1298,28 @@ mod proptests {
             #[test]
             fn valid_sets_emit_closed_set_and_duplicate_wires_fail(
                 suffix in 1u32..500u32,
-                is_pub in any::<bool>(),
+                vis_idx in 0usize..6usize,
+                prefix_len in 0usize..=4usize,
+                suffix_len in 0usize..=4usize,
                 wire_a in any::<LowerWire>(),
                 wire_b in any::<LowerWire>(),
             ) {
                 let wire_a = wire_a.into_inner();
                 let wire_b = wire_b.into_inner();
                 let name = format_ident!("Set{suffix}");
-                let vis = if is_pub { quote!(pub) } else { quote!() };
+                let vis_cases: [(proc_macro2::TokenStream, &str, &str, bool); 6] = [
+                    (quote!(pub), "open", "pub open spec fn", true),
+                    (quote!(pub(crate)), "open (crate)", "pub open (crate) spec fn", false),
+                    (quote!(pub(super)), "open (super)", "pub open (super) spec fn", false),
+                    (quote!(pub(self)), "closed", "spec fn", false),
+                    (quote!(pub(in self)), "closed", "spec fn", false),
+                    (quote!(), "closed", "spec fn", false),
+                ];
+                let (ref vis, trait_vis, inherent_vis, is_pub) = vis_cases[vis_idx];
+                let trait_hdr = format!(
+                    "impl :: verin :: __private :: __verus_internal :: VerusClosedSet for {name} {{"
+                );
+                let inherent_hdr = format!("impl {name} {{");
 
                 let distinct_out = expand(
                     &quote!(),
@@ -1177,13 +1337,25 @@ mod proptests {
                 .to_string();
                 let expected_impl = format!("impl :: verin :: ClosedSet for {name}");
                 prop_assert!(distinct_out.contains(&expected_impl));
+                let trait_view_sig = format!("{trait_vis} spec fn view");
+                let trait_wire_sig = format!("{trait_vis} spec fn spec_wire_bytes");
+                let inherent_wire_sig = format!("{inherent_vis} spec_wire_bytes");
                 if is_pub {
                     prop_assert!(distinct_out.contains("open spec fn view"));
                     prop_assert!(distinct_out.contains("pub const fn refined_index"));
                 } else {
-                    prop_assert!(distinct_out.contains("closed spec fn view"));
+                    prop_assert!(distinct_out.contains(&trait_view_sig));
                     prop_assert!(distinct_out.contains("const fn refined_index"));
                 }
+                // Trait `spec_wire_bytes` is always emitted; inherent `spec_wire_bytes` is omitted
+                // unless opted in via `#[verin::closed_set(spec_wire_bytes)]` (L199).
+                let distinct_trait = extract_impl_bodies(&distinct_out, &trait_hdr);
+                prop_assert_eq!(distinct_trait.len(), 1);
+                prop_assert!(distinct_trait[0].contains(&trait_wire_sig));
+                let distinct_inherent = extract_impl_bodies(&distinct_out, &inherent_hdr);
+                prop_assert!(
+                    !distinct_inherent.iter().any(|b| b.contains("spec fn spec_wire_bytes"))
+                );
 
                 let gated_out = expand(
                     &quote!(no_proptest, spec_wire_bytes, no_serde, schemars_cfg(feature = "schema")),
@@ -1198,7 +1370,11 @@ mod proptests {
                 .to_string();
                 prop_assert!(!gated_out.contains("Arbitrary for"));
                 prop_assert!(!gated_out.contains("Serialize for"));
-                prop_assert!(gated_out.contains("spec fn spec_wire_bytes"));
+                let gated_trait = extract_impl_bodies(&gated_out, &trait_hdr);
+                prop_assert_eq!(gated_trait.len(), 1);
+                prop_assert!(gated_trait[0].contains(&trait_wire_sig));
+                let gated_inherent = extract_impl_bodies(&gated_out, &inherent_hdr);
+                prop_assert!(gated_inherent.iter().any(|b| b.contains(&inherent_wire_sig)));
 
                 let pair_res = expand(
                     &quote!(),
@@ -1215,11 +1391,28 @@ mod proptests {
                 prop_assert_eq!(pair_res.is_ok(), wire_a != wire_b);
                 if let Ok(ts) = pair_res {
                     let rendered = ts.to_string();
-                    prop_assert!(rendered.contains("spec fn spec_wire_bytes"));
+                    let pair_trait = extract_impl_bodies(&rendered, &trait_hdr);
+                    prop_assert_eq!(pair_trait.len(), 1);
+                    prop_assert!(pair_trait[0].contains(&trait_wire_sig));
+                    if wire_a.len() == wire_b.len() {
+                        let first_diff = wire_a
+                            .bytes()
+                            .zip(wire_b.bytes())
+                            .position(|(a, b)| a != b)
+                            .unwrap();
+                        for idx in 0..wire_a.len() {
+                            let needle = format!(
+                                "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                            );
+                            prop_assert_eq!(rendered.contains(&needle), idx == first_diff);
+                        }
+                    } else {
+                        prop_assert!(!rendered.contains("assert (__verin_sa ["));
+                    }
                 }
 
-                // Different-length wires skip the byte-index assertion; equal-length wires
-                // differing at the final byte emit the exact shared-prefix diff index.
+                // Different-length wires skip the byte-index assertion; equal-length wires with
+                // varying prefix/suffix lengths emit ONLY the exact first differing byte index (L200).
                 let wire_longer = format!("{wire_a}z");
                 let diff_len_out = expand(
                     &quote!(),
@@ -1236,45 +1429,51 @@ mod proptests {
                 .to_string();
                 prop_assert!(!diff_len_out.contains("assert (__verin_sa ["));
 
-                let mut mutated = wire_a.as_bytes().to_vec();
-                let last_idx = mutated.len() - 1;
-                mutated[last_idx] = if mutated[last_idx] == b'a' { b'b' } else { b'a' };
-                let wire_same_len = String::from_utf8(mutated).unwrap();
+                let prefix = "a".repeat(prefix_len);
+                let suffix_tail = "c".repeat(suffix_len);
+                let wire_left = format!("{prefix}x{suffix_tail}");
+                let wire_right = format!("{prefix}y{suffix_tail}");
                 let same_len_out = expand(
                     &quote!(),
                     quote!(
                         #vis enum #name {
-                            #[verin(wire = #wire_a)]
+                            #[verin(wire = #wire_left)]
                             First,
-                            #[verin(wire = #wire_same_len)]
+                            #[verin(wire = #wire_right)]
                             Second,
                         }
                     ),
                 )
                 .unwrap()
                 .to_string();
-                let expected_last = format!(
-                    "assert (__verin_sa [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{last_idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
-                );
-                prop_assert!(same_len_out.contains(&expected_last));
+                let total_len = prefix_len + 1 + suffix_len;
+                for idx in 0..total_len {
+                    let needle = format!(
+                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                    );
+                    prop_assert_eq!(same_len_out.contains(&needle), idx == prefix_len);
+                }
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
-                // Variant literally named `spec_wire_bytes` omits the inherent forwarding shim.
+                // Variant literally named `spec_wire_bytes` keeps trait impl and omits inherent impl.
                 let wire_coll_out = expand(
                     &quote!(),
                     quote!(
                         #vis enum #name {
-                            #[r#verin(r#wire = #wire_a)]
+                            #[r#verin(r#wire = #wire_left)]
                             spec_wire_bytes,
-                            #[verin(wire = #wire_same_len)]
+                            #[verin(wire = #wire_right)]
                             Other,
                         }
                     ),
                 )
                 .unwrap()
                 .to_string();
-                let forbidden_shim = format!("impl {name} {{ pub open spec fn spec_wire_bytes");
-                prop_assert!(!wire_coll_out.contains(&forbidden_shim));
+                let coll_trait = extract_impl_bodies(&wire_coll_out, &trait_hdr);
+                prop_assert_eq!(coll_trait.len(), 1);
+                prop_assert!(coll_trait[0].contains(&trait_wire_sig));
+                let coll_inherent = extract_impl_bodies(&wire_coll_out, &inherent_hdr);
+                prop_assert!(!coll_inherent.iter().any(|b| b.contains("spec fn spec_wire_bytes")));
                 prop_assert!(!wire_coll_out.contains("r#verin"));
             }
 

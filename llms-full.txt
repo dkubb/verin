@@ -371,7 +371,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`,
     plus composite models) declarations automatically carry
     `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
-    caller proofs (non-eligible shapes fall back cleanly to plain Rust).
+    caller proofs (non-eligible shapes fall back cleanly to plain Rust). Write
+    canonical `derive` and `Clone`/`Copy` paths (`#[derive(Clone)]`,
+    `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
+    so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.
 
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 

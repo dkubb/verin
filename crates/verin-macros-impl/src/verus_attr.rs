@@ -841,10 +841,11 @@ fn pop_trailing_outer_attrs(out: &mut Vec<TokenTree>) {
 fn is_unit_following_token(next: Option<&TokenTree>, enclosing_unit_tail: bool) -> bool {
     match next {
         None => enclosing_unit_tail,
-        Some(TokenTree::Punct(p)) => p.as_char() == '#',
+        Some(TokenTree::Punct(p)) => {
+            p.as_char() == '#' || (p.as_char() == '!' && p.spacing() == proc_macro2::Spacing::Alone)
+        }
         Some(TokenTree::Ident(id)) => id != "as",
-        Some(TokenTree::Literal(_)) => true,
-        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Brace,
+        Some(TokenTree::Literal(_) | TokenTree::Group(_)) => true,
     }
 }
 
@@ -1154,11 +1155,25 @@ fn has_brace_before_semi(tokens: &[TokenTree], start: usize) -> bool {
     false
 }
 
+fn block_expr_is_non_value(block: &syn::Block) -> bool {
+    match block.stmts.last() {
+        Some(syn::Stmt::Expr(expr, None)) => expr_is_non_value(expr),
+        _ => true,
+    }
+}
+
 fn expr_is_non_value(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Tuple(t) => t.elems.is_empty(),
         syn::Expr::Paren(p) => expr_is_non_value(&p.expr),
         syn::Expr::Group(g) => expr_is_non_value(&g.expr),
+        syn::Expr::Block(b) => block_expr_is_non_value(&b.block),
+        syn::Expr::If(i) => match &i.else_branch {
+            None => true,
+            Some((_, else_expr)) => {
+                block_expr_is_non_value(&i.then_branch) && expr_is_non_value(else_expr)
+            }
+        },
         syn::Expr::Assign(_)
         | syn::Expr::Break(_)
         | syn::Expr::Continue(_)
@@ -1188,10 +1203,7 @@ fn block_ends_with_value(brace_group: &Group) -> bool {
     let Ok(block) = syn::parse2::<syn::Block>(block_tokens) else {
         return false;
     };
-    let Some(syn::Stmt::Expr(expr, None)) = block.stmts.last() else {
-        return false;
-    };
-    !expr_is_non_value(expr)
+    !block_expr_is_non_value(&block)
 }
 
 fn has_stmt_starter_before_brace(tokens: &[TokenTree], start: usize) -> bool {
@@ -1965,6 +1977,7 @@ fn parse_plain_enum(
 fn is_ghost_const_value_end(prev: Option<&TokenTree>) -> bool {
     match prev {
         Some(TokenTree::Literal(_) | TokenTree::Group(_)) => true,
+        Some(TokenTree::Punct(p)) => matches!(p.as_char(), '@' | '?'),
         Some(TokenTree::Ident(id)) => !matches!(
             id.to_string().as_str(),
             "if" | "else"
@@ -4333,6 +4346,18 @@ mod tests {
                     && for _ in 0usize..0 { return true; };
                     for _ in 0usize..invariant { unit_fn() }
                     && for _ in 0usize..0 { return true; };
+                    for _ in 0usize..invariant { if b {} }
+                    && { return true; };
+                    for _ in 0usize..invariant { { () } }
+                    && { return true; };
+                    for _ in 0usize..invariant { if b { () } else { () } }
+                    && { return true; };
+                    for _ in 0usize..invariant { if b { return false; } else { true } } && b {
+                        n += 1;
+                    }
+                    for _ in 0usize..invariant { if b { true } else { false } } && b {
+                        n += 1;
+                    }
                     for _ in 0usize.. invariant { b } && b { n += 1; }
                     let _ = n;
                     false
@@ -4377,6 +4402,16 @@ mod tests {
                         true => if b { proof {} } else { proof {} },
                         false => proof {},
                     };
+                    if b { proof {} } else {} (7usize);
+                    { proof {} } (7usize);
+                    if b { proof {} } else {} [7usize][0];
+                    let _ = { if b { proof {} } else {} !b };
+                    let _ = if b { 1u8 } else { 2u8 } != 3u8;
+                    match (0u8, 0u8) {
+                        (0, 0) => if b { proof {} } else {}
+                        (1, _) => {}
+                        _ => {}
+                    }
                     7
                 }
 
@@ -4420,6 +4455,20 @@ mod tests {
             assert!(plain.contains("let () = ({ proof { } } . touch ()) ;"));
             assert!(plain.contains("let _ = ({ proof { } }) ;"));
             assert!(plain.contains("let _g = || -> (proof) { proof { } } ;"));
+            assert!(plain.contains("if b { } else { } (7usize) ;"));
+            assert!(plain.contains("{ } (7usize) ;"));
+            assert!(plain.contains("if b { } else { } [7usize] [0] ;"));
+            assert!(plain.contains("let _ = { if b { } else { } ! b } ;"));
+            assert!(plain.contains("(0 , 0) => if b { } else { } (1 , _) => { }"));
+            assert!(
+                plain.contains("for _ in 0usize .. invariant { if b { } } && { return true ; } ;")
+            );
+            assert!(
+                plain.contains("for _ in 0usize .. invariant { { () } } && { return true ; } ;")
+            );
+            assert!(plain.contains(
+                "for _ in 0usize .. invariant { if b { () } else { () } } && { return true ; } ;"
+            ));
 
             // Negative boundaries that MUST error instead of swallowing items or macros.
             for bad in [
@@ -4428,6 +4477,8 @@ mod tests {
                 quote! { impl S { spec const TEST: bool = true emit!(); } },
                 quote! { impl S { spec const TEST: bool = (1 < 2) emit!(); } },
                 quote! { impl S { spec const TEST: bool = 1 < 2 m::emit!(); } },
+                quote! { impl S { spec const TEST: bool = xs@ emit!(); } },
+                quote! { impl S { spec const TEST: bool = xs? emit!(); } },
                 quote! { impl S { spec const TEST: bool = x | y, emit!(); } },
                 quote! { spec const BAD: bool = true union Foo { a: u8 } },
                 quote! { spec const BAD: bool = true union Foo<T> { a: T } },
@@ -5491,6 +5542,18 @@ mod proptests {
                         && for _ in 0usize..0 { return 1; };
                         for _ in 0usize..invariant { unit_fn() }
                         && for _ in 0usize..0 { return 1; };
+                        for _ in 0usize..invariant { if b {} }
+                        && { return 1; };
+                        for _ in 0usize..invariant { { () } }
+                        && { return 1; };
+                        for _ in 0usize..invariant { if b { () } else { () } }
+                        && { return 1; };
+                        for _ in 0usize..invariant { if b { return 1; } else { true } } && b {
+                            n += 1;
+                        }
+                        for _ in 0usize..invariant { if b { true } else { false } } && b {
+                            n += 1;
+                        }
                         for _ in 0usize.. invariant { b } && b { n += 1; }
                         if ({ proof { assert(true); } b }) { proof {} };
                         while ({ proof { assert(true); } b }) invariant true { break; }
@@ -5523,6 +5586,16 @@ mod proptests {
                             true => if b { proof {} } else { proof {} },
                             false => proof {},
                         };
+                        if b { proof {} } else {} (7usize);
+                        { proof {} } (7usize);
+                        if b { proof {} } else {} [7usize][0];
+                        let _ = { if b { proof {} } else {} !b };
+                        let _ = if b { 1u8 } else { 2u8 } != 3u8;
+                        match (0u8, 0u8) {
+                            (0, 0) => if b { proof {} } else {}
+                            (1, _) => {}
+                            _ => {}
+                        }
                         let _ = n;
                         #bound as u8
                     }
@@ -5545,6 +5618,14 @@ mod proptests {
                 let needle_unit_ret = "let f = || -> (()) { } ;";
                 let needle_touch_keep = "let () = { proof { } } . touch () ;";
                 let needle_paren_keep = "let _ = ({ proof { } }) ;";
+                let needle_if_paren_stmt = "if b { } else { } (7usize) ;";
+                let needle_blk_paren_stmt = "{ } (7usize) ;";
+                let needle_if_idx_stmt = "if b { } else { } [7usize] [0] ;";
+                let needle_if_not_stmt = "let _ = { if b { } else { } ! b } ;";
+                let needle_loop_if =
+                    "for _ in 0usize .. invariant { if b { } } && { return 1 ; } ;";
+                let needle_loop_blk =
+                    "for _ in 0usize .. invariant { { () } } && { return 1 ; } ;";
                 prop_assert!(!e2_plain.contains("assert (true)"));
                 prop_assert!(e2_plain.contains(needle_union));
                 prop_assert!(e2_plain.contains(needle_arr_p));
@@ -5559,12 +5640,20 @@ mod proptests {
                 prop_assert!(e2_plain.contains(needle_unit_ret));
                 prop_assert!(e2_plain.contains(needle_touch_keep));
                 prop_assert!(e2_plain.contains(needle_paren_keep));
+                prop_assert!(e2_plain.contains(needle_if_paren_stmt));
+                prop_assert!(e2_plain.contains(needle_blk_paren_stmt));
+                prop_assert!(e2_plain.contains(needle_if_idx_stmt));
+                prop_assert!(e2_plain.contains(needle_if_not_stmt));
+                prop_assert!(e2_plain.contains(needle_loop_if));
+                prop_assert!(e2_plain.contains(needle_loop_blk));
                 for bad_e2 in [
                     quote! { impl #ty_name { spec const TEST: bool = 1 < #bound emit!(); } },
                     quote! { impl #ty_name { spec const TEST: bool = 1 < #bound, emit!(); } },
                     quote! { impl #ty_name { spec const TEST: bool = true emit!(); } },
                     quote! { impl #ty_name { spec const TEST: bool = (1 < #bound) emit!(); } },
                     quote! { impl #ty_name { spec const TEST: bool = 1 < #bound m::emit!(); } },
+                    quote! { impl #ty_name { spec const TEST: bool = xs@ emit!(); } },
+                    quote! { impl #ty_name { spec const TEST: bool = xs? emit!(); } },
                     quote! { impl #ty_name { spec const TEST: bool = x | y, emit!(); } },
                     quote! { spec const BAD: bool = true union Foo { a: u8 } },
                     quote! { spec const BAD: bool = true union Foo<T> { a: T } },
