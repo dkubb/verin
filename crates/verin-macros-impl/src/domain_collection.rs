@@ -195,6 +195,7 @@ pub fn expand_collection_domain_with_emit(
             let params = &generics.params;
             let gt = &generics.gt_token;
             let plain_struct_and_impl = quote! {
+                #allow_dep
                 #(#attrs)*
                 #[repr(transparent)]
                 #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
@@ -272,6 +273,7 @@ pub fn expand_collection_domain_with_emit(
             let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
             let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
             quote! {
+                #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
 
                 /// Domain validation error returned when constructing this map.
@@ -866,6 +868,7 @@ fn expand_vec_domain(
     let params = &generics.params;
     let gt = &generics.gt_token;
     let plain_struct_and_impl = quote! {
+        #allow_dep
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
@@ -948,11 +951,12 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
+    let vec_gates = crate::wrap_deprecated_allow(is_deprecated, quote! { #(#gates)* });
     let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
     let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
     let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
     quote! {
-        #(#gates)*
+        #vec_gates
         #(#helper_items)*
 
         #err_enum_decl

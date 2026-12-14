@@ -3179,10 +3179,26 @@ mod value_derive_stored_fields {
     #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
     struct MarkerTagged<M>(u8, PhantomData<M>);
 
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct RecursiveWithParam<T>(Option<Box<(T, Self)>>);
+
+    mod colliding_inner {
+        #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+        pub struct SameName<T>(pub T);
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct SameName<T>(colliding_inner::SameName<T>);
+
     fn require_value<T: verin::Value>(_: &T) {}
 
     #[test]
     fn projected_refined_and_phantom_generic_carriers_implement_value() {
+        let rec: RecursiveWithParam<u8> =
+            RecursiveWithParam(Some(Box::new((1, RecursiveWithParam(None)))));
+        let same: SameName<u8> = SameName(colliding_inner::SameName(2));
+        require_value(&rec);
+        require_value(&same);
         let nz = NonZeroU8::new(3).unwrap();
         require_value(&FamilyBox::<NonValueFamily>(vec![nz]));
         require_value(&FamilyEnum::<NonValueFamily>::Empty);
@@ -3337,6 +3353,46 @@ mod unused_deprecated_declarations {
     #[verin::domain(len_entries(1..=4))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct OldMap(BTreeMap<u8, u8>);
+
+    #[deprecated(note = "old self-bounded numeric")]
+    #[verin::domain(Self::MIN..=Self::MAX)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OldSelfBounded(u8);
+    #[allow(deprecated)]
+    impl OldSelfBounded {
+        pub const MIN: u8 = 1;
+        pub const MAX: u8 = 10;
+    }
+
+    #[deprecated(note = "old self-bounded string")]
+    #[verin::domain(bytes(Self::MIN..=Self::MAX), borrowed = OldSelfStrRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldSelfStr(String);
+    #[allow(deprecated)]
+    impl OldSelfStr {
+        pub const MIN: usize = 1;
+        pub const MAX: usize = 8;
+    }
+
+    #[deprecated(note = "old self-bounded vec")]
+    #[verin::domain(len(Self::MIN..=Self::MAX))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldSelfVec(Vec<u8>);
+    #[allow(deprecated)]
+    impl OldSelfVec {
+        pub const MIN: usize = 1;
+        pub const MAX: usize = 4;
+    }
+
+    #[deprecated(note = "old self-bounded map")]
+    #[verin::domain(len_entries(Self::MIN..=Self::MAX))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldSelfMap(BTreeMap<u8, u8>);
+    #[allow(deprecated)]
+    impl OldSelfMap {
+        pub const MIN: usize = 1;
+        pub const MAX: usize = 4;
+    }
 
     #[deprecated(note = "old model")]
     #[verin::model]

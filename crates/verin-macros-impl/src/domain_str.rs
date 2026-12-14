@@ -1528,6 +1528,7 @@ pub fn expand_string_domain_with_emit(
         };
         let plain_borrowed_struct_and_impl = quote! {
             /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
+            #allow_dep
             #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
             #[repr(transparent)]
             #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
@@ -1664,6 +1665,7 @@ pub fn expand_string_domain_with_emit(
     };
 
     let plain_struct_and_impl = quote! {
+        #allow_dep
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<::verin::__private::String, #rule_ty>);
@@ -1830,6 +1832,7 @@ pub fn expand_string_domain_with_emit(
         };
     };
 
+    let gate_asserts = crate::wrap_deprecated_allow(is_deprecated, gate_asserts);
     let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
     let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
     let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);

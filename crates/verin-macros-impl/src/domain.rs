@@ -1197,16 +1197,23 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &widens_to,
     );
 
+    let gate_block = crate::wrap_deprecated_allow(
+        is_deprecated,
+        quote! {
+            #bound_guards
+            const _: () = ::verin::__private::force_gate::<#gate_ty>();
+            #unsigned_guard
+            #canon_guard
+        },
+    );
     let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
     let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
     let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
     Ok(quote! {
-        #bound_guards
-        const _: () = ::verin::__private::force_gate::<#gate_ty>();
-        #unsigned_guard
-        #canon_guard
+        #gate_block
 
         ::verin::__verin_if_not_verus! {
+            #allow_dep
             #(#attrs)*
             #[repr(transparent)]
             #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);

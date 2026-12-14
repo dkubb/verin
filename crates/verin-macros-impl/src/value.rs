@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericParam, Type, parse_quote};
+use syn::{
+    Data, DeriveInput, Fields, GenericArgument, GenericParam, Ident, PathArguments, Type,
+    parse_quote,
+};
 
 /// Expand `#[derive(verin::Value)]` for a struct or enum.
 ///
@@ -51,22 +54,31 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     if !type_param_names.is_empty() {
         let self_name = crate::unraw_ident(name);
         let mut seen_preds = BTreeSet::new();
-        let mut required_tys = Vec::new();
+        let mut required_tys: Vec<Type> = Vec::new();
         for &field_ty in &field_tys {
-            let mut idents = BTreeSet::new();
-            crate::verus_emit::collect_token_idents(quote!(#field_ty), &mut idents);
-            let mentions_tp = idents.iter().any(|id| type_param_names.contains(id));
-            let mentions_self = idents.contains("Self") || idents.contains(&self_name);
-            if mentions_tp
-                && !mentions_self
-                && seen_preds.insert(crate::canonical_type_key(field_ty))
-            {
-                required_tys.push(field_ty);
+            let mut non_self_tps = Vec::new();
+            let mentions_self =
+                analyze_field_ty(field_ty, &self_name, &type_param_names, &mut non_self_tps);
+            if mentions_self {
+                for tp in non_self_tps {
+                    let tp_ty: Type = parse_quote!(#tp);
+                    if seen_preds.insert(crate::canonical_type_key(&tp_ty)) {
+                        required_tys.push(tp_ty);
+                    }
+                }
+            } else {
+                let mut idents = BTreeSet::new();
+                crate::verus_emit::collect_token_idents(quote!(#field_ty), &mut idents);
+                if idents.iter().any(|id| type_param_names.contains(id))
+                    && seen_preds.insert(crate::canonical_type_key(field_ty))
+                {
+                    required_tys.push(field_ty.clone());
+                }
             }
         }
         if !required_tys.is_empty() {
             let where_clause = generics.make_where_clause();
-            for field_ty in required_tys {
+            for field_ty in &required_tys {
                 where_clause.predicates.push(parse_quote!(#field_ty: ::verin::Value));
             }
         }
@@ -100,6 +112,62 @@ fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, is_depreca
             *is_deprecated = true;
         }
         out.push(&field.ty);
+    }
+}
+
+fn analyze_field_ty(
+    ty: &Type,
+    self_name: &str,
+    type_param_names: &BTreeSet<String>,
+    out_tps: &mut Vec<Ident>,
+) -> bool {
+    match crate::peel_type_wrappers(ty) {
+        Type::Path(tp) => {
+            if tp.qself.is_none() && tp.path.leading_colon.is_none() && tp.path.segments.len() == 1
+            {
+                let seg = &tp.path.segments[0];
+                let seg_name = crate::unraw_ident(&seg.ident);
+                if seg_name == "Self" || seg_name == self_name {
+                    return true;
+                }
+                if seg.arguments.is_empty() && type_param_names.contains(&seg_name) {
+                    out_tps.push(seg.ident.clone());
+                    return false;
+                }
+            }
+            if tp.path.segments.iter().any(|s| crate::unraw_ident(&s.ident) == "PhantomData") {
+                return false;
+            }
+            let mut mentions_self = tp
+                .qself
+                .as_ref()
+                .is_some_and(|q| analyze_field_ty(&q.ty, self_name, type_param_names, out_tps));
+            for seg in &tp.path.segments {
+                if let PathArguments::AngleBracketed(args) = &seg.arguments {
+                    for arg in &args.args {
+                        if let GenericArgument::Type(arg_ty) = arg {
+                            if analyze_field_ty(arg_ty, self_name, type_param_names, out_tps) {
+                                mentions_self = true;
+                            }
+                        }
+                    }
+                }
+            }
+            mentions_self
+        }
+        Type::Tuple(t) => {
+            let mut mentions_self = false;
+            for elem in &t.elems {
+                if analyze_field_ty(elem, self_name, type_param_names, out_tps) {
+                    mentions_self = true;
+                }
+            }
+            mentions_self
+        }
+        Type::Array(a) => analyze_field_ty(&a.elem, self_name, type_param_names, out_tps),
+        Type::Slice(s) => analyze_field_ty(&s.elem, self_name, type_param_names, out_tps),
+        Type::Reference(r) => analyze_field_ty(&r.elem, self_name, type_param_names, out_tps),
+        _ => false,
     }
 }
 
@@ -157,6 +225,32 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(unstored.contains("impl < T > :: verin :: Value for EmptyGen < T > { }"));
+
+            // Self-referencing field combined with type params, PhantomData, slices/refs/qself/fn,
+            // and qualified path sharing the outer struct's name.
+            let combo = expand(quote!(
+                struct Item<'a, T, U>(
+                    Option<Box<(T, T, Self)>>,
+                    Option<
+                        Box<(
+                            PhantomData<U>,
+                            ::core::marker::PhantomData<U>,
+                            Ref<'a, U>,
+                            &'a [U],
+                            <T as Tr>::Out,
+                            fn(),
+                            Self,
+                        )>,
+                    >,
+                    inner::Item<T>,
+                );
+            ))
+            .unwrap()
+            .to_string();
+            assert!(combo.contains("T : :: verin :: Value"));
+            assert!(combo.contains("U : :: verin :: Value"));
+            assert!(combo.contains("inner :: Item < T > : :: verin :: Value"));
+            assert!(!combo.contains("Option < Box < (T , T , Self) > > : :: verin :: Value"));
 
             let dep_struct = expand(quote!(
                 #[deprecated]
@@ -296,6 +390,21 @@ mod proptests {
                     "# [allow (deprecated)] impl < T > :: verin :: Value for {u_gen_name} < T > {{ }}"
                 );
                 prop_assert!(u_gen_out.contains(&expected_u_gen));
+
+                let combo_name = format_ident!("Item{suffix}");
+                let combo_out = expand(quote!(
+                    struct #combo_name<'a, T, U>(
+                        Option<Box<(T, T, Self)>>,
+                        Option<Box<(PhantomData<U>, core::marker::PhantomData<U>, &'a [U], <T as Tr>::Out, fn(), Self)>>,
+                        inner::#combo_name<T>,
+                    );
+                ))
+                .unwrap()
+                .to_string();
+                let expected_qual = format!("inner :: {combo_name} < T > : :: verin :: Value");
+                prop_assert!(combo_out.contains("T : :: verin :: Value"));
+                prop_assert!(combo_out.contains("U : :: verin :: Value"));
+                prop_assert!(combo_out.contains(&expected_qual));
 
                 let t_name = format_ident!("Tuple{suffix}");
                 let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();

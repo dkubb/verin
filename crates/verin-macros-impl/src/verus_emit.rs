@@ -860,6 +860,7 @@ pub fn emit_numeric_verus(
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
+                #allow_dep
                 #(#verus_attrs)*
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
@@ -1236,6 +1237,16 @@ pub(crate) fn allocate_model_spec_getters(
     out
 }
 
+fn clean_field_deprecated_attrs(clean_field: &TokenStream) -> Vec<Attribute> {
+    syn::parse::Parser::parse2(syn::Field::parse_named, clean_field.clone())
+        .ok()
+        .into_iter()
+        .flat_map(|sf| {
+            crate::extract_deprecated_attrs(&sf.attrs).into_iter().cloned().collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_model_verus(
     vis: &Visibility,
@@ -1350,12 +1361,10 @@ pub fn emit_model_verus(
 
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
+    let field_dep_attrs: Vec<Vec<Attribute>> =
+        clean_fields.iter().map(clean_field_deprecated_attrs).collect();
     let allow_dep = crate::deprecated_allow_attr(
-        crate::has_deprecated_attr(struct_attrs)
-            || clean_fields.iter().any(|f| {
-                syn::parse::Parser::parse2(syn::Field::parse_named, f.clone())
-                    .is_ok_and(|sf| crate::has_deprecated_attr(&sf.attrs))
-            }),
+        crate::has_deprecated_attr(struct_attrs) || field_dep_attrs.iter().any(|a| !a.is_empty()),
     );
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let open_vis = open_spec_vis(vis);
@@ -1519,12 +1528,14 @@ pub fn emit_model_verus(
         .iter()
         .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
-        .map(|((ident, ty), spec_fn)| {
+        .zip(field_dep_attrs.iter())
+        .map(|(((ident, ty), spec_fn), dep_attrs)| {
             let doc = format!(
                 "Borrow the validated `{ident}` field, exposing the carried `#[verifier::type_invariant]` to Z3."
             );
             quote! {
                 #[doc = #doc]
+                #(#dep_attrs)*
                 #[inline]
                 #[must_use]
                 #vis const fn #ident(&self) -> (#out_ident: &#ty)
@@ -1954,12 +1965,10 @@ pub fn emit_composite_model_verus(
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
+    let field_dep_attrs: Vec<Vec<Attribute>> =
+        clean_fields.iter().map(clean_field_deprecated_attrs).collect();
     let allow_dep = crate::deprecated_allow_attr(
-        crate::has_deprecated_attr(struct_attrs)
-            || clean_fields.iter().any(|f| {
-                syn::parse::Parser::parse2(syn::Field::parse_named, f.clone())
-                    .is_ok_and(|sf| crate::has_deprecated_attr(&sf.attrs))
-            }),
+        crate::has_deprecated_attr(struct_attrs) || field_dep_attrs.iter().any(|a| !a.is_empty()),
     );
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let spec_vis = if emit_verified_clone {
@@ -1987,10 +1996,12 @@ pub fn emit_composite_model_verus(
         .iter()
         .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
-        .map(|((ident, ty), spec_fn)| {
+        .zip(field_dep_attrs.iter())
+        .map(|(((ident, ty), spec_fn), dep_attrs)| {
             let doc = format!("Read-only reference to the validated `{ident}` field.");
             quote! {
                 #[doc = #doc]
+                #(#dep_attrs)*
                 #[inline]
                 #[must_use]
                 #vis const fn #ident(&self) -> (#out_ident: &#ty)
@@ -2273,6 +2284,7 @@ pub fn emit_str_verus(
         (
             quote! {
                 /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
+                #allow_dep
                 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
                 #[repr(transparent)]
                 #vis struct #ref_name<'a>(
@@ -2363,6 +2375,7 @@ pub fn emit_str_verus(
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
+                #allow_dep
                 #(#verus_attrs)*
                 #[repr(transparent)]
                 #vis struct #name(::verin::Refined<::verin::__private::String, ::verin::StrRule<#inner_pred_ty>>);
@@ -2878,6 +2891,7 @@ pub fn emit_vec_verus(
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
+                #allow_dep
                 #(#verus_attrs)*
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
@@ -3078,6 +3092,7 @@ pub fn emit_map_verus(
     quote! {
         ::verin::__verin_if_verus! {
             ::verin::__private::verus! {
+                #allow_dep
                 #(#verus_attrs)*
                 #(#reject_recursive_attrs)*
                 #[repr(transparent)]
