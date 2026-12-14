@@ -143,19 +143,22 @@ tasks:
   title: Harden Verus Clone/closed-set/error tests, bundled docs, and consumer fmt
   description: |-
     LEDGER.md items:
-    - L196 | Tests and execution costs | The fake Clone fixture does not detect an added Clone implementation.
-    - L198 | Tests and execution costs | The bundled reference omits the updated Clone guidance.
-    - L200 | Tests and execution costs | Model error tests miss the case where only the expected-tags name collides.
-    - L201 | Tests and execution costs | Closed-set tests can confuse the wire trait method with its inherent forwarding method.
-    - L202 | Tests and execution costs | The closed-set property can miss an incorrect first differing byte.
-    - L282 | Tests and execution costs after the S15–S21 plan | The standalone Verus consumer still fails its formatting check.
-    - L284 | Documentation and skill accuracy | The milestone summary still marks S16 done after four new tasks were added.
+    - L192 | Tests and execution costs | The NonZero alias fixtures leave collection calls unproved.
+    - L194 | Tests and execution costs | The fake Clone fixture does not detect an added Clone implementation.
+    - L196 | Tests and execution costs | The bundled reference omits the updated Clone guidance.
+    - L198 | Tests and execution costs | Model error tests miss the case where only the expected-tags name collides.
+    - L199 | Tests and execution costs | Closed-set tests can confuse the wire trait method with its inherent forwarding method.
+    - L200 | Tests and execution costs | The closed-set property can miss an incorrect first differing byte.
+    - L280 | Tests and execution costs | The standalone Verus consumer still fails its formatting check.
+    - L311 | Review documentation | The new milestone reference points to a different review item.
+    - L313 | Review documentation | The published S16 backlog omits every unfinished task title.
 
-    Acceptance: All 7 test, doc, milestone summary, and standalone verus_consumer formatting fixes pass; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+    Acceptance: All 9 S16-E4 test, doc, milestone summary, and standalone verus_consumer formatting fixes plus S16-E sibling-sweep fixes pass; full gates + 100% 4-axis coverage + RTI pass.
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E3
+  evidence: 'commit 7c1e011: fmt-check + verus_consumer fmt, lint, verify (65 TCB, 0 violations), llms-full-check (61038B), verus (2236 verified, 0 errors), consumers (3/3), feature-matrix, msrv 1.85.0, test --skip-ui, coverage (100.00% 4-axis: 35905R/2438F/33255L/3380B), RTI 3/3 PASS independently (unit=true, property=true), S16-E independent sibling sweep clean'
 - id: S17-A
   title: Harden macro binder, local helper, lifetime, wire-marker, and Serde hygiene
   description: |-
@@ -191,7 +194,7 @@ tasks:
     - L135 | Schemas and serialization | Trailing generic commas break the generated Serde impl.
 
     Acceptance: All 9 error/derive/lint/NonZero/Serde regressions pass across feature matrix; full gates + 100% coverage + RTI pass.
-  status: pending
+  status: active
   assignee: antigravity://primary/1
   depends_on:
   - S17-A
