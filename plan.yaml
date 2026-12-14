@@ -100,7 +100,7 @@ tasks:
     - L66  | Generated names and proof consumers | A caller constant can capture a generated proof parameter.
 
     Acceptance: All 11 Verus proof-helper hygiene, pub(self)/local visibility, and primitive-alias regressions verify cleanly in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S16-D4
@@ -118,7 +118,7 @@ tasks:
     - L63  | Generated names and proof consumers | A nested proof in a match scrutinee can erase the guarded pattern.
 
     Acceptance: All 8 verus! parser, loop-tail, and proof-erasure regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E1
@@ -126,6 +126,7 @@ tasks:
   title: Fix proof error/wire/getter collisions and derive-alias hygiene
   description: |-
     LEDGER.md items:
+    - L27  | Generated names and proof consumers | A Debug alias named Copy can suppress the verified Clone implementation.
     - L55  | Generated names and proof consumers | A model field can hide a proof method on the generated error type.
     - L68  | Generated names and proof consumers | A closed-set wire method can conflict with a callback or change trait lookup.
     - L76  | Generated names and proof consumers | Importing Debug as Clone can make verification prove the opposite dispatch result.
@@ -133,7 +134,7 @@ tasks:
     - L105 | Macros and construction | A caller import can change the derives on generated error types.
     - L107 | Macros and construction | A permitted derive imported as Default or Deserialize is rejected by its alias.
 
-    Acceptance: All 6 proof-collision and derive-alias regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
+    Acceptance: All 7 proof-collision and derive-alias regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
   status: pending
   assignee: https://github.com/dkubb
   depends_on:
@@ -148,8 +149,9 @@ tasks:
     - L201 | Tests and execution costs | Closed-set tests can confuse the wire trait method with its inherent forwarding method.
     - L202 | Tests and execution costs | The closed-set property can miss an incorrect first differing byte.
     - L282 | Tests and execution costs after the S15–S21 plan | The standalone Verus consumer still fails its formatting check.
+    - L284 | Documentation and skill accuracy | The milestone summary still marks S16 done after four new tasks were added.
 
-    Acceptance: All 6 test, doc, and standalone verus_consumer formatting fixes pass; full gates + 100% 4-axis coverage + RTI pass.
+    Acceptance: All 7 test, doc, milestone summary, and standalone verus_consumer formatting fixes pass; full gates + 100% 4-axis coverage + RTI pass.
   status: pending
   assignee: https://github.com/dkubb
   depends_on:
