@@ -22,7 +22,8 @@ use core::time::Duration;
 
 pub use ::serde;
 use serde::de::{
-    self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
+    self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess,
+    VariantAccess, Visitor,
 };
 use serde::ser::{Serialize, Serializer};
 
@@ -402,10 +403,9 @@ fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
 }
 
 /// Stack-allocated field-path label threaded through Verin's generated Serde
-/// readers so nominal domains and nested `#[verin::model]` fields report their
-/// enclosing field identity without heap allocation or altering native Serde
-/// syntax/EOF error categories.
-#[doc(hidden)]
+/// readers so nominal domains, custom [`DeserializeRule`]s, and nested
+/// `#[verin::model]` fields report their enclosing field identity without heap
+/// allocation or altering native Serde syntax/EOF error categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldLabel<'a> {
     /// Unlabeled root deserialization.
@@ -533,23 +533,33 @@ where
     deserialize_capped_string_with_label(deserializer, policy, FieldLabel::None)
 }
 
-fn deserialize_capped_vec_with_label<'de, T, D>(
+/// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
+/// item `max + 1` without decoding tail elements and capping speculative
+/// pre-allocation.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is not a sequence, contains an
+/// invalid item, or has more than `max` items.
+#[doc(hidden)]
+pub fn deserialize_capped_vec_with_seed<'de, S, D>(
     deserializer: D,
     max: usize,
     label: FieldLabel<'_>,
-) -> Result<Vec<T>, D::Error>
+    seed: S,
+) -> Result<Vec<S::Value>, D::Error>
 where
-    T: Deserialize<'de>,
+    S: Copy + DeserializeSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct CappedVecVisitor<'a, T> {
+    struct CappedVecVisitor<'a, S> {
         max: usize,
         label: FieldLabel<'a>,
-        _marker: PhantomData<T>,
+        seed: S,
     }
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for CappedVecVisitor<'_, T> {
-        type Value = Vec<T>;
+    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
+        type Value = Vec<S::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str("a bounded sequence")
@@ -559,7 +569,7 @@ where
             let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
             let mut out = Vec::with_capacity(cap);
             while out.len() < self.max {
-                match seq.next_element::<T>()? {
+                match seq.next_element_seed(self.seed)? {
                     Some(item) => out.push(item),
                     None => return Ok(out),
                 }
@@ -571,7 +581,81 @@ where
         }
     }
 
-    deserializer.deserialize_seq(CappedVecVisitor { max, label, _marker: PhantomData })
+    deserializer.deserialize_seq(CappedVecVisitor { max, label, seed })
+}
+
+/// Stream-deserialize an uncapped `Vec<S::Value>` using item seed `seed`.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is not a sequence or contains an
+/// invalid item.
+#[doc(hidden)]
+pub fn deserialize_vec_with_seed<'de, S, D>(
+    deserializer: D,
+    seed: S,
+) -> Result<Vec<S::Value>, D::Error>
+where
+    S: Copy + DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    struct VecSeedVisitor<S>(S);
+
+    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for VecSeedVisitor<S> {
+        type Value = Vec<S::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let cap = seq.size_hint().unwrap_or(0).min(64);
+            let mut out = Vec::with_capacity(cap);
+            while let Some(item) = seq.next_element_seed(self.0)? {
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_seq(VecSeedVisitor(seed))
+}
+
+/// Stream-deserialize a `Vec<S::Value>` according to `policy` (`SeqItems(max)`
+/// vs uncapped), forwarding `seed` to every element.
+///
+/// # Errors
+///
+/// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+#[doc(hidden)]
+pub fn deserialize_vec_with_policy_and_seed<'de, S, D>(
+    deserializer: D,
+    policy: CapPolicy,
+    label: FieldLabel<'_>,
+    seed: S,
+) -> Result<Vec<S::Value>, D::Error>
+where
+    S: Copy + DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    match policy {
+        CapPolicy::SeqItems(max) => {
+            deserialize_capped_vec_with_seed(deserializer, max, label, seed)
+        }
+        _ => deserialize_vec_with_seed(deserializer, seed),
+    }
+}
+
+fn deserialize_capped_vec_with_label<'de, T, D>(
+    deserializer: D,
+    max: usize,
+    label: FieldLabel<'_>,
+) -> Result<Vec<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    deserialize_capped_vec_with_seed(deserializer, max, label, PhantomData::<T>)
 }
 
 /// Stream-deserialize a `Vec<T>`, aborting on item `max + 1` without decoding
@@ -589,26 +673,42 @@ where
     deserialize_capped_vec_with_label(deserializer, max, FieldLabel::None)
 }
 
-fn deserialize_capped_map_with_label<'de, K, V, D>(
+/// Stream-deserialize a `BTreeMap<KS::Value, VS::Value>` using key/value seeds,
+/// aborting on entry `max + 1` without decoding tail entries and rejecting
+/// duplicate keys immediately.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is not a map, contains a duplicate
+/// key, or has more than `max` entries.
+#[doc(hidden)]
+pub fn deserialize_capped_map_with_seeds<'de, KS, VS, D>(
     deserializer: D,
     max: usize,
     label: FieldLabel<'_>,
-) -> Result<BTreeMap<K, V>, D::Error>
+    key_seed: KS,
+    val_seed: VS,
+) -> Result<BTreeMap<KS::Value, VS::Value>, D::Error>
 where
-    K: Deserialize<'de> + Ord,
-    V: Deserialize<'de>,
+    KS: Copy + DeserializeSeed<'de>,
+    KS::Value: Ord,
+    VS: Copy + DeserializeSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct CappedMapVisitor<'a, K, V> {
+    struct CappedMapVisitor<'a, KS, VS> {
         max: usize,
         label: FieldLabel<'a>,
-        _marker: PhantomData<(K, V)>,
+        key_seed: KS,
+        val_seed: VS,
     }
 
-    impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> Visitor<'de>
-        for CappedMapVisitor<'_, K, V>
+    impl<'de, KS, VS> Visitor<'de> for CappedMapVisitor<'_, KS, VS>
+    where
+        KS: Copy + DeserializeSeed<'de>,
+        KS::Value: Ord,
+        VS: Copy + DeserializeSeed<'de>,
     {
-        type Value = BTreeMap<K, V>;
+        type Value = BTreeMap<KS::Value, VS::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str("a bounded map with unique keys")
@@ -619,13 +719,13 @@ where
             let mut out = BTreeMap::new();
             let mut seen = 0usize;
             while seen < self.max {
-                match map.next_key::<K>()? {
+                match map.next_key_seed(self.key_seed)? {
                     Some(k) => match out.entry(k) {
                         Entry::Occupied(_) => {
                             return Err(self.label.format_err("duplicate map key"));
                         }
                         Entry::Vacant(slot) => {
-                            let v = map.next_value::<V>()?;
+                            let v = map.next_value_seed(self.val_seed)?;
                             slot.insert(v);
                             seen += 1;
                         }
@@ -640,7 +740,72 @@ where
         }
     }
 
-    deserializer.deserialize_map(CappedMapVisitor { max, label, _marker: PhantomData })
+    deserializer.deserialize_map(CappedMapVisitor { max, label, key_seed, val_seed })
+}
+
+/// Stream-deserialize a `BTreeMap<KS::Value, VS::Value>` according to `policy`
+/// (`MapEntries(max)` vs uncapped), forwarding `key_seed` and `val_seed` to
+/// every entry.
+///
+/// # Errors
+///
+/// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+#[doc(hidden)]
+pub fn deserialize_map_with_policy_and_seeds<'de, KS, VS, D>(
+    deserializer: D,
+    policy: CapPolicy,
+    label: FieldLabel<'_>,
+    key_seed: KS,
+    val_seed: VS,
+) -> Result<BTreeMap<KS::Value, VS::Value>, D::Error>
+where
+    KS: Copy + DeserializeSeed<'de>,
+    KS::Value: Ord,
+    VS: Copy + DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    if let CapPolicy::MapEntries(max) = policy {
+        deserialize_capped_map_with_seeds(deserializer, max, label, key_seed, val_seed)
+    } else {
+        struct MapSeedVisitor<KS, VS>(KS, VS);
+
+        impl<'de, KS, VS> Visitor<'de> for MapSeedVisitor<KS, VS>
+        where
+            KS: Copy + DeserializeSeed<'de>,
+            KS::Value: Ord,
+            VS: Copy + DeserializeSeed<'de>,
+        {
+            type Value = BTreeMap<KS::Value, VS::Value>;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = BTreeMap::new();
+                while let Some(k) = map.next_key_seed(self.0)? {
+                    let v = map.next_value_seed(self.1)?;
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(MapSeedVisitor(key_seed, val_seed))
+    }
+}
+
+fn deserialize_capped_map_with_label<'de, K, V, D>(
+    deserializer: D,
+    max: usize,
+    label: FieldLabel<'_>,
+) -> Result<BTreeMap<K, V>, D::Error>
+where
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    deserialize_capped_map_with_seeds(deserializer, max, label, PhantomData::<K>, PhantomData::<V>)
 }
 
 /// Stream-deserialize a `BTreeMap<K, V>`, aborting on entry `max + 1` without
@@ -691,16 +856,16 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
         Self::deserialize_raw(deserializer)
     }
 
-    /// Internal field-path-aware reader used by [`RefinedFieldSeed`] and
+    /// Field-path-aware reader used by [`RefinedFieldSeed`] and
     /// [`DeserializeLabeled`] so nested model labels survive through delegated
-    /// rules while honoring custom `deserialize_raw_labeled` overrides.
+    /// and custom rules while honoring custom `deserialize_raw_labeled`
+    /// overrides by default.
     ///
     /// # Errors
     ///
     /// Returns a `serde` error if wire decoding fails or violates the cap.
-    #[doc(hidden)]
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error> {
@@ -1193,7 +1358,7 @@ impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<String, D::Error> {
@@ -1393,7 +1558,7 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<url::Url, D::Error> {
-        Self::__deserialize_raw_field_label(deserializer, FieldLabel::None)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -1401,11 +1566,11 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<url::Url, D::Error> {
-        Self::__deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<url::Url, D::Error> {
@@ -1424,7 +1589,7 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D::Error> {
-        Self::__deserialize_raw_field_label(deserializer, FieldLabel::None)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -1432,17 +1597,17 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Uuid, D::Error> {
-        Self::__deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Uuid, D::Error> {
-        struct UuidBytesVisitor;
+        struct UuidBytesVisitor<'a>(FieldLabel<'a>);
 
-        impl Visitor<'_> for UuidBytesVisitor {
+        impl Visitor<'_> for UuidBytesVisitor<'_> {
             type Value = Uuid;
 
             fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -1450,8 +1615,12 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             }
 
             fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                let bytes: [u8; 16] =
-                    v.try_into().map_err(|_| de::Error::invalid_length(v.len(), &self))?;
+                let bytes: [u8; 16] = v.try_into().map_err(|_| {
+                    self.0.format_err(format_args!(
+                        "invalid length {}, expected a 16-byte RFC 9562 UUID",
+                        v.len()
+                    ))
+                })?;
                 Ok(Uuid::from_bytes(bytes))
             }
         }
@@ -1466,7 +1635,7 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
                 .map(Refined::into_inner)
                 .map_err(|err| label.format_err(err))
         } else {
-            deserializer.deserialize_bytes(UuidBytesVisitor)
+            deserializer.deserialize_bytes(UuidBytesVisitor(label))
         }
     }
 }
@@ -1490,7 +1659,7 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
@@ -1758,7 +1927,7 @@ impl<
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<BTreeMap<K, V>, D::Error> {
@@ -1803,14 +1972,14 @@ where
     }
 
     #[inline]
-    fn __deserialize_raw_field_label<D: Deserializer<'de>>(
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error> {
         let decode: fn(D, FieldLabel<'_>) -> Result<T, D::Error> = choose_rule_fn(
             L::CAP_POLICY.tightest(R::CAP_POLICY) == L::CAP_POLICY,
-            L::__deserialize_raw_field_label,
-            R::__deserialize_raw_field_label,
+            L::deserialize_raw_field_label,
+            R::deserialize_raw_field_label,
         );
         decode(deserializer, label)
     }
@@ -1863,14 +2032,30 @@ where
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        let raw = P::__deserialize_raw_field_label(deserializer, label)?;
+        let raw = P::deserialize_raw_field_label(deserializer, label)?;
         Self::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
     }
 }
 
 struct LabeledItemSeed<'a, T> {
     label: FieldLabel<'a>,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for LabeledItemSeed<'_, T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for LabeledItemSeed<'_, T> {}
+
+impl<'a, T> LabeledItemSeed<'a, T> {
+    #[inline]
+    const fn new(label: FieldLabel<'a>) -> Self {
+        Self { label, _marker: PhantomData }
+    }
 }
 
 impl<'de, T: DeserializeLabeled<'de>> DeserializeSeed<'de> for LabeledItemSeed<'_, T> {
@@ -1881,6 +2066,75 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeSeed<'de> for LabeledItemSeed<'
         T::deserialize_labeled(deserializer, self.label)
     }
 }
+
+macro_rules! impl_deserialize_labeled_leaf {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl<'de> DeserializeLabeled<'de> for $ty {
+                #[inline]
+                fn deserialize_labeled<D: Deserializer<'de>>(
+                    deserializer: D,
+                    _label: FieldLabel<'_>,
+                ) -> Result<Self, D::Error> {
+                    <Self as Deserialize<'de>>::deserialize(deserializer)
+                }
+            }
+        )*
+    };
+}
+
+impl_deserialize_labeled_leaf!(
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    f32,
+    f64,
+    (),
+    String,
+    Duration,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroU128,
+    NonZeroUsize,
+);
+
+impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        _label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+#[cfg(feature = "decimal-serde")]
+impl_deserialize_labeled_leaf!(rust_decimal::Decimal);
+#[cfg(feature = "url-serde")]
+impl_deserialize_labeled_leaf!(url::Url);
+#[cfg(feature = "uuid-serde")]
+impl_deserialize_labeled_leaf!(Uuid);
+#[cfg(feature = "chrono-serde")]
+impl_deserialize_labeled_leaf!(chrono::NaiveDate);
 
 impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Option<T> {
     #[inline]
@@ -1917,7 +2171,7 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Option<T> {
     }
 }
 
-impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for alloc::boxed::Box<T> {
+impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Box<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
@@ -1927,39 +2181,68 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for alloc::boxed::
     }
 }
 
+impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Box<[T]> {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize_labeled(deserializer, label).map(Vec::into_boxed_slice)
+    }
+}
+
+impl<'de, T: ?Sized + ToOwned> DeserializeLabeled<'de> for Cow<'_, T>
+where
+    T::Owned: DeserializeLabeled<'de>,
+{
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        T::Owned::deserialize_labeled(deserializer, label).map(Cow::Owned)
+    }
+}
+
 impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Vec<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct VecVisitor<'a, T>(FieldLabel<'a>, PhantomData<T>);
+        deserialize_vec_with_seed(deserializer, LabeledItemSeed::<T>::new(label))
+    }
+}
 
-        impl<'de, T: DeserializeLabeled<'de>> Visitor<'de> for VecVisitor<'_, T> {
-            type Value = Vec<T>;
+impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet<T> {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        struct SetVisitor<'a, T>(FieldLabel<'a>, PhantomData<T>);
+
+        impl<'de, T: DeserializeLabeled<'de> + Ord> Visitor<'de> for SetVisitor<'_, T> {
+            type Value = BTreeSet<T>;
 
             fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 f.write_str("a sequence")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let cap = seq.size_hint().unwrap_or(0).min(64);
-                let mut out = Vec::with_capacity(cap);
-                while let Some(item) = seq.next_element_seed(LabeledItemSeed::<T> {
-                    label: self.0,
-                    _marker: PhantomData,
-                })? {
-                    out.push(item);
+                let mut out = BTreeSet::new();
+                while let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                    out.insert(item);
                 }
                 Ok(out)
             }
         }
 
-        deserializer.deserialize_seq(VecVisitor(label, PhantomData))
+        deserializer.deserialize_seq(SetVisitor(label, PhantomData))
     }
 }
 
-impl<'de, K: Deserialize<'de> + Ord, V: DeserializeLabeled<'de>> DeserializeLabeled<'de>
+impl<'de, K: DeserializeLabeled<'de> + Ord, V: DeserializeLabeled<'de>> DeserializeLabeled<'de>
     for BTreeMap<K, V>
 {
     #[inline]
@@ -1967,78 +2250,235 @@ impl<'de, K: Deserialize<'de> + Ord, V: DeserializeLabeled<'de>> DeserializeLabe
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct MapVisitor<'a, K, V>(FieldLabel<'a>, PhantomData<(K, V)>);
+        deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::Uncapped,
+            label,
+            LabeledItemSeed::<K>::new(label),
+            LabeledItemSeed::<V>::new(label),
+        )
+    }
+}
 
-        impl<'de, K: Deserialize<'de> + Ord, V: DeserializeLabeled<'de>> Visitor<'de>
-            for MapVisitor<'_, K, V>
-        {
-            type Value = BTreeMap<K, V>;
+impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> for [T; N] {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        struct ArrayVisitor<'a, T, const N: usize>(FieldLabel<'a>, PhantomData<T>);
+
+        impl<'de, T: DeserializeLabeled<'de>, const N: usize> Visitor<'de> for ArrayVisitor<'_, T, N> {
+            type Value = [T; N];
 
             fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("a map")
+                write!(f, "an array of length {N}")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = BTreeMap::new();
-                while let Some(k) = map.next_key::<K>()? {
-                    let v = map.next_value_seed(LabeledItemSeed::<V> {
-                        label: self.0,
-                        _marker: PhantomData,
-                    })?;
-                    out.insert(k, v);
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(N.min(64));
+                while out.len() < N {
+                    match seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                        Some(item) => out.push(item),
+                        None => break,
+                    }
                 }
-                Ok(out)
+                out.try_into().map_err(|v: Vec<T>| de::Error::invalid_length(v.len(), &self))
             }
         }
 
-        deserializer.deserialize_map(MapVisitor(label, PhantomData))
+        deserializer.deserialize_tuple(N, ArrayVisitor::<T, N>(label, PhantomData))
     }
 }
 
-/// Zero-sized autoref specialization carrier used by `#[verin::model]` to
-/// dispatch field decoding to [`DeserializeLabeled`] when implemented and fall
-/// back to plain `serde::Deserialize` for arbitrary third-party field types.
-#[doc(hidden)]
-pub struct LabeledDispatch<'de, T>(PhantomData<fn(&'de ()) -> T>);
+macro_rules! impl_deserialize_labeled_tuple {
+    ($len:expr => $($idx:tt : $ty:ident),+ $(,)?) => {
+        impl<'de, $($ty: DeserializeLabeled<'de>),+> DeserializeLabeled<'de> for ($($ty,)+) {
+            #[inline]
+            fn deserialize_labeled<De: Deserializer<'de>>(
+                deserializer: De,
+                label: FieldLabel<'_>,
+            ) -> Result<Self, De::Error> {
+                struct TupleVisitor<'a, $($ty),+>(FieldLabel<'a>, PhantomData<($($ty,)+)>);
 
-impl<T> LabeledDispatch<'_, T> {
-    /// Construct a dispatch token for field type `T`.
-    #[must_use]
+                impl<'de, $($ty: DeserializeLabeled<'de>),+> Visitor<'de>
+                    for TupleVisitor<'_, $($ty),+>
+                {
+                    type Value = ($($ty,)+);
+
+                    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "a tuple of size {}", $len)
+                    }
+
+                    fn visit_seq<SeqA: SeqAccess<'de>>(
+                        self,
+                        mut seq: SeqA,
+                    ) -> Result<Self::Value, SeqA::Error> {
+                        Ok((
+                            $(
+                                match seq.next_element_seed(LabeledItemSeed::<$ty>::new(self.0))? {
+                                    Some(v) => v,
+                                    None => return Err(de::Error::invalid_length($idx, &self)),
+                                },
+                            )+
+                        ))
+                    }
+                }
+
+                deserializer.deserialize_tuple($len, TupleVisitor(label, PhantomData))
+            }
+        }
+    };
+}
+
+impl_deserialize_labeled_tuple!(1 => 0: T0);
+impl_deserialize_labeled_tuple!(2 => 0: T0, 1: T1);
+impl_deserialize_labeled_tuple!(3 => 0: T0, 1: T1, 2: T2);
+impl_deserialize_labeled_tuple!(4 => 0: T0, 1: T1, 2: T2, 3: T3);
+
+impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLabeled<'de>
+    for Result<T, E>
+{
     #[inline]
-    pub const fn new() -> Self {
-        Self(PhantomData)
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        enum ResultVariant {
+            Ok,
+            Err,
+        }
+
+        impl<'de> Deserialize<'de> for ResultVariant {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct VariantVisitor;
+
+                impl Visitor<'_> for VariantVisitor {
+                    type Value = ResultVariant;
+
+                    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        f.write_str("`Ok` or `Err`")
+                    }
+
+                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                        match v {
+                            0 => Ok(ResultVariant::Ok),
+                            1 => Ok(ResultVariant::Err),
+                            _ => Err(de::Error::invalid_value(
+                                de::Unexpected::Unsigned(v),
+                                &"variant index 0 <= i < 2",
+                            )),
+                        }
+                    }
+
+                    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        match v {
+                            "Ok" => Ok(ResultVariant::Ok),
+                            "Err" => Ok(ResultVariant::Err),
+                            _ => Err(de::Error::unknown_variant(v, &["Ok", "Err"])),
+                        }
+                    }
+
+                    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        match v {
+                            b"Ok" => Ok(ResultVariant::Ok),
+                            b"Err" => Ok(ResultVariant::Err),
+                            _ => {
+                                let s = core::str::from_utf8(v).unwrap_or("\u{fffd}");
+                                Err(de::Error::unknown_variant(s, &["Ok", "Err"]))
+                            }
+                        }
+                    }
+                }
+
+                deserializer.deserialize_identifier(VariantVisitor)
+            }
+        }
+
+        struct ResultVisitor<'a, T, E>(FieldLabel<'a>, PhantomData<(T, E)>);
+
+        impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> Visitor<'de>
+            for ResultVisitor<'_, T, E>
+        {
+            type Value = Result<T, E>;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("enum Result")
+            }
+
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                match data.variant()? {
+                    (ResultVariant::Ok, v) => {
+                        v.newtype_variant_seed(LabeledItemSeed::<T>::new(self.0)).map(Ok)
+                    }
+                    (ResultVariant::Err, v) => {
+                        v.newtype_variant_seed(LabeledItemSeed::<E>::new(self.0)).map(Err)
+                    }
+                }
+            }
+        }
+
+        deserializer.deserialize_enum("Result", &["Ok", "Err"], ResultVisitor(label, PhantomData))
     }
 }
 
-impl<T> Default for LabeledDispatch<'_, T> {
-    #[inline]
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Single-trait autoref specialization bridge: implemented on
-/// [`LabeledDispatch`] for `T: DeserializeLabeled` (selected first on `&d`) and
-/// on `&LabeledDispatch` for `T: Deserialize` (fallback via second autoref).
+/// Fallback inherent-method target reached via `Deref` from [`SpecDispatch`]
+/// only for third-party plain `Deserialize` field types that do not implement
+/// [`DeserializeLabeled`].
 #[doc(hidden)]
-pub trait LabeledRead<'de, T> {
-    /// Decode `T` using `label` when `T: DeserializeLabeled`, or plain
-    /// `Deserialize` otherwise.
+pub struct PlainDispatch<T>(PhantomData<fn() -> T>);
+
+impl<T> PlainDispatch<T> {
+    /// Decode `T` using plain `serde::Deserialize`.
     ///
     /// # Errors
     ///
     /// Returns a `serde` error if decoding fails.
-    fn __verin_read_labeled<D: Deserializer<'de>>(
+    #[inline]
+    pub fn __verin_read_labeled<'de, D: Deserializer<'de>>(
         &self,
         deserializer: D,
-        label: FieldLabel<'_>,
-    ) -> Result<T, D::Error>;
+        _label: FieldLabel<'_>,
+    ) -> Result<T, D::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        T::deserialize(deserializer)
+    }
 }
 
-impl<'de, T: DeserializeLabeled<'de>> LabeledRead<'de, T> for LabeledDispatch<'de, T> {
+/// Zero-sized inherent+`Deref` specialization carrier used by `#[verin::model]`
+/// and collection macros.
+///
+/// For every `T: DeserializeLabeled` (all Verin domains/models/closed sets,
+/// primitives, and standard containers), `__verin_read_labeled` resolves as an
+/// inherent method at deref step 0, unconditionally beating any caller
+/// extension traits on `T`, `&T`, or `&&T`.
+#[doc(hidden)]
+pub struct SpecDispatch<'de, T>(PlainDispatch<T>, PhantomData<fn(&'de ())>);
+
+impl<T> SpecDispatch<'_, T> {
+    /// Construct a dispatch carrier for field type `T`.
+    #[must_use]
     #[inline]
-    fn __verin_read_labeled<D: Deserializer<'de>>(
-        &self,
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self(PlainDispatch(PhantomData), PhantomData)
+    }
+}
+
+impl<'de, T: DeserializeLabeled<'de>> SpecDispatch<'de, T> {
+    /// Decode `T` using [`DeserializeLabeled`] with `label`.
+    ///
+    /// Takes `self` by value so inherent-by-value lookup resolves at step 0,
+    /// unconditionally beating any caller extension traits on `T`, `&T`, or `&&T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde` error if decoding fails.
+    #[inline]
+    pub fn __verin_read_labeled<D: Deserializer<'de>>(
+        self,
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error> {
@@ -2046,14 +2486,12 @@ impl<'de, T: DeserializeLabeled<'de>> LabeledRead<'de, T> for LabeledDispatch<'d
     }
 }
 
-impl<'de, T: Deserialize<'de>> LabeledRead<'de, T> for &LabeledDispatch<'de, T> {
+impl<T> core::ops::Deref for SpecDispatch<'_, T> {
+    type Target = PlainDispatch<T>;
+
     #[inline]
-    fn __verin_read_labeled<D: Deserializer<'de>>(
-        &self,
-        deserializer: D,
-        _label: FieldLabel<'_>,
-    ) -> Result<T, D::Error> {
-        T::deserialize(deserializer)
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -4477,21 +4915,118 @@ mod tests {
     }
 
     mod deserialize_labeled_impls {
+        use alloc::borrow::Cow;
         use alloc::boxed::Box;
-        use alloc::collections::BTreeMap;
+        use alloc::collections::{BTreeMap, BTreeSet};
         use alloc::string::String;
         use alloc::vec::Vec;
+        use core::marker::PhantomData;
+        use core::num::{
+            NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+            NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+        };
+        use core::time::Duration;
 
         use serde::de::value::{MapDeserializer, SeqDeserializer};
-        use serde::de::{DeserializeSeed, IntoDeserializer};
+        use serde::de::{DeserializeSeed, EnumAccess, IntoDeserializer, VariantAccess};
 
         use super::super::test_support::TestErr;
         use super::super::{
-            DeserializeLabeled, DeserializeRule, FieldLabel, LabeledDispatch, LabeledRead,
-            LabeledRefinedFieldSeed,
+            CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, LabeledItemSeed,
+            LabeledRefinedFieldSeed, SpecDispatch, deserialize_map_with_policy_and_seeds,
+            deserialize_vec_with_policy_and_seed,
         };
         use crate::kernel::Refined;
         use crate::primitive::{AtLeast, Distinct, LenBytes, LenEntries, LenItems, StrRule};
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct PlainWrap(u8);
+        impl<'de> serde::Deserialize<'de> for PlainWrap {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                u8::deserialize(d).map(Self)
+            }
+        }
+
+        enum TagKind<'a> {
+            U64(u64),
+            Bytes(&'a [u8]),
+            WrongType,
+        }
+
+        struct TagDe<'a>(TagKind<'a>);
+        impl<'de> serde::Deserializer<'de> for TagDe<'_> {
+            type Error = TestErr;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self.0 {
+                    TagKind::U64(n) => visitor.visit_u64(n),
+                    TagKind::Bytes(b) => visitor.visit_bytes(b),
+                    TagKind::WrongType => visitor.visit_bool(false),
+                }
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        struct RawVariantAccess(u8);
+        impl<'de> VariantAccess<'de> for RawVariantAccess {
+            type Error = TestErr;
+            fn unit_variant(self) -> Result<(), Self::Error> {
+                Err(TestErr(String::from("unit")))
+            }
+            fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+                self,
+                seed: T,
+            ) -> Result<T::Value, Self::Error> {
+                seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer(self.0))
+            }
+            fn tuple_variant<V: serde::de::Visitor<'de>>(
+                self,
+                _len: usize,
+                _visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                Err(TestErr(String::from("tuple")))
+            }
+            fn struct_variant<V: serde::de::Visitor<'de>>(
+                self,
+                _fields: &'static [&'static str],
+                _visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                Err(TestErr(String::from("struct")))
+            }
+        }
+
+        struct RawEnumDe<'a>(TagKind<'a>, u8);
+        impl<'de> EnumAccess<'de> for RawEnumDe<'_> {
+            type Error = TestErr;
+            type Variant = RawVariantAccess;
+            fn variant_seed<V: DeserializeSeed<'de>>(
+                self,
+                seed: V,
+            ) -> Result<(V::Value, Self::Variant), Self::Error> {
+                let tag = seed.deserialize(TagDe(self.0))?;
+                Ok((tag, RawVariantAccess(self.1)))
+            }
+        }
+        impl<'de> serde::Deserializer<'de> for RawEnumDe<'_> {
+            type Error = TestErr;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_enum(self)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
 
         struct AnyNullDe;
         impl<'de> serde::Deserializer<'de> for AnyNullDe {
@@ -4649,8 +5184,8 @@ mod tests {
                 .contains("a map")
             );
 
-            // `LabeledDispatch` + `LabeledRead`: labeled primary & plain fallback.
-            let d_pos = &LabeledDispatch::<Pos>::default();
+            // `SpecDispatch` inherent primary (labeled & primitive) + `Deref -> PlainDispatch` fallback.
+            let d_pos = SpecDispatch::<Pos>::new();
             assert_eq!(
                 *d_pos
                     .__verin_read_labeled(
@@ -4661,23 +5196,583 @@ mod tests {
                     .as_inner(),
                 7
             );
-            let d_plain = &LabeledDispatch::<u8>::new();
+            let d_u8 = SpecDispatch::<u8>::new();
+            assert_eq!(
+                d_u8.__verin_read_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(9u8),
+                    root,
+                )
+                .unwrap(),
+                9
+            );
+            let d_plain = SpecDispatch::<PlainWrap>::new();
             assert_eq!(
                 d_plain
                     .__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(9u8),
+                        IntoDeserializer::<TestErr>::into_deserializer(11u8),
                         root,
                     )
                     .unwrap(),
-                9
+                PlainWrap(11)
             );
 
-            // `LabeledRefinedFieldSeed` + `deserialize_raw_labeled` + `__deserialize_raw_field_label`
-            // on StrRule, LenItems, LenEntries, and And.
+            // Leaf `DeserializeLabeled` impls.
+            assert!(
+                bool::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(true),
+                    root,
+                )
+                .unwrap()
+            );
+            assert_eq!(
+                char::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer('a'),
+                    root,
+                )
+                .unwrap(),
+                'a'
+            );
+            macro_rules! check_leaf_int {
+                ($ty:ty, $v:expr) => {
+                    assert_eq!(
+                        <$ty>::deserialize_labeled(
+                            IntoDeserializer::<TestErr>::into_deserializer($v),
+                            root,
+                        )
+                        .unwrap(),
+                        $v
+                    );
+                };
+            }
+            check_leaf_int!(i8, -1_i8);
+            check_leaf_int!(i16, -2_i16);
+            check_leaf_int!(i32, -3_i32);
+            check_leaf_int!(i64, -4_i64);
+            check_leaf_int!(i128, -5_i128);
+            check_leaf_int!(isize, -6_isize);
+            check_leaf_int!(u8, 1_u8);
+            check_leaf_int!(u16, 2_u16);
+            check_leaf_int!(u32, 3_u32);
+            check_leaf_int!(u64, 4_u64);
+            check_leaf_int!(u128, 5_u128);
+            check_leaf_int!(usize, 6_usize);
+            assert_eq!(
+                f32::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(1.5_f32),
+                    root,
+                )
+                .unwrap(),
+                1.5_f32
+            );
+            assert_eq!(
+                f64::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(2.5_f64),
+                    root,
+                )
+                .unwrap(),
+                2.5_f64
+            );
+            <()>::deserialize_labeled(IntoDeserializer::<TestErr>::into_deserializer(()), root)
+                .unwrap();
+            assert_eq!(
+                String::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer("hi"),
+                    root,
+                )
+                .unwrap(),
+                "hi"
+            );
+            assert_eq!(
+                Duration::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#"{"secs":1,"nanos":0}"#),
+                    root,
+                )
+                .unwrap(),
+                Duration::from_secs(1)
+            );
+            macro_rules! check_leaf_nz {
+                ($nz:ty, $v:expr) => {
+                    assert_eq!(
+                        <$nz>::deserialize_labeled(
+                            IntoDeserializer::<TestErr>::into_deserializer($v),
+                            root,
+                        )
+                        .unwrap()
+                        .get(),
+                        $v
+                    );
+                };
+            }
+            check_leaf_nz!(NonZeroI8, 1_i8);
+            check_leaf_nz!(NonZeroI16, 1_i16);
+            check_leaf_nz!(NonZeroI32, 1_i32);
+            check_leaf_nz!(NonZeroI64, 1_i64);
+            check_leaf_nz!(NonZeroI128, 1_i128);
+            check_leaf_nz!(NonZeroIsize, 1_isize);
+            check_leaf_nz!(NonZeroU8, 1_u8);
+            check_leaf_nz!(NonZeroU16, 1_u16);
+            check_leaf_nz!(NonZeroU32, 1_u32);
+            check_leaf_nz!(NonZeroU64, 1_u64);
+            check_leaf_nz!(NonZeroU128, 1_u128);
+            check_leaf_nz!(NonZeroUsize, 1_usize);
+            assert_eq!(
+                PhantomData::<u8>::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str("null"),
+                    root,
+                )
+                .unwrap(),
+                PhantomData
+            );
+            #[cfg(feature = "decimal-serde")]
+            assert_eq!(
+                rust_decimal::Decimal::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#""1.25""#),
+                    root,
+                )
+                .unwrap(),
+                rust_decimal::Decimal::new(125, 2)
+            );
+            #[cfg(feature = "url-serde")]
+            assert_eq!(
+                url::Url::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#""https://example.com/""#),
+                    root,
+                )
+                .unwrap()
+                .as_str(),
+                "https://example.com/"
+            );
+            #[cfg(feature = "uuid-serde")]
+            assert_eq!(
+                uuid::Uuid::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(
+                        r#""550e8400-e29b-41d4-a716-446655440000""#,
+                    ),
+                    root,
+                )
+                .unwrap()
+                .get_version_num(),
+                4
+            );
+            #[cfg(feature = "chrono-serde")]
+            assert_eq!(
+                chrono::NaiveDate::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#""2026-01-02""#),
+                    root,
+                )
+                .unwrap(),
+                chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()
+            );
+
+            // `BTreeMap` labeled keys, `BTreeSet`, `Box<[T]>`, `Cow`, `[T; N]`, tuples, `Result`.
+            let key_map_err = BTreeMap::<Pos, u8>::deserialize_labeled(
+                MapDeserializer::<_, TestErr>::new([(0u8, 1u8)].into_iter()),
+                child,
+            )
+            .unwrap_err();
+            assert!(key_map_err.0.contains("field `outer`: field `inner`: "));
+            let set_ok = BTreeSet::<Pos>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
+                root,
+            )
+            .unwrap();
+            assert_eq!(set_ok.len(), 2);
+            assert!(
+                BTreeSet::<Pos>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("field `outer`: ")
+            );
+            assert!(
+                BTreeSet::<Pos>::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(1u8),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("a sequence")
+            );
+            assert_eq!(
+                Box::<[Pos]>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
+                    root,
+                )
+                .unwrap()
+                .len(),
+                2
+            );
+            assert!(
+                Box::<[Pos]>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("field `outer`: ")
+            );
+            let cow_slice = Cow::<[Pos]>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![2u8].into_iter()),
+                root,
+            )
+            .unwrap();
+            assert_eq!(cow_slice.len(), 1);
+            assert!(
+                Cow::<[Pos]>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("field `outer`: ")
+            );
+            let arr_ok = <[Pos; 2]>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
+                root,
+            )
+            .unwrap();
+            assert_eq!(arr_ok.len(), 2);
+            assert!(
+                <[Pos; 2]>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("an array of length 2")
+            );
+            assert!(
+                <[Pos; 2]>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 0u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("field `outer`: ")
+            );
+            assert!(
+                <[Pos; 2]>::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(1u8),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("an array of length 2")
+            );
+            assert_eq!(
+                <(Pos,)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
+                    root,
+                )
+                .unwrap()
+                .0
+                .into_inner(),
+                1
+            );
+            assert!(
+                <(Pos,)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(Vec::<u8>::new().into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("a tuple of size 1")
+            );
+            assert!(
+                <(Pos,)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("field `outer`: ")
+            );
+            assert_eq!(
+                <(Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
+                    root,
+                )
+                .unwrap()
+                .1
+                .into_inner(),
+                2
+            );
+            assert!(
+                <(Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("a tuple of size 2")
+            );
+            assert!(
+                <(Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8, 1u8].into_iter()),
+                    root,
+                )
+                .is_err()
+            );
+            assert!(
+                <(Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 0u8].into_iter()),
+                    root,
+                )
+                .is_err()
+            );
+            assert!(
+                <(Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(Vec::<u8>::new().into_iter()),
+                    root,
+                )
+                .is_err()
+            );
+            assert_eq!(
+                <(Pos, Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8, 3u8].into_iter()),
+                    root,
+                )
+                .unwrap()
+                .2
+                .into_inner(),
+                3
+            );
+            for short in [
+                alloc::vec![],
+                alloc::vec![1u8],
+                alloc::vec![1u8, 2u8],
+                alloc::vec![0u8, 1u8, 2u8],
+                alloc::vec![1u8, 0u8, 2u8],
+                alloc::vec![1u8, 2u8, 0u8],
+            ] {
+                assert!(
+                    <(Pos, Pos, Pos)>::deserialize_labeled(
+                        SeqDeserializer::<_, TestErr>::new(short.into_iter()),
+                        root,
+                    )
+                    .is_err()
+                );
+            }
+            assert_eq!(
+                <(Pos, Pos, Pos, Pos)>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8, 3u8, 4u8].into_iter()),
+                    root,
+                )
+                .unwrap()
+                .3
+                .into_inner(),
+                4
+            );
+            for short in [
+                alloc::vec![],
+                alloc::vec![1u8],
+                alloc::vec![1u8, 2u8],
+                alloc::vec![1u8, 2u8, 3u8],
+                alloc::vec![0u8, 1u8, 2u8, 3u8],
+                alloc::vec![1u8, 0u8, 2u8, 3u8],
+                alloc::vec![1u8, 2u8, 0u8, 3u8],
+                alloc::vec![1u8, 2u8, 3u8, 0u8],
+            ] {
+                assert!(
+                    <(Pos, Pos, Pos, Pos)>::deserialize_labeled(
+                        SeqDeserializer::<_, TestErr>::new(short.into_iter()),
+                        root,
+                    )
+                    .is_err()
+                );
+            }
+
+            // `Result<T, E>` across JSON string, binary u64, bytes, unknown, wrong type.
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#"{"Ok":2}"#),
+                    root,
+                )
+                .unwrap()
+                .unwrap()
+                .into_inner(),
+                2
+            );
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#"{"Err":3}"#),
+                    root,
+                )
+                .unwrap()
+                .unwrap_err()
+                .into_inner(),
+                3
+            );
+            assert!(
+                alloc::format!(
+                    "{}",
+                    Result::<Pos, Pos>::deserialize_labeled(
+                        &mut serde_json::Deserializer::from_str(r#"{"Ok":0}"#),
+                        root,
+                    )
+                    .unwrap_err()
+                )
+                .contains("field `outer`: ")
+            );
+            assert!(
+                alloc::format!(
+                    "{}",
+                    Result::<Pos, Pos>::deserialize_labeled(
+                        &mut serde_json::Deserializer::from_str(r#"{"Err":0}"#),
+                        root,
+                    )
+                    .unwrap_err()
+                )
+                .contains("field `outer`: ")
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    &mut serde_json::Deserializer::from_str(r#"{"Other":1}"#),
+                    root,
+                )
+                .is_err()
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    IntoDeserializer::<TestErr>::into_deserializer(1u8),
+                    root,
+                )
+                .unwrap_err()
+                .0
+                .contains("enum Result")
+            );
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::U64(0), 4), root)
+                    .unwrap()
+                    .unwrap()
+                    .into_inner(),
+                4
+            );
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::U64(1), 5), root)
+                    .unwrap()
+                    .unwrap_err()
+                    .into_inner(),
+                5
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::U64(2), 1), root)
+                    .is_err()
+            );
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::Bytes(b"Ok"), 6), root,)
+                    .unwrap()
+                    .unwrap()
+                    .into_inner(),
+                6
+            );
+            assert_eq!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    RawEnumDe(TagKind::Bytes(b"Err"), 7),
+                    root,
+                )
+                .unwrap()
+                .unwrap_err()
+                .into_inner(),
+                7
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    RawEnumDe(TagKind::Bytes(b"Bad"), 1),
+                    root,
+                )
+                .is_err()
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(
+                    RawEnumDe(TagKind::Bytes(b"\xff"), 1),
+                    root,
+                )
+                .is_err()
+            );
+            assert!(
+                Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::WrongType, 1), root)
+                    .unwrap_err()
+                    .0
+                    .contains("`Ok` or `Err`")
+            );
+            assert!(RawVariantAccess(0).unit_variant().is_err());
+            assert!(RawVariantAccess(0).tuple_variant(0, serde::de::IgnoredAny).is_err());
+            assert!(RawVariantAccess(0).struct_variant(&[], serde::de::IgnoredAny).is_err());
+            let seed_copy = LabeledItemSeed::<Pos>::new(root);
+            #[allow(clippy::clone_on_copy)]
+            let _ = seed_copy.clone();
+
+            // `deserialize_vec_with_policy_and_seed` + `deserialize_map_with_policy_and_seeds`.
+            assert_eq!(
+                deserialize_vec_with_policy_and_seed(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
+                    CapPolicy::SeqItems(2),
+                    root,
+                    PhantomData::<u8>,
+                )
+                .unwrap(),
+                alloc::vec![1u8]
+            );
+            assert_eq!(
+                deserialize_vec_with_policy_and_seed(
+                    SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
+                    CapPolicy::Uncapped,
+                    root,
+                    PhantomData::<u8>,
+                )
+                .unwrap(),
+                alloc::vec![1u8, 2u8]
+            );
+            assert_eq!(
+                deserialize_map_with_policy_and_seeds(
+                    MapDeserializer::<_, TestErr>::new([("a", 1u8)].into_iter()),
+                    CapPolicy::MapEntries(2),
+                    root,
+                    PhantomData::<String>,
+                    PhantomData::<u8>,
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+            assert_eq!(
+                deserialize_map_with_policy_and_seeds(
+                    MapDeserializer::<_, TestErr>::new([("a", 1u8)].into_iter()),
+                    CapPolicy::Uncapped,
+                    root,
+                    PhantomData::<String>,
+                    PhantomData::<u8>,
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+
+            // `LabeledRefinedFieldSeed` + `deserialize_raw_labeled` + `deserialize_raw_field_label`
+            // on StrRule, LenItems, LenEntries, and And (exercise Ok, try_new Err, and cap Err
+            // on the same instantiation).
             let str_seed =
                 LabeledRefinedFieldSeed::<String, StrRule<LenBytes<1, 3>>>::with_field_label(child);
+            assert_eq!(
+                str_seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer("ab")).unwrap(),
+                "ab"
+            );
+            let str_seed_empty =
+                LabeledRefinedFieldSeed::<String, StrRule<LenBytes<1, 3>>>::with_field_label(child);
             assert!(
-                str_seed
+                str_seed_empty
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(""))
+                    .unwrap_err()
+                    .0
+                    .contains("field `outer`: field `inner`: ")
+            );
+            let str_seed_over =
+                LabeledRefinedFieldSeed::<String, StrRule<LenBytes<1, 3>>>::with_field_label(child);
+            assert!(
+                str_seed_over
                     .deserialize(IntoDeserializer::<TestErr>::into_deserializer("abcd"))
                     .unwrap_err()
                     .0
@@ -4729,7 +5824,7 @@ mod tests {
                 .contains("field `b`: ")
             );
             assert!(
-                <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::__deserialize_raw_field_label(
+                <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw_field_label(
                     SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
                     child,
                 )
@@ -4738,7 +5833,7 @@ mod tests {
                 .contains("field `outer`: field `inner`: ")
             );
             assert!(
-                <LenEntries<0, 1> as DeserializeRule<'_, BTreeMap<String, u8>>>::__deserialize_raw_field_label(
+                <LenEntries<0, 1> as DeserializeRule<'_, BTreeMap<String, u8>>>::deserialize_raw_field_label(
                     MapDeserializer::<_, TestErr>::new([("a", 1u8), ("b", 2u8)].into_iter()),
                     child,
                 )
@@ -4747,7 +5842,7 @@ mod tests {
                 .contains("field `outer`: field `inner`: ")
             );
             assert!(
-                <crate::And<LenItems<0, 1>, Distinct> as DeserializeRule<'_, Vec<u8>>>::__deserialize_raw_field_label(
+                <crate::And<LenItems<0, 1>, Distinct> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw_field_label(
                     SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
                     child,
                 )
@@ -6894,11 +7989,17 @@ mod proptests {
         use serde::de::{DeserializeSeed, IntoDeserializer};
 
         use super::super::test_support::TestErr;
-        use super::super::{
-            DeserializeLabeled, FieldLabel, LabeledDispatch, LabeledRead, LabeledRefinedFieldSeed,
-        };
+        use super::super::{DeserializeLabeled, FieldLabel, LabeledRefinedFieldSeed, SpecDispatch};
         use crate::kernel::Refined;
         use crate::primitive::AtLeast;
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct PlainWrap(u8);
+        impl<'de> serde::Deserialize<'de> for PlainWrap {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                u8::deserialize(d).map(Self)
+            }
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -6944,7 +8045,7 @@ mod proptests {
                     root,
                 );
                 prop_assert_eq!(m_res.is_ok(), v >= 1);
-                let d_pos = &LabeledDispatch::<Pos>::default();
+                let d_pos = SpecDispatch::<Pos>::new();
                 prop_assert_eq!(
                     d_pos.__verin_read_labeled(
                         IntoDeserializer::<TestErr>::into_deserializer(v),
@@ -6952,13 +8053,21 @@ mod proptests {
                     ).is_ok(),
                     v >= 1
                 );
-                let d_plain = &LabeledDispatch::<u8>::new();
+                let d_u8 = SpecDispatch::<u8>::new();
+                prop_assert_eq!(
+                    d_u8.__verin_read_labeled(
+                        IntoDeserializer::<TestErr>::into_deserializer(v),
+                        root,
+                    ).unwrap(),
+                    v
+                );
+                let d_plain = SpecDispatch::<PlainWrap>::new();
                 prop_assert_eq!(
                     d_plain.__verin_read_labeled(
                         IntoDeserializer::<TestErr>::into_deserializer(v),
                         root,
                     ).unwrap(),
-                    v
+                    PlainWrap(v)
                 );
                 let seed = LabeledRefinedFieldSeed::<u8, AtLeast<1>>::with_field_label(child);
                 prop_assert_eq!(

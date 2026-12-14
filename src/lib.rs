@@ -61,18 +61,18 @@ pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, Decimal
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
 pub use verin_core::{
-    DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireInjective,
-    WireKeyPreserving, deserialize_capped_map, deserialize_capped_string, deserialize_capped_vec,
-    deserialize_normalized_str,
+    DeserializeRule, FieldLabel, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap,
+    WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_string,
+    deserialize_capped_vec, deserialize_normalized_str,
 };
 
 /// DoS-capped streaming `serde` deserialization helpers and wire-injectivity traits.
 #[cfg(feature = "serde")]
 pub mod serde_caps {
     pub use verin_core::{
-        CapPolicy, DeserializeRule, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap,
-        WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_string,
-        deserialize_capped_vec, deserialize_normalized_str,
+        CapPolicy, DeserializeRule, FieldLabel, NonNullWire, SerializeRule, StrCap, StrCapPolicy,
+        StrLenCap, WireInjective, WireKeyPreserving, deserialize_capped_map,
+        deserialize_capped_string, deserialize_capped_vec, deserialize_normalized_str,
     };
 }
 #[cfg(feature = "url")]
@@ -176,10 +176,13 @@ pub mod __private {
     pub use verin_core::vstd::prelude::verus;
     #[cfg(feature = "serde")]
     pub use verin_core::{
-        CapPolicy, DeserializeLabeled, FieldLabel, LabeledDispatch, LabeledRead,
-        LabeledRefinedFieldSeed, RefinedFieldSeed, StrCap, StrLenCap, deserialize_capped_map,
-        deserialize_capped_string, deserialize_capped_string_with_label, deserialize_capped_vec,
-        deserialize_normalized_str,
+        CapPolicy, DeserializeLabeled, FieldLabel, LabeledRefinedFieldSeed, PlainDispatch,
+        RefinedFieldSeed, SpecDispatch, StrCap, StrLenCap, deserialize_capped_map,
+        deserialize_capped_map_with_seeds, deserialize_capped_string,
+        deserialize_capped_string_with_label, deserialize_capped_vec,
+        deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,
+        deserialize_normalized_str, deserialize_vec_with_policy_and_seed,
+        deserialize_vec_with_seed,
     };
     #[cfg(feature = "chrono")]
     pub use verin_core::{DateBoundGate, DateRangeGate};

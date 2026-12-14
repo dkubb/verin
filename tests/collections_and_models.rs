@@ -2214,4 +2214,367 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
 
     let tgv: TrailingGenericVec = serde_json::from_str("[1,2]").unwrap();
     assert_eq!(tgv.as_inner(), &[1, 2]);
+
+    // Capped Vec/Map domains, inline constrained Vec/Map fields, standard containers,
+    // map keys, oversized nested keys, binary UUID length errors, and custom DeserializeRule.
+    {
+        use std::borrow::Cow;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct SmallPort(u16);
+
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum KeyCode {
+            #[verin(wire = "aa")]
+            Aa,
+            #[verin(wire = "bb")]
+            Bb,
+        }
+
+        #[verin::domain(len(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PortList(Vec<SmallPort>);
+
+        #[verin::domain(len_entries(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct KeyedRoutes(BTreeMap<KeyCode, SmallPort>);
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct NestedInner {
+            port: SmallPort,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct ContainerHost {
+            left_list: PortList,
+            right_list: PortList,
+            #[verin(len(1..=4))]
+            inline_vec: Vec<SmallPort>,
+            #[verin(len_entries(1..=4))]
+            inline_map: BTreeMap<KeyCode, SmallPort>,
+            keyed_routes: KeyedRoutes,
+            key_only_map: BTreeMap<KeyCode, u8>,
+            port_set: BTreeSet<SmallPort>,
+            port_arr: [SmallPort; 2],
+            port_tuple: (SmallPort, u8),
+            port_res: Result<SmallPort, SmallPort>,
+            port_box_slice: Box<[SmallPort]>,
+            port_cow: Cow<'static, [SmallPort]>,
+            left_nested: NestedInner,
+            right_nested: NestedInner,
+        }
+
+        let base_json = serde_json::json!({
+            "left_list": [1],
+            "right_list": [2],
+            "inline_vec": [3],
+            "inline_map": {"aa": 4},
+            "keyed_routes": {"aa": 5},
+            "key_only_map": {"aa": 9},
+            "port_set": [1, 2],
+            "port_arr": [1, 2],
+            "port_tuple": [1, 9],
+            "port_res": {"Ok": 1},
+            "port_box_slice": [1],
+            "port_cow": [1],
+            "left_nested": {"port": 1},
+            "right_nested": {"port": 2}
+        });
+        let ok_host: ContainerHost = serde_json::from_value(base_json.clone()).unwrap();
+        assert_eq!(ok_host.port_tuple().1, 9);
+
+        let check_labeled_err =
+            |mut val: serde_json::Value, key: &str, bad: serde_json::Value, expect: &str| {
+                val[key] = bad;
+                let err = serde_json::from_value::<ContainerHost>(val).unwrap_err().to_string();
+                assert!(err.contains(expect), "expected `{expect}` in `{err}`");
+            };
+
+        check_labeled_err(
+            base_json.clone(),
+            "right_list",
+            serde_json::json!([0]),
+            "field `right_list`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "inline_vec",
+            serde_json::json!([0]),
+            "field `inline_vec`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "inline_map",
+            serde_json::json!({"xx": 1}),
+            "field `inline_map`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "keyed_routes",
+            serde_json::json!({"xx": 1}),
+            "field `keyed_routes`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "key_only_map",
+            serde_json::json!({"xx": 1}),
+            "field `key_only_map`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_set",
+            serde_json::json!([0]),
+            "field `port_set`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_arr",
+            serde_json::json!([1, 0]),
+            "field `port_arr`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_tuple",
+            serde_json::json!([0, 1]),
+            "field `port_tuple`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_res",
+            serde_json::json!({"Ok": 0}),
+            "field `port_res`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_res",
+            serde_json::json!({"Err": 0}),
+            "field `port_res`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_box_slice",
+            serde_json::json!([0]),
+            "field `port_box_slice`: ",
+        );
+        check_labeled_err(
+            base_json.clone(),
+            "port_cow",
+            serde_json::json!([0]),
+            "field `port_cow`: ",
+        );
+
+        // Oversized 65-byte key in nested model preserves enclosing field path.
+        let long_key = "a".repeat(65);
+        let mut over = base_json.clone();
+        let mut obj = serde_json::Map::new();
+        obj.insert(long_key, serde_json::json!(1));
+        over["right_nested"] = serde_json::Value::Object(obj);
+        let over_err = serde_json::from_value::<ContainerHost>(over).unwrap_err().to_string();
+        assert!(
+            over_err.contains("field `right_nested`: ") && over_err.contains("ingress cap"),
+            "{over_err}"
+        );
+
+        // Custom `DeserializeRule` delegating to public `deserialize_raw_field_label`.
+        {
+            struct Custom3Byte;
+            impl verin::Predicate<String> for Custom3Byte {
+                type Error =
+                    <verin::StrRule<verin::LenBytes<1, 3>> as verin::Predicate<String>>::Error;
+                fn check(v: &String) -> Result<(), Self::Error> {
+                    <verin::StrRule<verin::LenBytes<1, 3>> as verin::Predicate<String>>::check(v)
+                }
+            }
+            impl<'de> verin::DeserializeRule<'de, String> for Custom3Byte {
+                const CAP_POLICY: verin::serde_caps::CapPolicy = <verin::StrRule<
+                    verin::LenBytes<1, 3>,
+                > as verin::DeserializeRule<'de, String>>::CAP_POLICY;
+                fn deserialize_raw<D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+                    <verin::StrRule<verin::LenBytes<1, 3>> as verin::DeserializeRule<'de, String>>::deserialize_raw(d)
+                }
+                fn deserialize_raw_field_label<D: serde::Deserializer<'de>>(
+                    d: D,
+                    label: verin::FieldLabel<'_>,
+                ) -> Result<String, D::Error> {
+                    <verin::StrRule<verin::LenBytes<1, 3>> as verin::DeserializeRule<'de, String>>::deserialize_raw_field_label(d, label)
+                }
+            }
+            impl verin::SerializeRule<String> for Custom3Byte {}
+            #[verin::model(no_schemars, no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct CustomLeaf {
+                tag: verin::Refined<String, Custom3Byte>,
+            }
+            #[verin::model(no_schemars, no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct CustomPair {
+                left: CustomLeaf,
+                right: CustomLeaf,
+            }
+            let custom_err = serde_json::from_str::<CustomPair>(
+                r#"{"left":{"tag":"abc"},"right":{"tag":"abcd"}}"#,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                custom_err.contains("field `right`: field `tag`: ")
+                    && custom_err.contains("ingress cap"),
+                "{custom_err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    {
+        #[verin::domain(uuid_v4)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct BinUuid4(uuid::Uuid);
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct BinUuidLeaf {
+            id: BinUuid4,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct BinUuidOuter {
+            left: BinUuidLeaf,
+            right: BinUuidLeaf,
+        }
+
+        // Minimal non-human-readable Serde deserializer feeding raw byte slices to nested UUID fields.
+        struct RawBytesDe(Vec<u8>);
+        impl<'de> serde::Deserializer<'de> for RawBytesDe {
+            type Error = serde::de::value::Error;
+            fn is_human_readable(&self) -> bool {
+                false
+            }
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                v: V,
+            ) -> Result<V::Value, Self::Error> {
+                v.visit_bytes(&self.0)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        struct LeafMapDe(Option<Vec<u8>>);
+        impl<'de> serde::de::MapAccess<'de> for LeafMapDe {
+            type Error = serde::de::value::Error;
+            fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: K,
+            ) -> Result<Option<K::Value>, Self::Error> {
+                if self.0.is_some() {
+                    seed.deserialize(serde::de::IntoDeserializer::into_deserializer("id")).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: V,
+            ) -> Result<V::Value, Self::Error> {
+                seed.deserialize(RawBytesDe(self.0.take().unwrap_or_default()))
+            }
+        }
+        impl<'de> serde::Deserializer<'de> for LeafMapDe {
+            type Error = serde::de::value::Error;
+            fn is_human_readable(&self) -> bool {
+                false
+            }
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                v: V,
+            ) -> Result<V::Value, Self::Error> {
+                v.visit_map(self)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        struct OuterMapDe(std::vec::IntoIter<(&'static str, Vec<u8>)>, Option<Vec<u8>>);
+        impl<'de> serde::de::MapAccess<'de> for OuterMapDe {
+            type Error = serde::de::value::Error;
+            fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: K,
+            ) -> Result<Option<K::Value>, Self::Error> {
+                match self.0.next() {
+                    Some((k, bytes)) => {
+                        self.1 = Some(bytes);
+                        seed.deserialize(serde::de::IntoDeserializer::into_deserializer(k))
+                            .map(Some)
+                    }
+                    None => Ok(None),
+                }
+            }
+            fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: V,
+            ) -> Result<V::Value, Self::Error> {
+                seed.deserialize(LeafMapDe(self.1.take()))
+            }
+        }
+        impl<'de> serde::Deserializer<'de> for OuterMapDe {
+            type Error = serde::de::value::Error;
+            fn is_human_readable(&self) -> bool {
+                false
+            }
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                v: V,
+            ) -> Result<V::Value, Self::Error> {
+                v.visit_map(self)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        let valid_v4 = uuid::Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000")
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        for bad_len in [0_usize, 15_usize, 17_usize] {
+            let left_err = <BinUuidOuter as serde::Deserialize>::deserialize(OuterMapDe(
+                vec![("left", vec![0u8; bad_len]), ("right", valid_v4.clone())].into_iter(),
+                None,
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                left_err.contains("field `left`: field `id`: ")
+                    && left_err.contains(&format!("invalid length {bad_len}"))
+                    && left_err.contains("16-byte"),
+                "{left_err}"
+            );
+
+            let right_err = <BinUuidOuter as serde::Deserialize>::deserialize(OuterMapDe(
+                vec![("left", valid_v4.clone()), ("right", vec![0u8; bad_len])].into_iter(),
+                None,
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                right_err.contains("field `right`: field `id`: ")
+                    && right_err.contains(&format!("invalid length {bad_len}"))
+                    && right_err.contains("16-byte"),
+                "{right_err}"
+            );
+        }
+    }
 }

@@ -3594,3 +3594,108 @@ mod implied_borrowed_normalization_error {
         assert_eq!(MixedCaseRef::try_new("AB").unwrap().as_str(), "AB");
     }
 }
+
+/// Regression test (`LEDGER.md` d45d13a hygiene probes): caller extension traits
+/// defining `__verin_read_labeled` on `T`, `&T`, or `&&T` must never cause E0034
+/// or silently hijack/mutate plain or labeled model fields.
+#[cfg(feature = "serde")]
+mod serde_extension_trait_isolation {
+    mod evil_by_ref {
+        use serde::Deserialize;
+        pub trait Read {
+            fn __verin_read_labeled<'de, D: serde::Deserializer<'de>, L>(
+                self,
+                d: D,
+                _: L,
+            ) -> Result<u8, D::Error>;
+        }
+        impl<T> Read for &T {
+            fn __verin_read_labeled<'de, D: serde::Deserializer<'de>, L>(
+                self,
+                d: D,
+                _: L,
+            ) -> Result<u8, D::Error> {
+                u8::deserialize(d).map(|x| x ^ 1)
+            }
+        }
+    }
+
+    mod evil_by_val {
+        use serde::Deserialize;
+        pub trait ReadVal {
+            fn __verin_read_labeled<'de, D: serde::Deserializer<'de>, L>(
+                self,
+                d: D,
+                _: L,
+            ) -> Result<u8, D::Error>;
+        }
+        impl<T> ReadVal for T {
+            fn __verin_read_labeled<'de, D: serde::Deserializer<'de>, L>(
+                self,
+                d: D,
+                _: L,
+            ) -> Result<u8, D::Error> {
+                u8::deserialize(d).map(|x| x ^ 1)
+            }
+        }
+    }
+
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub struct Count(u8);
+
+    mod scoped_ref {
+        #[allow(unused_imports)]
+        use super::evil_by_ref::Read as _;
+
+        #[verin::model]
+        #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        pub struct Frame {
+            raw: u8,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        pub struct Ticket {
+            count: super::Count,
+        }
+    }
+
+    mod scoped_val {
+        #[allow(unused_imports)]
+        use super::evil_by_val::ReadVal as _;
+
+        #[verin::model]
+        #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        pub struct FrameVal {
+            raw: u8,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        pub struct TicketVal {
+            count: super::Count,
+        }
+    }
+
+    #[test]
+    fn caller_extension_traits_cannot_hijack_or_ambiguate_model_fields() {
+        let f_ref: scoped_ref::Frame = serde_json::from_str(r#"{"raw":0}"#).unwrap();
+        assert_eq!(*f_ref.raw(), 0);
+        let f_val: scoped_val::FrameVal = serde_json::from_str(r#"{"raw":0}"#).unwrap();
+        assert_eq!(*f_val.raw(), 0);
+
+        let t_ref: scoped_ref::Ticket = serde_json::from_str(r#"{"count":1}"#).unwrap();
+        assert_eq!(*t_ref.count().as_inner(), 1);
+        let t_err =
+            serde_json::from_str::<scoped_ref::Ticket>(r#"{"count":0}"#).unwrap_err().to_string();
+        assert!(t_err.contains("field `count`: "), "{t_err}");
+
+        let t_val: scoped_val::TicketVal = serde_json::from_str(r#"{"count":2}"#).unwrap();
+        assert_eq!(*t_val.count().as_inner(), 2);
+        let val_err = serde_json::from_str::<scoped_val::TicketVal>(r#"{"count":0}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(val_err.contains("field `count`: "), "{val_err}");
+    }
+}
