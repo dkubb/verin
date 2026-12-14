@@ -202,10 +202,11 @@ tasks:
 - id: S17-B2
   title: Encapsulate vstd pin and Verus setup in .github/actions with shell-lint support
   description: Extract .github/actions/pin-vstd/action.yml and .github/actions/setup-verus/action.yml as single sources of truth for vstd pin parity and Verus installation across CI/mutants workflows; extend cargo xtask shell-lint to verify composite action runs.steps (strict bash shell, shellcheck, shfmt); refresh actions.lock via gh actions-lock; pass full gates, 100% 4-axis coverage, independent RTI, and 12/12 green CI.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S17-B
+  evidence: 'commits 0fa7b13, c5d5b90, c883bae, 9096642: shell-lint extended to .github/actions/*/action.{yml,yaml} (100% independent unit & property coverage), extracted .github/actions/{pin-vstd,setup-verus}/action.yml referenced via immutable $/.github/actions/... (gh actions-lock --verify: 3/3 workflows valid; shell-lint: 64 blocks, 0 violations), eliminated schemars/testing coverage flakes (100.00% 4-axis: 37842R/2564F/35565L/3468B, 0 missed; independent RTI PASS), GitHub Actions CI run 49375977901 PASS 12/12 green'
 - id: S17-C
   title: Harden named bounds, emission gates, and dead-error pruning
   description: |-
