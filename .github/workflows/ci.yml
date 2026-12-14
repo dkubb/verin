@@ -15,6 +15,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  VSTD_PIN: "0.0.0-2026-12-06-0432"
 
 defaults:
   run:
@@ -91,6 +92,11 @@ jobs:
         run: cargo xtask verify
       - name: Check justfile and workflows (shebang parity, shellcheck, shfmt)
         run: cargo xtask shell-lint
+      - name: Pin vstd and verify manifest pin parity
+        run: |
+          grep --fixed-strings --quiet "version = \"=${VSTD_PIN:?}\"" tests/verus_consumer/Cargo.toml
+          grep --fixed-strings --quiet "version = \"=${VSTD_PIN:?}\"" xtask/Cargo.toml
+          cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run cargo-deny supply-chain check
         run: cargo xtask deny
 
@@ -111,6 +117,8 @@ jobs:
           workspaces: |
             . -> target
             xtask -> target
+      - name: Pin vstd for all-features workspace build
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run clippy (all-features, no-default-features, and xtask)
         run: cargo xtask lint
       - name: Build rustdoc
@@ -151,6 +159,8 @@ jobs:
           workspaces: |
             . -> target
             xtask -> target
+      - name: Pin vstd for all-features workspace build
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run workspace and xtask tests (all-features and no-default-features)
         run: cargo xtask test --skip-ui
       - name: Run examples (minimal required-features and all-features)
@@ -172,6 +182,8 @@ jobs:
           workspaces: |
             . -> target
             . -> target/tests/trybuild
+      - name: Pin vstd for all-features UI suite
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run trybuild compile-fail and pass UI suite
         run: cargo test --all-features --test compile_fail
 
@@ -254,6 +266,8 @@ jobs:
         uses: taiki-e/install-action@v2.90.19
         with:
           tool: cargo-llvm-cov@0.9.4
+      - name: Pin vstd for all-features coverage run
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run 4-axis 100% coverage gate
         run: cargo xtask coverage
 
@@ -295,12 +309,15 @@ jobs:
               cargo kani setup --use-local-bundle "${tmp}/kani.tar.gz"
           fi
           cargo kani --version
+      - name: Pin vstd for all-features Kani build
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run Kani CBMC proofs on verin-core
         run: cargo xtask kani
 
   verus-core:
     name: Verus (verin-core)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       VERUS_Z3_PATH: ${{ github.workspace }}/.tools/verus-x86-linux/z3
     steps:
@@ -335,16 +352,14 @@ jobs:
           fi
           printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
       - name: Pin vstd to match Verus 0.2026.12.06.d8ac11a
-        run: |
-          vstd_pin="0.0.0-2026-12-06-0432"
-          grep --fixed-strings --quiet "version = \"=${vstd_pin}\"" tests/verus_consumer/Cargo.toml
-          cargo update --package vstd --precise "${vstd_pin}"
+        run: cargo update --package vstd --precise "${VSTD_PIN:?}"
       - name: Run Verus proofs on verin-core
         run: cargo xtask verus-core
 
   verus-consumer:
     name: Verus (verus_consumer)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       VERUS_Z3_PATH: ${{ github.workspace }}/.tools/verus-x86-linux/z3
     steps:
