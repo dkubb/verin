@@ -4093,7 +4093,11 @@ mod tests {
                 .unwrap();
             TestRunner::new(cfg())
                 .run(&normal_relative_path_strategy::<UpperRelPathStr>(), |path| {
-                    assert!(path.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
+                    assert!(
+                        path.as_inner()
+                            .split('/')
+                            .all(|seg| seg.chars().all(|c| c.is_ascii_uppercase()))
+                    );
                     Ok(())
                 })
                 .unwrap();
@@ -7141,7 +7145,11 @@ mod proptests {
                     Ok(())
                 }).unwrap();
                 TestRunner::new(cfg()).run(&normal_relative_path_strategy::<UpperRelPathStr>(), |path| {
-                    prop_assert!(path.as_inner().chars().all(|c| c.is_ascii_uppercase() || c == '/'));
+                    prop_assert!(
+                        path.as_inner()
+                            .split('/')
+                            .all(|seg| seg.chars().all(|c| c.is_ascii_uppercase()))
+                    );
                     Ok(())
                 }).unwrap();
                 TestRunner::new(cfg()).run(&normal_relative_path_strategy::<NoSlashRelPathStr>(), |path| {

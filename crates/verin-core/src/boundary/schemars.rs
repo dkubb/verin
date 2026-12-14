@@ -4467,16 +4467,19 @@ mod proptests {
                     (7, uuid_version_schemars::<7>),
                     (8, uuid_version_schemars::<8>),
                 ];
-                let (v, build) = *idx.get_from(&BUILDERS);
-                let val = Value::from(build());
-                let obj = val.as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
-                prop_assert_eq!(obj.get("format"), Some(&Value::from("uuid")));
-                prop_assert_eq!(obj.get("minLength"), Some(&Value::from(36)));
-                prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(36)));
-                let pat = obj.get("pattern").unwrap().as_str().unwrap();
-                let expected_frag = alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]");
-                prop_assert!(pat.contains(&expected_frag));
+                let start = *idx.as_inner();
+                for offset in 0..BUILDERS.len() {
+                    let (v, build) = BUILDERS[(start + offset) % BUILDERS.len()];
+                    let val = Value::from(build());
+                    let obj = val.as_object().unwrap();
+                    prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
+                    prop_assert_eq!(obj.get("format"), Some(&Value::from("uuid")));
+                    prop_assert_eq!(obj.get("minLength"), Some(&Value::from(36)));
+                    prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(36)));
+                    let pat = obj.get("pattern").unwrap().as_str().unwrap();
+                    let expected_frag = alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]");
+                    prop_assert!(pat.contains(&expected_frag));
+                }
             }
         }
     }
@@ -4571,108 +4574,111 @@ mod proptests {
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
+                cases: 8,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn always_terminates_and_removes_sentinel(mode in 0_u8..6_u8) {
-                let mut generator = SchemarsGenerator::default();
-                match mode {
-                    0 => {
-                        let sub = Value::from(generator.subschema_for::<PropNode>());
-                        prop_assert_eq!(&sub["$ref"], &Value::from("#/$defs/PropNode"));
-                        prop_assert_eq!(
-                            &generator.definitions()["PropNode"]["self_ref"]["$ref"],
-                            &Value::from("#/$defs/PropNode")
-                        );
-                        prop_assert_eq!(generator.definitions().len(), 1);
-                    }
-                    1 => {
-                        let root = Value::from(generator.into_root_schema_for::<PropNode>());
-                        prop_assert_eq!(&root["self_ref"]["$ref"], &Value::from("#"));
-                        prop_assert!(root.get("$defs").is_none());
-                    }
-                    2 => {
-                        let direct = Value::from(
-                            <PropDirectSubNode as schemars::JsonSchema>::json_schema(
-                                &mut generator,
-                            ),
-                        );
-                        prop_assert_eq!(&direct["type"], &Value::from("object"));
-                        prop_assert_eq!(
-                            &direct["sub"]["$ref"],
-                            &Value::from("#/$defs/PropDirectSubNode")
-                        );
-                        prop_assert_eq!(
-                            &direct["again"]["$ref"],
-                            &Value::from("#/$defs/PropDirectSubNode")
-                        );
-                        prop_assert_eq!(
-                            &generator.definitions()["PropDirectSubNode"]["type"],
-                            &Value::from("object")
-                        );
-                    }
-                    3 => {
-                        let direct_dummy =
-                            Value::from(<PropNode as schemars::JsonSchema>::json_schema(
-                                &mut generator,
-                            ));
-                        prop_assert_eq!(
-                            &direct_dummy["self_ref"]["$ref"],
-                            &Value::from("#/$defs/PropNode")
-                        );
-                        prop_assert_eq!(
-                            &generator.definitions()["PropNode"]["type"],
-                            &Value::from("object")
-                        );
-                    }
-                    4 => {
-                        let mut inline_gen = schemars::generate::SchemaSettings::default()
-                            .with(|s| s.inline_subschemas = true)
-                            .into_generator();
-                        let inlined = Value::from(
-                            <PropNode as schemars::JsonSchema>::json_schema(&mut inline_gen),
-                        );
-                        prop_assert_eq!(&inlined["self_ref"]["$ref"], &Value::from("#"));
-                    }
-                    _ => {
-                        let mut draft7 =
-                            schemars::generate::SchemaSettings::draft07().into_generator();
-                        drop(draft7.subschema_for::<PropCollidingNever>());
-                        let col = Value::from(
-                            <PropDirectSubNode as schemars::JsonSchema>::json_schema(
-                                &mut draft7,
-                            ),
-                        );
-                        prop_assert_eq!(
-                            &col["sub"]["$ref"],
-                            &Value::from("#/definitions/PropDirectSubNode2")
-                        );
-                        prop_assert_eq!(
-                            &col["again"]["$ref"],
-                            &Value::from("#/definitions/PropDirectSubNode2")
-                        );
-                        prop_assert_eq!(
-                            &draft7.definitions()["PropDirectSubNode"],
-                            &Value::Bool(false)
-                        );
-                        prop_assert_eq!(
-                            &draft7.definitions()["PropDirectSubNode2"]["type"],
-                            &Value::from("object")
-                        );
-                        let mut iso_gen = SchemarsGenerator::default();
-                        drop(iso_gen.subschema_for::<PropCollidingNever>());
-                        drop(iso_gen.subschema_for::<PropNestedProbe>());
-                        prop_assert_eq!(
-                            &iso_gen.definitions()["PropDirectSubNode"],
-                            &Value::Bool(false)
-                        );
-                        prop_assert_eq!(
-                            &iso_gen.definitions()["PropDirectSubNode2"]["type"],
-                            &Value::from("object")
-                        );
+            fn always_terminates_and_removes_sentinel(start_mode in 0_u8..6_u8) {
+                for offset in 0_u8..6_u8 {
+                    let mode = (start_mode + offset) % 6;
+                    let mut generator = SchemarsGenerator::default();
+                    match mode {
+                        0 => {
+                            let sub = Value::from(generator.subschema_for::<PropNode>());
+                            prop_assert_eq!(&sub["$ref"], &Value::from("#/$defs/PropNode"));
+                            prop_assert_eq!(
+                                &generator.definitions()["PropNode"]["self_ref"]["$ref"],
+                                &Value::from("#/$defs/PropNode")
+                            );
+                            prop_assert_eq!(generator.definitions().len(), 1);
+                        }
+                        1 => {
+                            let root = Value::from(generator.into_root_schema_for::<PropNode>());
+                            prop_assert_eq!(&root["self_ref"]["$ref"], &Value::from("#"));
+                            prop_assert!(root.get("$defs").is_none());
+                        }
+                        2 => {
+                            let direct = Value::from(
+                                <PropDirectSubNode as schemars::JsonSchema>::json_schema(
+                                    &mut generator,
+                                ),
+                            );
+                            prop_assert_eq!(&direct["type"], &Value::from("object"));
+                            prop_assert_eq!(
+                                &direct["sub"]["$ref"],
+                                &Value::from("#/$defs/PropDirectSubNode")
+                            );
+                            prop_assert_eq!(
+                                &direct["again"]["$ref"],
+                                &Value::from("#/$defs/PropDirectSubNode")
+                            );
+                            prop_assert_eq!(
+                                &generator.definitions()["PropDirectSubNode"]["type"],
+                                &Value::from("object")
+                            );
+                        }
+                        3 => {
+                            let direct_dummy =
+                                Value::from(<PropNode as schemars::JsonSchema>::json_schema(
+                                    &mut generator,
+                                ));
+                            prop_assert_eq!(
+                                &direct_dummy["self_ref"]["$ref"],
+                                &Value::from("#/$defs/PropNode")
+                            );
+                            prop_assert_eq!(
+                                &generator.definitions()["PropNode"]["type"],
+                                &Value::from("object")
+                            );
+                        }
+                        4 => {
+                            let mut inline_gen = schemars::generate::SchemaSettings::default()
+                                .with(|s| s.inline_subschemas = true)
+                                .into_generator();
+                            let inlined = Value::from(
+                                <PropNode as schemars::JsonSchema>::json_schema(&mut inline_gen),
+                            );
+                            prop_assert_eq!(&inlined["self_ref"]["$ref"], &Value::from("#"));
+                        }
+                        _ => {
+                            let mut draft7 =
+                                schemars::generate::SchemaSettings::draft07().into_generator();
+                            drop(draft7.subschema_for::<PropCollidingNever>());
+                            let col = Value::from(
+                                <PropDirectSubNode as schemars::JsonSchema>::json_schema(
+                                    &mut draft7,
+                                ),
+                            );
+                            prop_assert_eq!(
+                                &col["sub"]["$ref"],
+                                &Value::from("#/definitions/PropDirectSubNode2")
+                            );
+                            prop_assert_eq!(
+                                &col["again"]["$ref"],
+                                &Value::from("#/definitions/PropDirectSubNode2")
+                            );
+                            prop_assert_eq!(
+                                &draft7.definitions()["PropDirectSubNode"],
+                                &Value::Bool(false)
+                            );
+                            prop_assert_eq!(
+                                &draft7.definitions()["PropDirectSubNode2"]["type"],
+                                &Value::from("object")
+                            );
+                            let mut iso_gen = SchemarsGenerator::default();
+                            drop(iso_gen.subschema_for::<PropCollidingNever>());
+                            drop(iso_gen.subschema_for::<PropNestedProbe>());
+                            prop_assert_eq!(
+                                &iso_gen.definitions()["PropDirectSubNode"],
+                                &Value::Bool(false)
+                            );
+                            prop_assert_eq!(
+                                &iso_gen.definitions()["PropDirectSubNode2"]["type"],
+                                &Value::from("object")
+                            );
+                        }
                     }
                 }
             }
@@ -4898,7 +4904,7 @@ mod proptests {
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
+                cases: 8,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
@@ -4909,56 +4915,82 @@ mod proptests {
                 max_opt in proptest::option::of(0_usize..=100_usize),
                 unique in any::<bool>(),
                 flag in any::<bool>(),
-                kind in 0_u8..5_u8,
+                start_kind in 0_u8..5_u8,
             ) {
                 struct OpaqueElem;
                 let max = max_opt.map(|span| min + span);
                 let mut m = Map::new();
                 m.insert(String::from("type"), Value::from("integer"));
                 let int_schema = JsonSchemaVal::from(m);
-                let (val, item_schema, injective) = match kind {
-                    0 => (
-                        Value::from(domain_seq_schemars::<u16>(min, max, unique, int_schema.clone())),
-                        int_schema,
-                        true,
-                    ),
-                    1 => (
-                        Value::from(domain_seq_schemars::<String>(min, max, unique, int_schema.clone())),
-                        int_schema,
-                        true,
-                    ),
-                    2 => (
-                        Value::from(domain_seq_schemars::<bool>(min, max, unique, int_schema.clone())),
-                        int_schema,
-                        true,
-                    ),
-                    3 => (
-                        Value::from(domain_seq_schemars::<Option<Option<u8>>>(
-                            min,
-                            max,
-                            unique,
+                for offset in 0_u8..5_u8 {
+                    let kind = (start_kind + offset) % 5;
+                    let (val, item_schema, injective) = match kind {
+                        0 => (
+                            Value::from(domain_seq_schemars::<u16>(
+                                min,
+                                max,
+                                unique,
+                                int_schema.clone(),
+                            )),
                             int_schema.clone(),
-                        )),
-                        int_schema,
-                        false,
-                    ),
-                    _ => {
-                        let s = JsonSchemaVal::from(flag);
-                        (
-                            Value::from(domain_seq_schemars::<OpaqueElem>(min, max, unique, s.clone())),
-                            s,
+                            true,
+                        ),
+                        1 => (
+                            Value::from(domain_seq_schemars::<String>(
+                                min,
+                                max,
+                                unique,
+                                int_schema.clone(),
+                            )),
+                            int_schema.clone(),
+                            true,
+                        ),
+                        2 => (
+                            Value::from(domain_seq_schemars::<bool>(
+                                min,
+                                max,
+                                unique,
+                                int_schema.clone(),
+                            )),
+                            int_schema.clone(),
+                            true,
+                        ),
+                        3 => (
+                            Value::from(domain_seq_schemars::<Option<Option<u8>>>(
+                                min,
+                                max,
+                                unique,
+                                int_schema.clone(),
+                            )),
+                            int_schema.clone(),
                             false,
-                        )
-                    }
-                };
-                let obj = val.as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
-                prop_assert_eq!(obj.get("minItems"), Some(&Value::from(u32::try_from(min).unwrap())));
-                let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
-                let expected_unique = (unique && injective).then(|| Value::from(true));
-                prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
-                prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
-                prop_assert_eq!(obj.get("items"), Some(&Value::from(item_schema)));
+                        ),
+                        _ => {
+                            let s = JsonSchemaVal::from(flag);
+                            (
+                                Value::from(domain_seq_schemars::<OpaqueElem>(
+                                    min,
+                                    max,
+                                    unique,
+                                    s.clone(),
+                                )),
+                                s,
+                                false,
+                            )
+                        }
+                    };
+                    let obj = val.as_object().unwrap();
+                    prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
+                    prop_assert_eq!(
+                        obj.get("minItems"),
+                        Some(&Value::from(u32::try_from(min).unwrap()))
+                    );
+                    let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
+                    let expected_unique = (unique && injective).then(|| Value::from(true));
+                    prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
+                    prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
+                    prop_assert_eq!(obj.get("items"), Some(&Value::from(item_schema)));
+                }
             }
         }
     }
@@ -5913,15 +5945,12 @@ mod proptests {
             })]
 
             #[test]
-            fn distinct_types_always_yield_distinct_ids(pick in 0u8..2u8) {
+            fn distinct_types_always_yield_distinct_ids(_pick in 0u8..2u8) {
                 let id_u8 = type_schema_id::<u8>();
                 let id_u16 = type_schema_id::<u16>();
                 prop_assert_ne!(id_u8.as_ref(), id_u16.as_ref());
-                if pick == 0 {
-                    prop_assert!(id_u8.contains("u8#TypeId"));
-                } else {
-                    prop_assert!(id_u16.contains("u16#TypeId"));
-                }
+                prop_assert!(id_u8.contains("u8#TypeId"));
+                prop_assert!(id_u16.contains("u16#TypeId"));
             }
         }
     }
