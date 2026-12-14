@@ -5865,6 +5865,27 @@ mod tests {
                 alloc::vec![(false, 0), (true, 0)]
             );
         }
+
+        #[test]
+        fn transitions_to_item_shrinking_when_del_cursor_exhausted() {
+            let mut cursor_tree = super::super::DistinctVecTree::new(
+                alloc::vec![
+                    alloc::boxed::Box::new(proptest::num::u16::BinarySearch::new(10)),
+                    alloc::boxed::Box::new(proptest::num::u16::BinarySearch::new(20)),
+                ],
+                0,
+                alloc::boxed::Box::new(super::super::all_distinct_ord),
+            );
+            assert!(proptest::strategy::ValueTree::simplify(&mut cursor_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![20]);
+            assert!(proptest::strategy::ValueTree::complicate(&mut cursor_tree));
+            assert!(proptest::strategy::ValueTree::simplify(&mut cursor_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![10]);
+            assert!(proptest::strategy::ValueTree::complicate(&mut cursor_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![10, 20]);
+            assert!(proptest::strategy::ValueTree::simplify(&mut cursor_tree));
+            assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![5, 20]);
+        }
     }
 
     mod vec_distinct_by_domain_strategy {
