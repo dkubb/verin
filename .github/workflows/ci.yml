@@ -260,6 +260,7 @@ jobs:
   kani:
     name: Kani CBMC (Float, Duration, UUID Proofs)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -333,6 +334,11 @@ jobs:
               unzip -q "${tmp}/verus.zip" -d .tools
           fi
           printf '%s\n' "${PWD}/.tools/verus-x86-linux" >> "${GITHUB_PATH:?}"
+      - name: Pin vstd to match Verus 0.2026.12.06.d8ac11a
+        run: |
+          vstd_pin="0.0.0-2026-12-06-0432"
+          grep --fixed-strings --quiet "version = \"=${vstd_pin}\"" tests/verus_consumer/Cargo.toml
+          cargo update --package vstd --precise "${vstd_pin}"
       - name: Run Verus proofs on verin-core
         run: cargo xtask verus-core
 
