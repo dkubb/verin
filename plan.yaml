@@ -118,7 +118,7 @@ tasks:
     - L63  | Generated names and proof consumers | A nested proof in a match scrutinee can erase the guarded pattern.
 
     Acceptance: All 8 verus! parser, loop-tail, and proof-erasure regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E1
@@ -135,7 +135,7 @@ tasks:
     - L107 | Macros and construction | A permitted derive imported as Default or Deserialize is rejected by its alias.
 
     Acceptance: All 7 proof-collision and derive-alias regressions pass in plain Rust and Verus; full gates + 100% 4-axis coverage + RTI pass.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E2
