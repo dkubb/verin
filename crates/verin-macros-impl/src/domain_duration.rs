@@ -334,11 +334,18 @@ pub fn expand_duration_domain_with_emit(
         emit_duration_arbitrary(name, arb_min, arb_max)
     };
 
+    let is_deprecated = crate::has_deprecated_attr(attrs);
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+    let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
+
+    let val_mask_ident = syn::Ident::new("__verin_val", proc_macro2::Span::call_site());
+    let val_mask = crate::emit_local_masks(&[&val_mask_ident]);
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_val| __verin_val };
     let carrier_check = quote! {
         const _: () = {
-            #[allow(dead_code)]
-            fn __verin_val() {}
+            #val_mask
             #[allow(clippy::implicit_return)]
             const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
         };
@@ -354,6 +361,7 @@ pub fn expand_duration_domain_with_emit(
 
         #err_def
 
+        #allow_dep
         const _: () = {
             #local_masks
 

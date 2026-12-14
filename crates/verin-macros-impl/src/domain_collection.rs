@@ -189,6 +189,8 @@ pub fn expand_collection_domain_with_emit(
                     &max_rt,
                 )
             };
+            let is_deprecated = crate::has_deprecated_attr(attrs);
+            let allow_dep = crate::deprecated_allow_attr(is_deprecated);
             let lt = &generics.lt_token;
             let params = &generics.params;
             let gt = &generics.gt_token;
@@ -197,6 +199,7 @@ pub fn expand_collection_domain_with_emit(
                 #[repr(transparent)]
                 #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
+                #allow_dep
                 const _: () = {
                     #self_alias_def
                     type #err_alias = #err_name;
@@ -265,6 +268,9 @@ pub fn expand_collection_domain_with_emit(
             } else {
                 (plain_struct_and_impl, TokenStream::new())
             };
+            let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+            let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+            let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
             quote! {
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
 
@@ -282,6 +288,7 @@ pub fn expand_collection_domain_with_emit(
                 #struct_and_impl
                 #verus_block
 
+                #allow_dep
                 const _: () = {
                     #self_alias_def
                     type #err_alias = #err_name;
@@ -417,6 +424,7 @@ fn build_distinct_tokens(
     elem_ty: &Type,
     distinct: &VecDistinct,
     emit: &crate::EmitControls,
+    allow_dep: &TokenStream,
     fmt_var: &Ident,
     index_var: &Ident,
     helper_items: &mut Vec<TokenStream>,
@@ -471,6 +479,7 @@ fn build_distinct_tokens(
                 #[allow(clippy::exhaustive_structs)]
                 #vis struct #checker_ident;
 
+                #allow_dep
                 const _: () = {
                     #self_alias_def
 
@@ -623,24 +632,29 @@ fn expand_vec_domain(
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
 
+    let is_deprecated = crate::has_deprecated_attr(attrs);
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     if collapsed_distinct {
         if let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
             let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
             let mut key_reserved = reserved.clone();
             crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
-            let check_fn =
-                crate::fresh_hygienic_ident("__verin_check_distinct_by_proj", &key_reserved);
             let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
             let items_mask = crate::emit_local_masks(&[&items_var]);
             helper_items.push(quote! {
+                #allow_dep
                 const _: () = {
+                    #self_alias_def
                     #items_mask
 
-                    #[allow(dead_code)]
-                    fn #check_fn #impl_generics (#items_var: &[#elem_ty])
-                    #struct_where
+                    impl #impl_generics ::verin::__private::CheckValueFields
+                        for #self_ref #ty_generics #struct_where
                     {
-                        let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
+                        fn __verin_check_fields() {
+                            let _: fn(&[#elem_ty]) = |#items_var: &[#elem_ty]| {
+                                let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
+                            };
+                        }
                     }
                 };
             });
@@ -678,6 +692,7 @@ fn expand_vec_domain(
                         elem_ty,
                         d,
                         emit,
+                        &allow_dep,
                         &fmt_var,
                         &index_var,
                         &mut helper_items,
@@ -721,6 +736,7 @@ fn expand_vec_domain(
                 elem_ty,
                 d,
                 emit,
+                &allow_dep,
                 &fmt_var,
                 &index_var,
                 &mut helper_items,
@@ -854,6 +870,7 @@ fn expand_vec_domain(
         #[repr(transparent)]
         #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
 
+        #allow_dep
         const _: () = {
             #self_alias_def
             type #err_alias = #err_name;
@@ -931,6 +948,9 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
+    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+    let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
     quote! {
         #(#gates)*
         #(#helper_items)*
@@ -939,6 +959,7 @@ fn expand_vec_domain(
         #struct_and_impl
         #verus_block
 
+        #allow_dep
         const _: () = {
             #self_alias_def
             type #err_alias = #err_name;

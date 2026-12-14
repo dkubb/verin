@@ -3059,3 +3059,355 @@ mod s16_e3_derive_alias_hygiene {
         assert_eq!(AliasedSet::parse("Good").unwrap(), AliasedSet::Good);
     }
 }
+
+/// All Verin macro families must compile cleanly under strict consumer
+/// `#[forbid(dead_code, non_snake_case, non_camel_case_types)]` lint policies (`L100`).
+#[forbid(dead_code, non_snake_case, non_camel_case_types)]
+mod forbid_lint_policy {
+    use core::time::Duration;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(1..=20)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WideA(u16);
+
+    #[verin::domain(1..=30)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct WideB(u16);
+
+    #[verin::domain(1..=10, widens_to(WideA, WideB))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Narrow(u16);
+
+    #[verin::domain(10ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Timeout(Duration);
+
+    #[verin::domain(bytes(1..=8), borrowed = SmallStrRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SmallStr(String);
+
+    const fn key_u8(val: &u8) -> &u8 {
+        val
+    }
+
+    #[verin::domain(len(0..=1), distinct_by(key_u8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TinyUnique(Vec<u8>);
+
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SmallMap(BTreeMap<u8, u8>);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        #[verin(wire = "a")]
+        Alpha,
+        Beta,
+    }
+
+    #[verin::model]
+    #[verin::check(Ordered, "lo <= hi", exec = Self::is_ordered)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BoundedModel {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    impl BoundedModel {
+        #[allow(clippy::trivially_copy_pass_by_ref)]
+        const fn is_ordered(lo: &u8, hi: &u8) -> bool {
+            *lo <= *hi
+        }
+    }
+
+    #[test]
+    fn all_macro_families_compile_and_run_under_forbid_lints() {
+        let narrow = Narrow::try_new(5).unwrap();
+        let wide_a: WideA = narrow.widen();
+        let wide_b: WideB = narrow.widen();
+        assert_eq!(*wide_a.as_inner(), 5);
+        assert_eq!(*wide_b.as_inner(), 5);
+        assert_eq!(*narrow.widen_to_wide_a().as_inner(), 5);
+        assert_eq!(*narrow.widen_to_wide_b().as_inner(), 5);
+        assert_eq!(Timeout::try_new(Duration::from_millis(50)).unwrap().as_inner().as_millis(), 50);
+        let text = SmallStr::try_new("ok".to_owned()).unwrap();
+        assert_eq!(text.as_domain_ref().as_str(), "ok");
+        assert_eq!(SmallStrRef::try_new("hi").unwrap().as_str(), "hi");
+        assert_eq!(TinyUnique::try_new(vec![1]).unwrap().as_inner(), &[1]);
+        assert_eq!(SmallMap::try_new([(1, 2)].into_iter().collect()).unwrap().len(), 1);
+        assert_eq!(Kind::parse("a").unwrap(), Kind::Alpha);
+        assert_eq!(Kind::Beta.as_str(), "Beta");
+        let model = BoundedModel::try_new(2, 5).unwrap();
+        assert_eq!((*model.lo(), *model.hi()), (2, 5));
+        assert_eq!(model.into_parts(), (2, 5));
+    }
+}
+
+/// `#[derive(verin::Value)]` must bound stored field types rather than unstored
+/// generic family, predicate, or marker parameters (`L113`).
+mod value_derive_stored_fields {
+    use core::cell::Cell;
+    use core::marker::PhantomData;
+    use core::num::NonZeroU8;
+
+    trait Family {
+        type Elem;
+    }
+
+    struct NonValueFamily(#[allow(dead_code)] Cell<u8>);
+
+    impl Family for NonValueFamily {
+        type Elem = NonZeroU8;
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct FamilyBox<F: Family>(Vec<F::Elem>);
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    enum FamilyEnum<F: Family> {
+        Empty,
+        Items(Vec<F::Elem>),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct RefinedWrapper<P>(verin::Refined<u8, P>);
+
+    #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+    struct MarkerTagged<M>(u8, PhantomData<M>);
+
+    fn require_value<T: verin::Value>(_: &T) {}
+
+    #[test]
+    fn projected_refined_and_phantom_generic_carriers_implement_value() {
+        let nz = NonZeroU8::new(3).unwrap();
+        require_value(&FamilyBox::<NonValueFamily>(vec![nz]));
+        require_value(&FamilyEnum::<NonValueFamily>::Empty);
+        require_value(&FamilyEnum::<NonValueFamily>::Items(vec![nz]));
+        let refined = verin::Refined::<u8, verin::AtLeast<1>>::try_new(4).unwrap();
+        require_value(&RefinedWrapper(refined));
+        require_value(&MarkerTagged::<NonValueFamily>(9, PhantomData));
+    }
+}
+
+/// Redundant `non_empty` pruned after a positive-length or path predicate must
+/// not reserve the `Empty` variant name against `predicate(Empty)` (`L114`).
+mod pruned_empty_custom_predicate {
+    pub struct Empty;
+    impl verin::Predicate<str> for Empty {
+        type Error = &'static str;
+        fn check(value: &str) -> Result<(), Self::Error> {
+            if value == "void" { Err("must not be void") } else { Ok(()) }
+        }
+    }
+
+    #[verin::domain(bytes(1..=4), non_empty, predicate(Empty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BytesPruned(String);
+
+    #[verin::domain(chars(1..=4), non_empty, predicate(Empty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct CharsPruned(String);
+
+    #[verin::domain(bytes(2 | 4), non_empty, predicate(Empty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct EitherPruned(String);
+
+    #[verin::domain(printable_line, bytes(1..=4), non_empty, predicate(Empty))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LatePruned(String);
+
+    #[test]
+    fn pruned_non_empty_allows_custom_empty_predicate_with_exhaustive_error_match() {
+        let bytes_msg = match BytesPruned::try_new("void".to_owned()).unwrap_err() {
+            BytesPrunedError::Empty(msg) => Some(msg),
+            BytesPrunedError::ByteLen { .. } => None,
+        };
+        assert_eq!(bytes_msg, Some("must not be void"));
+        let chars_msg = match CharsPruned::try_new("void".to_owned()).unwrap_err() {
+            CharsPrunedError::Empty(msg) => Some(msg),
+            CharsPrunedError::CharLen { .. } => None,
+        };
+        assert_eq!(chars_msg, Some("must not be void"));
+        let either_msg = match EitherPruned::try_new("void".to_owned()).unwrap_err() {
+            EitherPrunedError::Empty(msg) => Some(msg),
+            EitherPrunedError::ByteLen { .. } => None,
+        };
+        assert_eq!(either_msg, Some("must not be void"));
+        let late_msg = match LatePruned::try_new("void".to_owned()).unwrap_err() {
+            LatePrunedError::Empty(msg) => Some(msg),
+            LatePrunedError::InvalidChar { .. } | LatePrunedError::ByteLen { .. } => None,
+        };
+        assert_eq!(late_msg, Some("must not be void"));
+        assert_eq!(BytesPruned::try_new("ok".to_owned()).unwrap().as_str(), "ok");
+    }
+}
+
+/// Unused `#[deprecated]` declarations across every Verin macro family must
+/// compile cleanly under `#[deny(deprecated)]` while non-deprecated items emit
+/// zero `#[allow(deprecated)]` overrides (`#[forbid(deprecated)]`) (`L115`).
+#[deny(deprecated)]
+mod unused_deprecated_declarations {
+    use core::time::Duration;
+    use std::collections::BTreeMap;
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PaymentMethod {
+        Card,
+        #[deprecated(note = "legacy")]
+        Legacy,
+        #[deprecated(note = "legacy wire")]
+        #[verin(wire = "old_wire")]
+        LegacyWire,
+    }
+
+    #[deprecated(note = "use NewStatus")]
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OldStatus {
+        Open,
+        Closed,
+    }
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActiveWide(u16);
+
+    #[verin::domain(1..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActiveWider(u16);
+
+    #[deprecated(note = "old int")]
+    #[verin::domain(1..=10, widens_to(ActiveWide, ActiveWider))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OldInt(u16);
+
+    #[deprecated(note = "old str")]
+    #[verin::domain(bytes(1..=8), borrowed = OldStrRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldStr(String);
+
+    #[deprecated(note = "old dur")]
+    #[verin::domain(10ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OldDur(Duration);
+
+    #[deprecated(note = "old float")]
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct OldFloat(f64);
+
+    #[deprecated(note = "old finite")]
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct OldFinite(f64);
+
+    #[cfg(feature = "decimal")]
+    #[deprecated(note = "old dec")]
+    #[verin::domain(max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OldDec(rust_decimal::Decimal);
+
+    #[cfg(feature = "url")]
+    #[deprecated(note = "old url")]
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldUrl(url::Url);
+
+    #[cfg(feature = "uuid")]
+    #[deprecated(note = "old uuid")]
+    #[verin::domain(uuid_v4)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct OldUuid(uuid::Uuid);
+
+    const fn dep_key(val: &u8) -> &u8 {
+        val
+    }
+
+    #[deprecated(note = "old vec")]
+    #[verin::domain(len(1..=4), distinct_by(dep_key))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldVec(Vec<u8>);
+
+    #[deprecated(note = "old map")]
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldMap(BTreeMap<u8, u8>);
+
+    #[deprecated(note = "old model")]
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldCompositeModel {
+        id: u8,
+    }
+
+    #[deprecated(note = "old checked")]
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OldCheckedModel {
+        #[verin(1..=10)]
+        id: u8,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ActiveModelWithDeprecatedField {
+        id: u8,
+        #[deprecated(note = "legacy field")]
+        legacy_code: u8,
+    }
+
+    #[deprecated(note = "old value struct")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    pub struct OldValueStruct(u8);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    pub enum ActiveValueWithDeprecatedVariant {
+        Active,
+        #[deprecated(note = "old variant")]
+        Legacy(u8),
+    }
+
+    #[forbid(deprecated)]
+    mod non_deprecated_forbid_control {
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct CleanNum(u8);
+
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum CleanSet {
+            Only,
+        }
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct CleanModel {
+            #[verin(1..=10)]
+            x: u8,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+        pub struct CleanVal(u8);
+
+        pub fn exercise() {
+            assert_eq!(*CleanNum::try_new(2).unwrap().as_inner(), 2);
+            assert_eq!(CleanSet::Only.as_str(), "Only");
+            assert_eq!(*CleanModel::try_new(3).unwrap().x(), 3);
+            let _ = CleanVal(1);
+        }
+    }
+
+    #[test]
+    fn unused_deprecated_declarations_compile_under_deny_deprecated() {
+        assert_eq!(PaymentMethod::Card.as_str(), "Card");
+        let m = ActiveModelWithDeprecatedField::new(7, 0);
+        assert_eq!(*m.id(), 7);
+        let _ = ActiveValueWithDeprecatedVariant::Active;
+        non_deprecated_forbid_control::exercise();
+    }
+}

@@ -98,6 +98,7 @@ impl_value_primitives!(
     String,
 );
 
+impl<T: ?Sized> Value for PhantomData<T> {}
 impl<T: Value + ?Sized> Value for &T {}
 impl<T: Value> Value for [T] {}
 impl<T: Value, const N: usize> Value for [T; N] {}

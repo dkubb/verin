@@ -265,6 +265,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! {}
     };
 
+    let is_deprecated = crate::has_deprecated_attr(&item_enum.attrs)
+        || item_enum.variants.iter().any(|v| crate::has_deprecated_attr(&v.attrs));
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+    let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
             #item_enum
@@ -275,6 +281,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #item_enum
             }
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -476,8 +483,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             };
         }
 
+        #allow_dep
         impl ::verin::Value for #name {}
 
+        #allow_dep
         const _: () = {
             #local_masks
 
@@ -889,6 +898,32 @@ mod tests {
             assert!(!utf8_out.contains("assert (__verin_sa ["));
             #[cfg(feature = "serde")]
             assert!(utf8_out.contains("4usize"));
+
+            let dep_enum = expand(
+                &quote!(),
+                quote!(
+                    #[deprecated]
+                    pub enum DepSet {
+                        A,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(dep_enum.contains("# [allow (deprecated)]"));
+            let dep_var = expand(
+                &quote!(),
+                quote!(
+                    pub enum DepVarSet {
+                        A,
+                        #[deprecated]
+                        Old,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(dep_var.contains("# [allow (deprecated)]"));
 
             // Separate trait (`VerusClosedSet`) vs inherent (`impl #name`) ownership across
             // all 6 visibilities, opt-in `spec_wire_bytes`, and normal/raw/colliding variants (L199).
@@ -1475,6 +1510,21 @@ mod proptests {
                 let coll_inherent = extract_impl_bodies(&wire_coll_out, &inherent_hdr);
                 prop_assert!(!coll_inherent.iter().any(|b| b.contains("spec fn spec_wire_bytes")));
                 prop_assert!(!wire_coll_out.contains("r#verin"));
+
+                let dep_enum = expand(
+                    &quote!(),
+                    quote!(#[deprecated] pub enum #name { A }),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(dep_enum.contains("# [allow (deprecated)]"));
+                let dep_var = expand(
+                    &quote!(),
+                    quote!(pub enum #name { A, #[deprecated] Old }),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(dep_var.contains("# [allow (deprecated)]"));
             }
 
             #[test]

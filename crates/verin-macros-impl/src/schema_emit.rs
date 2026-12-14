@@ -45,7 +45,7 @@ fn emit_json_schema_impl_with_generics(
         TokenStream::new()
     };
     let (shadow_fn, param_pat) = match gen_param {
-        Some(p) => (quote! { #[allow(dead_code)] fn #p() {} }, quote! { #p }),
+        Some(p) => (crate::emit_local_masks(&[p]), quote! { #p }),
         None => (TokenStream::new(), quote! { _ }),
     };
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
@@ -793,12 +793,14 @@ pub fn emit_model_arbitrary(
         combined_pat = quote! { (#combined_pat, #arg) };
         args.push(arg);
     }
+    let arg_refs: Vec<&Ident> = args.iter().collect();
+    let arg_masks = crate::emit_local_masks(&arg_refs);
     let mapped_strat = if is_infallible {
         quote! {
             ::verin::__private::proptest::strategy::Strategy::prop_map(
                 #combined_strat,
                 {
-                    #(#[allow(dead_code)] fn #args() {})*
+                    #arg_masks
                     |#combined_pat| Self::new(#(#args),*)
                 },
             )
@@ -809,7 +811,7 @@ pub fn emit_model_arbitrary(
                 #combined_strat,
                 "admissible model",
                 {
-                    #(#[allow(dead_code)] fn #args() {})*
+                    #arg_masks
                     |#combined_pat| ::core::result::Result::ok(Self::try_new(#(#args),*))
                 },
             )

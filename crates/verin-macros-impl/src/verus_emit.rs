@@ -393,7 +393,7 @@ pub(crate) fn plan_widen_helper_names(targets: &[Type]) -> Vec<Option<Ident>> {
         .collect()
 }
 
-fn pascal_to_snake(name: &str) -> String {
+pub(crate) fn pascal_to_snake(name: &str) -> String {
     let mut out = String::new();
     for (idx, ch) in name.chars().enumerate() {
         if ch.is_ascii_uppercase() {
@@ -701,6 +701,8 @@ pub fn emit_numeric_verus(
         | NumericConstraint::AtMost(_) => quote! {},
     };
 
+    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
     let extra_plain_verus_companion = {
         let multi_widen = if widens_to.len() > 1 {
             let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
@@ -734,6 +736,7 @@ pub fn emit_numeric_verus(
         } else {
             let companion_masks = crate::emit_local_masks(&[&arr_var]);
             quote! {
+                #allow_dep
                 const _: () = {
                     #companion_masks
 
@@ -746,7 +749,6 @@ pub fn emit_numeric_verus(
         }
     };
 
-    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let verified_clone_impl = if emit_verified_clone {
         quote! {
@@ -865,6 +867,7 @@ pub fn emit_numeric_verus(
 
             #ex_err_spec
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -1347,6 +1350,13 @@ pub fn emit_model_verus(
 
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
+    let allow_dep = crate::deprecated_allow_attr(
+        crate::has_deprecated_attr(struct_attrs)
+            || clean_fields.iter().any(|f| {
+                syn::parse::Parser::parse2(syn::Field::parse_named, f.clone())
+                    .is_ok_and(|sf| crate::has_deprecated_attr(&sf.attrs))
+            }),
+    );
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let open_vis = open_spec_vis(vis);
     let spec_vis = if emit_verified_clone {
@@ -1626,6 +1636,7 @@ pub fn emit_model_verus(
 
             #ex_err_spec
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -1943,6 +1954,13 @@ pub fn emit_composite_model_verus(
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
+    let allow_dep = crate::deprecated_allow_attr(
+        crate::has_deprecated_attr(struct_attrs)
+            || clean_fields.iter().any(|f| {
+                syn::parse::Parser::parse2(syn::Field::parse_named, f.clone())
+                    .is_ok_and(|sf| crate::has_deprecated_attr(&sf.attrs))
+            }),
+    );
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
@@ -2035,6 +2053,7 @@ pub fn emit_composite_model_verus(
                 }
             }
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -2117,6 +2136,7 @@ pub fn emit_str_verus(
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
     let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let inner_pred_ty = match post_pred_ty {
         Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
@@ -2330,6 +2350,7 @@ pub fn emit_str_verus(
             #ex_err_spec
             #ex_ref_err_spec
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #[allow(unused_imports)]
@@ -2452,6 +2473,7 @@ pub fn emit_vec_verus(
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
     let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
@@ -2841,6 +2863,7 @@ pub fn emit_vec_verus(
 
             #ex_err_spec
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -2945,6 +2968,7 @@ pub fn emit_map_verus(
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
     let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let min_const = min.const_usize_arg(name);
     let max_const = max.const_usize_arg(name);
@@ -3039,6 +3063,7 @@ pub fn emit_map_verus(
 
             #ex_err_spec
 
+            #allow_dep
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -4064,6 +4089,34 @@ mod tests {
             assert!(multi.contains("spec_producer"));
             assert!(multi.contains("spec_seq"));
             assert!(multi.contains("impl :: core :: clone :: Clone for EventId"));
+
+            let dep_attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[deprecated])];
+            let dep_struct = emit_composite_model_verus(
+                &vis,
+                &name,
+                &dep_attrs,
+                &[quote!(producer: ProducerId)],
+                &[format_ident!("producer")],
+                &[syn::parse_quote!(ProducerId)],
+                &seal,
+                &quote!(ProducerId),
+                &quote!(self.producer),
+            )
+            .to_string();
+            assert!(dep_struct.contains("# [allow (deprecated)]"));
+            let dep_field = emit_composite_model_verus(
+                &vis,
+                &name,
+                &[],
+                &[quote!(#[deprecated] producer: ProducerId)],
+                &[format_ident!("producer")],
+                &[syn::parse_quote!(ProducerId)],
+                &seal,
+                &quote!(ProducerId),
+                &quote!(self.producer),
+            )
+            .to_string();
+            assert!(dep_field.contains("# [allow (deprecated)]"));
         }
     }
 
@@ -4181,6 +4234,41 @@ mod tests {
             .to_string();
             assert!(req_out.contains("key_obeys_cmp_spec :: < u8 > ()"));
             assert!(req_out.contains("group_btree_axioms"));
+
+            let dep_struct_attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[deprecated])];
+            let dep_struct_out = emit_model_verus(
+                &vis,
+                &name,
+                &dep_struct_attrs,
+                &clean1,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(dep_struct_out.contains("# [allow (deprecated)]"));
+            let dep_field_clean = [quote!(#[deprecated] start: usize)];
+            let dep_field_out = emit_model_verus(
+                &vis,
+                &name,
+                &[],
+                &dep_field_clean,
+                std::slice::from_ref(&f1),
+                std::slice::from_ref(&usize_ty),
+                &seal_ident,
+                &err_name,
+                &field_checks,
+                &[],
+                &quote!(usize),
+                &quote!(self.start),
+            )
+            .to_string();
+            assert!(dep_field_out.contains("# [allow (deprecated)]"));
 
             let multi_out = emit_model_verus(
                 &vis,
@@ -5761,6 +5849,34 @@ mod proptests {
                 let clone_hdr = format!("impl :: core :: clone :: Clone for {name}");
                 prop_assert_eq!(single.contains(&clone_hdr), !is_copy);
                 prop_assert_eq!(multi.contains(&clone_hdr), !is_copy);
+
+                let dep_attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[deprecated])];
+                let dep_struct = emit_composite_model_verus(
+                    &vis,
+                    &name,
+                    &dep_attrs,
+                    &[quote!(#f_a: ProducerId)],
+                    std::slice::from_ref(&f_a),
+                    &[syn::parse_quote!(ProducerId)],
+                    &seal,
+                    &quote!(ProducerId),
+                    &quote!(self.#f_a),
+                )
+                .to_string();
+                prop_assert!(dep_struct.contains("# [allow (deprecated)]"));
+                let dep_field = emit_composite_model_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &[quote!(#[deprecated] #f_a: ProducerId)],
+                    std::slice::from_ref(&f_a),
+                    &[syn::parse_quote!(ProducerId)],
+                    &seal,
+                    &quote!(ProducerId),
+                    &quote!(self.#f_a),
+                )
+                .to_string();
+                prop_assert!(dep_field.contains("# [allow (deprecated)]"));
             }
         }
     }
@@ -5863,6 +5979,41 @@ mod proptests {
                 prop_assert!(s_out.contains("open spec fn spec_invariant"));
                 prop_assert!(s_out.contains("spec fn __verin_spec_err_tag"));
                 prop_assert!(s_out.contains("spec fn __verin_spec_expected_err_tags"));
+
+                let dep_attrs: Vec<syn::Attribute> = vec![syn::parse_quote!(#[deprecated])];
+                let dep_struct_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &dep_attrs,
+                    &clean1,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &field_checks,
+                    &[],
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(dep_struct_out.contains("# [allow (deprecated)]"));
+                let dep_field_clean = [quote!(#[deprecated] #f1: usize)];
+                let dep_field_out = emit_model_verus(
+                    &vis,
+                    &name,
+                    &[],
+                    &dep_field_clean,
+                    std::slice::from_ref(&f1),
+                    std::slice::from_ref(&usize_ty),
+                    &seal_ident,
+                    &err_name,
+                    &field_checks,
+                    &[],
+                    &quote!(usize),
+                    &quote!(self.#f1),
+                )
+                .to_string();
+                prop_assert!(dep_field_out.contains("# [allow (deprecated)]"));
 
                 // All 4 collision combinations across visibility kinds emit each forwarding
                 // shim iff its own name is free (L198).

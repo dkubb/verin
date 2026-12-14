@@ -162,7 +162,6 @@ pub(crate) fn emit_refined_serde_with_generics(
             let assert_fn = crate::fresh_hygienic_ident("__verin_assert_wire_elem", &reserved);
             let assert_t = crate::fresh_hygienic_ident("__VerinWireElem", &reserved);
             quote! {
-                #[allow(dead_code)]
                 const fn #assert_fn<#assert_t: ::verin::WireInjective + ?::core::marker::Sized>() {}
                 const _: () = #assert_fn::<#elem_ty>();
             }

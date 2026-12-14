@@ -996,6 +996,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let f_var = crate::fresh_hygienic_ident("__verin_fmt", &plain_reserved);
     let inner_var = crate::fresh_hygienic_ident("__verin_inner", &plain_reserved);
 
+    let mut any_deprecated_field = false;
     for (idx, (ident, field)) in
         named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))).enumerate()
     {
@@ -1067,15 +1068,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 kept_attrs.push(attr.clone());
             }
         }
+        if crate::has_deprecated_attr(&kept_attrs) {
+            any_deprecated_field = true;
+        }
 
         let clean = quote! {
             #(#kept_attrs)*
             #ident: #resolved_ty
         };
 
+        let field_dep_attrs = crate::extract_deprecated_attrs(&kept_attrs);
         let getter_doc = format!("Borrow the validated `{ident}` field.");
         getters.push(quote! {
             #[doc = #getter_doc]
+            #(#field_dep_attrs)*
             #[inline]
             #[must_use]
             #vis const fn #ident(&self) -> &#resolved_ty {
@@ -1374,22 +1380,32 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             pred_ty: f.pred_ty.clone(),
         })
         .collect();
-    let serde_impls =
-        emit.serde.apply(emit_model_serde(name, &serde_fields, has_date_fields, is_composite));
+    let is_deprecated = crate::has_deprecated_attr(&struct_attrs) || any_deprecated_field;
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let serde_impls = crate::wrap_deprecated_allow(
+        is_deprecated,
+        emit.serde.apply(emit_model_serde(name, &serde_fields, has_date_fields, is_composite)),
+    );
     #[cfg(feature = "schemars")]
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
-        emit.schemars.apply(quote! {
-            const _: () = {
-                #(#outer_schema_defs)*
-                #raw_schema_impls
-            };
-        })
+        crate::wrap_deprecated_allow(
+            is_deprecated,
+            emit.schemars.apply(quote! {
+                const _: () = {
+                    #(#outer_schema_defs)*
+                    #raw_schema_impls
+                };
+            }),
+        )
     };
     #[cfg(not(feature = "schemars"))]
     let schema_impls = {
         let _ = (&outer_schema_defs, &schema_fields, &gen_param);
-        emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields))
+        crate::wrap_deprecated_allow(
+            is_deprecated,
+            emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields)),
+        )
     };
     let arb_impls = if no_proptest {
         TokenStream::new()
@@ -1399,7 +1415,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             .iter()
             .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
             .collect();
-        emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite)
+        crate::wrap_deprecated_allow(
+            is_deprecated,
+            emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite),
+        )
     };
 
     let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
@@ -1422,6 +1441,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             &into_parts_body,
         );
         return Ok(quote! {
+            #allow_dep
             const _: () = {
                 fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
                 fn #assert_fields_fn() {
@@ -1441,6 +1461,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #seal_ident: ::verin::__private::ModelSeal,
                 }
 
+                #allow_dep
                 const _: () = {
                     #(#outer_field_defs)*
 
@@ -1542,6 +1563,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #seal_ident: #plain_seal_ty,
                 }
 
+                #allow_dep
                 const _: () = {
                     #(#outer_field_defs)*
                     #(#outer_check_defs)*
@@ -1649,6 +1671,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #seal_ident: #seal_ty,
             }
 
+            #allow_dep
             const _: () = {
                 #(#outer_field_defs)*
                 #(#outer_check_defs)*
@@ -1743,6 +1766,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     };
 
     let try_new_all_block = quote! {
+        #allow_dep
         const _: () = {
             #(#outer_field_defs)*
             #(#outer_check_defs)*
@@ -1803,6 +1827,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     Ok(quote! {
         #(#gates)*
 
+        #allow_dep
         const _: () = {
             fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
             fn #assert_fields_fn() {
@@ -1813,6 +1838,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #err_enum_def
 
+        #allow_dep
         const _: () = {
             #model_masks
 
@@ -2383,6 +2409,34 @@ mod tests {
             assert!(aliases.contains(
                 "pub fn into_parts (self) -> (MyVecAlias , MyMapAlias) { (self . v , self . m) }"
             ));
+
+            let dep_struct = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[deprecated]
+                    pub struct DepModel {
+                        #[verin(1..=10)]
+                        x: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(dep_struct.contains("# [allow (deprecated)]"));
+            let dep_field = expand(
+                &quote!(no_proptest),
+                quote!(
+                    pub struct DepFieldModel {
+                        id: u8,
+                        #[deprecated(note = "old")]
+                        old: u8,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(dep_field.contains("# [allow (deprecated)]"));
+            assert!(dep_field.contains("# [deprecated (note = \"old\")]"));
             #[cfg(feature = "proptest")]
             {
                 assert!(aliases.contains("bounded_vec_strategy"));
@@ -3622,6 +3676,33 @@ mod proptests {
                     prop_assert!(ok_single.contains("Serialize"));
                     prop_assert!(ok_single.contains("Deserialize"));
                 }
+
+                let dep_struct = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #[deprecated]
+                        pub struct #name {
+                            #[verin(1..=10)]
+                            only: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(dep_struct.contains("# [allow (deprecated)]"));
+                let dep_field = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct #name {
+                            id: u8,
+                            #[deprecated]
+                            old: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(dep_field.contains("# [allow (deprecated)]"));
 
                 let ok_gateless = expand(
                     &quote!(no_proptest),

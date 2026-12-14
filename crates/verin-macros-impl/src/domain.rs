@@ -441,14 +441,16 @@ impl Parse for DomainArgs {
 }
 
 fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
+    let pruned_rest = crate::domain_str::prune_redundant_non_empty(first, rest);
+    let active = core::iter::once(first).chain(pruned_rest.iter().copied());
     let mut builtin_names = std::collections::BTreeSet::<&'static str>::new();
-    for spec in core::iter::once(first).chain(rest) {
+    for spec in active.clone() {
         for &key in spec.builtin_variant_keys() {
             builtin_names.insert(key.as_str());
         }
     }
     let mut seen_custom = std::collections::BTreeSet::<String>::new();
-    for spec in core::iter::once(first).chain(rest) {
+    for spec in active {
         if let StrPredSpec::Custom(ident, _) = spec {
             let name = crate::unraw_ident(ident);
             if builtin_names.contains(name.as_str()) || !seen_custom.insert(name) {
@@ -1030,22 +1032,29 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         })
         .collect();
 
+    let is_deprecated = crate::has_deprecated_attr(attrs);
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let widen_seal_items = if widens_to.len() > 1 {
-        let seal_mod = format_ident!("__verin_widen_seal_{}", crate::unraw_ident(name));
+        let seal_mod = format_ident!(
+            "__verin_widen_seal_{}",
+            crate::verus_emit::pascal_to_snake(&crate::unraw_ident(name))
+        );
         let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
         quote! {
             #[doc(hidden)]
-            #[allow(non_snake_case, unreachable_pub)]
+            #[allow(unreachable_pub)]
             mod #seal_mod {
                 pub trait Sealed {}
             }
 
             #[doc(hidden)]
-            #[allow(non_camel_case_types)]
+            #allow_dep
             #vis trait #widen_trait: #seal_mod::Sealed + ::core::convert::From<#name> {}
 
             #(
+                #allow_dep
                 impl #seal_mod::Sealed for #widens_to {}
+                #allow_dep
                 impl #widen_trait for #widens_to {}
             )*
         }
@@ -1171,6 +1180,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &widens_to,
     );
 
+    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+    let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
     Ok(quote! {
         #bound_guards
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -1186,6 +1198,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #err_def
 
         ::verin::__verin_if_not_verus! {
+            #allow_dep
             const _: () = {
                 type #raw_alias = #inner_ty;
                 type #pred_alias = #pred_ty;
@@ -1231,6 +1244,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
         #verus_impls
 
+        #allow_dep
         const _: () = {
             type #raw_alias = #inner_ty;
             type #pred_alias = #pred_ty;
@@ -1909,11 +1923,35 @@ mod tests {
             assert!(
                 two.contains("fn widen < __VerinT : __VerinWidenTargetForTwo > (self) -> __VerinT")
             );
-            assert!(two.contains("mod __verin_widen_seal_Two"));
+            assert!(two.contains("mod __verin_widen_seal_two"));
+            assert!(!two.contains("non_snake_case"));
+            assert!(!two.contains("non_camel_case_types"));
             assert!(two.contains("pub fn widen_to_a (self) -> A"));
             assert!(two.contains("pub fn widen_to_b (self) -> B"));
             assert!(two.contains("impl :: core :: convert :: From < Two > for A"));
             assert!(two.contains("impl :: core :: convert :: From < Two > for B"));
+
+            // Pruned redundant `non_empty` must not collide with `predicate(Empty)` (`L114`),
+            // whereas reachable `non_empty` before `bytes(1..=4)` must still reject `predicate(Empty)`.
+            let pruned_empty = expand(
+                quote!(bytes(1..=4), non_empty, predicate(Empty)),
+                quote!(
+                    pub struct PrunedEmpty(String);
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(pruned_empty.contains("enum PrunedEmptyError"));
+            assert!(pruned_empty.contains("Empty"));
+            assert!(
+                expand(
+                    quote!(non_empty, bytes(1..=4), predicate(Empty)),
+                    quote!(
+                        pub struct ReachableEmpty(String);
+                    ),
+                )
+                .is_err()
+            );
 
             let no_prop = expand(
                 quote!(1..=10, no_proptest),
@@ -2679,12 +2717,31 @@ mod proptests {
                 .to_string();
                 let expected_widen =
                     format!("fn widen < __VerinT : __VerinWidenTargetFor{name} > (self) -> __VerinT");
-                let expected_seal = format!("mod __verin_widen_seal_{name}");
+                let expected_seal = format!(
+                    "mod __verin_widen_seal_{}",
+                    crate::verus_emit::pascal_to_snake(&name.to_string())
+                );
                 prop_assert!(two_widen.contains(&expected_widen));
                 prop_assert!(two_widen.contains(&expected_seal));
+                prop_assert!(!two_widen.contains("non_snake_case"));
                 prop_assert!(two_widen.contains("pub fn widen_to_a (self) -> A"));
                 prop_assert!(two_widen.contains("pub fn widen_to_b (self) -> B"));
                 prop_assert!(!two_widen.contains("Arbitrary"));
+
+                let pruned_empty = expand(
+                    quote!(bytes(1..=4), non_empty, predicate(Empty)),
+                    quote!(pub struct #name(String);),
+                )
+                .unwrap()
+                .to_string();
+                prop_assert!(pruned_empty.contains("Empty"));
+                prop_assert!(
+                    expand(
+                        quote!(non_empty, bytes(1..=4), predicate(Empty)),
+                        quote!(pub struct #name(String);),
+                    )
+                    .is_err()
+                );
 
                 let struct_sig = format!("struct {name}");
 

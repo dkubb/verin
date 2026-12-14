@@ -338,13 +338,19 @@ pub(crate) fn fresh_hygienic_ident(
 /// Emit dummy local `fn` declarations shadowing every identifier in `idents`
 /// inside a generated `const _: () = { ... };` block so caller `const` items
 /// with the same name can never turn generated parameters or `let` bindings
-/// into refutable constant patterns (`E0005`).
+/// into refutable constant patterns (`E0005`), marking each mask used without
+/// emitting `#[allow(dead_code, non_snake_case)]` lint overrides.
 pub(crate) fn emit_local_masks(idents: &[&syn::Ident]) -> TokenStream {
+    if idents.is_empty() {
+        return TokenStream::new();
+    }
     quote::quote! {
         #(
-            #[allow(dead_code, non_snake_case)]
             fn #idents() {}
         )*
+        const _: () = {
+            #( let _ = #idents as fn(); )*
+        };
     }
 }
 
@@ -685,6 +691,54 @@ fn reject_conditional_member_meta(
 /// `cfg` or `verin` attribute on the member.
 pub fn reject_conditional_member_attr(attr: &syn::Attribute, member_kind: &str) -> syn::Result<()> {
     reject_conditional_member_meta(&attr.meta, member_kind, false)
+}
+
+fn meta_is_deprecated(meta: &syn::Meta) -> bool {
+    if crate::path_is_unraw_ident(meta.path(), "deprecated") {
+        return true;
+    }
+    if matches!(classify_builtin_attr(meta.path()), BuiltinAttr::CfgAttr) {
+        if let syn::Meta::List(list) = meta {
+            return parse_cfg_attr_metas(list.tokens.clone()).iter().any(meta_is_deprecated);
+        }
+    }
+    false
+}
+
+/// Returns `true` when any attribute in `attrs` is a `#[deprecated...]`
+/// attribute (including raw `#[r#deprecated...]` or nested `#[cfg_attr(..., deprecated...)]`).
+pub(crate) fn has_deprecated_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| meta_is_deprecated(&attr.meta))
+}
+
+/// Extract direct `#[deprecated...]` attributes from `attrs` (for forwarding onto
+/// generated field getters on `#[verin::model]`).
+pub(crate) fn extract_deprecated_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
+    attrs.iter().filter(|attr| crate::path_is_unraw_ident(attr.path(), "deprecated")).collect()
+}
+
+/// Emit `#[allow(deprecated)]` only when `is_deprecated` is `true`, keeping
+/// non-deprecated declarations free of lint overrides (`#![forbid(deprecated)]`).
+pub(crate) fn deprecated_allow_attr(is_deprecated: bool) -> TokenStream {
+    if is_deprecated {
+        quote::quote! { #[allow(deprecated)] }
+    } else {
+        TokenStream::new()
+    }
+}
+
+/// Wrap generated helper/impl items in `#[allow(deprecated)] const _: () = { ... };`
+/// only when `is_deprecated` is `true` and `tokens` is non-empty.
+pub(crate) fn wrap_deprecated_allow(is_deprecated: bool, tokens: TokenStream) -> TokenStream {
+    if !is_deprecated || tokens.is_empty() {
+        return tokens;
+    }
+    quote::quote! {
+        #[allow(deprecated)]
+        const _: () = {
+            #tokens
+        };
+    }
 }
 
 #[cfg(test)]
@@ -1152,13 +1206,57 @@ mod tests {
         use super::super::{emit_local_masks, hygienic_ident};
 
         #[test]
-        fn emits_dead_code_allowed_fn_masks_for_each_ident() {
+        fn emits_used_fn_masks_without_lint_overrides() {
             assert!(emit_local_masks(&[]).is_empty());
             let a = hygienic_ident("__verin_a");
             let b = hygienic_ident("__verin_b");
             let rendered = emit_local_masks(&[&a, &b]).to_string();
             assert!(rendered.contains("fn __verin_a () { }"));
             assert!(rendered.contains("fn __verin_b () { }"));
+            assert!(rendered.contains("let _ = __verin_a as fn () ;"));
+            assert!(rendered.contains("let _ = __verin_b as fn () ;"));
+            assert!(!rendered.contains("allow"));
+        }
+    }
+
+    mod deprecated_helpers {
+        use quote::quote;
+
+        use super::super::{
+            deprecated_allow_attr, extract_deprecated_attrs, has_deprecated_attr,
+            wrap_deprecated_allow,
+        };
+
+        #[test]
+        fn detects_and_wraps_deprecated_attributes() {
+            let plain: Vec<syn::Attribute> = vec![syn::parse_quote!(#[doc = "x"])];
+            let direct: Vec<syn::Attribute> = vec![syn::parse_quote!(#[deprecated = "old"])];
+            let raw: Vec<syn::Attribute> = vec![syn::parse_quote!(#[r#deprecated])];
+            let cfg_dep: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[cfg_attr(all(), deprecated(note = "n"))])];
+            let cfg_other: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[cfg_attr(all(), doc = "x")])];
+            let cfg_path: Vec<syn::Attribute> = vec![syn::parse_quote!(#[cfg_attr])];
+
+            assert!(!has_deprecated_attr(&plain));
+            assert!(!has_deprecated_attr(&cfg_other));
+            assert!(!has_deprecated_attr(&cfg_path));
+            assert!(has_deprecated_attr(&direct));
+            assert!(has_deprecated_attr(&raw));
+            assert!(has_deprecated_attr(&cfg_dep));
+
+            assert_eq!(extract_deprecated_attrs(&plain).len(), 0);
+            assert_eq!(extract_deprecated_attrs(&direct).len(), 1);
+            assert_eq!(extract_deprecated_attrs(&raw).len(), 1);
+            assert_eq!(extract_deprecated_attrs(&cfg_dep).len(), 0);
+
+            assert!(deprecated_allow_attr(false).is_empty());
+            assert_eq!(deprecated_allow_attr(true).to_string(), "# [allow (deprecated)]");
+
+            assert!(wrap_deprecated_allow(true, quote!()).is_empty());
+            assert_eq!(wrap_deprecated_allow(false, quote!(impl A {})).to_string(), "impl A { }");
+            let wrapped = wrap_deprecated_allow(true, quote!(impl A {})).to_string();
+            assert!(wrapped.contains("# [allow (deprecated)] const _ : () = { impl A { } } ;"));
         }
     }
 
@@ -1805,6 +1903,40 @@ mod proptests {
                 let expected_b = format!("fn __verin_b{n} () {{ }}");
                 prop_assert!(rendered.contains(&expected_a));
                 prop_assert!(rendered.contains(&expected_b));
+                prop_assert!(!rendered.contains("allow"));
+            }
+        }
+    }
+
+    mod deprecated_helpers {
+        use proptest::prelude::*;
+        use quote::quote;
+
+        use super::super::{
+            deprecated_allow_attr, extract_deprecated_attrs, has_deprecated_attr,
+            wrap_deprecated_allow,
+        };
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn deprecated_helpers_respect_flag_and_non_empty_tokens(is_dep in any::<bool>(), non_empty in any::<bool>()) {
+                let attrs: Vec<syn::Attribute> = if is_dep {
+                    vec![syn::parse_quote!(#[deprecated])]
+                } else {
+                    vec![syn::parse_quote!(#[doc = "ok"])]
+                };
+                prop_assert_eq!(has_deprecated_attr(&attrs), is_dep);
+                prop_assert_eq!(extract_deprecated_attrs(&attrs).len(), usize::from(is_dep));
+                prop_assert_eq!(deprecated_allow_attr(is_dep).is_empty(), !is_dep);
+                let body = if non_empty { quote!(const X: u8 = 1;) } else { quote!() };
+                let wrapped = wrap_deprecated_allow(is_dep, body);
+                prop_assert_eq!(wrapped.to_string().contains("allow (deprecated)"), is_dep && non_empty);
             }
         }
     }

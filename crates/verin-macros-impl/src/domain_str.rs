@@ -954,7 +954,7 @@ fn guarantees_non_empty(pred: &StrPredSpec) -> bool {
     }
 }
 
-fn prune_redundant_non_empty<'a>(
+pub(crate) fn prune_redundant_non_empty<'a>(
     first: &'a StrPredSpec,
     rest: &'a [StrPredSpec],
 ) -> Vec<&'a StrPredSpec> {
@@ -1354,6 +1354,8 @@ pub fn expand_string_domain_with_emit(
         None
     };
 
+    let is_deprecated = crate::has_deprecated_attr(attrs);
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
         let (ref_err_def, ref_err_ty, ref_fold_helper, ref_map_fn) =
             if let Some(ref_err) = &ref_err_name {
@@ -1411,6 +1413,7 @@ pub fn expand_string_domain_with_emit(
             #[repr(transparent)]
             #vis struct #ref_name<'a>(::verin::Refined<&'a ::core::primitive::str, #rule_ty>);
 
+            #allow_dep
             const _: () = {
                 type #rule_alias = #rule_ty;
 
@@ -1490,6 +1493,7 @@ pub fn expand_string_domain_with_emit(
             #ref_err_def
             #gated_borrowed
 
+            #allow_dep
             const _: () = {
                 #local_masks
 
@@ -1538,6 +1542,7 @@ pub fn expand_string_domain_with_emit(
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<::verin::__private::String, #rule_ty>);
 
+        #allow_dep
         const _: () = {
             type #rule_alias = #rule_ty;
 
@@ -1683,19 +1688,24 @@ pub fn expand_string_domain_with_emit(
     #[cfg(not(feature = "proptest"))]
     let (sample_hint_outer, sample_hint_method) = (TokenStream::new(), TokenStream::new());
 
+    let v_mask_ident = syn::Ident::new("__verin_v", proc_macro2::Span::call_site());
+    let v_mask = crate::emit_local_masks(&[&v_mask_ident]);
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
         const _: () = {
             type #inner_alias = #inner_ty;
 
             const _: () = {
-                #[allow(dead_code)]
-                fn __verin_v() {}
+                #v_mask
                 #[allow(clippy::implicit_return)]
                 const _: fn(::verin::__private::String) -> #inner_alias = #identity_closure;
             };
         };
     };
+
+    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
+    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
+    let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
 
     quote! {
         #carrier_check
@@ -1711,6 +1721,7 @@ pub fn expand_string_domain_with_emit(
         #struct_and_impl
         #verus_block
 
+        #allow_dep
         const _: () = {
             type #rule_alias = #rule_ty;
 

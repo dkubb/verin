@@ -1,5 +1,7 @@
 //! Implementation of `#[derive(verin::Value)]`.
 
+use std::collections::BTreeSet;
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
@@ -15,32 +17,18 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     let name = &input.ident;
 
-    let mut generics = input.generics.clone();
-    {
-        let type_idents: Vec<syn::Ident> = generics
-            .params
-            .iter()
-            .filter_map(|p| match p {
-                GenericParam::Type(tp) => Some(tp.ident.clone()),
-                _ => None,
-            })
-            .collect();
-        if !type_idents.is_empty() {
-            let where_clause = generics.make_where_clause();
-            for ident in type_idents {
-                where_clause.predicates.push(parse_quote!(#ident: ::verin::Value));
-            }
-        }
-    }
-
+    let mut is_deprecated = crate::has_deprecated_attr(&input.attrs);
     let mut field_tys = Vec::new();
     match &input.data {
         Data::Struct(data) => {
-            collect_field_tys(&data.fields, &mut field_tys);
+            collect_field_tys(&data.fields, &mut field_tys, &mut is_deprecated);
         }
         Data::Enum(data) => {
             for variant in &data.variants {
-                collect_field_tys(&variant.fields, &mut field_tys);
+                if crate::has_deprecated_attr(&variant.attrs) {
+                    is_deprecated = true;
+                }
+                collect_field_tys(&variant.fields, &mut field_tys, &mut is_deprecated);
             }
         }
         Data::Union(data) => {
@@ -51,11 +39,46 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
+    let mut generics = input.generics.clone();
+    let type_param_names: BTreeSet<String> = generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::Type(tp) => Some(crate::unraw_ident(&tp.ident)),
+            _ => None,
+        })
+        .collect();
+    if !type_param_names.is_empty() {
+        let self_name = crate::unraw_ident(name);
+        let mut seen_preds = BTreeSet::new();
+        let mut required_tys = Vec::new();
+        for &field_ty in &field_tys {
+            let mut idents = BTreeSet::new();
+            crate::verus_emit::collect_token_idents(quote!(#field_ty), &mut idents);
+            let mentions_tp = idents.iter().any(|id| type_param_names.contains(id));
+            let mentions_self = idents.contains("Self") || idents.contains(&self_name);
+            if mentions_tp
+                && !mentions_self
+                && seen_preds.insert(crate::canonical_type_key(field_ty))
+            {
+                required_tys.push(field_ty);
+            }
+        }
+        if !required_tys.is_empty() {
+            let where_clause = generics.make_where_clause();
+            for field_ty in required_tys {
+                where_clause.predicates.push(parse_quote!(#field_ty: ::verin::Value));
+            }
+        }
+    }
+
+    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let field_checks = if field_tys.is_empty() {
         TokenStream::new()
     } else {
         quote! {
+            #allow_dep
             impl #impl_generics ::verin::__private::CheckValueFields for #name #ty_generics #where_clause {
                 fn __verin_check_fields() {
                     #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
@@ -65,13 +88,17 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     };
 
     Ok(quote! {
+        #allow_dep
         impl #impl_generics ::verin::Value for #name #ty_generics #where_clause {}
         #field_checks
     })
 }
 
-fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>) {
+fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, is_deprecated: &mut bool) {
     for field in fields {
+        if crate::has_deprecated_attr(&field.attrs) {
+            *is_deprecated = true;
+        }
         out.push(&field.ty);
     }
 }
@@ -95,13 +122,63 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where T : :: verin :: Value { }"));
-            assert!(named.contains("impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , N > where T : :: verin :: Value"));
+            assert!(named.contains(
+                "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where [T ; N] : :: verin :: Value { }"
+            ));
+            assert!(named.contains(
+                "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , N > where [T ; N] : :: verin :: Value"
+            ));
             assert!(named.contains("< & 'a u8 as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(named.contains("< [T ; N] as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(named.contains(
                 "< Option < Box < Self > > as :: verin :: __private :: AssertValue > :: CHECK"
             ));
+            assert!(!named.contains("allow (deprecated)"));
+
+            // Projected associated type, duplicate generic field, recursive named generic,
+            // unstored generic param, and deprecated struct/field/variant isolation.
+            let proj = expand(quote!(
+                struct FamilyBox<F: Family>(
+                    Vec<F::Elem>,
+                    Vec<F::Elem>,
+                    Option<Box<FamilyBox<F>>>,
+                    Option<Box<Self>>,
+                );
+            ))
+            .unwrap()
+            .to_string();
+            assert!(proj.contains("where Vec < F :: Elem > : :: verin :: Value { }"));
+            assert!(!proj.contains("F : :: verin :: Value"));
+            assert!(!proj.contains("FamilyBox < F > > : :: verin :: Value"));
+
+            let unstored = expand(quote!(
+                struct EmptyGen<T>(u8);
+            ))
+            .unwrap()
+            .to_string();
+            assert!(unstored.contains("impl < T > :: verin :: Value for EmptyGen < T > { }"));
+
+            let dep_struct = expand(quote!(
+                #[deprecated]
+                struct OldStruct(u8);
+            ))
+            .unwrap()
+            .to_string();
+            assert!(
+                dep_struct.contains("# [allow (deprecated)] impl :: verin :: Value for OldStruct")
+            );
+
+            let dep_field = expand(quote!(
+                struct OldField {
+                    #[deprecated]
+                    x: u8,
+                }
+            ))
+            .unwrap()
+            .to_string();
+            assert!(
+                dep_field.contains("# [allow (deprecated)] impl :: verin :: Value for OldField")
+            );
 
             let tuple = expand(quote!(
                 struct Pair(u8, u16);
@@ -124,15 +201,18 @@ mod tests {
         fn expands_enum_with_unit_tuple_and_struct_variants() {
             let rendered = expand(quote!(
                 enum E<T> {
+                    #[deprecated]
                     A,
                     B(u8),
-                    C { x: T },
+                    C {
+                        x: T,
+                    },
                 }
             ))
             .unwrap()
             .to_string();
             assert!(rendered.contains(
-                "impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
+                "# [allow (deprecated)] impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
             ));
             assert!(rendered.contains("< u8 as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(rendered.contains("< T as :: verin :: __private :: AssertValue > :: CHECK"));
@@ -183,20 +263,39 @@ mod proptests {
                 );
 
                 let g_name = format_ident!("Gen{suffix}");
-                let g_out = expand(quote!(struct #g_name<'a, T, const N: usize>(&'a [T; N], Option<Box<Self>>);))
-                    .unwrap()
-                    .to_string();
+                let g_out = expand(quote!(
+                    struct #g_name<'a, T, const N: usize>(
+                        &'a [T; N],
+                        &'a [T; N],
+                        Option<Box<Self>>,
+                        Option<Box<#g_name<'a, T, N>>>,
+                    );
+                ))
+                .unwrap()
+                .to_string();
                 let expected_g = format!(
-                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , N > where T : :: verin :: Value {{ }}"
+                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , N > where & 'a [T ; N] : :: verin :: Value {{ }}"
                 );
                 let expected_check = format!(
-                    "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , N > where T : :: verin :: Value"
+                    "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , N > where & 'a [T ; N] : :: verin :: Value"
                 );
                 prop_assert!(g_out.contains(&expected_g));
                 prop_assert!(g_out.contains(&expected_check));
                 prop_assert!(g_out.contains(
                     "< Option < Box < Self > > as :: verin :: __private :: AssertValue > :: CHECK"
                 ));
+
+                let u_gen_name = format_ident!("Unstored{suffix}");
+                let u_gen_out = expand(quote!(
+                    #[deprecated]
+                    struct #u_gen_name<T>(#[deprecated] u8);
+                ))
+                .unwrap()
+                .to_string();
+                let expected_u_gen = format!(
+                    "# [allow (deprecated)] impl < T > :: verin :: Value for {u_gen_name} < T > {{ }}"
+                );
+                prop_assert!(u_gen_out.contains(&expected_u_gen));
 
                 let t_name = format_ident!("Tuple{suffix}");
                 let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();
@@ -214,6 +313,7 @@ mod proptests {
                 let e_name = format_ident!("Enum{suffix}");
                 let e_out = expand(quote!(
                     enum #e_name {
+                        #[deprecated]
                         Unit,
                         Tuple(u8),
                         Struct { #(#field_names: u16),* },
@@ -221,7 +321,7 @@ mod proptests {
                 ))
                 .unwrap()
                 .to_string();
-                let expected_e = format!(":: verin :: Value for {e_name} {{ }}");
+                let expected_e = format!("# [allow (deprecated)] impl :: verin :: Value for {e_name} {{ }}");
                 prop_assert!(e_out.contains(&expected_e));
                 prop_assert_eq!(
                     e_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
