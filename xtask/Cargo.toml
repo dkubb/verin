@@ -15,7 +15,7 @@ toml        = "0.8"
 verin       = { path = "..", features = ["serde"] }
 verus_syn   = { version = "=0.0.0-2026-12-06-0432", features = ["full", "visit"] }
 walkdir     = "2.5"
-yaml-rust2  = { version = "0.10", default-features = false }
+yaml-rust2  = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.6", default-features = false, features = ["std"] }
