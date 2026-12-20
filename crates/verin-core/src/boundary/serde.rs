@@ -2037,21 +2037,67 @@ where
     }
 }
 
-struct LabeledItemSeed<'a, T> {
-    label: FieldLabel<'a>,
-    _marker: PhantomData<fn() -> T>,
+/// Selects per-level key and value seed modes for nested maps whose innermost
+/// key uses ordinary Serde so enclosing field labels still reach the value.
+#[doc(hidden)]
+pub trait MapValuePath {
+    /// Seed mode for this value.
+    type Mode;
+    /// Seed mode for the key of the map immediately enclosing this value.
+    type Key;
 }
 
-impl<T> Clone for LabeledItemSeed<'_, T> {
+impl<T: Value, P> MapValuePath for Refined<T, P> {
+    type Mode = Labeled;
+    type Key = Plain;
+}
+
+impl<K, V: MapValuePath> MapValuePath for BTreeMap<K, V> {
+    type Mode = (V::Key, V::Mode);
+    type Key = Labeled;
+}
+
+impl<T: MapValuePath> MapValuePath for Option<T> {
+    type Mode = T::Mode;
+    type Key = T::Key;
+}
+
+impl<T: MapValuePath> MapValuePath for Box<T> {
+    type Mode = T::Mode;
+    type Key = T::Key;
+}
+
+impl<T: MapValuePath> MapValuePath for Vec<T> {
+    type Mode = T::Mode;
+    type Key = T::Key;
+}
+
+/// Marker selecting [`DeserializeLabeled`] for a map component.
+#[doc(hidden)]
+pub struct Labeled;
+
+/// Marker selecting ordinary [`Deserialize`] for a map component.
+#[doc(hidden)]
+pub struct Plain;
+
+/// Seed carrying [`FieldLabel`] and a type-level read `Mode` across map levels
+/// and wrapper containers.
+#[doc(hidden)]
+pub struct LabeledItemSeed<'a, T, Mode = Labeled> {
+    label: FieldLabel<'a>,
+    _marker: PhantomData<fn() -> (T, Mode)>,
+}
+
+impl<T, Mode> Clone for LabeledItemSeed<'_, T, Mode> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T> Copy for LabeledItemSeed<'_, T> {}
+impl<T, Mode> Copy for LabeledItemSeed<'_, T, Mode> {}
 
-impl<'a, T> LabeledItemSeed<'a, T> {
+impl<'a, T, Mode> LabeledItemSeed<'a, T, Mode> {
     #[inline]
     const fn new(label: FieldLabel<'a>) -> Self {
         Self { label, _marker: PhantomData }
@@ -2070,6 +2116,10 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeSeed<'de> for LabeledItemSeed<'
 macro_rules! impl_deserialize_labeled_leaf {
     ($($ty:ty),* $(,)?) => {
         $(
+            impl<Tail> KeyPath<Tail> for $ty {
+                type Next = ViaKeys<Tail>;
+            }
+
             impl<'de> DeserializeLabeled<'de> for $ty {
                 #[inline]
                 fn deserialize_labeled<D: Deserializer<'de>>(
@@ -2101,6 +2151,7 @@ impl_deserialize_labeled_leaf!(
     f32,
     f64,
     (),
+    Box<str>,
     String,
     Duration,
     NonZeroI8,
@@ -2136,38 +2187,35 @@ impl_deserialize_labeled_leaf!(Uuid);
 #[cfg(feature = "chrono-serde")]
 impl_deserialize_labeled_leaf!(chrono::NaiveDate);
 
+struct OptionVisitor<S>(S);
+
+impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for OptionVisitor<S> {
+    type Value = Option<S::Value>;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("option")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        self.0.deserialize(deserializer).map(Some)
+    }
+}
+
 impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Option<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct OptionVisitor<'a, T>(FieldLabel<'a>, PhantomData<T>);
-
-        impl<'de, T: DeserializeLabeled<'de>> Visitor<'de> for OptionVisitor<'_, T> {
-            type Value = Option<T>;
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("option")
-            }
-
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_some<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<Self::Value, D::Error> {
-                T::deserialize_labeled(deserializer, self.0).map(Some)
-            }
-        }
-
-        deserializer.deserialize_option(OptionVisitor(label, PhantomData))
+        deserializer.deserialize_option(OptionVisitor(LabeledItemSeed::<T>::new(label)))
     }
 }
 
@@ -2443,6 +2491,202 @@ impl<T> PlainDispatch<T> {
     }
 }
 
+impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for LabeledItemSeed<'_, T, Plain> {
+    type Value = T;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        T::deserialize(deserializer)
+    }
+}
+
+impl<'a, 'de, K: Ord, V, Keys, Values> DeserializeSeed<'de>
+    for LabeledItemSeed<'a, BTreeMap<K, V>, (Keys, Values)>
+where
+    LabeledItemSeed<'a, K, Keys>: DeserializeSeed<'de, Value = K>,
+    LabeledItemSeed<'a, V, Values>: DeserializeSeed<'de, Value = V>,
+{
+    type Value = BTreeMap<K, V>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::Uncapped,
+            self.label,
+            LabeledItemSeed::<K, Keys>::new(self.label),
+            LabeledItemSeed::<V, Values>::new(self.label),
+        )
+    }
+}
+
+trait MapMode {}
+impl<K, V> MapMode for (K, V) {}
+impl<Tail> MapMode for ViaKeys<Tail> {}
+
+impl<'a, 'de, T, M: MapMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Option<T>, M>
+where
+    LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = Option<T>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_option(OptionVisitor(LabeledItemSeed::<T, M>::new(self.label)))
+    }
+}
+
+impl<'a, 'de, T, M: MapMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Box<T>, M>
+where
+    LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = Box<T>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        LabeledItemSeed::<T, M>::new(self.label).deserialize(deserializer).map(Box::new)
+    }
+}
+
+impl<'a, 'de, T, M: MapMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Vec<T>, M>
+where
+    LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = Vec<T>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserialize_vec_with_seed(deserializer, LabeledItemSeed::<T, M>::new(self.label))
+    }
+}
+
+/// Follow the per-level key and value modes computed by [`MapValuePath`].
+#[doc(hidden)]
+pub struct ViaValues;
+
+impl<'a, 'de, T: MapValuePath> DeserializeSeed<'de> for LabeledItemSeed<'a, T, ViaValues>
+where
+    LabeledItemSeed<'a, T, T::Mode>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = T;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        LabeledItemSeed::<T, T::Mode>::new(self.label).deserialize(deserializer)
+    }
+}
+
+trait KeyPath<Tail> {
+    type Next;
+}
+
+impl<T: MapValuePath, Tail> KeyPath<Tail> for T {
+    type Next = Tail;
+}
+
+/// Step through primitive keys until a constrained key receives the label, then
+/// delegate the inner value to `Tail`.
+#[doc(hidden)]
+pub struct ViaKeys<Tail>(PhantomData<Tail>);
+
+impl<'a, 'de, K: KeyPath<Tail>, V, Tail> DeserializeSeed<'de>
+    for LabeledItemSeed<'a, BTreeMap<K, V>, ViaKeys<Tail>>
+where
+    LabeledItemSeed<'a, BTreeMap<K, V>, (Labeled, K::Next)>:
+        DeserializeSeed<'de, Value = BTreeMap<K, V>>,
+{
+    type Value = BTreeMap<K, V>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        LabeledItemSeed::<Self::Value, (Labeled, K::Next)>::new(self.label)
+            .deserialize(deserializer)
+    }
+}
+
+trait PlainKeys {
+    type Mode;
+}
+
+impl PlainKeys for Labeled {
+    type Mode = Labeled;
+}
+
+impl<K, V: PlainKeys> PlainKeys for (K, V) {
+    type Mode = (Plain, V::Mode);
+}
+
+/// Traverse maps with ordinary keys down to a labeled terminal value.
+#[doc(hidden)]
+pub struct ViaPlainKeys;
+
+impl<'a, 'de, T: MapValuePath> DeserializeSeed<'de> for LabeledItemSeed<'a, T, ViaPlainKeys>
+where
+    T::Mode: PlainKeys,
+    LabeledItemSeed<'a, T, <T::Mode as PlainKeys>::Mode>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = T;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        LabeledItemSeed::<T, <T::Mode as PlainKeys>::Mode>::new(self.label)
+            .deserialize(deserializer)
+    }
+}
+
+type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
+
+/// Specialization link in the `Deref` chain between [`SpecDispatch`] and
+/// [`PlainDispatch`], selecting the most informative mixed-map seed available.
+#[doc(hidden)]
+pub struct MapDispatch<'de, T, Mode, Next>(Next, PhantomData<MapReader<'de, T, Mode>>);
+
+impl<T, Mode, Next> core::ops::Deref for MapDispatch<'_, T, Mode, Next> {
+    type Target = Next;
+
+    #[inline]
+    fn deref(&self) -> &Next {
+        &self.0
+    }
+}
+
+type Keys = (Labeled, Plain);
+type Values = (Plain, Labeled);
+type KeysOnly<'de, T> = MapDispatch<'de, T, Keys, PlainDispatch<T>>;
+type InnerMap<'de, T, Key, Tail, Next> =
+    MapDispatch<'de, T, (Key, ViaKeys<Tail>), MapDispatch<'de, T, (Key, (Labeled, Tail)), Next>>;
+type PlainInner<'de, T, Key, Next> =
+    MapDispatch<'de, T, (Key, ViaPlainKeys), MapDispatch<'de, T, (Key, (Plain, Keys)), Next>>;
+type FallbackMap<'de, T, Key, Next> = InnerMap<'de, T, Key, Plain, PlainInner<'de, T, Key, Next>>;
+type OuterMap<'de, T, Key, Next> = MapDispatch<
+    'de,
+    T,
+    (Key, Values),
+    InnerMap<'de, T, Key, ViaPlainKeys, FallbackMap<'de, T, Key, Next>>,
+>;
+type NestedMap<'de, T> = OuterMap<'de, T, Labeled, OuterMap<'de, T, Plain, KeysOnly<'de, T>>>;
+type MixedMap<'de, T> =
+    MapDispatch<'de, T, Values, MapDispatch<'de, T, ViaValues, NestedMap<'de, T>>>;
+
+impl<'de, T, Mode, Next> MapDispatch<'de, T, Mode, Next>
+where
+    for<'a> LabeledItemSeed<'a, T, Mode>: DeserializeSeed<'de, Value = T>,
+{
+    /// Decode a map while preserving field labels on supported keys and values.
+    ///
+    /// # Errors
+    ///
+    /// Returns a Serde error if any key or value fails to decode.
+    #[inline]
+    pub fn __verin_read_labeled<D: Deserializer<'de>>(
+        &self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<T, D::Error> {
+        LabeledItemSeed::<T, Mode>::new(label).deserialize(deserializer)
+    }
+}
+
 /// Zero-sized inherent+`Deref` specialization carrier used by `#[verin::model]`
 /// and collection macros.
 ///
@@ -2451,7 +2695,19 @@ impl<T> PlainDispatch<T> {
 /// inherent method at deref step 0, unconditionally beating any caller
 /// extension traits on `T`, `&T`, or `&&T`.
 #[doc(hidden)]
-pub struct SpecDispatch<'de, T>(PlainDispatch<T>, PhantomData<fn(&'de ())>);
+pub struct SpecDispatch<'de, T>(MixedMap<'de, T>);
+
+trait DispatchChain {
+    const NEW: Self;
+}
+
+impl<T> DispatchChain for PlainDispatch<T> {
+    const NEW: Self = Self(PhantomData);
+}
+
+impl<T, Mode, Next: DispatchChain> DispatchChain for MapDispatch<'_, T, Mode, Next> {
+    const NEW: Self = Self(Next::NEW, PhantomData);
+}
 
 impl<T> SpecDispatch<'_, T> {
     /// Construct a dispatch carrier for field type `T`.
@@ -2459,7 +2715,7 @@ impl<T> SpecDispatch<'_, T> {
     #[inline]
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
-        Self(PlainDispatch(PhantomData), PhantomData)
+        Self(MixedMap::NEW)
     }
 }
 
@@ -2482,8 +2738,8 @@ impl<'de, T: DeserializeLabeled<'de>> SpecDispatch<'de, T> {
     }
 }
 
-impl<T> core::ops::Deref for SpecDispatch<'_, T> {
-    type Target = PlainDispatch<T>;
+impl<'de, T> core::ops::Deref for SpecDispatch<'de, T> {
+    type Target = MixedMap<'de, T>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -4935,7 +5191,7 @@ mod tests {
         use crate::kernel::Refined;
         use crate::primitive::{AtLeast, Distinct, LenBytes, LenEntries, LenItems, StrRule};
 
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
         struct PlainWrap(u8);
         impl<'de> serde::Deserialize<'de> for PlainWrap {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5038,6 +5294,82 @@ mod tests {
                 bytes byte_buf option unit unit_struct newtype_struct seq tuple
                 tuple_struct map struct enum identifier ignored_any
             }
+        }
+
+        #[test]
+        fn mixed_maps_label_constrained_keys_values_and_nested_chains() {
+            type Port = Refined<u8, AtLeast<1>>;
+            type CustomValMap = BTreeMap<PlainWrap, Port>;
+            type CustomKeyMap = BTreeMap<Port, PlainWrap>;
+            type Wrapped = Option<Box<Vec<CustomValMap>>>;
+            type DeepPlainToPort = BTreeMap<Port, BTreeMap<PlainWrap, CustomValMap>>;
+            let label = FieldLabel::Single("routes");
+            let expected = "field `routes`: BelowMin { value: 0 }";
+
+            // Single-level mixed maps: custom key + labeled value, and labeled key + custom value.
+            let pair = || MapDeserializer::<_, TestErr>::new([(0u8, 0u8)].into_iter());
+            assert_eq!(
+                SpecDispatch::<CustomValMap>::new()
+                    .__verin_read_labeled(pair(), label)
+                    .unwrap_err()
+                    .0,
+                expected
+            );
+            assert_eq!(
+                SpecDispatch::<CustomKeyMap>::new()
+                    .__verin_read_labeled(pair(), label)
+                    .unwrap_err()
+                    .0,
+                expected
+            );
+
+            // Wrappers (`Option`, `Box`, `Vec`) and outer maps preserve labels.
+            let wrapped_err = SpecDispatch::<Wrapped>::new()
+                .__verin_read_labeled(serde_json::json!([{"1": 0}]), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{wrapped_err}"), expected);
+            let nested_err = SpecDispatch::<BTreeMap<String, CustomValMap>>::new()
+                .__verin_read_labeled(serde_json::json!({"x": {"1": 0}}), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{nested_err}"), expected);
+            let plain_outer_err = SpecDispatch::<BTreeMap<PlainWrap, CustomValMap>>::new()
+                .__verin_read_labeled(serde_json::json!({"2": {"1": 0}}), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{plain_outer_err}"), expected);
+
+            // Multi-level chains (ViaValues, ViaKeys, ViaPlainKeys, OuterMap, PlainInner).
+            let deep_err = SpecDispatch::<BTreeMap<u8, DeepPlainToPort>>::new()
+                .__verin_read_labeled(serde_json::json!({"1": {"2": {"3": {"4": 0}}}}), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{deep_err}"), expected);
+            let deep_outer_key_err = SpecDispatch::<DeepPlainToPort>::new()
+                .__verin_read_labeled(serde_json::json!({"0": {"3": {"4": 1}}}), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{deep_outer_key_err}"), expected);
+
+            // Constrained key beneath one or two custom keys.
+            let under_two_plain =
+                SpecDispatch::<BTreeMap<PlainWrap, BTreeMap<PlainWrap, CustomKeyMap>>>::new()
+                    .__verin_read_labeled(serde_json::json!({"1": {"2": {"0": 9}}}), label)
+                    .unwrap_err();
+            assert_eq!(alloc::format!("{under_two_plain}"), expected);
+
+            // Primitive key chain to constrained key with custom value.
+            let under_prim_keys =
+                SpecDispatch::<BTreeMap<String, BTreeMap<u8, CustomKeyMap>>>::new()
+                    .__verin_read_labeled(serde_json::json!({"a": {"1": {"0": 9}}}), label)
+                    .unwrap_err();
+            assert_eq!(alloc::format!("{under_prim_keys}"), expected);
+
+            // `Box<str>` leaf key counts as labeled.
+            let boxed_key_err = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
+                .__verin_read_labeled(serde_json::json!({"k": 0}), label)
+                .unwrap_err();
+            assert_eq!(alloc::format!("{boxed_key_err}"), expected);
+            let boxed_key_ok = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
+                .__verin_read_labeled(serde_json::json!({"k": 5}), label)
+                .unwrap();
+            assert_eq!(*boxed_key_ok["k"].as_inner(), 5);
         }
 
         #[test]
@@ -8051,7 +8383,7 @@ mod proptests {
         use crate::kernel::Refined;
         use crate::primitive::AtLeast;
 
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
         struct PlainWrap(u8);
         impl<'de> serde::Deserialize<'de> for PlainWrap {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -8065,6 +8397,63 @@ mod proptests {
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
+
+            #[test]
+            fn mixed_map_chains_preserve_outer_key_and_nested_value_labels(
+                outer in any::<u8>(),
+                mid in any::<u8>(),
+                inner in any::<u8>(),
+                val in any::<u8>(),
+            ) {
+                type Port = Refined<u8, AtLeast<128>>;
+                type Leaf = BTreeMap<PlainWrap, Port>;
+                type Wrapped = BTreeMap<String, BTreeMap<Port, Option<Box<Vec<Leaf>>>>>;
+                type Deep = BTreeMap<u8, BTreeMap<Port, BTreeMap<PlainWrap, Leaf>>>;
+                let root = FieldLabel::Single("cfg");
+                let label = root.child("groups");
+                let msg = |e: serde_json::Error| alloc::format!("{e}");
+                let port = |n| Port::deserialize_labeled(serde_json::json!(n), label);
+
+                // Wrapped map chain (`ViaValues` + `Option`/`Box`/`Vec` + `Plain` key).
+                let wrapped_json = serde_json::json!({
+                    "k": { (alloc::format!("{outer}")): [{ (alloc::format!("{inner}")): val }] }
+                });
+                let wrapped_actual =
+                    SpecDispatch::<Wrapped>::new().__verin_read_labeled(wrapped_json, label);
+                let wrapped_expected = port(outer).and_then(|ok_outer| {
+                    let leaf = Leaf::from([(PlainWrap(inner), port(val)?)]);
+                    let inner_map = BTreeMap::from([(ok_outer, Some(Box::new(alloc::vec![leaf])))]);
+                    Ok(Wrapped::from([(String::from("k"), inner_map)]))
+                });
+                prop_assert_eq!(
+                    wrapped_actual.map_err(msg),
+                    wrapped_expected.map_err(msg)
+                );
+
+                // Deep chain (`ViaKeys` + `ViaPlainKeys`): outer constrained key fails before inner value.
+                let deep_json = serde_json::json!({
+                    "1": { (alloc::format!("{outer}")): { (alloc::format!("{mid}")): { (alloc::format!("{inner}")): val } } }
+                });
+                let deep_actual =
+                    SpecDispatch::<Deep>::new().__verin_read_labeled(deep_json, label);
+                let deep_expected = port(outer).and_then(|ok_outer| {
+                    let leaf = Leaf::from([(PlainWrap(inner), port(val)?)]);
+                    let mid_map = BTreeMap::from([(PlainWrap(mid), leaf)]);
+                    let outer_map = BTreeMap::from([(ok_outer, mid_map)]);
+                    Ok(Deep::from([(1u8, outer_map)]))
+                });
+                prop_assert_eq!(deep_actual.map_err(msg), deep_expected.map_err(msg));
+
+                // `Box<str>` key matches `String` key labeling.
+                let box_in = || MapDeserializer::<_, TestErr>::new([("k", val)].into_iter());
+                let box_actual = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
+                    .__verin_read_labeled(box_in(), label);
+                let box_expected = BTreeMap::<String, Port>::deserialize_labeled(box_in(), label);
+                prop_assert_eq!(
+                    box_actual.map(|m| m["k"]),
+                    box_expected.map(|m| m["k"])
+                );
+            }
 
             #[test]
             fn labeled_containers_and_dispatch_preserve_label_on_failure(v in 0u8..=2u8) {
