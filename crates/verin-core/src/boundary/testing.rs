@@ -7854,6 +7854,45 @@ mod proptests {
         }
     }
 
+    fn check_float_ranges<F: super::FloatSample + Into<f64>>(
+        seed: u64,
+        valid: [(f64, f64); 4],
+        empty: &[(f64, f64)],
+        reason: &'static str,
+    ) -> proptest::test_runner::TestCaseResult {
+        use proptest::strategy::{BoxedStrategy, Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+        let mut runner = TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(seed),
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let mut draw = |strategy: &BoxedStrategy<F>| {
+            strategy.new_tree(&mut runner).map(|tree| Into::<f64>::into(tree.current()))
+        };
+        // Keep eight valid draws per case, split evenly across the four interval shapes.
+        for (lo, hi) in valid {
+            let strategy = F::range_strategy(lo, hi);
+            for _ in 0..2 {
+                let sample = draw(&strategy);
+                // Both bounds are finite, so membership also excludes infinities and NaN.
+                let in_range = sample.as_ref().is_ok_and(|v| (lo..=hi).contains(v));
+                let violation = (!in_range).then_some((lo..=hi, sample));
+                proptest::prop_assert_eq!(violation, None, "expected a sample in range");
+            }
+        }
+        for &(lo, hi) in empty {
+            let sample = draw(&F::range_strategy(lo, hi));
+            let expected = Err(reason.into());
+            let violation = (sample != expected).then_some((lo..=hi, sample, expected));
+            proptest::prop_assert_eq!(violation, None, "expected an empty interval");
+        }
+        Ok(())
+    }
+
     mod f32 {
         pub mod float_sample {
             pub mod finite_strategy {
@@ -7884,9 +7923,8 @@ mod proptests {
 
             pub mod range_strategy {
                 use proptest::prelude::*;
-                use proptest::test_runner::{Config, TestRunner};
 
-                use super::super::super::super::FloatSample;
+                use super::super::super::check_float_ranges;
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -7896,25 +7934,29 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn produces_finite_f32_in_range(a in -100_i16..=100_i16, span in 1_i16..=50_i16) {
+                    fn produces_finite_f32_in_range(
+                        a in -100_i16..=100_i16,
+                        span in 1_i16..=50_i16,
+                        bits in 1_u32..f32::MAX.to_bits(),
+                        seed in any::<u64>(),
+                    ) {
                         let lo = f64::from(a);
                         let hi = f64::from(a + span);
-                        let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
-                        TestRunner::new(cfg())
-                            .run(&f32::range_strategy(lo, hi), |v| {
-                                prop_assert!(v.is_finite());
-                                prop_assert!((lo..=hi).contains(&f64::from(v)));
-                                Ok(())
-                            })
-                            .unwrap();
-                        TestRunner::new(cfg())
-                            .run(&f32::range_strategy(lo, lo), |v| {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let expected = lo as f32;
-                                prop_assert!((v - expected).abs() <= 0.0);
-                                Ok(())
-                            })
-                            .unwrap();
+                        let edge = if a == 0 { hi } else { lo };
+
+                        // Strictly inside the gap between adjacent f32 values, only f64 fits.
+                        let x = f64::from(f32::from_bits(bits));
+                        let y = f64::from(f32::from_bits(bits + 1));
+                        let (x, y) = if a < 0 { (-y, -x) } else { (x, y) };
+                        let quarter = (y - x) / 4.0;
+                        // Only signed zeros fit inside this narrower-than-one-subnormal radius.
+                        let radius = f64::from(f32::from_bits(1)) / f64::from(span + 1);
+                        check_float_ranges::<f32>(
+                            seed,
+                            [(lo, hi), (edge, edge), (edge.min(0.0), edge.max(0.0)), (-radius, radius)],
+                            &[(x + quarter, y - quarter)],
+                            "empty finite f32 interval",
+                        )?;
                     }
                 }
             }
@@ -8001,9 +8043,8 @@ mod proptests {
 
             pub mod range_strategy {
                 use proptest::prelude::*;
-                use proptest::test_runner::{Config, TestRunner};
 
-                use super::super::super::super::FloatSample;
+                use super::super::super::check_float_ranges;
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -8013,23 +8054,25 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn produces_finite_f64_in_range(a in -100_i16..=100_i16, span in 1_i16..=50_i16) {
+                    fn produces_finite_f64_in_range(
+                        a in -100_i16..=100_i16,
+                        span in 1_i16..=50_i16,
+                        bits in any::<u64>(),
+                        seed in any::<u64>(),
+                    ) {
                         let lo = f64::from(a);
                         let hi = f64::from(a + span);
-                        let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
-                        TestRunner::new(cfg())
-                            .run(&f64::range_strategy(lo, hi), |v| {
-                                prop_assert!(v.is_finite());
-                                prop_assert!((lo..=hi).contains(&v));
-                                Ok(())
-                            })
-                            .unwrap();
-                        TestRunner::new(cfg())
-                            .run(&f64::range_strategy(lo, lo), |v| {
-                                prop_assert!((v - lo).abs() <= 0.0);
-                                Ok(())
-                            })
-                            .unwrap();
+                        let edge = if a == 0 { hi } else { lo };
+
+                        let nan = f64::from_bits(bits | f64::NAN.abs().to_bits());
+                        let zero = 0.0_f64.copysign(nan);
+                        let infinity = f64::INFINITY.copysign(nan);
+                        check_float_ranges::<f64>(
+                            seed,
+                            [(lo, hi), (edge, edge), (edge.min(0.0), edge.max(0.0)), (zero, zero)],
+                            &[(nan, hi), (lo, nan), (hi, lo), (infinity, infinity)],
+                            "empty finite f64 interval",
+                        )?;
                     }
                 }
             }
