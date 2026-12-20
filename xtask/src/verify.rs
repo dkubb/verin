@@ -592,57 +592,137 @@ fn record_verifier_directive(
     }
 }
 
-fn scan_attr_tokens(
+/// Scans one attribute body (`path`, `path(...)`, or `path = ...`). A cfg
+/// predicate activates nothing, so `cfg(...)` is skipped and
+/// `cfg_attr(predicate, attrs...)` scans only the attributes it activates.
+/// Attributes embedded inside arguments are scanned separately by
+/// `scan_code_tokens`.
+fn scan_attr_meta(
     file: &RepoRelPath,
     stream: TokenStream,
     tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut rest = tokens.as_slice();
-    while let [first, after @ ..] = rest {
-        match first {
-            TokenTree::Ident(id) => match ident_name(id).as_str() {
-                "coverage" => {
-                    errors.push(format!(
-                        "{}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)",
-                        file.as_inner()
-                    ));
-                    rest = after;
+    let tokens = splice_repetitions(&tokens);
+    if let [TokenTree::Ident(id), TokenTree::Group(args)] = tokens.as_slice()
+        && args.delimiter() == Delimiter::Parenthesis
+    {
+        match ident_name(id).as_str() {
+            "cfg" => return,
+            "cfg_attr" => {
+                let args: Vec<TokenTree> = args.stream().into_iter().collect();
+                let args = splice_repetitions(&args);
+                for activated in args.split(is_comma).skip(1) {
+                    scan_attr_meta(file, activated.iter().cloned().collect(), tcb_counts, errors);
                 }
-                "verifier" => match after {
-                    [
-                        TokenTree::Punct(p1),
-                        TokenTree::Punct(p2),
-                        TokenTree::Ident(dir),
-                        tail @ ..,
-                    ] if p1.as_char() == ':' && p2.as_char() == ':' => {
-                        record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
-                        rest = tail;
-                    }
-                    [TokenTree::Group(group), tail @ ..] => {
-                        for inner in group.stream() {
-                            if let TokenTree::Ident(dir) = inner {
-                                record_verifier_directive(
-                                    file,
-                                    &ident_name(&dir),
-                                    tcb_counts,
-                                    errors,
+                return;
+            }
+            _ => {}
+        }
+    }
+    scan_attr_head(file, &tokens, tcb_counts, errors);
+}
+
+fn is_comma(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(p) if p.as_char() == ',')
+}
+
+/// Splices the contents of each macro repetition `$( ... )` into an attribute
+/// token sequence, dropping the repetition operator (`*`, `+`, `?`) while
+/// preserving comma separators. Optional (`*`/`?`) path prefixes or suffixes
+/// are dropped so `$($tool::)? coverage(off)` and `coverage $(::$tool)?(off)`
+/// are still caught conservatively.
+fn splice_repetitions(tokens: &[TokenTree]) -> Vec<TokenTree> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut rest = tokens;
+    while let [first, after @ ..] = rest {
+        match (first, after) {
+            (TokenTree::Punct(dollar), [TokenTree::Group(repetition), tail @ ..])
+                if dollar.as_char() == '$' =>
+            {
+                let inner: Vec<TokenTree> = repetition.stream().into_iter().collect();
+                let mut inner = splice_repetitions(&inner);
+                rest = match tail {
+                    [TokenTree::Punct(op), rest @ ..]
+                        if matches!(op.as_char(), '*' | '+' | '?') =>
+                    {
+                        if op.as_char() != '+' {
+                            if matches!(inner.last(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+                            {
+                                inner.truncate(
+                                    inner.iter().rposition(is_comma).map_or(0, |i| i + 1),
                                 );
                             }
+                            if matches!(out.last(), Some(TokenTree::Ident(id)) if ident_name(id) == "coverage")
+                                && matches!(inner.first(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
+                            {
+                                let end = inner.iter().position(is_comma).unwrap_or(inner.len());
+                                inner.drain(..end);
+                            }
                         }
-                        rest = tail;
+                        rest
                     }
-                    _ => rest = after,
-                },
-                _ => rest = after,
-            },
-            TokenTree::Group(group) => {
-                scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                    _ => tail,
+                };
+                out.extend(inner);
+            }
+            _ => {
+                out.push(first.clone());
                 rest = after;
             }
-            _ => rest = after,
         }
+    }
+    out
+}
+
+/// Classifies one attribute by its leading path (after optional leading
+/// punctuation such as `::`). Only single-segment `coverage` and leading
+/// `verifier` count; names inside tool paths or attribute arguments are inert
+/// metadata.
+fn scan_attr_head(
+    file: &RepoRelPath,
+    tokens: &[TokenTree],
+    tcb_counts: &mut TcbCounts,
+    errors: &mut Vec<String>,
+) {
+    let is_colon = |tt: &TokenTree| match tt {
+        TokenTree::Punct(p) => p.as_char() == ':',
+        _ => false,
+    };
+    let is_lead_punct = |tt: &&TokenTree| match tt {
+        TokenTree::Punct(p) => p.as_char() != '$',
+        _ => false,
+    };
+    let (_, path) = tokens.split_at(tokens.iter().take_while(is_lead_punct).count());
+    let [TokenTree::Ident(head), after @ ..] = path else {
+        return;
+    };
+    match ident_name(head).as_str() {
+        "coverage" => {
+            if !after.first().is_some_and(is_colon) {
+                errors.push(format!(
+                    "{}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)",
+                    file.as_inner()
+                ));
+            }
+        }
+        "verifier" => match after {
+            [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Ident(dir), ..]
+                if p1.as_char() == ':' && p2.as_char() == ':' =>
+            {
+                record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
+            }
+            [TokenTree::Group(group), ..] => {
+                for inner in group.stream() {
+                    if let TokenTree::Ident(dir) = inner {
+                        record_verifier_directive(file, &ident_name(&dir), tcb_counts, errors);
+                    }
+                }
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 
@@ -768,7 +848,7 @@ fn scan_code_tokens(
             [TokenTree::Punct(p), TokenTree::Group(group), tail @ ..]
                 if p.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
             {
-                scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                scan_attr_meta(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
                     file,
                     proven_policy,
@@ -785,7 +865,7 @@ fn scan_code_tokens(
                     && bang.as_char() == '!'
                     && group.delimiter() == Delimiter::Bracket =>
             {
-                scan_attr_tokens(file, group.stream(), tcb_counts, errors);
+                scan_attr_meta(file, group.stream(), tcb_counts, errors);
                 scan_code_tokens(
                     file,
                     proven_policy,
@@ -1450,6 +1530,319 @@ mod tests {
             }
         }
 
+        /// `(snippet, exact number of forbidden-coverage diagnostics)`.
+        const CFG_COVERAGE_CASES: &[(&str, usize)] = &[
+            // `coverage` used only as a cfg predicate activates nothing.
+            ("#[cfg_attr(coverage, allow(dead_code))] fn f() {}", 0),
+            ("#[cfg_attr(all(coverage, unix), allow(dead_code))] fn f() {}", 0),
+            ("#[cfg_attr(any(not(r#coverage), feature = \"coverage\"), inline)] fn f() {}", 0),
+            ("#[cfg_attr(unix, cfg_attr(coverage, allow(dead_code)))] fn f() {}", 0),
+            ("#![cfg_attr(coverage, allow(dead_code))]", 0),
+            ("#[cfg(coverage)] fn f() {}", 0),
+            ("#[r#cfg(not(coverage))] fn f() {}", 0),
+            ("#[cfg_attr(coverage,)] fn f() {}", 0),
+            (
+                "macro_rules! m { ($($t:tt)*) => {}; }\nm!(#[cfg_attr(coverage, allow(dead_code))] fn f() {});",
+                0,
+            ),
+            ("#[cfg_attr(cov, allow(dead_code))] fn f() {}", 0),
+            // Real `coverage(...)` attributes are counted exactly once.
+            ("#[coverage(off)] fn f() {}", 1),
+            ("#![coverage(off)]", 1),
+            ("#[cfg_attr(cov, coverage(off))] fn f() {}", 1),
+            ("#[cfg_attr(coverage, coverage(off))] fn f() {}", 1),
+            ("#[r#cfg_attr(all(coverage, unix), allow(dead_code), coverage(off))] fn f() {}", 1),
+            ("#[cfg_attr(coverage, cfg_attr(not(coverage), r#coverage(off)))] fn f() {}", 1),
+            ("#[cfg_attr(coverage, cfg(coverage), coverage(off), inline)] fn f() {}", 1),
+            (
+                "macro_rules! m { ($($t:tt)*) => {}; }\nm!(#[cfg_attr(coverage, coverage(off))] fn f() {});",
+                1,
+            ),
+            // Non-parenthesized `cfg`/`cfg_attr` is an ordinary attribute whose arguments are inert.
+            ("#[cfg[coverage]] fn f() {}", 0),
+            ("#[cfg_attr{coverage, allow(dead_code)}] fn f() {}", 0),
+            ("#[cfg_attr[cov, coverage(off)]] fn f() {}", 0),
+            // Embedded attributes are scanned once, as attributes.
+            ("#[doc = stringify!(#[cfg(coverage)] fn example() {})] fn f() {}", 0),
+            ("#[doc = stringify!(#![cfg_attr(coverage, inline)])] fn f() {}", 0),
+            ("#[doc = stringify!(#[coverage(off)] fn example() {})] fn f() {}", 1),
+            ("#[cfg_attr(unix, doc = stringify!(#![coverage(off)]))] fn f() {}", 1),
+            (
+                "#[doc = stringify!(#(coverage) #!(coverage) #=[coverage] -> (coverage))] fn f() {}",
+                0,
+            ),
+            ("#[allow(dead_code)] #[cfg_attr(cov, coverage(off), coverage(on))] fn f() {}", 2),
+        ];
+
+        const CFG_VERIFIER_CASE: &str =
+            "verus! { #[cfg_attr(verifier, cfg_attr(coverage, verifier::external))] fn f() {} }";
+
+        fn coverage_diagnostics(err: &str, rel: &str) -> usize {
+            let prefix = format!("{rel}: forbidden `coverage(...)` attribute");
+            err.lines().filter(|line| line.starts_with(&prefix)).count()
+        }
+
+        #[test]
+        fn counts_activated_coverage_attributes_once_and_ignores_cfg_predicates() {
+            let repo = create_valid_fixture_repo("verin_v_cfg_cov");
+            for (i, &(snippet, _)) in CFG_COVERAGE_CASES.iter().enumerate() {
+                write_file(repo.path(), &format!("crates/verin-core/src/cfg_{i}.rs"), snippet);
+            }
+            let verifier_rel = "tests/verus_consumer/src/cfg_verifier.rs";
+            write_file(repo.path(), verifier_rel, CFG_VERIFIER_CASE);
+            let err = run(repo.path()).unwrap_err();
+            let verifier_lines: Vec<&str> =
+                err.lines().filter(|line| line.starts_with(&format!("{verifier_rel}:"))).collect();
+            assert_eq!(
+                verifier_lines,
+                [format!(
+                    "{verifier_rel}: forbidden Verus TCB/soundness directive `verifier::external`"
+                )],
+                "got:\n{err}"
+            );
+            for (i, &(snippet, expected)) in CFG_COVERAGE_CASES.iter().enumerate() {
+                let rel = format!("crates/verin-core/src/cfg_{i}.rs");
+                assert_eq!(
+                    coverage_diagnostics(&err, &rel),
+                    expected,
+                    "snippet `{snippet}`, got:\n{err}"
+                );
+            }
+        }
+
+        #[test]
+        fn accepts_repo_whose_only_coverage_tokens_are_cfg_predicates() {
+            let repo = create_valid_fixture_repo("verin_v_cfg_cov_ok");
+            write_file(
+                repo.path(),
+                "tests/plain_consumer/src/sibling.rs",
+                "#[cfg_attr(coverage, allow(dead_code))]\n#[cfg_attr(all(coverage, unix), inline)]\n#[cfg(not(coverage))]\nfn f() {}\n",
+            );
+            run(repo.path()).unwrap();
+        }
+
+        /// `(snippet, exact external_body count, exact forbidden-external diagnostics)`.
+        const TOOL_DIRECTIVE_CASES: &[(&str, usize, usize)] = &[
+            ("#[clippy::verifier::external_body] #[clippy::verifier::external] fn f() {}", 0, 0),
+            ("#[r#clippy::r#verifier(external_body)] #[a::b::verifier(external)] fn f() {}", 0, 0),
+            ("#![clippy::verifier::external_body]", 0, 0),
+            (
+                "#[clippy::tag(verifier::external_body)] #[rustfmt::skip(verifier(external))] fn f() {}",
+                0,
+                0,
+            ),
+            ("#[clippy::tag(wrapper(verifier::external_body))] fn f() {}", 0, 0),
+            (
+                "#[allow(verifier::external_body)] #[t::a(:+ verifier::external)] #[t::b(-> verifier::external)] fn f() {}",
+                0,
+                0,
+            ),
+            (
+                "#[cfg_attr(unix, clippy::tag(verifier::external_body), clippy::verifier::external)] fn f() {}",
+                0,
+                0,
+            ),
+            (
+                "verus! { #[clippy::verifier::external_body] #[tool::tag(verifier(external))] fn f() {} }",
+                0,
+                0,
+            ),
+            (
+                "#[clippy::tag(\"verifier::external_body\")] #[doc = \"verifier::external\"] fn f() {}",
+                0,
+                0,
+            ),
+            ("#[verifier::external_body] fn f() {}", 1, 0),
+            ("#[verifier(external_body)] fn f() {}", 1, 0),
+            ("#[r#verifier::r#external_body] fn f() {}", 1, 0),
+            ("#![verifier::external_body]", 1, 0),
+            ("#[::verifier::external_body] fn f() {}", 1, 0),
+            ("#[cfg_attr(unix, verifier::external_body)] fn f() {}", 1, 0),
+            ("#[cfg_attr(a, cfg_attr(b, ::verifier(external_body)))] fn f() {}", 1, 0),
+            (
+                "verus! { #[clippy::verifier::external_body] #[verifier::external_body] #[clippy::tag(verifier::external_body)] fn f() {} }",
+                1,
+                0,
+            ),
+            ("#[tool::wrap(#[verifier::external_body] fn g() {})] fn f() {}", 1, 0),
+            (
+                "macro_rules! m { ($($tool:ident)?) => { #[cfg_attr(all(), $($tool::)? verifier::external)] fn f() {} }; }",
+                0,
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)?) => { #[cfg_attr(all(), verifier $(::external($x))?)] fn f() {} }; }",
+                0,
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* cfg_attr(all(), verifier::external))] fn f() {} }; }",
+                0,
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),+) => { #[cfg_attr(all(), $($a,)+ cfg_attr(all(), verifier::external))] fn f() {} }; }",
+                0,
+                1,
+            ),
+            ("#[verifier::external] fn f() {}", 0, 1),
+            ("#[verifier(external)] fn f() {}", 0, 1),
+            ("#[::verifier::external] fn f() {}", 0, 1),
+            (
+                "#[cfg_attr(unix, clippy::tag(verifier::external), verifier::external)] fn f() {}",
+                0,
+                1,
+            ),
+        ];
+
+        fn tool_directive_diagnostics(rel: &str, body: usize, forbidden: usize) -> Vec<String> {
+            let forbidden_line =
+                format!("{rel}: forbidden Verus TCB/soundness directive `verifier::external`");
+            let mut lines: Vec<String> = std::iter::repeat_n(forbidden_line, forbidden).collect();
+            if body > 0 {
+                lines.push(format!(
+                    "{rel}: unrecorded Verus TCB directive `verifier::external_body` ({body} occurrence(s)) outside docs/verification.md manifest"
+                ));
+            }
+            lines
+        }
+
+        #[test]
+        fn counts_and_forbids_only_leading_verifier_paths_not_tool_metadata() {
+            let repo = create_valid_fixture_repo("verin_v_tool_dir");
+            for (i, &(snippet, _, _)) in TOOL_DIRECTIVE_CASES.iter().enumerate() {
+                write_file(repo.path(), &format!("tests/verus_consumer/src/tool_{i}.rs"), snippet);
+            }
+            let err = run(repo.path()).unwrap_err();
+            for (i, &(snippet, body, forbidden)) in TOOL_DIRECTIVE_CASES.iter().enumerate() {
+                let rel = format!("tests/verus_consumer/src/tool_{i}.rs");
+                let prefix = format!("{rel}:");
+                let got: Vec<&str> = err.lines().filter(|line| line.starts_with(&prefix)).collect();
+                assert_eq!(
+                    got,
+                    tool_directive_diagnostics(&rel, body, forbidden),
+                    "snippet `{snippet}`, got:\n{err}"
+                );
+            }
+        }
+
+        /// `(snippet, exact number of forbidden-coverage diagnostics)`.
+        const TOOL_COVERAGE_CASES: &[(&str, usize)] = &[
+            (
+                "#[clippy::coverage(off)] #[r#clippy::r#coverage(off)] #[clippy::a::coverage(off)] fn f() {}",
+                0,
+            ),
+            ("#![clippy::coverage(off)]\n#![allow(coverage)]", 0),
+            (
+                "#[clippy::tag(coverage)] #[rustfmt::skip(coverage(off))] #[clippy::tag(::coverage(off))] fn f() {}",
+                0,
+            ),
+            (
+                "#[allow(coverage)] #[warn(clippy::coverage)] #[clippy::a(:+ coverage(off))] fn f() {}",
+                0,
+            ),
+            ("#[coverage::tag] #[::coverage::tag(off)] fn f() {}", 0),
+            (
+                "macro_rules! m { ($coverage:meta) => { #[$coverage] #[cfg_attr(unix, $coverage)] fn f() {} }; }",
+                0,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* clippy::coverage(off))] #[cfg_attr(unix, $($a),*, doc = stringify!(coverage))] fn f() {} }; }",
+                0,
+            ),
+            ("#[cfg_attr(unix, clippy::coverage(off), clippy::tag(coverage))] fn f() {}", 0),
+            ("verus! { #[clippy::coverage(off)] #[rustfmt::skip(coverage(off))] fn f() {} }", 0),
+            ("#[clippy::tag(#[clippy::coverage(off)] fn g() {})] fn f() {}", 0),
+            (
+                "#[doc(alias = \"coverage\")] #[clippy::tag(\"coverage(off)\")] #[doc = \"coverage\"] fn f() {}",
+                0,
+            ),
+            ("#[coverage(off)] fn f() {}", 1),
+            ("#[r#coverage(off)] fn f() {}", 1),
+            ("#[::coverage(off)] fn f() {}", 1),
+            ("#![coverage(off)]", 1),
+            ("#![::coverage(on)]", 1),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* cfg_attr(all(), coverage(off), clippy::coverage(off)))] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* coverage(off))] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a),*, coverage(off))] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $(coverage(off), $a)*)] fn f() {} }; }",
+                1,
+            ),
+            ("#[cfg_attr(unix, coverage(off))] fn f() {}", 1),
+            ("#[cfg_attr(a, cfg_attr(b, ::coverage(off)))] fn f() {}", 1),
+            ("#[cfg_attr(unix, clippy::tag(coverage), r#coverage(off))] fn f() {}", 1),
+            (
+                "verus! { #[clippy::coverage(off)] #[coverage(off)] #[clippy::tag(coverage)] fn f() {} }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($t:tt)*) => {}; }\nm!(#[clippy::coverage(off)] #[coverage(off)] fn f() {});",
+                1,
+            ),
+            ("#[clippy::tag(#[coverage(off)] fn g() {})] fn f() {}", 1),
+            (
+                "#[cfg_attr(unix, rustfmt::skip(#[cfg_attr(cov, coverage(off))] fn g() {}))] fn f() {}",
+                1,
+            ),
+        ];
+
+        #[test]
+        fn optional_tool_paths() {
+            let repo = create_valid_fixture_repo("verin_optional_tool");
+            let rel = "src/item.rs";
+            for (attr, expected) in [
+                ("cfg_attr(all(), $($tool::)? coverage(off))", 1),
+                ("cfg_attr(all(), $($tool::)* coverage(off))", 1),
+                ("cfg_attr(all(), $($tool::)+ coverage(off))", 0),
+                ("cfg_attr(all(), clippy::$($tool::)? coverage(off))", 0),
+                ("cfg_attr(all(), $($tool::)? clippy::coverage(off))", 0),
+                ("cfg_attr(all(), $($tool::)? cfg_attr(all(), coverage(off)))", 1),
+                ("cfg_attr(all(), $(coverage(off), $tool,)? coverage(off))", 2),
+                ("$($tool::)? coverage(off)", 1),
+                ("cfg_attr(all(), coverage $(::$tool)?(off))", 1),
+                ("cfg_attr(all(), coverage $($tool)?)", 1),
+                ("cfg_attr(all(), $($tool),*, doc = stringify!(coverage), coverage(off))", 1),
+                ("cfg_attr(all(), coverage $(::$tool, coverage(off))?)", 2),
+                ("cfg_attr(all(), coverage $(::$tool)+(off))", 0),
+                ("cfg_attr(all(), $(::coverage($tool))?)", 1),
+                ("cfg_attr(all(), $(coverage(off), $tool::)? coverage(off))", 2),
+            ] {
+                let source =
+                    format!("macro_rules! m {{ ($($tool:tt)*) => {{ #[{attr}] fn f() {{}} }}; }}");
+                write_file(repo.path(), rel, &source);
+                let errors = run(repo.path()).err().unwrap_or_default();
+                assert_eq!(coverage_diagnostics(&errors, rel), expected, "{attr}");
+            }
+        }
+
+        #[test]
+        fn forbids_only_leading_coverage_paths_not_tool_metadata() {
+            let repo = create_valid_fixture_repo("verin_v_tool_cov");
+            for (i, &(snippet, _)) in TOOL_COVERAGE_CASES.iter().enumerate() {
+                write_file(repo.path(), &format!("tests/verus_consumer/src/cov_{i}.rs"), snippet);
+            }
+            let err = run(repo.path()).unwrap_err();
+            for (i, &(snippet, expected)) in TOOL_COVERAGE_CASES.iter().enumerate() {
+                let rel = format!("tests/verus_consumer/src/cov_{i}.rs");
+                let prefix = format!("{rel}:");
+                let got: Vec<&str> = err.lines().filter(|line| line.starts_with(&prefix)).collect();
+                let line = format!(
+                    "{rel}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)"
+                );
+                assert_eq!(got, vec![line.as_str(); expected], "snippet `{snippet}`, got:\n{err}");
+            }
+        }
+
         #[test]
         fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
             // TCB count drift + stale TCB entry.
@@ -1497,10 +1890,112 @@ mod proptests {
         use std::fs;
         use std::os::unix::fs::PermissionsExt as _;
 
+        use proptest::collection::vec;
         use proptest::prelude::*;
+        use proptest::sample::select;
 
-        use super::super::{ForbiddenSoundnessToken, ForbiddenVerifierDirective, run};
+        use super::super::{
+            ForbiddenSoundnessToken, ForbiddenVerifierDirective, TcbDirective, run,
+        };
         use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
+
+        #[test]
+        fn optional_tool_paths() {
+            use proptest::string::string_regex;
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_optional_tool_prop");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strat = (
+                string_regex("x[a-z]{1,8}").expect("valid pattern"),
+                string_regex("[?*+]{1,5}").expect("valid pattern"),
+            );
+            runner
+                .run(&strat, |(name, ops)| {
+                    let prefix = ops
+                        .chars()
+                        .flat_map(|op| "$($tool::)".chars().chain([op]))
+                        .collect::<String>();
+                    let generated = format!("{prefix} coverage(off)");
+                    let cases = [
+                        (generated.as_str(), usize::from(!ops.contains('+'))),
+                        ("$($tool::)? verifier::external", 1),
+                        ("$($tool::)? coverage(off)", 1),
+                        ("$($tool::)* coverage(off)", 1),
+                        ("$($tool::)+ coverage(off)", 0),
+                        ("clippy::$($tool::)? coverage(off)", 0),
+                        ("$(coverage(off), $tool,)? coverage(off)", 2),
+                        ("coverage $(::$tool)?(off)", 1),
+                        ("coverage $($tool)?", 1),
+                        ("$($tool),*, doc = stringify!(coverage), coverage(off)", 1),
+                        ("coverage $(::$tool, coverage(off))?", 2),
+                        ("verifier $(::external($tool))?", 1),
+                        ("coverage $(::$tool)+(off)", 0),
+                        ("$(::coverage($tool))?", 1),
+                        ("$(coverage(off), $tool::)? coverage(off)", 2),
+                        ("$($tool::)? cfg_attr(all(), coverage(off))", 1),
+                    ];
+                    for (i, (attr, _)) in cases.iter().enumerate() {
+                        let source = format!(
+                            "macro_rules! m {{ ($($tool:tt)*) => {{
+                                #[cfg_attr({name}, {attr}, clippy::tag(coverage))]
+                                fn f() {{}}
+                            }}; }}"
+                        );
+                        write_file(repo.path(), &format!("src/item_{i}.rs"), &source);
+                    }
+                    let errors = run(repo.path()).unwrap_err();
+                    for (i, (_, expected)) in cases.iter().enumerate() {
+                        let diagnostic = format!("src/item_{i}.rs: forbidden");
+                        prop_assert_eq!(errors.matches(&diagnostic).count(), *expected);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn checks_nested_attributes_after_repetitions() {
+            use proptest::string::string_regex;
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_attribute_paths");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let name_strat = string_regex("x[a-z]{1,8}").expect("valid pattern");
+            runner
+                .run(&name_strat, |name| {
+                    let rel = "src/item.rs";
+                    for (source, diagnostic) in [
+                        (
+                            format!("macro_rules! m {{ ($($a:meta),*) => {{ #[cfg_attr(all(), $($a,)* cfg_attr({name}, coverage(off), clippy::coverage(off)))] fn f() {{}} }}; }}"),
+                            "forbidden `coverage(...)`",
+                        ),
+                        (
+                            format!("macro_rules! m {{ ($($a:meta),+) => {{ #[cfg_attr(all(), $($a,)+ cfg_attr({name}, verifier::external, clippy::verifier::external))] fn f() {{}} }}; }}"),
+                            "forbidden Verus TCB/soundness directive `verifier::external`",
+                        ),
+                    ] {
+                        write_file(repo.path(), rel, &source);
+                        let errors = run(repo.path()).unwrap_err();
+                        prop_assert_eq!(errors.lines().count(), 2);
+                        prop_assert!(errors.contains(diagnostic));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1516,6 +2011,7 @@ mod proptests {
                 extra_tcb in 2usize..=5usize,
                 tok in any::<ForbiddenSoundnessToken>(),
                 dir in any::<ForbiddenVerifierDirective>(),
+                tcb in any::<TcbDirective>(),
             ) {
                 // Clean repo with rich valid Rust/Verus/doc-hidden/derives/traits passes.
                 let clean = create_valid_fixture_repo("verin_vp_clean");
@@ -1578,7 +2074,46 @@ mod proptests {
                     "tests/verus_consumer/src/bad.rs",
                     &format!("verus! {{ #[verifier::{}] fn f_{ident}() {{}} }}\n", dir.as_str()),
                 );
-                prop_assert!(run(r_dir.path()).unwrap_err().contains(dir.as_str()));
+                // Inert tool metadata with the same directives/coverage and an empty `cfg_attr`
+                // list must not produce diagnostics.
+                write_file(
+                    r_dir.path(),
+                    "tests/verus_consumer/src/inert.rs",
+                    &format!(
+                        concat!(
+                            "verus! {{\n",
+                            "#[clippy::verifier::{d}]\n",
+                            "#[clippy::verifier::{t}]\n",
+                            "#[clippy::tag(verifier::{t}, verifier({d}))]\n",
+                            "#[cfg_attr(unix, rustfmt::skip(verifier::{d}))]\n",
+                            "#[tool::a(:+ verifier::{t})]\n",
+                            "#[tool::b(-> verifier::{d})]\n",
+                            "#[clippy::coverage(off)]\n",
+                            "#[rustfmt::skip(::coverage(off))]\n",
+                            "#[cfg_attr(unix, allow(coverage))]\n",
+                            "#[doc(alias = \"coverage\")]\n",
+                            "#[coverage::tag]\n",
+                            "#[cfg_attr(unix,)]\n",
+                            "fn g_{ident}() {{}}\n",
+                            "}}\n",
+                            "macro_rules! inert_{ident} {{ ($($a:meta),*) => {{\n",
+                            "#[cfg_attr(all(), $($a,)* clippy::coverage(off))]\n",
+                            "#[cfg_attr(unix, $($a),*, doc = stringify!(coverage))]\n",
+                            "fn r() {{}}\n",
+                            "}}; }}\n",
+                        ),
+                        d = dir.as_str(),
+                        t = tcb.as_str(),
+                        ident = ident,
+                    ),
+                );
+                let dir_err = run(r_dir.path()).unwrap_err();
+                let expected = format!(
+                    "tests/verus_consumer/src/bad.rs: forbidden Verus TCB/soundness directive `verifier::{}`",
+                    dir.as_str(),
+                );
+                prop_assert!(dir_err.lines().any(|line| line == expected), "{}", dir_err);
+                prop_assert!(!dir_err.contains("tests/verus_consumer/src/inert.rs"), "{}", dir_err);
 
                 // Exhaustive hygiene violations: coverage, verus_verify, verifier(...), unsafe,
                 // from_proven, axiom, aliased/forbidden verus macros, bad verus!, bodiless spec fn,
@@ -1587,6 +2122,12 @@ mod proptests {
                     ("crates/verin-core/src/ex.rs", "#[coverage(off)] fn f() {}", "coverage"),
                     ("crates/verin-core/src/ex.rs", "#![coverage(off)]", "coverage"),
                     ("crates/verin-core/src/ex.rs", "#[cfg_attr(a, r#coverage(off))] fn f() {}", "coverage"),
+                    ("crates/verin-core/src/ex.rs", "#[::coverage(off)] fn f() {}", "coverage"),
+                    (
+                        "crates/verin-core/src/ex.rs",
+                        "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* coverage(off))] fn f() {} }; }",
+                        "coverage",
+                    ),
                     ("tests/verus_consumer/src/ex.rs", "#[verus_verify(external)] fn f() {}", "verus_verify"),
                     ("tests/verus_consumer/src/ex.rs", "verus! { #[verifier(external_body)] fn f() {} }", "unrecorded"),
                     ("tests/verus_consumer/src/ex.rs", "verus! { fn f() { unsafe {} } }", "unsafe"),
@@ -1679,6 +2220,93 @@ mod proptests {
                 prop_assert!(io_err.contains("invalid repository-relative path"));
                 prop_assert!(io_err.contains("failed to read file"));
                 prop_assert!(io_err.contains("directory walk failed"));
+            }
+        }
+
+        fn cfg_predicate() -> impl Strategy<Value = String> {
+            select(vec![
+                "coverage",
+                "r#coverage",
+                "cov",
+                "unix",
+                "coverage_nightly",
+                "feature = \"coverage\"",
+            ])
+            .prop_map(str::to_owned)
+            .prop_recursive(3, 12, 3, |inner| {
+                prop_oneof![
+                    vec(inner.clone(), 1..=3).prop_map(|ps| format!("all({})", ps.join(", "))),
+                    vec(inner.clone(), 1..=3).prop_map(|ps| format!("any({})", ps.join(", "))),
+                    inner.prop_map(|p| format!("not({p})")),
+                ]
+            })
+        }
+
+        fn cfg_attribute() -> impl Strategy<Value = (String, usize)> {
+            let plain = select(vec![
+                "allow(dead_code)",
+                "inline",
+                "doc = \"coverage\"",
+                "cfg(coverage)",
+                "cfg(not(coverage))",
+                "cfg_attr{unix, inline}",
+                "cfg[coverage]",
+                "clippy::coverage(off)",
+                "tool::tag(coverage)",
+                "allow(coverage)",
+                "doc(alias = \"coverage\")",
+                "doc = stringify!(#[cfg(coverage)] #![cfg(coverage)] #(unix) #!(unix) #=[unix] -> (unix))",
+            ])
+            .prop_map(|s| (s.to_owned(), 0_usize));
+            let real = select(vec![
+                "coverage(off)",
+                "r#coverage(off)",
+                "coverage(on)",
+                "::coverage(off)",
+                "doc = stringify!(#[coverage(off)])",
+            ])
+            .prop_map(|s| (s.to_owned(), 1_usize));
+            prop_oneof![plain, real].prop_recursive(3, 16, 3, |inner| {
+                (cfg_predicate(), vec(inner, 0..=3)).prop_map(|(pred, items)| {
+                    let list: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
+                    (
+                        format!("cfg_attr({pred}, {})", list.join(", ")),
+                        items.iter().map(|(_, n)| n).sum(),
+                    )
+                })
+            })
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn counts_exactly_the_activated_coverage_attributes(
+                attrs in vec((cfg_attribute(), 0_usize..4), 1..=6),
+            ) {
+                let repo = create_valid_fixture_repo("verin_vp_cfg_cov");
+                for (i, ((body, _), position)) in attrs.iter().enumerate() {
+                    let snippet = match position {
+                        0 => format!("#[{body}] fn f() {{}}\n"),
+                        1 => format!("#![{body}]\n"),
+                        2 => format!("#[inline] #[{body}] #[allow(dead_code)] fn f() {{}}\n"),
+                        _ => format!("macro_rules! m {{ ($($t:tt)*) => {{}}; }}\nm!(#[{body}] fn f() {{}});\n"),
+                    };
+                    write_file(repo.path(), &format!("tests/plain_consumer/src/p_{i}.rs"), &snippet);
+                }
+                let outcome = run(repo.path());
+                let total: usize = attrs.iter().map(|((_, n), _)| n).sum();
+                prop_assert_eq!(outcome.is_ok(), total == 0, "{:?}", outcome);
+                let err = outcome.err().unwrap_or_default();
+                for (i, ((body, expected), _)) in attrs.iter().enumerate() {
+                    let prefix = format!("tests/plain_consumer/src/p_{i}.rs: forbidden `coverage(...)` attribute");
+                    let got = err.lines().filter(|line| line.starts_with(&prefix)).count();
+                    prop_assert_eq!(got, *expected, "attribute `{}` in:\n{}", body, err);
+                }
             }
         }
     }
