@@ -1327,7 +1327,7 @@ mod tests {
                 assert_eq!(Rfc9562Version::from_clause("uuid_v6"), Some(Rfc9562Version::V6));
                 assert_eq!(Rfc9562Version::from_clause("uuid_v7"), Some(Rfc9562Version::V7));
                 assert_eq!(Rfc9562Version::from_clause("uuid_v8"), Some(Rfc9562Version::V8));
-                for bad in ["uuid_v0", "uuid_v2", "uuid_v9", "uuid", ""] {
+                for bad in ["uuid_v0", "uuid_v2", "uuid_v9", "uuid_v10", "uuid_v5x", "uuid", ""] {
                     assert_eq!(Rfc9562Version::from_clause(bad), None);
                 }
             }
@@ -1945,13 +1945,17 @@ mod proptests {
                     bad in proptest::string::string_regex("[a-z0-9_]{0,12}")
                         .expect("valid pattern"),
                 ) {
-                    let clause = format!("uuid_v{}", v.as_u8());
+                    let mut clause = format!("uuid_v{}", v.as_u8());
                     prop_assert_eq!(Rfc9562Version::from_clause(&clause), Some(v));
                     if !matches!(
                         bad.as_str(),
                         "uuid_v1" | "uuid_v3" | "uuid_v4" | "uuid_v5" | "uuid_v6" | "uuid_v7" | "uuid_v8"
                     ) {
                         prop_assert_eq!(Rfc9562Version::from_clause(&bad), None);
+                    }
+                    if !bad.is_empty() {
+                        clause.push_str(&bad);
+                        prop_assert_eq!(Rfc9562Version::from_clause(&clause), None);
                     }
                 }
             }
