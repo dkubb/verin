@@ -291,7 +291,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn round_trips_members_and_rejects_other_strings(raw in "[a-z]{0,16}") {
+                fn round_trips_members_and_rejects_other_strings(
+                    raw in proptest::string::string_regex("[a-z]{0,16}").expect("valid pattern"),
+                ) {
                     for &member in Tier::members() {
                         prop_assert_eq!(Tier::parse(member.as_str()), Ok(member));
                         prop_assert!(member.index() < Tier::COUNT);
@@ -324,7 +326,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_expected_format_template(raw in ".{0,90}") {
+                    fn matches_expected_format_template(
+                        raw in proptest::string::string_regex(".{0,90}").expect("valid pattern"),
+                    ) {
                         let err = ClosedSetError::<DummyKey>::new(&raw);
                         let expected = if raw.chars().count() > CLOSED_SET_ERROR_MAX_CHARS {
                             format!(
@@ -353,7 +357,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn matches_char_count_exceeding_max(raw in ".{0,90}") {
+                fn matches_char_count_exceeding_max(
+                    raw in proptest::string::string_regex(".{0,90}").expect("valid pattern"),
+                ) {
                     let err = ClosedSetError::<DummyKey>::new(&raw);
                     prop_assert_eq!(
                         err.is_truncated(),
@@ -376,7 +382,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn truncates_to_at_most_max_chars(raw in ".{0,100}") {
+                fn truncates_to_at_most_max_chars(
+                    raw in proptest::string::string_regex(".{0,100}").expect("valid pattern"),
+                ) {
                     let err = ClosedSetError::<DummyKey>::new(&raw);
                     let expected: String = raw.chars().take(CLOSED_SET_ERROR_MAX_CHARS).collect();
                     prop_assert_eq!(err.received(), expected.as_str());
@@ -406,7 +414,9 @@ mod proptests {
                 })]
 
                 #[test]
-                fn equals_bounded_prefix_of_input(raw in ".{0,100}") {
+                fn equals_bounded_prefix_of_input(
+                    raw in proptest::string::string_regex(".{0,100}").expect("valid pattern"),
+                ) {
                     let err = ClosedSetError::<DummyKey>::new(&raw);
                     let expected: String = raw.chars().take(CLOSED_SET_ERROR_MAX_CHARS).collect();
                     prop_assert_eq!(err.received(), expected.as_str());
