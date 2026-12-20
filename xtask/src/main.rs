@@ -190,7 +190,7 @@ fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
             D::formal("consumers", "Verify all three downstream consumers (Verus, plain, no_std)")
         }
         C::Deny => D::formal("deny", "Run cargo-deny supply-chain license and advisory check"),
-        C::Msrv => D::formal("msrv", "Verify MSRV 1.100.1 on standalone plain_consumer"),
+        C::Msrv => D::formal("msrv", "Verify MSRV 1.100.0 on standalone plain_consumer"),
         C::Kani => D::formal("kani", "Run Kani CBMC bit-precise proofs on verin-core"),
         C::SkillDiff => {
             D::formal("skill-diff", "Run skills/verin-to-rust differential property tests")
