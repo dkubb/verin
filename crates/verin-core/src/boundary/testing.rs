@@ -3778,7 +3778,10 @@ mod tests {
     }
 
     mod str_domain_strategy_with_lens {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy_with_lens;
         use super::super::test_support::{
@@ -3787,7 +3790,7 @@ mod tests {
         use crate::kernel::DomainType;
 
         #[test]
-        fn filters_valid_lengths_and_falls_back_when_none_match_schema() {
+        fn filters_requested_lengths_and_rejects_empty_intersections() {
             type Either24 = super::super::test_support::TestDom<
                 alloc::string::String,
                 crate::primitive::StrRule<crate::primitive::LenBytesEither<2, 4>>,
@@ -3795,51 +3798,57 @@ mod tests {
             >;
             let cfg = || Config {
                 cases: 16,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Reaches both admissible lengths in 16 draws.
+                rng_seed: RngSeed::Fixed(42),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
             };
-            // UnboundedNonEmptyStr has no upper cap: 0 fails `len >= 1`, 2 and 20 both pass.
-            TestRunner::new(cfg())
-                .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]), |s| {
-                    assert!(matches!(s.as_inner().len(), 2 | 20));
-                    Ok(())
-                })
-                .unwrap();
-            // AsciiBoundedStr has explicit bounds 1..=4: 0 and 20 are filtered out.
+            let mut runner = TestRunner::new(cfg());
+            let nonempty = str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[0, 2, 20]);
+            let lengths: BTreeSet<_> = (0..runner.config().cases)
+                .map(|_| nonempty.new_tree(&mut runner).unwrap().current().as_inner().len())
+                .collect();
+            assert_eq!(lengths, BTreeSet::from([2, 20]));
+            // Only 2 is within the ASCII domain's 2..=4 character bounds.
             TestRunner::new(cfg())
                 .run(&str_domain_strategy_with_lens::<AsciiBoundedStr>(&[0, 2, 20]), |s| {
                     assert_eq!(s.as_inner().len(), 2);
                     Ok(())
                 })
                 .unwrap();
-            // Empty-filtered fallback when no candidate matches schema bounds:
+            // The unbounded domain also accepts 20 as the only requested byte length.
             TestRunner::new(cfg())
                 .run(&str_domain_strategy_with_lens::<UnboundedNonEmptyStr>(&[20]), |s| {
                     assert_eq!(s.as_inner().len(), 20);
                     Ok(())
                 })
                 .unwrap();
-            TestRunner::new(cfg())
-                .run(&str_domain_strategy_with_lens::<OpaqueSchemaStr>(&[3, 5]), |s| {
-                    assert!(matches!(s.as_inner().len(), 3 | 5));
-                    Ok(())
-                })
-                .unwrap();
+            let opaque = str_domain_strategy_with_lens::<OpaqueSchemaStr>(&[3, 5]);
+            let lengths: BTreeSet<_> = (0..runner.config().cases)
+                .map(|_| opaque.new_tree(&mut runner).unwrap().current().as_inner().len())
+                .collect();
+            assert_eq!(lengths, BTreeSet::from([3, 5]));
             TestRunner::new(cfg())
                 .run(&str_domain_strategy_with_lens::<EmptyCharsetStr>(&[0]), |s| {
                     assert_eq!(s.as_inner(), "");
                     Ok(())
                 })
                 .unwrap();
-            // Predicates carrying discrete byte lengths intersect with caller lengths.
+            // 3 fits the schema's 2..=4 interval but fails the discrete predicate.
             TestRunner::new(cfg())
-                .run(&str_domain_strategy_with_lens::<Either24>(&[2, 9]), |s| {
+                .run(&str_domain_strategy_with_lens::<Either24>(&[2, 3, 9]), |s| {
                     assert_eq!(s.as_inner().len(), 2);
                     Ok(())
                 })
                 .unwrap();
+            let err = str_domain_strategy_with_lens::<Either24>(&[3])
+                .new_tree(&mut runner)
+                .err()
+                .unwrap();
+            assert_eq!(err.message(), "empty string length plan");
         }
 
         #[test]
@@ -7121,7 +7130,7 @@ mod proptests {
 
     mod str_domain_strategy_with_lens {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy_with_lens;
         use super::super::test_support::{
@@ -7137,9 +7146,13 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_strings_match_allowed_or_fallback_lengths(cases in 1_u32..=2_u32) {
+            fn sampled_strings_have_allowed_byte_lengths(
+                cases in 1_u32..=2_u32,
+                seed in any::<u64>(),
+            ) {
                 let cfg = || Config {
                     cases,
+                    rng_seed: RngSeed::Fixed(seed),
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
