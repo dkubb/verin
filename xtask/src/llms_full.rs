@@ -237,7 +237,8 @@ mod proptests {
             #[test]
             fn roundtrips_write_check_and_rejects_all_boundary_violations(
                 id in 0u32..100_000u32,
-                body in "[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}",
+                body in proptest::string::string_regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}")
+                    .expect("valid pattern"),
             ) {
                 let name = TempEntryName::try_new(format!(
                     "verin_prop_llms_{}_{id}",
