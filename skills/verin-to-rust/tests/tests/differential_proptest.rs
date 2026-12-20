@@ -167,11 +167,31 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 32,
+        // Shrinking a 64-digit ID can exhaust the default budget before shrinking the offset.
+        max_shrink_iters: 1024,
         max_local_rejects: 0,
         max_global_rejects: 0,
         failure_persistence: None,
         ..ProptestConfig::default()
     })]
+
+    #[test]
+    fn diff_git_oid_reports_invalid_low_digit(
+        id in any::<verin_ref::GitTreeId>(),
+        ch in prop::char::ranges(vec!['\0'..='/', ':'..='`', 'g'..=char::MAX].into()),
+        slot in any::<prop::sample::Index>(),
+    ) {
+        let mut raw = id.as_ref().to_owned();
+        let width = ch.len_utf8();
+        // Replace exactly enough ASCII digits to preserve byte length, starting at an odd offset.
+        let low_digits = (raw.len() - width).div_ceil(2);
+        let byte_offset = 2 * slot.index(low_digits) + 1;
+        raw.replace_range(byte_offset..byte_offset + width, &ch.to_string());
+        prop_assert_eq!(
+            standalone::GitTreeId::try_new(&raw),
+            Err(standalone::GitTreeIdError::InvalidChar { byte_offset, ch }),
+        );
+    }
 
     #[test]
     fn diff_order_lines_distinct_skus_can_share_quantity(
@@ -199,6 +219,13 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_carrier_equiv("b!");
     assert_carrier_equiv("ab");
     assert_carrier_equiv(" AB ");
+
+    let mut oid = "0".repeat(40);
+    oid.replace_range(1..2, "G");
+    assert_eq!(
+        standalone::GitTreeId::try_new(&oid),
+        Err(standalone::GitTreeIdError::InvalidChar { byte_offset: 1, ch: 'G' }),
+    );
 
     // Singleton order has an empty tail but is still non-empty.
     assert_order_lines_equiv(&[(1, 10)]);
