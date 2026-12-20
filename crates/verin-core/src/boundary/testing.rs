@@ -5238,19 +5238,53 @@ mod tests {
     mod f64 {
         pub mod float_sample {
             pub mod finite_strategy {
-                use proptest::test_runner::{Config, TestRunner};
+                use alloc::collections::BTreeSet;
+
+                use proptest::strategy::{Strategy, ValueTree};
+                use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
                 use super::super::super::super::FloatSample;
 
                 #[test]
                 fn generates_finite_f64_samples() {
-                    let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
-                    TestRunner::new(cfg)
-                        .run(&f64::finite_strategy(), |v| {
-                            assert!(v.is_finite());
-                            Ok(())
-                        })
-                        .unwrap();
+                    let mut runner = TestRunner::new(Config {
+                        cases: 32,
+                        rng_algorithm: RngAlgorithm::ChaCha,
+                        // This seed covers every signed edge in the fixed budget.
+                        rng_seed: RngSeed::Fixed(280),
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    });
+                    let strategy = f64::finite_strategy();
+                    let mut bits = BTreeSet::new();
+                    for _ in 0..runner.config().cases {
+                        let value = strategy.new_tree(&mut runner).unwrap().current();
+                        assert!(value.is_finite());
+                        bits.insert(value.to_bits());
+                    }
+                    // Keep signed zeros distinct and exclude edges from the broad sample check.
+                    for magnitude in [0.0_f64, 1.0, f64::MIN_POSITIVE, f64::MAX] {
+                        for edge in [magnitude, -magnitude] {
+                            assert!(bits.remove(&edge.to_bits()), "missing {edge:?}");
+                        }
+                    }
+                    for negative in [false, true] {
+                        let mut signed = bits
+                            .iter()
+                            .copied()
+                            .map(f64::from_bits)
+                            .filter(|value| value.is_sign_negative() == negative);
+                        assert!(
+                            signed.clone().any(f64::is_normal),
+                            "missing normal, negative={negative}"
+                        );
+                        assert!(
+                            signed.any(f64::is_subnormal),
+                            "missing subnormal, negative={negative}"
+                        );
+                    }
                 }
             }
 
@@ -8189,26 +8223,27 @@ mod proptests {
         pub mod float_sample {
             pub mod finite_strategy {
                 use proptest::prelude::*;
-                use proptest::test_runner::{Config, TestRunner};
 
                 use super::super::super::super::FloatSample;
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
                         cases: 16,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
                         failure_persistence: None,
                         ..proptest::test_runner::Config::default()
                     })]
 
                     #[test]
-                    fn always_produces_finite_f64(cases in 2_u32..=6_u32) {
-                        let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                        TestRunner::new(cfg)
-                            .run(&f64::finite_strategy(), |v| {
-                                prop_assert!(v.is_finite());
-                                Ok(())
-                            })
-                            .unwrap();
+                    fn always_produces_finite_f64(
+                        samples in proptest::collection::vec(f64::finite_strategy(), 2..=6),
+                    ) {
+                        samples.into_iter().try_for_each(|value| {
+                            let nonfinite_bits = (!value.is_finite()).then_some(value.to_bits());
+                            prop_assert_eq!(nonfinite_bits, None, "unexpected f64 bits");
+                            Ok(())
+                        })?;
                     }
                 }
             }
