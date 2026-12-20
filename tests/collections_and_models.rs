@@ -1988,6 +1988,14 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     use std::collections::BTreeMap;
 
     struct Compact<D>(D);
+    impl<'de, D: serde::Deserializer<'de>> serde::de::IntoDeserializer<'de, D::Error> for Compact<D> {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
     impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for Compact<D> {
         type Error = D::Error;
         fn is_human_readable(&self) -> bool {
@@ -2417,6 +2425,52 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
                 err.to_string(),
                 format!("field `{parent}`: field `priority`: BelowMin {{ value: 0 }}")
             );
+        }
+
+        // Compact positional-sequence nested models preserve both outer and inner field names.
+        {
+            use serde::Deserialize as _;
+            use serde::de::value::{Error, SeqDeserializer};
+
+            #[verin::model(no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct CompactRow {
+                port: SmallPort,
+                #[verin(1..=10)]
+                priority: u8,
+            }
+
+            #[verin::model(no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct CompactPair {
+                left: CompactRow,
+                right: CompactRow,
+            }
+
+            let make_compact = |rows: [[u8; 2]; 2]| {
+                let seqs = rows
+                    .into_iter()
+                    .map(|row| Compact(SeqDeserializer::<_, Error>::new(row.into_iter())));
+                Compact(SeqDeserializer::new(seqs))
+            };
+            let ok_rows = [[1, 3], [2, 4]];
+            let expected = CompactPair::new(
+                CompactRow::try_new(SmallPort::try_new(1).unwrap(), 3).unwrap(),
+                CompactRow::try_new(SmallPort::try_new(2).unwrap(), 4).unwrap(),
+            );
+            assert_eq!(CompactPair::deserialize(make_compact(ok_rows)).unwrap(), expected);
+
+            for (row_idx, parent) in ["left", "right"].into_iter().enumerate() {
+                for (col_idx, field) in ["port", "priority"].into_iter().enumerate() {
+                    let mut bad_rows = ok_rows;
+                    bad_rows[row_idx][col_idx] = 0;
+                    let err = CompactPair::deserialize(make_compact(bad_rows)).unwrap_err();
+                    assert_eq!(
+                        err.to_string(),
+                        format!("field `{parent}`: field `{field}`: BelowMin {{ value: 0 }}")
+                    );
+                }
+            }
         }
 
         // Oversized 65-byte key in nested model preserves enclosing field path.
