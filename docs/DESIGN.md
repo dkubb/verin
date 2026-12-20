@@ -37,12 +37,13 @@ as a `#[verifier::type_invariant]` under Verus.
     always idempotent (`carried == adm`), and order-independent under
     conjunction. `Normalize<T>` (`fn normalize(raw: T) -> T`) runs once at the
     ingress boundary before checking the carried predicate, adding its
-    idempotent postcondition (e.g. `Trimmed`, `AsciiUpper`) to the carried
-    invariant. `Schema::denotes` and the exported JSON Schema describe the
-    carried canonical representation (rejecting unnormalized ingress strings
-    and accepting canonical serialized outputs), while owned constructors and
-    `serde` normalize ingress once before checking. Borrowed views (`FooRef`)
-    validate the carried canonical predicate directly without allocating.
+    idempotent postcondition (e.g. `IsTrimmed`, `IsAsciiUppercase`) to the
+    carried invariant. `Schema::denotes_str` and the exported JSON Schema
+    describe the carried canonical representation (rejecting unnormalized
+    ingress strings and accepting canonical serialized outputs), while owned
+    constructors and `serde` normalize ingress once before checking. Borrowed
+    views (`FooRef`) validate the carried canonical predicate directly without
+    allocating.
     Invalid pipeline orders become unrepresentable, and constructive
     `proptest` generation works seamlessly even with `trim` + `chars(MIN..=MAX)`.
 1. **Heterogeneous conjunction without `ErrorLift` plumbing.**
