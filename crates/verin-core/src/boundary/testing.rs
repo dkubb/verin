@@ -7952,10 +7952,67 @@ mod proptests {
     }
 
     mod bounded_int_strategy {
+        use core::num::{NonZeroI16, NonZeroU16};
+
         use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_int_strategy;
+
+        proptest! {
+            #![proptest_config(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })]
+
+            #[test]
+            fn samples_stay_within_clamped_bounds(
+                (lo, hi, values) in (-1000_i128..=1000, -1000_i128..=1000).prop_flat_map(|(a, b)| {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    let samples = proptest::array::uniform4(bounded_int_strategy::<i16>(lo, hi));
+                    (Just(lo), Just(hi), samples)
+                }),
+                nonzero in proptest::array::uniform4((
+                    bounded_int_strategy::<NonZeroI16>(-10, 10),
+                    bounded_int_strategy::<NonZeroI16>(0, 10),
+                    bounded_int_strategy::<NonZeroI16>(-10, 0),
+                    bounded_int_strategy::<NonZeroU16>(1, 10),
+                )),
+                point in any::<i128>(),
+            ) {
+                values.into_iter().try_for_each(|value| {
+                    prop_assert!((lo..=hi).contains(&i128::from(value)));
+                    Ok(())
+                })?;
+                nonzero.into_iter().try_for_each(|(mixed, positive, negative, unsigned)| {
+                    prop_assert!((1..=10).contains(&mixed.get().unsigned_abs()));
+                    prop_assert!((1..=10).contains(&positive.get()));
+                    prop_assert!((-10..=-1).contains(&negative.get()));
+                    prop_assert!((1..=10).contains(&unsigned.get()));
+                    Ok(())
+                })?;
+
+                let mut runner = TestRunner::new(Config {
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let singleton = bounded_int_strategy::<i128>(point, point);
+                prop_assert_eq!(singleton.new_tree(&mut runner).unwrap().current(), point);
+
+                let inverted = bounded_int_strategy::<i16>(hi + 1, hi);
+                let zero = bounded_int_strategy::<NonZeroI16>(0, 0);
+                for err in [inverted.new_tree(&mut runner).err(), zero.new_tree(&mut runner).err()] {
+                    let reason = err.unwrap();
+                    prop_assert_eq!(reason.message(), "empty bounded integer interval");
+                }
+            }
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -7963,70 +8020,6 @@ mod proptests {
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
-
-            #[test]
-            fn samples_stay_within_clamped_bounds(a in -1000_i128..=1000_i128, b in -1000_i128..=1000_i128) {
-                use core::num::{NonZeroI16, NonZeroU16};
-
-                let lo = a.min(b);
-                let hi = a.max(b);
-                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                let mut runner = TestRunner::new(cfg.clone());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &bounded_int_strategy::<i16>(hi + 1, hi),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                TestRunner::new(cfg.clone())
-                    .run(&bounded_int_strategy::<i128>(i128::MIN, i128::MIN), |v| {
-                        prop_assert_eq!(v, i128::MIN);
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg)
-                    .run(&bounded_int_strategy::<i16>(lo, hi), |v| {
-                        prop_assert!((lo..=hi).contains(&i128::from(v)));
-                        Ok(())
-                    })
-                    .unwrap();
-
-                let nz_cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                let mut nz_runner = TestRunner::new(nz_cfg.clone());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &bounded_int_strategy::<NonZeroI16>(0, 0),
-                        &mut nz_runner,
-                    )
-                    .is_err()
-                );
-                TestRunner::new(nz_cfg.clone())
-                    .run(&bounded_int_strategy::<NonZeroI16>(-10, 10), |v| {
-                        prop_assert!((-10..=10).contains(&v.get()));
-                        prop_assert_ne!(v.get(), 0);
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(nz_cfg.clone())
-                    .run(&bounded_int_strategy::<NonZeroI16>(0, 10), |v| {
-                        prop_assert!((1..=10).contains(&v.get()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(nz_cfg.clone())
-                    .run(&bounded_int_strategy::<NonZeroI16>(-10, 0), |v| {
-                        prop_assert!((-10..=-1).contains(&v.get()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(nz_cfg)
-                    .run(&bounded_int_strategy::<NonZeroU16>(1, 10), |v| {
-                        prop_assert!((1..=10).contains(&v.get()));
-                        Ok(())
-                    })
-                    .unwrap();
-            }
 
             #[test]
             fn wide_bounds_probe_near_zero_and_midpoint(seed_byte in 0_u8..=7_u8) {
