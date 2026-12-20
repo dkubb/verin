@@ -770,213 +770,243 @@ tasks:
 - id: NH-071
   title: '73a35c31: Fix string carrier tests that accept a shortened string'
   description: 'Reference: 73a35c31 [WIP] Fix string carrier tests that accept a shortened string'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-070
+  evidence: Implemented on main as 61389744 (ref 73a35c31); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-072
   title: '54f63272: Fix repeated regex parsing in the string schema properties'
   description: 'Reference: 54f63272 [WIP] Fix repeated regex parsing in the string schema properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-071
+  evidence: Implemented on main as d8d9fcd2 (ref 54f63272); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-073
   title: '165a1be5: Fix repeated regex parsing in the UUID clause property'
   description: 'Reference: 165a1be5 [WIP] Fix repeated regex parsing in the UUID clause property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-072
+  evidence: Implemented on main as 29b4b14f (ref 165a1be5); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-074
   title: 'fc1fe1f9: Add tests for UUID clauses with extra characters after the version'
   description: 'Reference: fc1fe1f9 [WIP] Add tests for UUID clauses with extra characters after the version'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-073
+  evidence: Implemented on main as 4eb70a33 (ref fc1fe1f9); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-075
   title: '34f65a97: Fix repeated regex parsing in the float suffix property'
   description: 'Reference: 34f65a97 [WIP] Fix repeated regex parsing in the float suffix property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-074
+  evidence: Implemented on main as a09e22a1 (ref 34f65a97); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-076
   title: '66f8db0c: Fix repeated regex parsing in the model macro properties'
   description: 'Reference: 66f8db0c [WIP] Fix repeated regex parsing in the model macro properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-075
+  evidence: Implemented on main as 1752c25a (ref 66f8db0c); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-077
   title: '7bc2bde0: Fix repeated regex parsing in the widening name properties'
   description: 'Reference: 7bc2bde0 [WIP] Fix repeated regex parsing in the widening name properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-076
+  evidence: Implemented on main as f757a2a1 (ref 7bc2bde0); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-078
   title: '8fe01f5a: Add suffixed messages to the CheckSpec property'
   description: 'Reference: 8fe01f5a [WIP] Add suffixed messages to the CheckSpec property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-077
+  evidence: Implemented on main as 819918f4 (ref 8fe01f5a); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-079
   title: '75c90b07: Fix repeated regex parsing in the llms-full bundle property'
   description: 'Reference: 75c90b07 [WIP] Fix repeated regex parsing in the llms-full bundle property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-078
+  evidence: Implemented on main as 5cd75524 (ref 75c90b07); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-080
   title: 'a76eaf59: Fix repeated regex parsing in the xtask verify property'
   description: 'Reference: a76eaf59 [WIP] Fix repeated regex parsing in the xtask verify property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-079
+  evidence: Implemented on main as dd8277e8 (ref a76eaf59); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-081
   title: '6abb6108: Fix repeated regex parsing in the xtask task properties'
   description: 'Reference: 6abb6108 [WIP] Fix repeated regex parsing in the xtask task properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-080
+  evidence: Implemented on main as b0447f11 (ref 6abb6108); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-082
   title: 'be03bcc5: Fix repeated regex parsing in the xtask command-line properties'
   description: 'Reference: be03bcc5 [WIP] Fix repeated regex parsing in the xtask command-line properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-081
+  evidence: Implemented on main as 3c378dc7 (ref be03bcc5); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-083
   title: '2f4afdad: Fix repeated regex parsing in the shell lint property'
   description: 'Reference: 2f4afdad [WIP] Fix repeated regex parsing in the shell lint property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-082
+  evidence: Implemented on main as 4e074350 (ref 2f4afdad); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-084
   title: 'a35e1bf1: Fix sequence schema property that can miss flag combinations'
   description: 'Reference: a35e1bf1 [WIP] Fix sequence schema property that can miss flag combinations'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-083
+  evidence: Implemented on main as e8c5a94c (ref a35e1bf1); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-085
   title: 'ebbe8da4: Fix repeated regex parsing in the xtask command properties'
   description: 'Reference: ebbe8da4 [WIP] Fix repeated regex parsing in the xtask command properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-084
+  evidence: Implemented on main as dc99cc83 (ref ebbe8da4); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-086
   title: '3ae9edbf: Fix repeated regex parsing in the Serde error classifier property'
   description: 'Reference: 3ae9edbf [WIP] Fix repeated regex parsing in the Serde error classifier property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-085
+  evidence: Implemented on main as 7cd6affd (ref 3ae9edbf); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-087
   title: '075ca5bf: Add is_empty and equal-quantity checks to the OrderLines tests'
   description: 'Reference: 075ca5bf [WIP] Add is_empty and equal-quantity checks to the OrderLines tests'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-086
+  evidence: Implemented on main as 62eb92fd (ref 075ca5bf); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-088
   title: '9929a151: Add tests for GitTreeId errors at the second digit of a byte'
   description: 'Reference: 9929a151 [WIP] Add tests for GitTreeId errors at the second digit of a byte'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-087
+  evidence: Implemented on main as f86a4af4 (ref 9929a151); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-089
   title: 'a2449afd: Add tests for the 67-character JSON limit of CarrierCode'
   description: 'Reference: a2449afd [WIP] Add tests for the 67-character JSON limit of CarrierCode'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-088
+  evidence: Implemented on main as 499597c1 (ref a2449afd); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-090
   title: 'e464b1ed: Add tests for the 268-byte JSON limit of CarrierCode'
   description: 'Reference: e464b1ed [WIP] Add tests for the 268-byte JSON limit of CarrierCode'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-089
+  evidence: Implemented on main as b69e9ce6 (ref e464b1ed); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-091
   title: '2c48e411: Add tests for the 64-byte limit of unknown EditSpan keys'
   description: 'Reference: 2c48e411 [WIP] Add tests for the 64-byte limit of unknown EditSpan keys'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-090
+  evidence: Implemented on main as a834f53a (ref 2c48e411); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-092
   title: '9d48084c: Add field order and error priority tests for EditSpan JSON'
   description: 'Reference: 9d48084c [WIP] Add field order and error priority tests for EditSpan JSON'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-091
+  evidence: Implemented on main as 22c46a2a (ref 9d48084c); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-093
   title: 'f7445eb9: Fix EditSpan tests that miss mistakes at large endpoints'
   description: 'Reference: f7445eb9 [WIP] Fix EditSpan tests that miss mistakes at large endpoints'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-092
+  evidence: Implemented on main as a31adfb0 (ref f7445eb9); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-094
   title: 'a92fa6da: Add checks of compact EditSpan decoding against supplied fields'
   description: 'Reference: a92fa6da [WIP] Add checks of compact EditSpan decoding against supplied fields'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-093
+  evidence: Implemented on main as a0e2ca00 (ref a92fa6da); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-095
   title: '7cca4525: Add checks of owned SourcePath strings against borrowed input'
   description: 'Reference: 7cca4525 [WIP] Add checks of owned SourcePath strings against borrowed input'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-094
+  evidence: Implemented on main as a9a41448 (ref 7cca4525); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-096
   title: 'a28d0bc7: Fix differential string shrinking that loses shorter failures'
   description: 'Reference: a28d0bc7 [WIP] Fix differential string shrinking that loses shorter failures'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-095
+  evidence: Implemented on main as fd6946a8 (ref a28d0bc7); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-097
   title: 'e8b7c1ce: Fix differential tests that pass when both JSON writers are wrong'
   description: 'Reference: e8b7c1ce [WIP] Fix differential tests that pass when both JSON writers are wrong'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-096
+  evidence: Implemented on main as 4e0839dc (ref e8b7c1ce); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-098
   title: 'bb6c6e58: Fix port reader tests that ignore the supplied number'
   description: 'Reference: bb6c6e58 [WIP] Fix port reader tests that ignore the supplied number'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-097
+  evidence: Implemented on main as 5a7e3548 (ref bb6c6e58); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-099
   title: '67908ad0: Add tests for tree ID ordering when one digit differs'
   description: 'Reference: 67908ad0 [WIP] Add tests for tree ID ordering when one digit differs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-098
+  evidence: Implemented on main as bfb764af (ref 67908ad0); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-100
   title: '09b3c541: Add tests for overflow when scaling duration literals'
   description: 'Reference: 09b3c541 [WIP] Add tests for overflow when scaling duration literals'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-099
+  evidence: Implemented on main as dd749d24 (ref 09b3c541); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-101
   title: 'ea5dd007: Fix task runner tests that miss wrong target arguments'
   description: 'Reference: ea5dd007 [WIP] Fix task runner tests that miss wrong target arguments'
