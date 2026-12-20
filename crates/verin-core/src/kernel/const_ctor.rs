@@ -1674,6 +1674,7 @@ mod proptests {
     mod refined_truncated_chars {
         use alloc::string::String;
         use proptest::prelude::*;
+        use proptest::string::string_regex;
 
         use super::super::refined_truncated_chars;
 
@@ -1685,7 +1686,9 @@ mod proptests {
             })]
 
             #[test]
-            fn matches_chars_take_max_for_arbitrary_utf8(raw in "\\PC{0,32}") {
+            fn matches_chars_take_max_for_arbitrary_utf8(
+                raw in string_regex("\\PC{0,32}").expect("valid pattern"),
+            ) {
                 let (bounded, truncated) = refined_truncated_chars::<8>(&raw);
                 let expected: String = raw.chars().take(8).collect();
                 prop_assert_eq!(bounded.as_inner(), &expected);
