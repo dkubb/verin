@@ -5795,8 +5795,8 @@ mod tests {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         use proptest::arbitrary::Arbitrary;
-        use proptest::strategy::{Just, ValueTree};
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Just, Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::bounded_vec_strategy;
 
@@ -5817,25 +5817,29 @@ mod tests {
 
         #[test]
         fn generates_vecs_within_bounded_and_capped_lengths() {
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg())
-                .run(&bounded_vec_strategy::<u8>(1, 4), |v| {
-                    assert!((1..=4).contains(&v.len()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&bounded_vec_strategy::<u8>(2, 1000), |v| {
-                    assert!((2..=18).contains(&v.len()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(Config { cases: 64, failure_persistence: None, ..Config::default() })
-                .run(&bounded_vec_strategy::<u8>(0, 17), |v| {
-                    assert!(v.len() <= 17);
-                    Ok(())
-                })
-                .unwrap();
+            let cfg = || Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Hits both ends of each length window in eight draws.
+                rng_seed: RngSeed::Fixed(78),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            // The ordinary span is 16. Only maxima through 64 get a distant edge.
+            for (lo, hi, expected_max) in
+                [(1, 4, 4), (0, 17, 17), (2, 64, 64), (2, 65, 18), (2, 1000, 18)]
+            {
+                let mut runner = TestRunner::new(cfg());
+                let strategy = bounded_vec_strategy::<u8>(lo, hi);
+                let lengths: [usize; 8] = core::array::from_fn(|_| {
+                    strategy.new_tree(&mut runner).unwrap().current().len()
+                });
+                assert!(lengths.contains(&lo));
+                assert!(lengths.contains(&expected_max));
+                let ordinary = lo..=hi.min(lo + 16);
+                assert!(lengths.iter().all(|n| *n == expected_max || ordinary.contains(n)));
+            }
             let mut runner = TestRunner::new(cfg());
             let mut empty_tree = proptest::strategy::Strategy::new_tree(
                 &bounded_vec_strategy::<u8>(0, 0),
@@ -8726,6 +8730,8 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
@@ -8785,6 +8791,16 @@ mod proptests {
                     drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut runner).unwrap());
                 }
                 prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
+
+                // Both maxima exceed the ordinary span, on opposite sides of the cutoff.
+                let ordinary = lo..=lo + 16;
+                [64 - span, 65 + span].into_iter().try_for_each(|max| {
+                    let len = bounded_vec_strategy::<u8>(lo, max)
+                        .new_tree(&mut runner).unwrap().current().len();
+                    let edge = (max <= 64).then_some(max);
+                    prop_assert!((edge == Some(len)) | ordinary.contains(&len));
+                    Ok(())
+                })?;
             }
         }
     }
