@@ -35,15 +35,17 @@ as a `#[verifier::type_invariant]` under Verus.
 1. **Strict separation of ingress normalization and pure invariants.**
     `Predicate<T>` (`fn check(&T) -> Result<(), Self::Error>`) is always pure,
     always idempotent (`carried == adm`), and order-independent under
-    conjunction. `Normalize<T>` (`fn normalize(raw: T) -> T`) runs once at the
-    ingress boundary before checking the carried predicate, adding its
-    idempotent postcondition (e.g. `IsTrimmed`, `IsAsciiUppercase`) to the
-    carried invariant. `Schema::denotes_str` and the exported JSON Schema
-    describe the carried canonical representation (rejecting unnormalized
-    ingress strings and accepting canonical serialized outputs), while owned
-    constructors and `serde` normalize ingress once before checking. Borrowed
-    views (`FooRef`) validate the carried canonical predicate directly without
-    allocating.
+    conjunction. Owned constructors and Serde apply `Normalize<T>`
+    (`fn normalize(raw: T) -> T`) once at ingress, then check the carried
+    predicate, which includes the normalizer's postconditions (such as
+    `IsTrimmed`, `IsAsciiTrimmed`, and `IsAsciiUppercase`). Borrowed views
+    (`FooRef`) check the carried predicate directly without allocating.
+
+    For strings, `Schema::denotes_str` and the exported JSON Schema accept
+    every valid canonical output, while only exact schemas guarantee rejection
+    of every noncanonical string. With `trim` or `trim_ascii`, an opaque schema
+    can still accept `" X "` even though the borrowed view rejects it and the
+    owned value serializes as `"X"`.
     Invalid pipeline orders become unrepresentable, and constructive
     `proptest` generation works seamlessly even with `trim` + `chars(MIN..=MAX)`.
 1. **Heterogeneous conjunction without `ErrorLift` plumbing.**
@@ -143,15 +145,16 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
     - 3-way `Schema` differential oracle asserting, for exact pure domains,
       `T::try_new(x).is_ok() == schema_denotes(T::schema(), x)` and
       `== jsonschema.is_valid(schemars, x)`. For conservative/opaque domains
-      (Unicode trim/NFC, relative paths, non-ASCII byte envelopes, `Url`,
-      `Decimal`, `Duration`, non-singleton date ranges, wide `i128` outward
-      bounds, rounded rational float endpoints, and `distinct_by`), the
-      exported JSON Schema is a sound superset of all valid canonical outputs
-      and never rejects a valid value; callers still validate via `try_new` /
-      `Deserialize`. For normalized domains, ingress is checked against an
+      (Unicode or ASCII trimming, NFC, relative paths, non-ASCII byte
+      envelopes, `Url`, `Decimal`, `Duration`, non-singleton date ranges, wide
+      `i128` outward bounds, rounded rational float endpoints, and
+      `distinct_by`), the exported JSON Schema is a sound superset of all
+      valid canonical outputs; callers still validate via `try_new` or
+      `Deserialize`. For normalized domains, check ingress against an
       independent normalizer, canonical values against the carried predicate,
-      serialized canonical outputs against the exported schema, and
-      bidirectional wire round trips separately.
+      and serialized outputs against the exported schema; verify both wire
+      round trips separately (decoding a serialized value recovers it, and
+      re-encoding accepted ingress yields its canonical form).
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus `<= MAX_ERRORS` on
       `try_new_all_capped`.
