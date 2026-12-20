@@ -5463,7 +5463,8 @@ mod tests {
     }
 
     mod float_range_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::float_range_strategy;
         use super::super::test_support::{FloatRangeF32Dom, FloatRangeF64Dom};
@@ -5471,53 +5472,80 @@ mod tests {
 
         #[test]
         fn generates_ranged_f32_and_f64_domains() {
-            let cfg = || Config {
-                cases: 16,
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Reaches both endpoints of every interval and both signs of zero.
+                rng_seed: RngSeed::Fixed(375),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
-            };
-            TestRunner::new(cfg())
-                .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
-                    assert!((0.0..=1.0).contains(v.as_inner()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4), |v| {
-                    assert!((0.25..=0.75).contains(v.as_inner()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1), |v| {
-                    assert!((0.0..=0.0).contains(v.as_inner()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3), |v| {
-                    assert!((0.6..=0.67).contains(v.as_inner()));
-                    Ok(())
-                })
-                .unwrap();
-            let mut runner = TestRunner::new(cfg());
-            let n = 1_i64 << 53;
-            for (a, b, c, d) in [
-                (1, 0, 1, 1),
-                (1, 1, 1, 0),
-                (n + 1, 1, n, 1),
-                (-n, 1, -n - 1, 1),
-                (100_000_000_000_000_001, 200_000_000_000_000_000, 1, 2),
-            ] {
+            });
+            let domains = (
+                float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1),
+                float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4),
+                float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1),
+                float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3),
+            );
+            let samples = core::array::from_fn::<_, 16, _>(|_| {
+                let sample = domains.new_tree(&mut runner).unwrap().current();
+                let (unit, middle, zero, ratio) = &sample;
+                assert!((0.0..=1.0).contains(unit.as_inner()));
+                assert!((0.25..=0.75).contains(middle.as_inner()));
+                assert!((0.0..=0.0).contains(zero.as_inner()));
+                let x = f64::from(*ratio.as_inner());
+                assert!(x * 5.0 >= 3.0);
+                assert!(x * 3.0 <= 2.0);
+                sample
+            });
+            for edge in [0.0_f32, -0.0, f32::from_bits(1), 0.5, 1.0] {
                 assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &float_range_strategy::<FloatRangeF64Dom>(a, b, c, d),
-                        &mut runner,
-                    )
-                    .is_err()
+                    samples.iter().any(|(unit, ..)| unit.as_inner().to_bits() == edge.to_bits())
                 );
+            }
+            for edge in [0.25_f64, 0.5, 0.75] {
+                assert!(
+                    samples
+                        .iter()
+                        .any(|(_, middle, ..)| middle.as_inner().to_bits() == edge.to_bits())
+                );
+            }
+            for edge in [0.0_f32, -0.0] {
+                assert!(
+                    samples
+                        .iter()
+                        .any(|(_, _, zero, _)| zero.as_inner().to_bits() == edge.to_bits())
+                );
+            }
+            // Nearest representable endpoints inside [3/5, 2/3].
+            let lo = f32::from_bits(0x3f19_999a);
+            let hi = f32::from_bits(0x3f2a_aaaa);
+            for edge in [lo, lo.midpoint(hi), hi] {
+                assert!(
+                    samples.iter().any(|(.., ratio)| ratio.as_inner().to_bits() == edge.to_bits())
+                );
+            }
+
+            let n = 1_i64 << 53;
+            let zero = "zero denominator in rational float interval";
+            let inverted = "inverted rational float interval";
+            for (a, b, c, d, reason) in [
+                (1, 0, 1, 1, zero),
+                (1, 1, 1, 0, zero),
+                (n + 1, 1, n, 1, inverted),
+                (-n, 1, -n - 1, 1, inverted),
+                (100_000_000_000_000_001, 200_000_000_000_000_000, 1, 2, inverted),
+            ] {
+                let err = float_range_strategy::<FloatRangeF32Dom>(a, b, c, d)
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                assert_eq!(err.message(), reason);
+                let err = float_range_strategy::<FloatRangeF64Dom>(a, b, c, d)
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                assert_eq!(err.message(), reason);
             }
         }
     }
@@ -8392,70 +8420,59 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_ranged_domains(cases in 2_u32..=4_u32) {
-                let cfg = || Config {
-                    cases,
+            fn produces_admissible_ranged_domains(
+                samples in proptest::collection::vec((
+                    float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1),
+                    float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4),
+                    float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1),
+                    float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3),
+                ), 2..=4),
+                n in (1_i64 << 53)..i64::MAX,
+            ) {
+                samples.into_iter().try_for_each(|(unit, middle, zero, ratio)| {
+                    prop_assert!((0.0..=1.0).contains(unit.as_inner()));
+                    prop_assert!((0.25..=0.75).contains(middle.as_inner()));
+                    prop_assert!((0.0..=0.0).contains(zero.as_inner()));
+                    // Widening first makes both products exact for every f32.
+                    let x = f64::from(*ratio.as_inner());
+                    prop_assert!(x * 5.0 >= 3.0);
+                    prop_assert!(x * 3.0 <= 2.0);
+                    Ok(())
+                })?;
+
+                let mut runner = TestRunner::new(Config {
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                };
-                TestRunner::new(cfg())
-                    .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 1, 1), |v| {
-                        prop_assert!((0.0..=1.0).contains(v.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&float_range_strategy::<FloatRangeF64Dom>(1, 4, 3, 4), |v| {
-                        prop_assert!((0.25..=0.75).contains(v.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1), |v| {
-                        prop_assert!((0.0..=0.0).contains(v.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3), |v| {
-                        prop_assert!((0.6..=0.67).contains(v.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                let mut runner = TestRunner::new(cfg());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &float_range_strategy::<FloatRangeF64Dom>(1, 0, 1, 1),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &float_range_strategy::<FloatRangeF64Dom>(
-                            100_000_000_000_000_001,
-                            200_000_000_000_000_000,
-                            1,
-                            2,
-                        ),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &float_range_strategy::<FloatRangeF64Dom>((1_i64 << 53) + 1, 1, 1_i64 << 53, 1),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
+                });
+                let zero = "zero denominator in rational float interval";
+                let inverted = "inverted rational float interval";
+                [
+                    (n, 0, n, 1, zero),
+                    (n, 1, n, 0, zero),
+                    (n + 1, 1, n, 1, inverted),
+                    (n + 1, 2 * n.unsigned_abs(), 1, 2, inverted),
+                ].into_iter().try_for_each(|(a, b, c, d, reason)| {
+                    let err = float_range_strategy::<FloatRangeF32Dom>(a, b, c, d)
+                        .new_tree(&mut runner)
+                        .err()
+                        .unwrap();
+                    prop_assert_eq!(err.message(), reason);
+                    let err = float_range_strategy::<FloatRangeF64Dom>(a, b, c, d)
+                        .new_tree(&mut runner)
+                        .err()
+                        .unwrap();
+                    prop_assert_eq!(err.message(), reason);
+                    Ok(())
+                })?;
             }
         }
     }
