@@ -147,6 +147,23 @@ proptest! {
     }
 
     #[test]
+    fn diff_edit_span_json_field_order(
+        fields in prop::collection::vec(
+            (prop::sample::select(&["start", "end"]), any::<usize>()),
+            1..=4,
+        ),
+    ) {
+        // Build raw JSON directly so duplicate keys are preserved verbatim.
+        let entries = fields
+            .iter()
+            .map(|(key, value)| format!(r#""{key}":{value}"#))
+            .collect::<Vec<_>>();
+        let doc = format!("{{{}}}", entries.join(","));
+        let expected = expected_edit_span(&fields);
+        prop_assert_eq!(parse_edit_span_map(&doc), expected);
+    }
+
+    #[test]
     fn diff_random_raw_bytes_via_fuzz_entrypoint(data in prop::collection::vec(any::<u8>(), 0..=160)) {
         fuzz_step(&data);
     }
@@ -284,6 +301,44 @@ proptest! {
         // Nonzero offset guarantees distinct SKUs even across wrapping addition.
         assert_order_lines_equiv(&[(sku, qty), (sku.wrapping_add(offset), qty)]);
     }
+}
+
+fn parse_edit_span_map(doc: &str) -> Result<(usize, usize), SerdeErrorCause> {
+    serde_json::from_str::<standalone::EditSpan>(doc)
+        .map(|span| (span.start(), span.end()))
+        .map_err(|error| classify_serde_error(&error))
+}
+
+fn expected_edit_span(fields: &[(&str, usize)]) -> Result<(usize, usize), SerdeErrorCause> {
+    for (index, &(key, _)) in fields.iter().enumerate() {
+        if fields[..index].iter().any(|&(prior, _)| prior == key) {
+            return Err(SerdeErrorCause::DuplicateField(key.to_owned()));
+        }
+    }
+
+    let endpoint = |name: &str| {
+        fields
+            .iter()
+            .find_map(|&(key, value)| (key == name).then_some(value))
+            .ok_or_else(|| SerdeErrorCause::MissingField(name.to_owned()))
+    };
+    let start = endpoint("start")?;
+    let end = endpoint("end")?;
+    if start < end { Ok((start, end)) } else { Err(SerdeErrorCause::EditSpanInvariant) }
+}
+
+#[test]
+fn edit_span_json_field_error_priority() {
+    use SerdeErrorCause::{DuplicateField, MissingField};
+
+    assert_eq!(parse_edit_span_map("{}"), Err(MissingField("start".into())));
+    assert_eq!(parse_edit_span_map(r#"{"end":1}"#), Err(MissingField("start".into())));
+    assert_eq!(parse_edit_span_map(r#"{"start":0}"#), Err(MissingField("end".into())));
+    assert_eq!(parse_edit_span_map(r#"{"end":5,"start":2}"#), Ok((2, 5)));
+    assert_eq!(
+        parse_edit_span_map(r#"{"start":0,"end":1,"end":false}"#),
+        Err(DuplicateField("end".into()))
+    );
 }
 
 #[test]
