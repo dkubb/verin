@@ -1739,8 +1739,10 @@ mod proptests {
             #[test]
             fn enforces_strict_shell_across_thin_json_scripts_and_workflows(
                 interp in any::<ShellInterpreter>(),
-                rec_name in "[a-z][a-z0-9_-]{1,10}",
-                step_cmd in "[a-z0-9]{1,12}",
+                rec_name in proptest::string::string_regex("[a-z][a-z0-9_-]{1,10}")
+                    .expect("valid pattern"),
+                step_cmd in proptest::string::string_regex("[a-z0-9]{1,12}")
+                    .expect("valid pattern"),
             ) {
                 let shebang = strict_shebang_literal();
                 let wf_shell = strict_workflow_shell_literal();
