@@ -90,18 +90,18 @@ fn filter_plain_meta_tokens(raw: TokenStream) -> Option<TokenStream> {
     if is_verifier_path(meta.path()) {
         return None;
     }
-    if is_cfg_attr_path(meta.path()) {
-        if let syn::Meta::List(list) = &meta {
-            let parts = split_top_level_commas(list.tokens.clone());
-            if let Some((cond, rest)) = parts.split_first() {
-                let kept: Vec<TokenStream> =
-                    rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
-                if kept.is_empty() {
-                    return None;
-                }
-                let path = &list.path;
-                return Some(quote!(#path(#cond, #(#kept),*)));
+    if is_cfg_attr_path(meta.path())
+        && let syn::Meta::List(list) = &meta
+    {
+        let parts = split_top_level_commas(list.tokens.clone());
+        if let Some((cond, rest)) = parts.split_first() {
+            let kept: Vec<TokenStream> =
+                rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
+            if kept.is_empty() {
+                return None;
             }
+            let path = &list.path;
+            return Some(quote!(#path(#cond, #(#kept),*)));
         }
     }
     Some(peeled)
@@ -112,23 +112,23 @@ fn filter_plain_attr(attr: &syn::Attribute) -> Option<syn::Attribute> {
     if is_verifier_path(path) {
         return None;
     }
-    if is_cfg_attr_path(path) {
-        if let syn::Meta::List(list) = &attr.meta {
-            let parts = split_top_level_commas(list.tokens.clone());
-            if let Some((cond, rest)) = parts.split_first() {
-                let kept: Vec<TokenStream> =
-                    rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
-                if kept.is_empty() {
-                    return None;
-                }
-                let mut rebuilt = attr.clone();
-                rebuilt.meta = syn::Meta::List(syn::MetaList {
-                    path: list.path.clone(),
-                    delimiter: list.delimiter.clone(),
-                    tokens: quote!(#cond, #(#kept),*),
-                });
-                return Some(rebuilt);
+    if is_cfg_attr_path(path)
+        && let syn::Meta::List(list) = &attr.meta
+    {
+        let parts = split_top_level_commas(list.tokens.clone());
+        if let Some((cond, rest)) = parts.split_first() {
+            let kept: Vec<TokenStream> =
+                rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
+            if kept.is_empty() {
+                return None;
             }
+            let mut rebuilt = attr.clone();
+            rebuilt.meta = syn::Meta::List(syn::MetaList {
+                path: list.path.clone(),
+                delimiter: list.delimiter.clone(),
+                tokens: quote!(#cond, #(#kept),*),
+            });
+            return Some(rebuilt);
         }
     }
     Some(attr.clone())
@@ -406,23 +406,23 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
 
 fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
     let group_fork = input.fork();
-    if let Ok(TokenTree::Group(group)) = group_fork.parse::<TokenTree>() {
-        if group.delimiter() == Delimiter::None {
-            input.advance_to(&group_fork);
-            return syn::parse::Parser::parse2(
-                |inner: ParseStream<'_>| {
-                    consume_verus_spec_type(inner)?;
-                    if !inner.is_empty() {
-                        return Err(syn::Error::new(
-                            inner.span(),
-                            "unexpected trailing tokens in specification type",
-                        ));
-                    }
-                    Ok(())
-                },
-                group.stream(),
-            );
-        }
+    if let Ok(TokenTree::Group(group)) = group_fork.parse::<TokenTree>()
+        && group.delimiter() == Delimiter::None
+    {
+        input.advance_to(&group_fork);
+        return syn::parse::Parser::parse2(
+            |inner: ParseStream<'_>| {
+                consume_verus_spec_type(inner)?;
+                if !inner.is_empty() {
+                    return Err(syn::Error::new(
+                        inner.span(),
+                        "unexpected trailing tokens in specification type",
+                    ));
+                }
+                Ok(())
+            },
+            group.stream(),
+        );
     }
     let mut is_trait_type = false;
     loop {
@@ -621,10 +621,10 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
                 "`verin::verus!` requires a `{ ... }` body on exec functions before any `;` or subsequent item",
             ));
         }
-        if let Some(body) = unwrap_brace_group(&tt) {
-            if !is_clause_continuation_peek(input) {
-                return Ok(body);
-            }
+        if let Some(body) = unwrap_brace_group(&tt)
+            && !is_clause_continuation_peek(input)
+        {
+            return Ok(body);
         }
         prev = Some(tt);
     }
@@ -889,10 +889,10 @@ fn token_after_if_chain(tokens: &[TokenTree], brace_idx: usize) -> Option<&Token
     let mut j = brace_idx + 1;
     while matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "else") {
         j += 1;
-        if matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "if") {
-            if let Some(cond_end) = parse_expr_prefix_end(tokens, j + 1) {
-                j = cond_end;
-            }
+        if matches!(tokens.get(j), Some(TokenTree::Ident(id)) if id == "if")
+            && let Some(cond_end) = parse_expr_prefix_end(tokens, j + 1)
+        {
+            j = cond_end;
         }
         if tokens.get(j).and_then(unwrap_brace_group).is_some() {
             j += 1;
@@ -1115,12 +1115,12 @@ fn classify_nested_brace(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> B
             );
         return BraceContext::Block { unit_tail };
     }
-    if let BraceContext::Block { unit_tail: enclosing_unit_tail } = ctx {
-        if find_stmt_head(tokens, i) == i {
-            return BraceContext::Block {
-                unit_tail: is_unit_following_token(tokens.get(i + 1), enclosing_unit_tail),
-            };
-        }
+    if let BraceContext::Block { unit_tail: enclosing_unit_tail } = ctx
+        && find_stmt_head(tokens, i) == i
+    {
+        return BraceContext::Block {
+            unit_tail: is_unit_following_token(tokens.get(i + 1), enclosing_unit_tail),
+        };
     }
     BraceContext::Block { unit_tail: false }
 }
@@ -1345,13 +1345,11 @@ fn find_loop_body_brace(tokens: &[TokenTree], clause_start: usize) -> Option<(us
                         (TokenTree::Punct(c1), TokenTree::Punct(c2))
                             if c1.as_char() == ':' && c2.as_char() == ':'
                     );
-                if is_turbofish {
-                    if let Some(next_j) = skip_turbofish_angles(tokens, j) {
-                        state = ClauseState::ExprEnd;
-                        after_dot = false;
-                        j = next_j;
-                        continue;
-                    }
+                if is_turbofish && let Some(next_j) = skip_turbofish_angles(tokens, j) {
+                    state = ClauseState::ExprEnd;
+                    after_dot = false;
+                    j = next_j;
+                    continue;
                 }
                 after_dot = p.as_char() == '.';
                 state = if p.as_char() == ',' {
@@ -1458,10 +1456,10 @@ fn find_open_range_clause(
         );
         if is_clause && preceded_by_dotdot {
             let prefix: TokenStream = tokens[expr_start..idx].iter().cloned().collect();
-            if syn::parse2::<syn::Expr>(prefix).is_ok() {
-                if let Some((body_idx, body)) = find_loop_body_brace(tokens, idx) {
-                    return Some((idx, body_idx, body));
-                }
+            if syn::parse2::<syn::Expr>(prefix).is_ok()
+                && let Some((body_idx, body)) = find_loop_body_brace(tokens, idx)
+            {
+                return Some((idx, body_idx, body));
             }
         }
         idx += 1;
@@ -1500,11 +1498,11 @@ fn find_for_rewrite(tokens: &[TokenTree], head: usize) -> Option<LoopRewrite> {
             body,
         });
     };
-    if let Some(TokenTree::Ident(id)) = tokens.get(end) {
-        if is_verus_loop_clause(&id.to_string()) {
-            let (body_idx, body) = find_loop_body_brace(tokens, end)?;
-            return Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body });
-        }
+    if let Some(TokenTree::Ident(id)) = tokens.get(end)
+        && is_verus_loop_clause(&id.to_string())
+    {
+        let (body_idx, body) = find_loop_body_brace(tokens, end)?;
+        return Some(LoopRewrite { strip_iter_name, clause_start: Some(end), body_idx, body });
     }
     if let Some(body) = tokens.get(end).and_then(unwrap_brace_group) {
         let open_braced_clause = end >= expr_start + 3
@@ -1628,30 +1626,30 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             i += proof_len;
             continue;
         }
-        if ctx != BraceContext::Type {
-            if let Some(rw) = find_loop_rewrite(&tokens, i) {
-                out.push(tokens[i].clone());
-                let header_end = rw.clause_start.unwrap_or(rw.body_idx);
-                let mut header_tokens = TokenStream::new();
-                let mut k = i + 1;
-                while k < header_end {
-                    if rw.strip_iter_name == Some(k) {
-                        k += 2;
-                        continue;
-                    }
-                    header_tokens.extend(core::iter::once(tokens[k].clone()));
-                    k += 1;
+        if ctx != BraceContext::Type
+            && let Some(rw) = find_loop_rewrite(&tokens, i)
+        {
+            out.push(tokens[i].clone());
+            let header_end = rw.clause_start.unwrap_or(rw.body_idx);
+            let mut header_tokens = TokenStream::new();
+            let mut k = i + 1;
+            while k < header_end {
+                if rw.strip_iter_name == Some(k) {
+                    k += 2;
+                    continue;
                 }
-                out.extend(strip_proof_blocks(header_tokens, BraceContext::NonBlock));
-                let mut rebuilt = Group::new(
-                    Delimiter::Brace,
-                    strip_proof_blocks(rw.body.stream(), BraceContext::Block { unit_tail: true }),
-                );
-                rebuilt.set_span(rw.body.span());
-                out.push(TokenTree::Group(rebuilt));
-                i = rw.body_idx + 1;
-                continue;
+                header_tokens.extend(core::iter::once(tokens[k].clone()));
+                k += 1;
             }
+            out.extend(strip_proof_blocks(header_tokens, BraceContext::NonBlock));
+            let mut rebuilt = Group::new(
+                Delimiter::Brace,
+                strip_proof_blocks(rw.body.stream(), BraceContext::Block { unit_tail: true }),
+            );
+            rebuilt.set_span(rw.body.span());
+            out.push(TokenTree::Group(rebuilt));
+            i = rw.body_idx + 1;
+            continue;
         }
         match &tokens[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
@@ -2529,11 +2527,11 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
             plain.push(parse_impl_item(&attrs, &impl_quals, impl_tok, input)?);
             None
         } else {
-            if ctx == ItemContext::ImplBlock {
-                if let Some(impl_only) = try_parse_plain_impl_only_item(&attrs, input)? {
-                    plain.push(impl_only);
-                    continue;
-                }
+            if ctx == ItemContext::ImplBlock
+                && let Some(impl_only) = try_parse_plain_impl_only_item(&attrs, input)?
+            {
+                plain.push(impl_only);
+                continue;
             }
             let (plain_item, enum_ident) = parse_verus_vis_item(&attrs, input, ctx)?;
             plain.push(plain_item);

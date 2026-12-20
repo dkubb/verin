@@ -99,7 +99,7 @@ fn push_unsigned_range_regex(mut cur: u128, hi: u128, out: &mut Vec<String>) {
         let mut pow: u128 = 1;
         let mut wildcards: usize = 0;
         if cur > 0 {
-            while cur % (pow * 10) == 0 && cur + (pow * 10 - 1) <= hi {
+            while cur.is_multiple_of(pow * 10) && cur + (pow * 10 - 1) <= hi {
                 pow *= 10;
                 wildcards += 1;
             }
@@ -333,32 +333,32 @@ fn value_has_false_ref(
         if ref_str == "#" {
             return true;
         }
-        if let Some((next_defs, next_prefix)) = local_scope {
-            if split_defs_tail(ref_str, next_prefix).is_some() {
-                let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
-                if visited.contains(&key) {
-                    return true;
-                }
-                let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) else {
-                    return true;
-                };
-                if target.as_bool() == Some(false) {
-                    return true;
-                }
-                visited.push(key);
-                let found = value_has_false_ref(target, Some((next_defs, next_prefix)), visited);
-                drop(visited.pop());
-                if found {
-                    return true;
-                }
+        if let Some((next_defs, next_prefix)) = local_scope
+            && split_defs_tail(ref_str, next_prefix).is_some()
+        {
+            let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
+            if visited.contains(&key) {
+                return true;
+            }
+            let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) else {
+                return true;
+            };
+            if target.as_bool() == Some(false) {
+                return true;
+            }
+            visited.push(key);
+            let found = value_has_false_ref(target, Some((next_defs, next_prefix)), visited);
+            drop(visited.pop());
+            if found {
+                return true;
             }
         }
     }
     for combinator in ["anyOf", "oneOf", "allOf"] {
-        if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
-            if branches.iter().any(|b| value_has_false_ref(b, local_scope, visited)) {
-                return true;
-            }
+        if let Some(branches) = obj.get(combinator).and_then(Value::as_array)
+            && branches.iter().any(|b| value_has_false_ref(b, local_scope, visited))
+        {
+            return true;
         }
     }
     false
@@ -377,49 +377,48 @@ fn is_non_string_keyable_value(
     let Some(obj) = val.as_object() else {
         return false;
     };
-    if let Some(ty) = obj.get("type").and_then(Value::as_str) {
-        if matches!(ty, "object" | "array" | "null") {
-            return true;
-        }
+    if let Some(ty) = obj.get("type").and_then(Value::as_str)
+        && matches!(ty, "object" | "array" | "null")
+    {
+        return true;
     }
     let local_scope = scope_defs_for_obj(obj, scope);
-    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        if let Some((next_defs, next_prefix)) = local_scope {
-            let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
-            if !visited.contains(&key) {
-                if let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix) {
-                    visited.push(key);
-                    let non_keyable = is_non_string_keyable_value(
-                        target,
-                        Some((next_defs, next_prefix)),
-                        allow_ref_bool_false,
-                        allow_ref_bool_false,
-                        visited,
-                    );
-                    drop(visited.pop());
-                    if non_keyable {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    if let Some(branches) = obj.get("allOf").and_then(Value::as_array) {
-        if branches.iter().any(|b| {
-            is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
-        }) {
-            return true;
-        }
-    }
-    for combinator in ["anyOf", "oneOf"] {
-        if let Some(branches) = obj.get(combinator).and_then(Value::as_array) {
-            if !branches.is_empty()
-                && branches.iter().all(|b| {
-                    is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
-                })
-            {
+    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str)
+        && let Some((next_defs, next_prefix)) = local_scope
+    {
+        let key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
+        if !visited.contains(&key)
+            && let Some(target) = resolve_ref_in_defs(ref_str, next_defs, next_prefix)
+        {
+            visited.push(key);
+            let non_keyable = is_non_string_keyable_value(
+                target,
+                Some((next_defs, next_prefix)),
+                allow_ref_bool_false,
+                allow_ref_bool_false,
+                visited,
+            );
+            drop(visited.pop());
+            if non_keyable {
                 return true;
             }
+        }
+    }
+    if let Some(branches) = obj.get("allOf").and_then(Value::as_array)
+        && branches.iter().any(|b| {
+            is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
+        })
+    {
+        return true;
+    }
+    for combinator in ["anyOf", "oneOf"] {
+        if let Some(branches) = obj.get(combinator).and_then(Value::as_array)
+            && !branches.is_empty()
+            && branches.iter().all(|b| {
+                is_non_string_keyable_value(b, local_scope, true, allow_ref_bool_false, visited)
+            })
+        {
+            return true;
         }
     }
     false
@@ -637,11 +636,11 @@ fn merge_sibling_layer(
             }
         }
         if !isolated.is_empty() {
-            if let Some((res_obj, res_id)) = layer_res {
-                if isolated.values().any(value_contains_ref) {
-                    attach_resource_scope(&mut isolated, res_obj, res_id, *res_counter);
-                    *res_counter += 1;
-                }
+            if let Some((res_obj, res_id)) = layer_res
+                && isolated.values().any(value_contains_ref)
+            {
+                attach_resource_scope(&mut isolated, res_obj, res_id, *res_counter);
+                *res_counter += 1;
             }
             push_all_of_object(base, isolated);
         }
@@ -654,10 +653,10 @@ fn merge_sibling_layer(
         if let Some(n) = layer.get("maximum").and_then(json_int_i128) {
             merge_i128_bound(base, "maximum", n, false);
         }
-        if !base.contains_key("not") {
-            if let Some(not_val) = layer.get("not") {
-                base.insert(String::from("not"), not_val.clone());
-            }
+        if !base.contains_key("not")
+            && let Some(not_val) = layer.get("not")
+        {
+            base.insert(String::from("not"), not_val.clone());
         }
     }
 }
@@ -688,25 +687,23 @@ fn resolve_key_object(
             let is_string = final_ty == Some("string");
             let is_integer = final_ty == Some("integer");
             let mut res_counter = 0_usize;
-            if is_string {
-                if let Some((res_obj, res_id)) = cur_resource {
-                    merged.remove("$id");
-                    merged.remove("$defs");
-                    merged.remove("definitions");
-                    let mut target_iso = Map::new();
-                    merged.retain(|k, v| {
-                        if value_contains_ref(v) {
-                            target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    if !target_iso.is_empty() {
-                        attach_resource_scope(&mut target_iso, res_obj, res_id, res_counter);
-                        res_counter += 1;
-                        push_all_of_object(&mut merged, target_iso);
+            if is_string && let Some((res_obj, res_id)) = cur_resource {
+                merged.remove("$id");
+                merged.remove("$defs");
+                merged.remove("definitions");
+                let mut target_iso = Map::new();
+                merged.retain(|k, v| {
+                    if value_contains_ref(v) {
+                        target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
+                        false
+                    } else {
+                        true
                     }
+                });
+                if !target_iso.is_empty() {
+                    attach_resource_scope(&mut target_iso, res_obj, res_id, res_counter);
+                    res_counter += 1;
+                    push_all_of_object(&mut merged, target_iso);
                 }
             }
             for (layer, layer_res) in layers.into_iter().rev() {
@@ -862,17 +859,15 @@ fn f32_wire_f64(value: f32) -> f64 {
 }
 
 fn float_schemars_impl(schema: &Schema, is_f32: bool) -> JsonSchemaVal {
-    if is_f32 {
-        if let Schema::FloatInterval { min, max } = schema {
-            let (lo_f32, hi_f32) = crate::boundary::float::f32_inward_bounds(*min, *max);
-            let lo = f64::from(lo_f32).min(f32_wire_f64(lo_f32));
-            let hi = f64::from(hi_f32).max(f32_wire_f64(hi_f32));
-            let mut obj = Map::new();
-            obj.insert(String::from("type"), Value::from("number"));
-            obj.insert(String::from("minimum"), Value::from(lo));
-            obj.insert(String::from("maximum"), Value::from(hi));
-            return JsonSchemaVal::from(obj);
-        }
+    if is_f32 && let Schema::FloatInterval { min, max } = schema {
+        let (lo_f32, hi_f32) = crate::boundary::float::f32_inward_bounds(*min, *max);
+        let lo = f64::from(lo_f32).min(f32_wire_f64(lo_f32));
+        let hi = f64::from(hi_f32).max(f32_wire_f64(hi_f32));
+        let mut obj = Map::new();
+        obj.insert(String::from("type"), Value::from("number"));
+        obj.insert(String::from("minimum"), Value::from(lo));
+        obj.insert(String::from("maximum"), Value::from(hi));
+        return JsonSchemaVal::from(obj);
     }
     schema_to_schemars(schema)
 }
@@ -1275,10 +1270,10 @@ fn model_schema_guarded_impl(
     let schema = build(generator);
     let final_state = ACTIVE_MODELS.with(|stack| stack.borrow()[entry_idx].state.clone());
     drop(guard);
-    if let ActiveModelState::Resolved(target_ref) = final_state {
-        if let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix) {
-            generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
-        }
+    if let ActiveModelState::Resolved(target_ref) = final_state
+        && let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix)
+    {
+        generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
     }
     schema
 }

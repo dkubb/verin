@@ -636,31 +636,29 @@ fn expand_vec_domain(
 
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
-    if collapsed_distinct {
-        if let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
-            let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
-            let mut key_reserved = reserved.clone();
-            crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
-            let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
-            let items_mask = crate::emit_local_masks(&[&items_var]);
-            helper_items.push(quote! {
-                #allow_dep
-                const _: () = {
-                    #self_alias_def
-                    #items_mask
+    if collapsed_distinct && let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
+        let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
+        let mut key_reserved = reserved.clone();
+        crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
+        let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
+        let items_mask = crate::emit_local_masks(&[&items_var]);
+        helper_items.push(quote! {
+            #allow_dep
+            const _: () = {
+                #self_alias_def
+                #items_mask
 
-                    impl #impl_generics ::verin::__private::CheckValueFields
-                        for #self_ref #ty_generics #struct_where
-                    {
-                        fn __verin_check_fields() {
-                            let _: fn(&[#elem_ty]) = |#items_var: &[#elem_ty]| {
-                                let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
-                            };
-                        }
+                impl #impl_generics ::verin::__private::CheckValueFields
+                    for #self_ref #ty_generics #struct_where
+                {
+                    fn __verin_check_fields() {
+                        let _: fn(&[#elem_ty]) = |#items_var: &[#elem_ty]| {
+                            let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
+                        };
                     }
-                };
-            });
-        }
+                }
+            };
+        });
     }
 
     let (pred_ty, map_err_expr, is_non_empty) = match spec {

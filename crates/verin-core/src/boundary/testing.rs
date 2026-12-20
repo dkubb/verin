@@ -526,7 +526,7 @@ impl ValueTree for DpStringTree {
         let total = self.nc * 2;
         while self.cursor < total {
             let slot = self.cursor;
-            let changed = if slot % 2 == 0 {
+            let changed = if slot.is_multiple_of(2) {
                 self.t_trees[slot / 2].simplify()
             } else {
                 self.c_trees[slot / 2].simplify()

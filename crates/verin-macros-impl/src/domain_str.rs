@@ -185,25 +185,25 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
     let fork = content.fork();
-    if let Ok(first) = fork.parse::<syn::LitInt>() {
-        if fork.parse::<Token![|]>().is_ok() {
-            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
-            crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
-            let a: usize = first.base10_parse()?;
-            let second: syn::LitInt = content.parse()?;
-            crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
-            let b: usize = second.base10_parse()?;
-            if !content.is_empty() {
-                return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
-            }
-            let pair = DistinctPair::try_new(a, b).ok_or_else(|| {
+    if let Ok(first) = fork.parse::<syn::LitInt>()
+        && fork.parse::<Token![|]>().is_ok()
+    {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
+        let a: usize = first.base10_parse()?;
+        let second: syn::LitInt = content.parse()?;
+        crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
+        let b: usize = second.base10_parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
+        }
+        let pair = DistinctPair::try_new(a, b).ok_or_else(|| {
                 syn::Error::new(
                     second.span(),
                     "`bytes(A | B)` requires two distinct lengths; use `bytes(N)` for a single exact length",
                 )
             })?;
-            return Ok(StrPredSpec::BytesEither(pair));
-        }
+        return Ok(StrPredSpec::BytesEither(pair));
     }
     let fork_range = content.fork();
     if fork_range.parse::<ExprRange>().is_ok() && fork_range.is_empty() {
@@ -1776,10 +1776,10 @@ pub fn expand_string_domain_with_emit(
     let (sample_hint_outer, sample_hint_method) = if has_custom {
         let mut hint_exprs: Vec<TokenStream> =
             args.predicates().filter_map(pred_sample_hint_expr).collect();
-        if let Some(post) = &post_pred_ty {
-            if is_trimmed {
-                hint_exprs.push(quote!(<#post as ::verin::StrSchemaOf>::__str_sample_hint()));
-            }
+        if let Some(post) = &post_pred_ty
+            && is_trimmed
+        {
+            hint_exprs.push(quote!(<#post as ::verin::StrSchemaOf>::__str_sample_hint()));
         }
         hint_exprs
             .into_iter()

@@ -238,30 +238,28 @@ pub fn canonical_type_key(ty: &syn::Type) -> String {
                     Some(TokenTree::Ident(mac_name)),
                     Some(TokenTree::Group(g)),
                 ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
+                    && is_macro_rules_def_head(prev, id, bang, g)
                 {
-                    if is_macro_rules_def_head(prev, id, bang, g) {
-                        out.push_str("I:macro_rules|M:|I:");
-                        out.push_str(&crate::unraw_ident(mac_name));
-                        out.push('|');
-                        write_group(g, true, out);
-                        i += 4;
-                        continue;
-                    }
+                    out.push_str("I:macro_rules|M:|I:");
+                    out.push_str(&crate::unraw_ident(mac_name));
+                    out.push('|');
+                    write_group(g, true, out);
+                    i += 4;
+                    continue;
                 }
                 if let (
                     Some(TokenTree::Ident(id)),
                     Some(TokenTree::Punct(bang)),
                     Some(TokenTree::Group(g)),
                 ) = (items.get(i), items.get(i + 1), items.get(i + 2))
+                    && is_macro_invocation_head(prev, id, bang, g)
                 {
-                    if is_macro_invocation_head(prev, id, bang, g) {
-                        out.push_str("I:");
-                        out.push_str(&crate::unraw_ident(id));
-                        out.push_str("|M:|");
-                        write_group(g, true, out);
-                        i += 3;
-                        continue;
-                    }
+                    out.push_str("I:");
+                    out.push_str(&crate::unraw_ident(id));
+                    out.push_str("|M:|");
+                    write_group(g, true, out);
+                    i += 3;
+                    continue;
                 }
             }
             match &items[i] {
@@ -310,9 +308,7 @@ pub fn parse_cfg_attr_metas(tokens: TokenStream) -> Vec<syn::Meta> {
     }
     let rest: TokenStream = iter.collect();
     let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
-    syn::parse::Parser::parse2(parser, rest)
-        .map(|items| items.into_iter().collect())
-        .unwrap_or_default()
+    syn::parse::Parser::parse2(parser, rest).map_or_default(|items| items.into_iter().collect())
 }
 
 /// Create a hygiene-isolated (`Span::mixed_site()`) identifier for internal
@@ -377,10 +373,9 @@ pub(crate) fn collect_lifetime_idents(
     while i < items.len() {
         if let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(id))) =
             (items.get(i), items.get(i + 1))
+            && p.as_char() == '\''
         {
-            if p.as_char() == '\'' {
-                out.insert(crate::unraw_ident(id));
-            }
+            out.insert(crate::unraw_ident(id));
         }
         if let TokenTree::Group(g) = &items[i] {
             collect_lifetime_idents(g.stream(), out);
@@ -590,13 +585,13 @@ pub fn reject_non_rust_float_suffix(suffix: &str, span: Span, context: &str) -> 
 ///
 /// Returns a [`syn::Error`] when `generics.where_clause` contains predicates.
 pub fn reject_where_clause(generics: &syn::Generics, macro_name: &str) -> syn::Result<()> {
-    if let Some(where_clause) = &generics.where_clause {
-        if !where_clause.predicates.is_empty() {
-            return Err(syn::Error::new(
-                where_clause.span(),
-                format!("`{macro_name}` does not support `where` clauses"),
-            ));
-        }
+    if let Some(where_clause) = &generics.where_clause
+        && !where_clause.predicates.is_empty()
+    {
+        return Err(syn::Error::new(
+            where_clause.span(),
+            format!("`{macro_name}` does not support `where` clauses"),
+        ));
     }
     Ok(())
 }
@@ -697,10 +692,10 @@ fn meta_is_deprecated(meta: &syn::Meta) -> bool {
     if crate::path_is_unraw_ident(meta.path(), "deprecated") {
         return true;
     }
-    if matches!(classify_builtin_attr(meta.path()), BuiltinAttr::CfgAttr) {
-        if let syn::Meta::List(list) = meta {
-            return parse_cfg_attr_metas(list.tokens.clone()).iter().any(meta_is_deprecated);
-        }
+    if matches!(classify_builtin_attr(meta.path()), BuiltinAttr::CfgAttr)
+        && let syn::Meta::List(list) = meta
+    {
+        return parse_cfg_attr_metas(list.tokens.clone()).iter().any(meta_is_deprecated);
     }
     false
 }

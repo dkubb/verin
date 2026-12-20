@@ -26,7 +26,7 @@ pub struct RepoRelPath(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TempEntryName(String);
 
-/// Bounded Rustup toolchain channel name (e.g. `1.85.0`, `nightly-2026-12-09`).
+/// Bounded Rustup toolchain channel name (e.g. `1.100.1`, `nightly-2026-12-09`).
 #[verin::domain(bytes(1..=128), each_char(ascii_alphanumeric | '-' | '_' | '.'))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainName(String);
@@ -99,7 +99,7 @@ pub enum Tool {
 pub enum StaticEnvValue {
     #[verin(wire = "--deny warnings")]
     RustdocDenyWarnings,
-    #[verin(wire = "1.85.0")]
+    #[verin(wire = "1.100.1")]
     MsrvToolchain,
     #[verin(wire = "nightly-2026-12-09")]
     NightlyToolchain,
@@ -1020,7 +1020,7 @@ mod tests {
             #[test]
             fn accepts_valid_toolchains_and_rejects_whitespace_or_empty() {
                 assert!(ToolchainName::try_new("nightly-2026-12-09".to_owned()).is_ok());
-                assert!(ToolchainName::try_new("1.85.0".to_owned()).is_ok());
+                assert!(ToolchainName::try_new("1.100.1".to_owned()).is_ok());
                 assert!(ToolchainName::try_new("bad toolchain".to_owned()).is_err());
                 assert!(ToolchainName::try_new(String::new()).is_err());
             }

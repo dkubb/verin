@@ -145,10 +145,10 @@ fn analyze_field_ty(
             for seg in &tp.path.segments {
                 if let PathArguments::AngleBracketed(args) = &seg.arguments {
                     for arg in &args.args {
-                        if let GenericArgument::Type(arg_ty) = arg {
-                            if analyze_field_ty(arg_ty, self_name, type_param_names, out_tps) {
-                                mentions_self = true;
-                            }
+                        if let GenericArgument::Type(arg_ty) = arg
+                            && analyze_field_ty(arg_ty, self_name, type_param_names, out_tps)
+                        {
+                            mentions_self = true;
                         }
                     }
                 }

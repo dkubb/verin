@@ -471,13 +471,13 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
             let min = parse_int_bound(start)?;
             let max = parse_int_bound(end)?;
-            if let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value()) {
-                if lo > hi {
-                    return Err(syn::Error::new(
-                        range.span(),
-                        "numeric range minimum must be <= maximum",
-                    ));
-                }
+            if let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value())
+                && lo > hi
+            {
+                return Err(syn::Error::new(
+                    range.span(),
+                    "numeric range minimum must be <= maximum",
+                ));
             }
             Ok(NumericConstraint::Within { min, max })
         }

@@ -1169,13 +1169,11 @@ fn collect_owner_method_idents(
             Some(TokenTree::Punct(c2)),
             Some(TokenTree::Ident(method)),
         ) = (items.get(i + 1), items.get(i + 2), items.get(i + 3))
+            && c1.as_char() == ':'
+            && c2.as_char() == ':'
+            && is_direct_owner_receiver(&items, i, &owner_raw, match_self)
         {
-            if c1.as_char() == ':'
-                && c2.as_char() == ':'
-                && is_direct_owner_receiver(&items, i, &owner_raw, match_self)
-            {
-                out.insert(crate::unraw_ident(method));
-            }
+            out.insert(crate::unraw_ident(method));
         }
         if let (
             Some(TokenTree::Punct(gt)),
