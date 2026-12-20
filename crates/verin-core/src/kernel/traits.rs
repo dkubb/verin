@@ -114,7 +114,7 @@ pub trait Normalize<T> {
 #[diagnostic::on_unimplemented(
     message = "cannot prove `{Self}` implies `{W}` on `{T}`",
     label = "no sealed widening proof exists from `{Self}` to `{W}`",
-    note = "check that the target bounds fully enclose the source bounds, or use `try_weaken` for runtime-checked conversion"
+    note = "check that the target bounds fully enclose the source bounds, or use `Refined::try_weaken` for runtime-checked conversion"
 )]
 pub trait Implies<T: Value, W>: SealedImplies<T, W> {
     /// Compile-time gate checked when weakening along this edge.
