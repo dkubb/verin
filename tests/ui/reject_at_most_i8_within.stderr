@@ -1,0 +1,24 @@
+error[E0080]: evaluation panicked: cannot weaken AtMost<B> to Within<C, D>: target minimum C must cover T::MIN
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin_core::implies::AtMostToWithinGate<i8, 3, -127, 3> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/implies.rs
+  |
+  | /         assert!(
+  | |             C <= T::MIN_I128,
+  | |             "cannot weaken AtMost<B> to Within<C, D>: target minimum C must cover T::MIN"
+  | |         );
+  | |_________- in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^
+
+note: the above error was encountered while instantiating `fn verin::__private::force_gate::<verin_core::implies::AtMostToWithinGate<i8, 3, -127, 3>>`
+ --> crates/verin-core/src/kernel/carrier.rs
+  |
+  |         force_gate::<P::EdgeGate>();
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^

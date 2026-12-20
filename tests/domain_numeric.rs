@@ -248,6 +248,22 @@ fn complete_numeric_implies_widening_lattice() {
 }
 
 #[test]
+fn signed_at_most_weakening_matches_direct_construction() {
+    use verin::{AtLeast, AtMost, Refined, Within};
+
+    for raw in i8::MIN..=i8::MAX {
+        let src = Refined::<i8, AtMost<3>>::try_new(raw);
+        assert_eq!(src.is_ok(), raw <= 3, "{raw}");
+        if let Ok(val) = src {
+            let lower: Refined<i8, AtLeast<-128>> = val.weaken();
+            let bounded: Refined<i8, Within<-128, 3>> = val.weaken();
+            assert_eq!(lower, Refined::try_new(raw).unwrap());
+            assert_eq!(bounded, Refined::try_new(raw).unwrap());
+        }
+    }
+}
+
+#[test]
 fn closed_set_error_and_err_variants_and_multi_widens_to_collisions() {
     use core::str::FromStr;
 
