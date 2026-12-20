@@ -207,368 +207,2691 @@ tasks:
   depends_on:
   - S17-B
   evidence: 'commits 0fa7b13, c5d5b90, c883bae, 9096642: shell-lint extended to .github/actions/*/action.{yml,yaml} (100% independent unit & property coverage), extracted .github/actions/{pin-vstd,setup-verus}/action.yml referenced via immutable $/.github/actions/... (gh actions-lock --verify: 3/3 workflows valid; shell-lint: 64 blocks, 0 violations), eliminated schemars/testing coverage flakes (100.00% 4-axis: 37842R/2564F/35565L/3468B, 0 missed; independent RTI PASS), GitHub Actions CI run 49375977901 PASS 12/12 green'
-- id: S17-C
-  title: Harden named bounds, emission gates, and dead-error pruning
-  description: |-
-    LEDGER.md items:
-    - L96  | Macros and construction | Model field constraints reject named bounds that domains accept.
-    - L97  | Macros and construction | Per-type emission gates reject literal boolean predicates.
-    - L98  | Macros and construction | Named zero and one caps restore unreachable duplicate errors and unnecessary ordering bounds.
-    - L99  | Macros and construction | Named positive vector minima lose first and last.
-    - L100 | Macros and construction | Conditional type parameters survive in generated type arguments.
-    - L109 | Macros and construction | A zero minimum duration exposes BelowMin.
-    - L110 | Macros and construction | Map length errors can be unreachable for finite key types.
-    - L111 | Macros and construction | A one-character string can retain a redundant byte-length error.
-
-    Acceptance: All 8 named-bound, cfg-gate, and dead-error regressions pass; full gates + 100% coverage + RTI pass.
+- id: NH-001
+  title: 'a718101d: Change the minimum Rust version to 1.100.1'
+  description: 'Reference: a718101d [WIP] Change the minimum Rust version to 1.100.1'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S17-B
-- id: S17-D
-  title: Harden Self scoping, type-spelling normalization, and expression forwarding
-  description: |-
-    LEDGER.md items:
-    - L101 | Macros and construction | Generic Self loses type arguments in collection payloads and key paths.
-    - L103 | Macros and construction | An alias named Vec or BTreeMap can change the inferred payload.
-    - L104 | Macros and construction | A transparent generic vector alias breaks distinct_by.
-    - L105 | Macros and construction | Moving Self into the distinctness checker changes which key is compared.
-    - L107 | Macros and construction | Equivalent vector and map type spellings change model eligibility.
-    - L116 | Macros and construction | Pointer-sized boundary literals produce inconsistent public predicates.
-    - L117 | Macros and construction | The distinct-by shortcut stops checking projections.
-    - L118 | Macros and construction | Raw boolean identifiers collapse into literals in widening keys.
-    - L119 | Macros and construction | Forwarded expressions still lose grouping in three emitters.
-    - L120 | Macros and construction | Replacing Self crosses or misses scopes.
-    - L121 | Macros and construction | Equivalent string type spellings change verified model eligibility.
-    - L122 | Macros and construction | Optional features narrow string field support.
-
-    Acceptance: All 12 Self/spelling/forwarding regressions pass; S17 sibling sweep clean; full gates + 100% coverage + RTI pass.
+  - S17-B2
+- id: NH-002
+  title: '16e9f2a2: Fix Serde-only core test builds'
+  description: 'Reference: 16e9f2a2 [WIP] Fix Serde-only core test builds'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S17-C
-- id: S18-A
-  title: Harden wire injectivity, buffered UUID/untagged codecs, and model check stability
-  description: |-
-    LEDGER.md items:
-    - L9   | Serialization and the new distinct collection rules | Distinct URL values can merge during decoding, even inside a checked collection.
-    - L10  | Serialization and the new distinct collection rules | Buffered UUID readers can change the enum variant even with named MessagePack.
-    - L11  | Serialization and the new distinct collection rules | Nested sets can emit JSON that their projected schema rejects.
-    - L12  | Serialization and the new distinct collection rules | Decimal negative zero loses its sign across JSON despite typed equality.
-    - L14  | Serialization and the new distinct collection rules | Distinct map keys can write the same JSON name.
-    - L15  | Serialization and the new distinct collection rules | Model checks can depend on distinctions their codec erases.
-    - L17  | Serialization and the new distinct collection rules | Compact models can lose shape inside untagged enums.
-
-    Acceptance: All 7 wire-injectivity and buffered-codec items resolved or documented with regression controls; full gates + 100% coverage pass.
+  - NH-001
+- id: NH-003
+  title: 'd5270bc3: Fix malformed binary Result tags reported as unknown names'
+  description: 'Reference: d5270bc3 [WIP] Fix malformed binary Result tags reported as unknown names'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S16-D4
-- id: S18-B
-  title: Harden ingress caps, float/Decimal codecs, map-only formats, and closed-set derives
-  description: |-
-    LEDGER.md items:
-    - L18  | Serialization and the new distinct collection rules | Equivalent predicates admit different amounts of intermediate data.
-    - L20  | Serialization and the new distinct collection rules | Unrestricted floats can lose a value in JSON.
-    - L21  | Serialization and the new distinct collection rules | Decimal binary decoding depends on the downstream feature graph.
-    - L22  | Serialization and the new distinct collection rules | A model cannot read its own map in a map-only format.
-    - L138 | Schemas and serialization | A renamed Serde derive gives a closed set two spellings.
-
-    Acceptance: All 5 cap/codec/format/derive items resolved with regression controls; full gates + 100% coverage pass.
+  - NH-002
+- id: NH-004
+  title: 'd0689f69: Fix bound names that select the wrong Serde collection reader'
+  description: 'Reference: d0689f69 [WIP] Fix bound names that select the wrong Serde collection reader'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S18-A
-- id: S18-C
-  title: Harden JSON Schema and schemars projection soundness
-  description: |-
-    LEDGER.md items:
-    - L126 | Schemas and serialization | Moving a referenced condition away from its branch widens projected map keys.
-    - L127 | Schemas and serialization | Recursive map keys with a string variant lose the name constraint in projection.
-    - L129 | Schemas and serialization | Projecting a wide nonzero integer to a JSON map key can lose the zero exclusion.
-    - L132 | Schemas and serialization | Inlining a directly embedded recursive schema can make a child refer to its parent.
-    - L133 | Schemas and serialization | Named character bounds widen discrete ASCII byte lengths in JSON Schema.
-    - L136 | Schemas and serialization | Unannotated map fields lose key length constraints.
-    - L137 | Schemas and serialization | A JSON Value relay can move a finite f32 endpoint outside its schema.
-    - L139 | Schemas and serialization | The schema test bridge merges distinct u128 values.
-    - L140 | Schemas and serialization | CharSet::literal overstates precision for non-ASCII characters.
-    - L141 | Schemas and serialization | The float membership oracle and mixed intersection disagree on nonrepresentable values.
-    - L143 | Schemas and serialization | Downstream format annotations reject valid raw collection values.
-
-    Acceptance: All 11 schema/schemars items pass 3-way jsonschema oracle; S18 sibling sweep clean; full gates + 100% coverage pass.
+  - NH-003
+- id: NH-005
+  title: '37294e7f: Fix lost field names in errors from maps with custom keys'
+  description: 'Reference: 37294e7f [WIP] Fix lost field names in errors from maps with custom keys'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S18-B
-- id: S18-D
-  title: Eliminate repeated implied checks and premature allocation in string validation
-  description: |-
-    LEDGER.md items:
-    - L216 | Tests and execution costs | Generated string validation repeats implied checks and can allocate before a conclusive length rejection.
-
-    Acceptance: Generated string validation avoids redundant implied checks and allocates only after conclusive length checks; full gates + 100% coverage pass.
+  - NH-004
+- id: NH-006
+  title: '14b98eb8: Add field path checks for rejected map values'
+  description: 'Reference: 14b98eb8 [WIP] Add field path checks for rejected map values'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S18-C
-- id: S19-A
-  title: Harden NonZero, numeric, and string shrinking monotonicity and boundary midpoints
-  description: |-
-    LEDGER.md items:
-    - L147 | Generators and numeric bounds | A changed string prefix can spend a shrink step repeating the previous value.
-    - L148 | Generators and numeric bounds | NonZero shrinking can replace an already minimal counterexample with a larger one.
-    - L149 | Generators and numeric bounds | The signed NonZero strategy gives a legal interval midpoint no special weight.
-    - L152 | Generators and numeric bounds | Exact nonzero schemas on ordinary integer carriers still draw zero.
-    - L153 | Generators and numeric bounds | A zero endpoint blocks a valid widening between signed NonZero domains.
-    - L165 | Generators and numeric bounds | Numeric shrinking moves away from the target.
-    - L188 | Tests and execution costs | Nonzero boundary checks skip a representable midpoint.
-    - L219 | Tests and execution costs | The public string boundary helper omits the midpoint.
-    - L226 | Tests and execution costs | Boundary checks can miss both string dimensions.
-
-    Acceptance: All 9 numeric/NonZero/string shrinking and midpoint items pass monotonicity/boundary oracles; full gates + 100% coverage pass.
+  - NH-005
+- id: NH-007
+  title: '9a2197bc: Add named nested field checks for inline bounds'
+  description: 'Reference: 9a2197bc [WIP] Add named nested field checks for inline bounds'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S16-D4
-- id: S19-B
-  title: Harden string, NFC, named-bound, hex, and distant-max length planners
-  description: |-
-    LEDGER.md items:
-    - L151 | Generators and numeric bounds | One unreachable byte length can prevent a valid string strategy from starting.
-    - L154 | Generators and numeric bounds | Named positive string lengths retain an unreachable Empty variant.
-    - L155 | Generators and numeric bounds | Named positive string lengths bypass the empty alphabet diagnostic.
-    - L156 | Generators and numeric bounds | Named carrier endpoints restore unreachable numeric error variants.
-    - L160 | Generators and numeric bounds | Individually valid NFC letters can still exhaust the entire budget in combination.
-    - L161 | Generators and numeric bounds | The nominal trimmed sampler loses the NFC requirement of a custom predicate.
-    - L164 | Generators and numeric bounds | Model field samplers exclude accepted strings and lengths.
-    - L217 | Tests and execution costs | Fixed-width hex generation rebuilds a general planner.
-    - L280 | Generators and numeric bounds after the S15–S21 plan | The string planner omits legal lengths just before a distant maximum.
-
-    Acceptance: All 9 string/NFC/named-bound/planner items pass zero-rejection proptest checks; full gates + 100% coverage pass.
+  - NH-006
+- id: NH-008
+  title: '34ca21b2: Add compact nested field path checks'
+  description: 'Reference: 34ca21b2 [WIP] Add compact nested field path checks'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S19-A
-- id: S19-C
-  title: Harden collection, distinct-vec/map, weighted-rank, and recursive shrinking
-  description: |-
-    LEDGER.md items:
-    - L158 | Generators and numeric bounds | An impossible child makes legal empty collections fail generation intermittently.
-    - L159 | Generators and numeric bounds | Map keys never shrink even when there is no possible collision.
-    - L162 | Generators and numeric bounds | Finite key sets lose necessary lengths.
-    - L163 | Generators and numeric bounds | A legal first element can prevent every continuation.
-    - L166 | Generators and numeric bounds | Recursive model strategies need a size budget.
-    - L167 | Generators and numeric bounds | Full support can still make a ten-key collection impractical.
-    - L277 | Generators and numeric bounds after the S15–S21 plan | A distinct vector shrinker never retries a key freed by a later edit.
-    - L278 | Generators and numeric bounds after the S15–S21 plan | Collision rollback can skip a smaller valid counterexample.
-    - L279 | Generators and numeric bounds after the S15–S21 plan | Weighted selection can lose a failing minimum even when shrinking finishes.
-
-    Acceptance: All 9 collection/distinct/weighted/recursive shrinking items pass finite and property oracles; full gates + 100% coverage pass.
+  - NH-007
+- id: NH-009
+  title: 'bb9986f5: Add closed-set coverage for restricted module paths'
+  description: 'Reference: bb9986f5 [WIP] Add closed-set coverage for restricted module paths'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S19-B
-- id: S19-D
-  title: Improve URL, TotalMap, closed-set, and opaque-integer generator diversity and cost
-  description: |-
-    LEDGER.md items:
-    - L168 | Generators and numeric bounds | The URL generator covers a small template family.
-    - L169 | Generators and numeric bounds | TotalMap generation repeats index work.
-    - L170 | Generators and numeric bounds | Closed-set schema draws can repeat labels.
-    - L171 | Generators and numeric bounds | The opaque integer property repeats a costly rejection stream.
-
-    Acceptance: All 4 generator diversity/efficiency items pass; S19 sibling sweep clean; full gates + 100% coverage pass.
+  - NH-008
+- id: NH-010
+  title: '3773ef3c: Fix closed-set proof tests that accept character offsets'
+  description: 'Reference: 3773ef3c [WIP] Fix closed-set proof tests that accept character offsets'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S19-C
-- id: S20-A
-  title: Fix README, SKILL.md, kernel, composition, collection, and closed-set docs
-  description: |-
-    LEDGER.md items:
-    - L16  | Serialization and the new distinct collection rules | Projected-key documentation omits the decode obligation.
-    - L68  | Generated names and proof consumers | The README assigns the zero-vstd check to the wrong consumers.
-    - L70  | Generated names and proof consumers | Verified try_push adds a Clone requirement for generic values.
-    - L71  | Generated names and proof consumers | The proof example and guide overstate automatic type invariants.
-    - L85  | Macros and construction | The trait docs describe downstream obligations as compiler guarantees.
-    - L86  | Macros and construction | Either can have an unreachable arm even when both operands fail independently.
-    - L87  | Macros and construction | The NonEmptyVec documentation names a nonexistent associated constant.
-    - L88  | Macros and construction | The NonZeroPercent example needs a feature-compatible declaration.
-    - L95  | Macros and construction | The closed-set expander still claims every attribute argument fails.
-
-    Acceptance: All 9 documentation items accurate and compiled in tests/doctests; cargo xtask lint and examples pass.
+  - NH-009
+- id: NH-011
+  title: '02a33bc8: Fix model proof tests that miss a wrongly omitted method'
+  description: 'Reference: 02a33bc8 [WIP] Fix model proof tests that miss a wrongly omitted method'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S17-D
-  - S18-D
-  - S19-D
-- id: S20-B
-  title: Fix guide, README, and boundary carrier documentation
-  description: |-
-    LEDGER.md items:
-    - L102 | Macros and construction | The byte cap documentation promises an earlier parser stop.
-    - L106 | Macros and construction | The examples index lists a conflicting Value derive for LineItem.
-    - L108 | Macros and construction | The Value documentation promises every standard collection.
-    - L112 | Macros and construction | The Chain migration needs an example for nested built-in normalizers.
-    - L113 | Macros and construction | The README shorthand for UUID versions includes an unsupported version.
-    - L114 | Macros and construction | The zero-dead-error claim omits full-carrier ranges.
-    - L115 | Macros and construction | RepoRelPath documentation excludes valid colons.
-    - L128 | Schemas and serialization | The design guide promises exact rejection for opaque trimming rules.
-    - L130 | Schemas and serialization | A quoted fixed-point Decimal with one fractional digit can round into range.
-    - L131 | Schemas and serialization | The Decimal guide says all unquoted JSON numbers pass through f64.
-
-    Acceptance: All 10 guide and boundary documentation items accurate and verified against examples/tests; cargo xtask lint passes.
+  - NH-010
+- id: NH-012
+  title: '72abe157: Fix self-matching consumer spelling checks'
+  description: 'Reference: 72abe157 [WIP] Fix self-matching consumer spelling checks'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S20-A
-- id: S20-C
-  title: Fix migration, carrier, example, and DESIGN.md accuracy plus llms-full and UI suite
-  description: |-
-    LEDGER.md items:
-    - L142 | Schemas and serialization | Exhaustive Schema matches require migration.
-    - L150 | Generators and numeric bounds | The carrier guide groups index predicates with ranges that accept different types.
-    - L157 | Generators and numeric bounds | The guide overpromises automatic Arbitrary.
-    - L189 | Tests and execution costs | The example introductions overstate what runs.
-    - L211 | Tests and execution costs | The flight code example silently runs zero string boundary checks.
-    - L213 | Tests and execution costs | Installing rust-src changes expected diagnostics in the UI suite.
-    - L284 | Macros and construction after the S15–S21 plan | The design guide overstates the reporting limit at zero.
-    - L285 | Macros and construction after the S15–S21 plan | The duration conversion guide omits the method receiver.
-    - L286 | Macros and construction after the S15–S21 plan | The design guide names three unavailable string APIs.
-
-    Acceptance: All 9 doc/example/UI-suite items fixed; cargo xtask llms-full --check, lint, examples, and trybuild pass.
+  - NH-011
+- id: NH-013
+  title: '4c158e7e: Fix skipped runtime tests for the Verus consumer'
+  description: 'Reference: 4c158e7e [WIP] Fix skipped runtime tests for the Verus consumer'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S20-B
-- id: S21-A
-  title: Harden xtask verifier, attribute filters, shell/naming/docs/runner checks
-  description: |-
-    LEDGER.md items:
-    - L176 | Tests and execution costs | The shell lint detector misses four runnable Bash shebang forms.
-    - L177 | Tests and execution costs | The public API naming check disagrees on equivalent Rust exports.
-    - L178 | Tests and execution costs | The task runner reports success after a failed write to a child process.
-    - L179 | Tests and execution costs | Task scratch guards can claim a pre-existing result and delete another run’s files.
-    - L196 | Tests and execution costs | The docs task can change a tracked Markdown filename.
-    - L210 | Tests and execution costs | Example bundling can read the wrong Unix file.
-    - L249 | Tests and execution costs after the S15–S21 plan | A cfg flag named coverage triggers a false coverage diagnostic.
-    - L251 | Tests and execution costs after the S15–S21 plan | The verifier counts inert tool metadata as Verus directives.
-    - L253 | Tests and execution costs after the S15–S21 plan | The verifier reports inert metadata as a coverage attribute.
-    - L255 | Tests and execution costs after the S15–S21 plan | A tool path can make the verifier treat a plain struct as a Verin model.
-    - L261 | Tests and execution costs after the S15–S21 plan | The repository verifier treats inert tool attributes as forbidden derives.
-    - L264 | Tests and execution costs after the S15–S21 plan | The fake command runner discards output fixture write failures.
-    - L265 | Tests and execution costs after the S15–S21 plan | The verifier can miss doc(hidden) after an alias.
-    - L266 | Tests and execution costs after the S15–S21 plan | The help command reports success after its writer fails.
-
-    Acceptance: All 14 xtask verifier/runner/lint items fixed with unit/property tests; cargo xtask verify and 100% coverage pass.
+  - NH-012
+- id: NH-014
+  title: 'fe08a058: Fix consumer tests that miss Cargo tree parsing mistakes'
+  description: 'Reference: fe08a058 [WIP] Fix consumer tests that miss Cargo tree parsing mistakes'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S16-D4
-- id: S21-B
-  title: Harden standalone skills/verin-to-rust port tests and differential oracles
-  description: |-
-    LEDGER.md items:
-    - L175 | Tests and execution costs | The standalone EditSpan property rarely pairs large, related endpoints.
-    - L180 | Tests and execution costs | The standalone GitTreeId low-nibble diagnostic depends on a lucky random draw.
-    - L181 | Tests and execution costs | The standalone OrderLines comparison omits is_empty.
-    - L182 | Tests and execution costs | The standalone CarrierCode generator can miss both sides of its ingress cap.
-    - L183 | Tests and execution costs | Standalone EditSpan tests miss the exact UTF-8 key cutoff.
-    - L184 | Tests and execution costs | The standalone EditSpan differential tests miss changes to JSON field order and error precedence.
-    - L198 | Tests and execution costs | Standalone path tests miss both owned conversion directions.
-    - L220 | Tests and execution costs | The new standalone reader lacks a discriminating owned-string test.
-    - L267 | Tests and execution costs after the S15–S21 plan | The standalone JSON comparison can pass after no JSON was written.
-
-    Acceptance: All 9 standalone port test gaps closed; standalone test suite and cargo xtask ci pass.
+  - NH-013
+- id: NH-015
+  title: 'cc5567c2: Fix the claim that verus_consumer has no vstd dependency'
+  description: 'Reference: cc5567c2 [WIP] Fix the claim that verus_consumer has no vstd dependency'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S21-A
-- id: S21-C
-  title: Add mutation-killing core, macro, codec, path, and widening tests (part 1)
-  description: |-
-    LEDGER.md items:
-    - L185 | Tests and execution costs | The macro syntax property accepts malformed code inside emitted tokens.
-    - L186 | Tests and execution costs | The self-referential model tests miss a Clone-only change.
-    - L187 | Tests and execution costs | The NonEmptyVec example still fails after removing the seal.
-    - L190 | Tests and execution costs | Model tests miss a lost error cap between validation phases.
-    - L191 | Tests and execution costs | Composite tests miss a skipped first field type check.
-    - L192 | Tests and execution costs | Three callback assertions in the hygiene fixture always pass on legal fields.
-    - L193 | Tests and execution costs | Negative minimum subnormals can disappear from both samplers without a test failure.
-    - L194 | Tests and execution costs | The direct weaken method lacks a negative compilation test.
-    - L195 | Tests and execution costs | Signed widening tests miss a minimum of zero substituted for the carrier minimum.
-    - L197 | Tests and execution costs | Path tests miss the order of overlapping errors.
-    - L199 | Tests and execution costs | The signed-key regex tests miss canonical zero.
-    - L200 | Tests and execution costs | Mixed float tests miss lower-endpoint rounding.
-    - L201 | Tests and execution costs | Consumer tests miss changes to the Cargo tree format.
-    - L202 | Tests and execution costs | The path and hex tests miss character-set changes.
-    - L203 | Tests and execution costs | Binary UUID writing can regress unnoticed.
-    - L204 | Tests and execution costs | Conjunction and rational error priority can change undetected.
-    - L205 | Tests and execution costs | Two regex test fixtures compile and leak the same expression on every check.
-    - L206 | Tests and execution costs | Model decoding tests miss loss of constrained field handling.
-    - L207 | Tests and execution costs | The compact EditSpan reader can change an endpoint undetected.
-    - L208 | Tests and execution costs | Index widening tests miss equality at the exclusive upper bound.
-    - L209 | Tests and execution costs | Total map and URL error-order tests miss overlapping failures.
-
-    Acceptance: All 21 mutation-killing test gaps closed and verified against targeted mutants; 100% coverage and full gates pass.
+  - NH-014
+- id: NH-016
+  title: '5f4a6e98: Fix string API names in the design guide'
+  description: 'Reference: 5f4a6e98 [WIP] Fix string API names in the design guide'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S17-D
-  - S18-D
-  - S19-D
-- id: S21-D
-  title: Add mutation-killing float, widening, codec, parser, and perf tests (part 2)
-  description: |-
-    LEDGER.md items:
-    - L212 | Tests and execution costs | Two precision changes still survive the ordinary core tests.
-    - L214 | Tests and execution costs | Fixed checks repeat in property loops.
-    - L215 | Tests and execution costs | Schema tests repeatedly compile the same validators.
-    - L218 | Tests and execution costs | The negative-only regex branch lacks a discriminating upper bound.
-    - L221 | Tests and execution costs | Tree ID ordering tests miss same-width differences.
-    - L222 | Tests and execution costs | Lower f32 limits can drift independently in the constructor and schema without failing tests.
-    - L223 | Tests and execution costs | The public f32 clamp and older schema route lack independent rounding checks.
-    - L224 | Tests and execution costs | Empty f32 declarations lack tests for both rounding directions.
-    - L225 | Tests and execution costs | Float projection tests can miss one representation.
-    - L227 | Tests and execution costs | A count of 64 callbacks does not establish 64 draws.
-    - L228 | Tests and execution costs | Equality and hashing tests miss interior differences.
-    - L229 | Tests and execution costs | Two widening paths miss an unsigned high bit.
-    - L230 | Tests and execution costs | Skipping a first enum payload goes unnoticed.
-    - L231 | Tests and execution costs | Model codec tests overlook framing and UTF-8 key lengths.
-    - L232 | Tests and execution costs | Date parser tests miss signed leap years and adjacent extrema.
-    - L233 | Tests and execution costs | The exhaustive Unicode test copies the input buffer.
-    - L234 | Tests and execution costs | Closed-set proof expansion compares every pair.
-    - L235 | Tests and execution costs | The compact differential test loses field content.
-    - L236 | Tests and execution costs | A forwarded flag contradicts the RTI property.
-    - L237 | Tests and execution costs | Numeric conversion tests miss narrowing errors.
-    - L238 | Tests and execution costs | Core tests miss single-coordinate changes.
-    - L239 | Tests and execution costs | The duration parser tests miss multiplication overflow.
-    - L240 | Tests and execution costs | The generated target tests count commands but ignore their arguments.
-    - L241 | Tests and execution costs | The seven-character path test accepts incomplete support.
-
-    Acceptance: All 24 mutation-killing test and perf gaps closed; 100% coverage and full gates pass.
+  - NH-015
+- id: NH-017
+  title: 'f0b373a5: Fix the design guide on what string schemas reject'
+  description: 'Reference: f0b373a5 [WIP] Fix the design guide on what string schemas reject'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S21-C
-- id: S21-E
-  title: Add mutation-killing shrinker, date-endpoint, map-ref, and Kani scale tests
-  description: |-
-    LEDGER.md items:
-    - L263 | Tests and execution costs after the S15–S21 plan | Rejecting a legal scale silently skips decimal proof comparisons.
-    - L268 | Tests and execution costs after the S15–S21 plan | Length and uniqueness checks can miss reordered values and replaced payloads.
-    - L269 | Tests and execution costs after the S15–S21 plan | The distinct-prefix property never tests unsorted inputs.
-    - L270 | Tests and execution costs after the S15–S21 plan | The distinct vector tail regression passes without shrinking a pair.
-    - L271 | Tests and execution costs after the S15–S21 plan | Reversing the discrete byte-length shrink order escapes the current tests.
-    - L272 | Tests and execution costs after the S15–S21 plan | The new one-sided date tests miss a one-day loss at either carrier endpoint.
-    - L273 | Tests and execution costs after the S15–S21 plan | The new map key regression never constructs the intended sibling reference.
-
-    Acceptance: All 7 remaining test/Kani gaps closed; final repo-wide audit, 100% 4-axis coverage, Verus, consumers, msrv, feature-matrix, and push pass.
+  - NH-016
+- id: NH-018
+  title: '2cbad302: Fix the documented minimum error limit'
+  description: 'Reference: 2cbad302 [WIP] Fix the documented minimum error limit'
   status: pending
   assignee: antigravity://primary/1
   depends_on:
-  - S21-B
-  - S21-D
-  - S20-C
-  - S16-E4
+  - NH-017
+- id: NH-019
+  title: '198a6a49: Fix try_weaken guidance that does not compile'
+  description: 'Reference: 198a6a49 [WIP] Fix try_weaken guidance that does not compile'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-018
+- id: NH-020
+  title: '36018b76: Fix the claim that all JSON numbers reach Decimal through f64'
+  description: 'Reference: 36018b76 [WIP] Fix the claim that all JSON numbers reach Decimal through f64'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-019
+- id: NH-021
+  title: '7bd19d04: Fix what wire_key_preserving is documented to promise'
+  description: 'Reference: 7bd19d04 [WIP] Fix what wire_key_preserving is documented to promise'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-020
+- id: NH-022
+  title: '4d44ded7: Add checks that signed map keys in schemas accept zero'
+  description: 'Reference: 4d44ded7 [WIP] Add checks that signed map keys in schemas accept zero'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-021
+- id: NH-023
+  title: 'a112bb66: Add signed widening boundary tests'
+  description: 'Reference: a112bb66 [WIP] Add signed widening boundary tests'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-022
+- id: NH-024
+  title: '6695f528: Fix the schema test build without the serde feature'
+  description: 'Reference: 6695f528 [WIP] Fix the schema test build without the serde feature'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-023
+- id: NH-025
+  title: 'd61bda05: Fix float range tests that miss lost negative subnormals'
+  description: 'Reference: d61bda05 [WIP] Fix float range tests that miss lost negative subnormals'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-024
+- id: NH-026
+  title: '9c598611: Add a direct check for negative zero in f64 range samples'
+  description: 'Reference: 9c598611 [WIP] Add a direct check for negative zero in f64 range samples'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-025
+- id: NH-027
+  title: '37870a51: Add tests for empty and single-value float ranges'
+  description: 'Reference: 37870a51 [WIP] Add tests for empty and single-value float ranges'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-026
+- id: NH-028
+  title: 'd9ba4e6f: Add checks that model error limits hold after field checks'
+  description: 'Reference: d9ba4e6f [WIP] Add checks that model error limits hold after field checks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-027
+- id: NH-029
+  title: '76d85850: Fix the checks that a lowercase letter shrinks to "a"'
+  description: 'Reference: 76d85850 [WIP] Fix the checks that a lowercase letter shrinks to "a"'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-028
+- id: NH-030
+  title: '4a5c8c23: Fix bounded ASCII shrink tests that can pass without shrinking'
+  description: 'Reference: 4a5c8c23 [WIP] Fix bounded ASCII shrink tests that can pass without shrinking'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-029
+- id: NH-031
+  title: 'dbaafbf1: Fix vector shrink tests that accept an extra byte'
+  description: 'Reference: dbaafbf1 [WIP] Fix vector shrink tests that accept an extra byte'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-030
+- id: NH-032
+  title: '3bd4ac96: Fix integer sample tests that miss a lost value'
+  description: 'Reference: 3bd4ac96 [WIP] Fix integer sample tests that miss a lost value'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-031
+- id: NH-033
+  title: 'fc17f76b: Fix trimmed string tests that miss misplaced spaces'
+  description: 'Reference: fc17f76b [WIP] Fix trimmed string tests that miss misplaced spaces'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-032
+- id: NH-034
+  title: 'f1e6c5e7: Fix string sample tests that ignore the rule''s own lengths'
+  description: 'Reference: f1e6c5e7 [WIP] Fix string sample tests that ignore the rule''s own lengths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-033
+- id: NH-035
+  title: '38d7d56d: Fix path sample tests that miss a lost length'
+  description: 'Reference: 38d7d56d [WIP] Fix path sample tests that miss a lost length'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-034
+- id: NH-036
+  title: 'de59742a: Fix short path sample tests that miss a lost length'
+  description: 'Reference: de59742a [WIP] Fix short path sample tests that miss a lost length'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-035
+- id: NH-037
+  title: '94c444c1: Fix checks that closed-set samples reach every member'
+  description: 'Reference: 94c444c1 [WIP] Fix checks that closed-set samples reach every member'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-036
+- id: NH-038
+  title: 'd7a5286d: Fix duration sample tests that miss lost boundary values'
+  description: 'Reference: d7a5286d [WIP] Fix duration sample tests that miss lost boundary values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-037
+- id: NH-039
+  title: '24a88b37: Fix finite f32 sample tests that miss lost signed values'
+  description: 'Reference: 24a88b37 [WIP] Fix finite f32 sample tests that miss lost signed values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-038
+- id: NH-040
+  title: '89da1d71: Fix finite f64 sample tests that miss lost signed values'
+  description: 'Reference: 89da1d71 [WIP] Fix finite f64 sample tests that miss lost signed values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-039
+- id: NH-041
+  title: 'a07b159e: Fix finite float domain tests that ignore changed bits'
+  description: 'Reference: a07b159e [WIP] Fix finite float domain tests that ignore changed bits'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-040
+- id: NH-042
+  title: '57445bf4: Fix float range tests that accept values above 2/3'
+  description: 'Reference: 57445bf4 [WIP] Fix float range tests that accept values above 2/3'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-041
+- id: NH-043
+  title: 'f16e349e: Fix decimal sample tests that compare only numeric values'
+  description: 'Reference: f16e349e [WIP] Fix decimal sample tests that compare only numeric values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-042
+- id: NH-044
+  title: '1ba3e573: Fix checks for the variety of HTTP URL samples'
+  description: 'Reference: 1ba3e573 [WIP] Fix checks for the variety of HTTP URL samples'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-043
+- id: NH-045
+  title: 'e277f555: Fix UUID sample tests that accept a constant data bit'
+  description: 'Reference: e277f555 [WIP] Fix UUID sample tests that accept a constant data bit'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-044
+- id: NH-046
+  title: '8597b240: Fix vector sample tests that miss dropped repeated elements'
+  description: 'Reference: 8597b240 [WIP] Fix vector sample tests that miss dropped repeated elements'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-045
+- id: NH-047
+  title: '32fb05fd: Fix vector sample tests that miss the extra maximum length'
+  description: 'Reference: 32fb05fd [WIP] Fix vector sample tests that miss the extra maximum length'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-046
+- id: NH-048
+  title: 'c0bf51b7: Fix distinct vector sample tests that miss a lost order'
+  description: 'Reference: c0bf51b7 [WIP] Fix distinct vector sample tests that miss a lost order'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-047
+- id: NH-049
+  title: '031835eb: Fix map sample tests that check only the number of entries'
+  description: 'Reference: 031835eb [WIP] Fix map sample tests that check only the number of entries'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-048
+- id: NH-050
+  title: '753e34e2: Fix distinct_by tests that accept comparing the whole pair'
+  description: 'Reference: 753e34e2 [WIP] Fix distinct_by tests that accept comparing the whole pair'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-049
+- id: NH-051
+  title: '0c9a343c: Fix map domain tests that accept changed entries'
+  description: 'Reference: 0c9a343c [WIP] Fix map domain tests that accept changed entries'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-050
+- id: NH-052
+  title: '299cf53e: Fix repeated samples in the bounded integer property'
+  description: 'Reference: 299cf53e [WIP] Fix repeated samples in the bounded integer property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-051
+- id: NH-053
+  title: '15e5cd3a: Fix date sample tests that miss replaced boundary days'
+  description: 'Reference: 15e5cd3a [WIP] Fix date sample tests that miss replaced boundary days'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-052
+- id: NH-054
+  title: '415a10a3: Fix repeated samples in the predicate-hint string property'
+  description: 'Reference: 415a10a3 [WIP] Fix repeated samples in the predicate-hint string property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-053
+- id: NH-055
+  title: '1384b644: Add coverage for UTF-8 sampling plans'
+  description: 'Reference: 1384b644 [WIP] Add coverage for UTF-8 sampling plans'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-054
+- id: NH-056
+  title: 'e4025c19: Add a shared digit regex fixture'
+  description: 'Reference: e4025c19 [WIP] Add a shared digit regex fixture'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-055
+- id: NH-057
+  title: '6db26614: Fix repeated regex parsing in the MatchesRegex property'
+  description: 'Reference: 6db26614 [WIP] Fix repeated regex parsing in the MatchesRegex property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-056
+- id: NH-058
+  title: '3818c5ec: Fix repeated regex parsing in the NormalRelativePath property'
+  description: 'Reference: 3818c5ec [WIP] Fix repeated regex parsing in the NormalRelativePath property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-057
+- id: NH-059
+  title: 'f3351248: Fix repeated regex parsing in the normalizer properties'
+  description: 'Reference: f3351248 [WIP] Fix repeated regex parsing in the normalizer properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-058
+- id: NH-060
+  title: '9697b654: Fix repeated regex parsing in the skill test string generator'
+  description: 'Reference: 9697b654 [WIP] Fix repeated regex parsing in the skill test string generator'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-059
+- id: NH-061
+  title: '9ab7a051: Add a parity property for strings with Unicode Other characters'
+  description: 'Reference: 9ab7a051 [WIP] Add a parity property for strings with Unicode Other characters'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-060
+- id: NH-062
+  title: 'b3ccd871: Fix repeated regex parsing in the closed-set properties'
+  description: 'Reference: b3ccd871 [WIP] Fix repeated regex parsing in the closed-set properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-061
+- id: NH-063
+  title: '007e641c: Fix repeated regex parsing in refined_truncated_chars test'
+  description: 'Reference: 007e641c [WIP] Fix repeated regex parsing in refined_truncated_chars test'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-062
+- id: NH-064
+  title: 'e88c4091: Fix repeated regex parsing in the URL properties'
+  description: 'Reference: e88c4091 [WIP] Fix repeated regex parsing in the URL properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-063
+- id: NH-065
+  title: '2ffd387a: Fix repeated regex parsing in the FieldLabel property'
+  description: 'Reference: 2ffd387a [WIP] Fix repeated regex parsing in the FieldLabel property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-064
+- id: NH-066
+  title: '4489bb7b: Fix repeated regex parsing in the Refined properties'
+  description: 'Reference: 4489bb7b [WIP] Fix repeated regex parsing in the Refined properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-065
+- id: NH-067
+  title: '224bdf39: Move three Refined method tests to paths that RTI finds'
+  description: 'Reference: 224bdf39 [WIP] Move three Refined method tests to paths that RTI finds'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-066
+- id: NH-068
+  title: 'afd08abf: Move CheckedModelSeal clone and hash tests where RTI finds them'
+  description: 'Reference: afd08abf [WIP] Move CheckedModelSeal clone and hash tests where RTI finds them'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-067
+- id: NH-069
+  title: '62b67c4d: Fix RTI selection for the i128 constant converters'
+  description: 'Reference: 62b67c4d [WIP] Fix RTI selection for the i128 constant converters'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-068
+- id: NH-070
+  title: 'fca67bea: Fix repeated regex parsing in the string predicate properties'
+  description: 'Reference: fca67bea [WIP] Fix repeated regex parsing in the string predicate properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-069
+- id: NH-071
+  title: '73a35c31: Fix string carrier tests that accept a shortened string'
+  description: 'Reference: 73a35c31 [WIP] Fix string carrier tests that accept a shortened string'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-070
+- id: NH-072
+  title: '54f63272: Fix repeated regex parsing in the string schema properties'
+  description: 'Reference: 54f63272 [WIP] Fix repeated regex parsing in the string schema properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-071
+- id: NH-073
+  title: '165a1be5: Fix repeated regex parsing in the UUID clause property'
+  description: 'Reference: 165a1be5 [WIP] Fix repeated regex parsing in the UUID clause property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-072
+- id: NH-074
+  title: 'fc1fe1f9: Add tests for UUID clauses with extra characters after the version'
+  description: 'Reference: fc1fe1f9 [WIP] Add tests for UUID clauses with extra characters after the version'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-073
+- id: NH-075
+  title: '34f65a97: Fix repeated regex parsing in the float suffix property'
+  description: 'Reference: 34f65a97 [WIP] Fix repeated regex parsing in the float suffix property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-074
+- id: NH-076
+  title: '66f8db0c: Fix repeated regex parsing in the model macro properties'
+  description: 'Reference: 66f8db0c [WIP] Fix repeated regex parsing in the model macro properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-075
+- id: NH-077
+  title: '7bc2bde0: Fix repeated regex parsing in the widening name properties'
+  description: 'Reference: 7bc2bde0 [WIP] Fix repeated regex parsing in the widening name properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-076
+- id: NH-078
+  title: '8fe01f5a: Add suffixed messages to the CheckSpec property'
+  description: 'Reference: 8fe01f5a [WIP] Add suffixed messages to the CheckSpec property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-077
+- id: NH-079
+  title: '75c90b07: Fix repeated regex parsing in the llms-full bundle property'
+  description: 'Reference: 75c90b07 [WIP] Fix repeated regex parsing in the llms-full bundle property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-078
+- id: NH-080
+  title: 'a76eaf59: Fix repeated regex parsing in the xtask verify property'
+  description: 'Reference: a76eaf59 [WIP] Fix repeated regex parsing in the xtask verify property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-079
+- id: NH-081
+  title: '6abb6108: Fix repeated regex parsing in the xtask task properties'
+  description: 'Reference: 6abb6108 [WIP] Fix repeated regex parsing in the xtask task properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-080
+- id: NH-082
+  title: 'be03bcc5: Fix repeated regex parsing in the xtask command-line properties'
+  description: 'Reference: be03bcc5 [WIP] Fix repeated regex parsing in the xtask command-line properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-081
+- id: NH-083
+  title: '2f4afdad: Fix repeated regex parsing in the shell lint property'
+  description: 'Reference: 2f4afdad [WIP] Fix repeated regex parsing in the shell lint property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-082
+- id: NH-084
+  title: 'a35e1bf1: Fix sequence schema property that can miss flag combinations'
+  description: 'Reference: a35e1bf1 [WIP] Fix sequence schema property that can miss flag combinations'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-083
+- id: NH-085
+  title: 'ebbe8da4: Fix repeated regex parsing in the xtask command properties'
+  description: 'Reference: ebbe8da4 [WIP] Fix repeated regex parsing in the xtask command properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-084
+- id: NH-086
+  title: '3ae9edbf: Fix repeated regex parsing in the Serde error classifier property'
+  description: 'Reference: 3ae9edbf [WIP] Fix repeated regex parsing in the Serde error classifier property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-085
+- id: NH-087
+  title: '075ca5bf: Add is_empty and equal-quantity checks to the OrderLines tests'
+  description: 'Reference: 075ca5bf [WIP] Add is_empty and equal-quantity checks to the OrderLines tests'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-086
+- id: NH-088
+  title: '9929a151: Add tests for GitTreeId errors at the second digit of a byte'
+  description: 'Reference: 9929a151 [WIP] Add tests for GitTreeId errors at the second digit of a byte'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-087
+- id: NH-089
+  title: 'a2449afd: Add tests for the 67-character JSON limit of CarrierCode'
+  description: 'Reference: a2449afd [WIP] Add tests for the 67-character JSON limit of CarrierCode'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-088
+- id: NH-090
+  title: 'e464b1ed: Add tests for the 268-byte JSON limit of CarrierCode'
+  description: 'Reference: e464b1ed [WIP] Add tests for the 268-byte JSON limit of CarrierCode'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-089
+- id: NH-091
+  title: '2c48e411: Add tests for the 64-byte limit of unknown EditSpan keys'
+  description: 'Reference: 2c48e411 [WIP] Add tests for the 64-byte limit of unknown EditSpan keys'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-090
+- id: NH-092
+  title: '9d48084c: Add field order and error priority tests for EditSpan JSON'
+  description: 'Reference: 9d48084c [WIP] Add field order and error priority tests for EditSpan JSON'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-091
+- id: NH-093
+  title: 'f7445eb9: Fix EditSpan tests that miss mistakes at large endpoints'
+  description: 'Reference: f7445eb9 [WIP] Fix EditSpan tests that miss mistakes at large endpoints'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-092
+- id: NH-094
+  title: 'a92fa6da: Add checks of compact EditSpan decoding against supplied fields'
+  description: 'Reference: a92fa6da [WIP] Add checks of compact EditSpan decoding against supplied fields'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-093
+- id: NH-095
+  title: '7cca4525: Add checks of owned SourcePath strings against borrowed input'
+  description: 'Reference: 7cca4525 [WIP] Add checks of owned SourcePath strings against borrowed input'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-094
+- id: NH-096
+  title: 'a28d0bc7: Fix differential string shrinking that loses shorter failures'
+  description: 'Reference: a28d0bc7 [WIP] Fix differential string shrinking that loses shorter failures'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-095
+- id: NH-097
+  title: 'e8b7c1ce: Fix differential tests that pass when both JSON writers are wrong'
+  description: 'Reference: e8b7c1ce [WIP] Fix differential tests that pass when both JSON writers are wrong'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-096
+- id: NH-098
+  title: 'bb6c6e58: Fix port reader tests that ignore the supplied number'
+  description: 'Reference: bb6c6e58 [WIP] Fix port reader tests that ignore the supplied number'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-097
+- id: NH-099
+  title: '67908ad0: Add tests for tree ID ordering when one digit differs'
+  description: 'Reference: 67908ad0 [WIP] Add tests for tree ID ordering when one digit differs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-098
+- id: NH-100
+  title: '09b3c541: Add tests for overflow when scaling duration literals'
+  description: 'Reference: 09b3c541 [WIP] Add tests for overflow when scaling duration literals'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-099
+- id: NH-101
+  title: 'ea5dd007: Fix task runner tests that miss wrong target arguments'
+  description: 'Reference: ea5dd007 [WIP] Fix task runner tests that miss wrong target arguments'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-100
+- id: NH-102
+  title: '0691ea3f: Fix path sampler test that misses lost seven-character paths'
+  description: 'Reference: 0691ea3f [WIP] Fix path sampler test that misses lost seven-character paths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-101
+- id: NH-103
+  title: '1846960d: Fix coverage diagnostics for cfg conditions named coverage'
+  description: 'Reference: 1846960d [WIP] Fix coverage diagnostics for cfg conditions named coverage'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-102
+- id: NH-104
+  title: '0a1333de: Fix Verus directive counts from inert tool metadata'
+  description: 'Reference: 0a1333de [WIP] Fix Verus directive counts from inert tool metadata'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-103
+- id: NH-105
+  title: '7e34d35e: Fix coverage diagnostics from inert tool metadata'
+  description: 'Reference: 7e34d35e [WIP] Fix coverage diagnostics from inert tool metadata'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-104
+- id: NH-106
+  title: '7653c9a7: Fix Verin macro detection from tool paths'
+  description: 'Reference: 7653c9a7 [WIP] Fix Verin macro detection from tool paths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-105
+- id: NH-107
+  title: '38c8ecf1: Fix forbidden derives from inert tool attributes'
+  description: 'Reference: 38c8ecf1 [WIP] Fix forbidden derives from inert tool attributes'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-106
+- id: NH-108
+  title: '62b8a44f: Fix vacuous decimal Kani scale guards'
+  description: 'Reference: 62b8a44f [WIP] Fix vacuous decimal Kani scale guards'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-107
+- id: NH-109
+  title: 'bdccf7e3: Fix ignored fake runner fixture write failures'
+  description: 'Reference: bdccf7e3 [WIP] Fix ignored fake runner fixture write failures'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-108
+- id: NH-110
+  title: 'e13f4dd7: Fix doc(hidden) detection after an entry with a value'
+  description: 'Reference: e13f4dd7 [WIP] Fix doc(hidden) detection after an entry with a value'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-109
+- id: NH-111
+  title: 'e93f2db1: Fix help success after its output fails'
+  description: 'Reference: e93f2db1 [WIP] Fix help success after its output fails'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-110
+- id: NH-112
+  title: '4e114e51: Add tests that discrete byte lengths shrink to the shortest word'
+  description: 'Reference: 4e114e51 [WIP] Add tests that discrete byte lengths shrink to the shortest word'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-111
+- id: NH-113
+  title: '0de8606e: Add tests that distinct vector starts keep first draws in order'
+  description: 'Reference: 0de8606e [WIP] Add tests that distinct vector starts keep first draws in order'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-112
+- id: NH-114
+  title: 'f24d7eeb: Fix distinct tail tests that use only sorted prefixes'
+  description: 'Reference: f24d7eeb [WIP] Fix distinct tail tests that use only sorted prefixes'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-113
+- id: NH-115
+  title: 'e62ca900: Add tests for distinct vector shrinking from a pair'
+  description: 'Reference: e62ca900 [WIP] Add tests for distinct vector shrinking from a pair'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-114
+- id: NH-116
+  title: '8f0855c9: Fix the test of a referenced map key with a tighter sibling'
+  description: 'Reference: 8f0855c9 [WIP] Fix the test of a referenced map key with a tighter sibling'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-115
+- id: NH-117
+  title: '82265ad6: Add tests for date sampling limits at carrier endpoints'
+  description: 'Reference: 82265ad6 [WIP] Add tests for date sampling limits at carrier endpoints'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-116
+- id: NH-118
+  title: '50b0da46: Fix closed-set comment to name the trait at its real path'
+  description: 'Reference: 50b0da46 [WIP] Fix closed-set comment to name the trait at its real path'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-117
+- id: NH-119
+  title: '3a343ecf: Fix published backlog status for completed S17-B tasks'
+  description: 'Reference: 3a343ecf [WIP] Fix published backlog status for completed S17-B tasks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-118
+- id: NH-120
+  title: '310e9b9a: Fix published backlog to list three pending S18 tasks'
+  description: 'Reference: 310e9b9a [WIP] Fix published backlog to list three pending S18 tasks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-119
+- id: NH-121
+  title: 'ffbf4505: Fix S16-E4 reference to name its ledger section'
+  description: 'Reference: ffbf4505 [WIP] Fix S16-E4 reference to name its ledger section'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-120
+- id: NH-122
+  title: '392efec4: Fix distinct vec shrink skipping values after a collision'
+  description: 'Reference: 392efec4 [WIP] Fix distinct vec shrink skipping values after a collision'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-121
+- id: NH-123
+  title: '2e6d90d4: Fix field paths in wide tuples and mixed Results'
+  description: 'Reference: 2e6d90d4 [WIP] Fix field paths in wide tuples and mixed Results'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-122
+- id: NH-124
+  title: 'b44857af: Fix wire markers behind a caller''s macro'
+  description: 'Reference: b44857af [WIP] Fix wire markers behind a caller''s macro'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-123
+- id: NH-125
+  title: 'aeb9a3a2: Add docs on JSON loss for unrestricted floats'
+  description: 'Reference: aeb9a3a2 [WIP] Add docs on JSON loss for unrestricted floats'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-124
+- id: NH-126
+  title: 'a0c9102a: Add docs on JSON identity loss in nested sets'
+  description: 'Reference: a0c9102a [WIP] Add docs on JSON identity loss in nested sets'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-125
+- id: NH-127
+  title: '3b7a0898: Add docs on JSON key requirements for maps'
+  description: 'Reference: 3b7a0898 [WIP] Add docs on JSON key requirements for maps'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-126
+- id: NH-128
+  title: '366accb5: Add docs on Decimal negative zero on the wire'
+  description: 'Reference: 366accb5 [WIP] Add docs on Decimal negative zero on the wire'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-127
+- id: NH-129
+  title: '0db5ee9a: Add docs on compact model decoding in untagged enums'
+  description: 'Reference: 0db5ee9a [WIP] Add docs on compact model decoding in untagged enums'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-128
+- id: NH-130
+  title: '41eaff8c: Add docs on when model checks survive a Serde round trip'
+  description: 'Reference: 41eaff8c [WIP] Add docs on when model checks survive a Serde round trip'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-129
+- id: NH-131
+  title: '74ba71be: Fix versioned UUIDs read through Serde''s buffer'
+  description: 'Reference: 74ba71be [WIP] Fix versioned UUIDs read through Serde''s buffer'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-130
+- id: NH-132
+  title: '4891c4e2: Fix the claim that models only read maps'
+  description: 'Reference: 4891c4e2 [WIP] Fix the claim that models only read maps'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-131
+- id: NH-133
+  title: '41e67a9f: Add docs on how Cargo features change the Decimal wire format'
+  description: 'Reference: 41e67a9f [WIP] Add docs on how Cargo features change the Decimal wire format'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-132
+- id: NH-134
+  title: 'a58529dd: Fix distinct URL values merging when they are read back'
+  description: 'Reference: a58529dd [WIP] Fix distinct URL values merging when they are read back'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-133
+- id: NH-135
+  title: '6ff15dee: Fix string planner skipping counts below a distant maximum'
+  description: 'Reference: 6ff15dee [WIP] Fix string planner skipping counts below a distant maximum'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-134
+- id: NH-136
+  title: '4d9a2985: Fix finite byte ranges capped by the unbounded-string default'
+  description: 'Reference: 4d9a2985 [WIP] Fix finite byte ranges capped by the unbounded-string default'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-135
+- id: NH-137
+  title: '22b6a9a8: Fix raw string caps that depend on And grouping'
+  description: 'Reference: 22b6a9a8 [WIP] Fix raw string caps that depend on And grouping'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-136
+- id: NH-138
+  title: '34cf1fd9: Fix imported methods replacing generated readers'
+  description: 'Reference: 34cf1fd9 [WIP] Fix imported methods replacing generated readers'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-137
+- id: NH-139
+  title: 'f27484ad: Fix proofs failing when a caller forbids a lint'
+  description: 'Reference: f27484ad [WIP] Fix proofs failing when a caller forbids a lint'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-138
+- id: NH-140
+  title: '42ceef1b: Fix Value derive failing on deprecated members'
+  description: 'Reference: 42ceef1b [WIP] Fix Value derive failing on deprecated members'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-139
+- id: NH-141
+  title: 'c29f625d: Fix conditional deprecation on model fields'
+  description: 'Reference: c29f625d [WIP] Fix conditional deprecation on model fields'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-140
+- id: NH-142
+  title: '198ef90c: Fix inactive deprecation on closed-set variants'
+  description: 'Reference: 198ef90c [WIP] Fix inactive deprecation on closed-set variants'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-141
+- id: NH-143
+  title: 'bcb828e6: Fix neighbouring distinct vectors clashing by name'
+  description: 'Reference: bcb828e6 [WIP] Fix neighbouring distinct vectors clashing by name'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-142
+- id: NH-144
+  title: 'e22365d2: Fix clashes caused by the module for widening to several targets'
+  description: 'Reference: e22365d2 [WIP] Fix clashes caused by the module for widening to several targets'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-143
+- id: NH-145
+  title: 'de866bb0: Fix verified const_new when a carrier goes by another name'
+  description: 'Reference: de866bb0 [WIP] Fix verified const_new when a carrier goes by another name'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-144
+- id: NH-146
+  title: 'f23d9463: Fix where a specification constant ends in verin::verus!'
+  description: 'Reference: f23d9463 [WIP] Fix where a specification constant ends in verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-145
+- id: NH-147
+  title: 'd36bee4f: Fix model field types behind macros resolving to generated names'
+  description: 'Reference: d36bee4f [WIP] Fix model field types behind macros resolving to generated names'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-146
+- id: NH-148
+  title: '4cfb96c0: Fix loops that lost their body in verin::verus!'
+  description: 'Reference: 4cfb96c0 [WIP] Fix loops that lost their body in verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-147
+- id: NH-149
+  title: '3e3878f9: Fix the constant named in the NonEmptyVec docs'
+  description: 'Reference: 3e3878f9 [WIP] Fix the constant named in the NonEmptyVec docs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-148
+- id: NH-150
+  title: '1713ee5a: Fix the NonZeroPercent example in the guide'
+  description: 'Reference: 1713ee5a [WIP] Fix the NonZeroPercent example in the guide'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-149
+- id: NH-151
+  title: '03e43b6e: Fix how the examples index describes LineItem'
+  description: 'Reference: 03e43b6e [WIP] Fix how the examples index describes LineItem'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-150
+- id: NH-152
+  title: 'e2cd0d33: Fix the list of types that implement Value'
+  description: 'Reference: e2cd0d33 [WIP] Fix the list of types that implement Value'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-151
+- id: NH-153
+  title: '8ee32786: Fix the UUID versions listed in the README'
+  description: 'Reference: 8ee32786 [WIP] Fix the UUID versions listed in the README'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-152
+- id: NH-154
+  title: '01f9cddd: Fix which colons RepoRelPath is said to refuse'
+  description: 'Reference: 01f9cddd [WIP] Fix which colons RepoRelPath is said to refuse'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-153
+- id: NH-155
+  title: 'de92ae04: Fix how precise CharSet is said to be'
+  description: 'Reference: de92ae04 [WIP] Fix how precise CharSet is said to be'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-154
+- id: NH-156
+  title: '093f0d76: Fix what the docs promise about Predicate'
+  description: 'Reference: 093f0d76 [WIP] Fix what the docs promise about Predicate'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-155
+- id: NH-157
+  title: '4ee864a5: Fix when a string''s limit is said to be checked'
+  description: 'Reference: 4ee864a5 [WIP] Fix when a string''s limit is said to be checked'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-156
+- id: NH-158
+  title: '6e306129: Fix the promise that range errors are reachable'
+  description: 'Reference: 6e306129 [WIP] Fix the promise that range errors are reachable'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-157
+- id: NH-159
+  title: '7335347d: Fix docs that claim a Verus invariant for every domain'
+  description: 'Reference: 7335347d [WIP] Fix docs that claim a Verus invariant for every domain'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-158
+- id: NH-160
+  title: 'd4af0626: Add docs on how to replace a nested Chain'
+  description: 'Reference: d4af0626 [WIP] Add docs on how to replace a nested Chain'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-159
+- id: NH-161
+  title: '902b930d: Add migration notes for Schema'
+  description: 'Reference: 902b930d [WIP] Add migration notes for Schema'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-160
+- id: NH-162
+  title: 'fb404be2: Add docs on why a verified push needs Clone'
+  description: 'Reference: fb404be2 [WIP] Add docs on why a verified push needs Clone'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-161
+- id: NH-163
+  title: '2c90c17c: Fix the claim that And reaches both errors'
+  description: 'Reference: 2c90c17c [WIP] Fix the claim that And reaches both errors'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-162
+- id: NH-164
+  title: '35893dd3: Fix a hole in the seal of try_new_implied_post'
+  description: 'Reference: 35893dd3 [WIP] Fix a hole in the seal of try_new_implied_post'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-163
+- id: NH-165
+  title: '5ab38761: Fix a callback on one type hiding a method of its sibling'
+  description: 'Reference: 5ab38761 [WIP] Fix a callback on one type hiding a method of its sibling'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-164
+- id: NH-166
+  title: '8b558177: Fix lost proof that a cloned error is unchanged'
+  description: 'Reference: 8b558177 [WIP] Fix lost proof that a cloned error is unchanged'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-165
+- id: NH-167
+  title: 'fdfff82e: Fix verified Clone for types named like a primitive'
+  description: 'Reference: fdfff82e [WIP] Fix verified Clone for types named like a primitive'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-166
+- id: NH-168
+  title: '08a6edfa: Fix missing field names in errors of collection items'
+  description: 'Reference: 08a6edfa [WIP] Fix missing field names in errors of collection items'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-167
+- id: NH-169
+  title: 'e4b59455: Fix empty proof blocks in verin::verus!'
+  description: 'Reference: e4b59455 [WIP] Fix empty proof blocks in verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-168
+- id: NH-170
+  title: '1d29f1c4: Fix Value bounds for types that contain themselves'
+  description: 'Reference: 1d29f1c4 [WIP] Fix Value bounds for types that contain themselves'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-169
+- id: NH-171
+  title: 'a70cc38d: Add a way to list the Value bounds of a derive'
+  description: 'Reference: a70cc38d [WIP] Add a way to list the Value bounds of a derive'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-170
+- id: NH-172
+  title: '803d9905: Fix widening targets that differ in a raw keyword'
+  description: 'Reference: 803d9905 [WIP] Fix widening targets that differ in a raw keyword'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-171
+- id: NH-173
+  title: '5fbff142: Fix serde_cfg(true) and schemars_cfg(false)'
+  description: 'Reference: 5fbff142 [WIP] Fix serde_cfg(true) and schemars_cfg(false)'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-172
+- id: NH-174
+  title: 'daecfc2d: Fix lost grouping of expressions that a macro passes on'
+  description: 'Reference: daecfc2d [WIP] Fix lost grouping of expressions that a macro passes on'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-173
+- id: NH-175
+  title: 'ac63af52: Fix where the macros replace Self with the type name'
+  description: 'Reference: ac63af52 [WIP] Fix where the macros replace Self with the type name'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-174
+- id: NH-176
+  title: 'd8394455: Fix Box<str> and Cow<str> fields with optional features'
+  description: 'Reference: d8394455 [WIP] Fix Box<str> and Cow<str> fields with optional features'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-175
+- id: NH-177
+  title: 'b137ae12: Fix the claim that domain errors are always reachable'
+  description: 'Reference: b137ae12 [WIP] Fix the claim that domain errors are always reachable'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-176
+- id: NH-178
+  title: 'fed392b6: Fix generated names hiding a domain''s own'
+  description: 'Reference: fed392b6 [WIP] Fix generated names hiding a domain''s own'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-177
+- id: NH-179
+  title: '9e2812c6: Fix unreachable errors after earlier string checks'
+  description: 'Reference: 9e2812c6 [WIP] Fix unreachable errors after earlier string checks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-178
+- id: NH-180
+  title: '06c0a919: Add tests for DomainArgs clauses without macro expansion'
+  description: 'Reference: 06c0a919 [WIP] Add tests for DomainArgs clauses without macro expansion'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-179
+- id: NH-181
+  title: '6b78fda5: Fix literal suffix tests that accept a prefix match'
+  description: 'Reference: 6b78fda5 [WIP] Fix literal suffix tests that accept a prefix match'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-180
+- id: NH-182
+  title: 'ecc8f1f0: Fix the syntax test to check inside generated macro wrappers'
+  description: 'Reference: ecc8f1f0 [WIP] Fix the syntax test to check inside generated macro wrappers'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-181
+- id: NH-183
+  title: '5427f125: Add tests for the Value check on every model field'
+  description: 'Reference: 5427f125 [WIP] Add tests for the Value check on every model field'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-182
+- id: NH-184
+  title: '2d4bd750: Add tests for which error try_push returns if two rules fail'
+  description: 'Reference: 2d4bd750 [WIP] Add tests for which error try_push returns if two rules fail'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-183
+- id: NH-185
+  title: 'dc5e6996: Add tests for the error order when both parts of a ratio overflow'
+  description: 'Reference: dc5e6996 [WIP] Add tests for the error order when both parts of a ratio overflow'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-184
+- id: NH-186
+  title: '39428514: Add tests that divide large powers of two by odd numbers'
+  description: 'Reference: 39428514 [WIP] Add tests that divide large powers of two by odd numbers'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-185
+- id: NH-187
+  title: 'cab24598: Add tests for decimal intervals across the signed integer limit'
+  description: 'Reference: cab24598 [WIP] Add tests for decimal intervals across the signed integer limit'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-186
+- id: NH-188
+  title: 'ecf433e0: Add tests for float bounds between adjacent representable values'
+  description: 'Reference: ecf433e0 [WIP] Add tests for float bounds between adjacent representable values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-187
+- id: NH-189
+  title: 'd3f61de3: Add tests that catch narrowing casts of integer values'
+  description: 'Reference: d3f61de3 [WIP] Add tests that catch narrowing casts of integer values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-188
+- id: NH-190
+  title: 'ef43f23a: Fix map key schemas that split if from then and else'
+  description: 'Reference: ef43f23a [WIP] Fix map key schemas that split if from then and else'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-189
+- id: NH-191
+  title: 'e8363215: Add tests for errors from single example directory entries'
+  description: 'Reference: e8363215 [WIP] Add tests for errors from single example directory entries'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-190
+- id: NH-192
+  title: '739a2519: Add tests for which path error comes first'
+  description: 'Reference: 739a2519 [WIP] Add tests for which path error comes first'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-191
+- id: NH-193
+  title: 'e6ac6434: Add String conversion tests for the standalone SourcePath'
+  description: 'Reference: e6ac6434 [WIP] Add String conversion tests for the standalone SourcePath'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-192
+- id: NH-194
+  title: '7606b310: Add tests that compact formats store a UUID as 16 bytes'
+  description: 'Reference: 7606b310 [WIP] Add tests that compact formats store a UUID as 16 bytes'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-193
+- id: NH-195
+  title: '1995025b: Add tests for byte equality at interior offsets'
+  description: 'Reference: 1995025b [WIP] Add tests for byte equality at interior offsets'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-194
+- id: NH-196
+  title: '7bfb57f3: Fix shell scripts missed behind env -S'
+  description: 'Reference: 7bfb57f3 [WIP] Fix shell scripts missed behind env -S'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-195
+- id: NH-197
+  title: '3d186819: Fix success reported after failed stdin writes'
+  description: 'Reference: 3d186819 [WIP] Fix success reported after failed stdin writes'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-196
+- id: NH-198
+  title: 'd2920b50: Fix scratch files taken over from another run'
+  description: 'Reference: d2920b50 [WIP] Fix scratch files taken over from another run'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-197
+- id: NH-199
+  title: '719558a5: Fix Markdown file names changed by the docs task'
+  description: 'Reference: 719558a5 [WIP] Fix Markdown file names changed by the docs task'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-198
+- id: NH-200
+  title: '0be967e3: Fix example bundle reading a different file'
+  description: 'Reference: 0be967e3 [WIP] Fix example bundle reading a different file'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-199
+- id: NH-201
+  title: '1abda293: Fix Self beside an imported name of the type'
+  description: 'Reference: 1abda293 [WIP] Fix Self beside an imported name of the type'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-200
+- id: NH-202
+  title: 'b8dde94d: Add const_param to set the input type of const_new'
+  description: 'Reference: b8dde94d [WIP] Add const_param to set the input type of const_new'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-201
+- id: NH-203
+  title: '576be2d3: Add tests for range bounds whose macro expands to __VerinPred'
+  description: 'Reference: 576be2d3 [WIP] Add tests for range bounds whose macro expands to __VerinPred'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-202
+- id: NH-204
+  title: 'b5e0fdc0: Fix distinct_by keys that depend on Self'
+  description: 'Reference: b5e0fdc0 [WIP] Fix distinct_by keys that depend on Self'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-203
+- id: NH-205
+  title: 'ed89266c: Fix collection domains over an alias called Vec or BTreeMap'
+  description: 'Reference: ed89266c [WIP] Fix collection domains over an alias called Vec or BTreeMap'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-204
+- id: NH-206
+  title: '10529927: Fix Self in collection lengths using the default type'
+  description: 'Reference: 10529927 [WIP] Fix Self in collection lengths using the default type'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-205
+- id: NH-207
+  title: '38518597: Fix the JSON precision advice for f32 relays'
+  description: 'Reference: 38518597 [WIP] Fix the JSON precision advice for f32 relays'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-206
+- id: NH-208
+  title: 'e0fb71ea: Fix the claim that schemas accept all collection values'
+  description: 'Reference: e0fb71ea [WIP] Fix the claim that schemas accept all collection values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-207
+- id: NH-209
+  title: 'fbf241be: Fix which integers the guide allows for ranges and indices'
+  description: 'Reference: fbf241be [WIP] Fix which integers the guide allows for ranges and indices'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-208
+- id: NH-210
+  title: 'bffda40d: Fix the guide''s promise of Arbitrary for every string domain'
+  description: 'Reference: bffda40d [WIP] Fix the guide''s promise of Arbitrary for every string domain'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-209
+- id: NH-211
+  title: '7dd6106b: Fix the scope of the runnable example guides'
+  description: 'Reference: 7dd6106b [WIP] Fix the scope of the runnable example guides'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-210
+- id: NH-212
+  title: 'b43c5fdb: Fix recursive map keys with string alternatives'
+  description: 'Reference: b43c5fdb [WIP] Fix recursive map keys with string alternatives'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-211
+- id: NH-213
+  title: '9cefa51b: Fix schemas admitting zero for wide nonzero map keys'
+  description: 'Reference: 9cefa51b [WIP] Fix schemas admitting zero for wide nonzero map keys'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-212
+- id: NH-214
+  title: '96090420: Fix recursive references in directly embedded inline models'
+  description: 'Reference: 96090420 [WIP] Fix recursive references in directly embedded inline models'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-213
+- id: NH-215
+  title: 'adb22e45: Fix discrete ASCII lengths with named bounds'
+  description: 'Reference: adb22e45 [WIP] Fix discrete ASCII lengths with named bounds'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-214
+- id: NH-216
+  title: '9d884fd6: Add docs that unannotated map fields lose key limits'
+  description: 'Reference: 9d884fd6 [WIP] Add docs that unannotated map fields lose key limits'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-215
+- id: NH-217
+  title: '255f85c0: Add literal intersection tests for both hex cases'
+  description: 'Reference: 255f85c0 [WIP] Add literal intersection tests for both hex cases'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-216
+- id: NH-218
+  title: '3951599b: Add tests for the first repeated total map key'
+  description: 'Reference: 3951599b [WIP] Add tests for the first repeated total map key'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-217
+- id: NH-219
+  title: 'a0c4d6d7: Add URL length precedence tests'
+  description: 'Reference: a0c4d6d7 [WIP] Add URL length precedence tests'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-218
+- id: NH-220
+  title: '00c0824c: Add refined value hash input tests'
+  description: 'Reference: 00c0824c [WIP] Add refined value hash input tests'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-219
+- id: NH-221
+  title: 'f6fe6a6a: Add total map hash input tests in declaration order'
+  description: 'Reference: f6fe6a6a [WIP] Add total map hash input tests in declaration order'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-220
+- id: NH-222
+  title: '51b0f7bf: Fix span serializer tests that ignore the written values'
+  description: 'Reference: 51b0f7bf [WIP] Fix span serializer tests that ignore the written values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-221
+- id: NH-223
+  title: 'e9482881: Add order line sequence serialization tests'
+  description: 'Reference: e9482881 [WIP] Add order line sequence serialization tests'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-222
+- id: NH-224
+  title: '2421d544: Add negative map key tests across the regex threshold'
+  description: 'Reference: 2421d544 [WIP] Add negative map key tests across the regex threshold'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-223
+- id: NH-225
+  title: '15661977: Fix conditional collection parameter diagnostics'
+  description: 'Reference: 15661977 [WIP] Fix conditional collection parameter diagnostics'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-224
+- id: NH-226
+  title: 'c2b9d182: Add guidance on renamed closed set derives'
+  description: 'Reference: c2b9d182 [WIP] Add guidance on renamed closed set derives'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-225
+- id: NH-227
+  title: 'e54a31a5: Add a borrowed snapshot test for an inert Clone attribute'
+  description: 'Reference: e54a31a5 [WIP] Add a borrowed snapshot test for an inert Clone attribute'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-226
+- id: NH-228
+  title: '2072ff2e: Fix public Gate names that cargo xtask verify misses'
+  description: 'Reference: 2072ff2e [WIP] Fix public Gate names that cargo xtask verify misses'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-227
+- id: NH-229
+  title: '1ddb1314: Fix self-referential seal tests that miss an added Clone'
+  description: 'Reference: 1ddb1314 [WIP] Fix self-referential seal tests that miss an added Clone'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-228
+- id: NH-230
+  title: '8ab04a4b: Fix the NonEmptyVec seal test that passes without the seal'
+  description: 'Reference: 8ab04a4b [WIP] Fix the NonEmptyVec seal test that passes without the seal'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-229
+- id: NH-231
+  title: '7acfda82: Add diagnostic tests for repeated emission options'
+  description: 'Reference: 7acfda82 [WIP] Add diagnostic tests for repeated emission options'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-230
+- id: NH-232
+  title: 'd1868a6a: Fix a model sum check in the tests that could never fail'
+  description: 'Reference: d1868a6a [WIP] Fix a model sum check in the tests that could never fail'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-231
+- id: NH-233
+  title: '647401aa: Fix model callback tests that miss a skipped check'
+  description: 'Reference: 647401aa [WIP] Fix model callback tests that miss a skipped check'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-232
+- id: NH-234
+  title: '319a9b3a: Fix forwarded macro tests that miss a skipped check'
+  description: 'Reference: 319a9b3a [WIP] Fix forwarded macro tests that miss a skipped check'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-233
+- id: NH-235
+  title: 'e7203713: Fix test serializers that accept a wrong number of writes'
+  description: 'Reference: e7203713 [WIP] Fix test serializers that accept a wrong number of writes'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-234
+- id: NH-236
+  title: 'ac891224: Add tests for when model readers validate constrained fields'
+  description: 'Reference: ac891224 [WIP] Add tests for when model readers validate constrained fields'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-235
+- id: NH-237
+  title: '722c53b9: Add model key limit tests with a longer second field'
+  description: 'Reference: 722c53b9 [WIP] Add model key limit tests with a longer second field'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-236
+- id: NH-238
+  title: '12ef657c: Add UTF-8 byte limit tests for closed set labels'
+  description: 'Reference: 12ef657c [WIP] Add UTF-8 byte limit tests for closed set labels'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-237
+- id: NH-239
+  title: 'f02f0d60: Add tests that refuse widening past an exclusive index bound'
+  description: 'Reference: f02f0d60 [WIP] Add tests that refuse widening past an exclusive index bound'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-238
+- id: NH-240
+  title: '5c96223e: Add first enum payload tests for the Value derive'
+  description: 'Reference: 5c96223e [WIP] Add first enum payload tests for the Value derive'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-239
+- id: NH-241
+  title: 'e54f82d0: Add tests for date bounds in negative years'
+  description: 'Reference: e54f82d0 [WIP] Add tests for date bounds in negative years'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-240
+- id: NH-242
+  title: 'fcf9c013: Fix weighted choices losing shorter failing strings'
+  description: 'Reference: fcf9c013 [WIP] Fix weighted choices losing shorter failing strings'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-241
+- id: NH-243
+  title: '8b305f94: Fix integer shrinks moving away from zero'
+  description: 'Reference: 8b305f94 [WIP] Fix integer shrinks moving away from zero'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-242
+- id: NH-244
+  title: '2c9e1e79: Fix duration shrinks losing a shorter failure'
+  description: 'Reference: 2c9e1e79 [WIP] Fix duration shrinks losing a shorter failure'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-243
+- id: NH-245
+  title: '03440c81: Fix decimal shrinks changing value when dropping scale'
+  description: 'Reference: 03440c81 [WIP] Fix decimal shrinks changing value when dropping scale'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-244
+- id: NH-246
+  title: 'e5e7a589: Fix date shrinks losing a failure nearer day zero'
+  description: 'Reference: e5e7a589 [WIP] Fix date shrinks losing a failure nearer day zero'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-245
+- id: NH-247
+  title: '33091ccb: Fix float shrinks that move away from zero'
+  description: 'Reference: 33091ccb [WIP] Fix float shrinks that move away from zero'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-246
+- id: NH-248
+  title: 'da19db59: Fix vector shrinks losing shorter failures'
+  description: 'Reference: da19db59 [WIP] Fix vector shrinks losing shorter failures'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-247
+- id: NH-249
+  title: '5c88b98f: Fix ASCII string shrinks running out of steps'
+  description: 'Reference: 5c88b98f [WIP] Fix ASCII string shrinks running out of steps'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-248
+- id: NH-250
+  title: '16b4d9cd: Fix missing midpoints in signed NonZero boundary checks'
+  description: 'Reference: 16b4d9cd [WIP] Fix missing midpoints in signed NonZero boundary checks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-249
+- id: NH-251
+  title: '72be280f: Fix empty string checks for an empty alphabet'
+  description: 'Reference: 72be280f [WIP] Fix empty string checks for an empty alphabet'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-250
+- id: NH-252
+  title: 'af6893f5: Fix silent skips in the boundary testing example'
+  description: 'Reference: af6893f5 [WIP] Fix silent skips in the boundary testing example'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-251
+- id: NH-253
+  title: 'a1102e33: Fix missing string midpoints in boundary checks'
+  description: 'Reference: a1102e33 [WIP] Fix missing string midpoints in boundary checks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-252
+- id: NH-254
+  title: '969080e6: Fix string rule mismatches that assert_boundaries misses'
+  description: 'Reference: 969080e6 [WIP] Fix string rule mismatches that assert_boundaries misses'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-253
+- id: NH-255
+  title: '03d16b2d: Fix empty alphabets with named string minima'
+  description: 'Reference: 03d16b2d [WIP] Fix empty alphabets with named string minima'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-254
+- id: NH-256
+  title: 'ea7534f7: Fix docs that treat named limits like literal ones'
+  description: 'Reference: ea7534f7 [WIP] Fix docs that treat named limits like literal ones'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-255
+- id: NH-257
+  title: '9cdd372c: Add a guide to literal bounds on inline model fields'
+  description: 'Reference: 9cdd372c [WIP] Add a guide to literal bounds on inline model fields'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-256
+- id: NH-258
+  title: 'd1bb80ce: Fix the guidance for exact decimal input'
+  description: 'Reference: d1bb80ce [WIP] Fix the guidance for exact decimal input'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-257
+- id: NH-259
+  title: '3994a8cd: Add a precision check of the JSON schema comparison'
+  description: 'Reference: 3994a8cd [WIP] Add a precision check of the JSON schema comparison'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-258
+- id: NH-260
+  title: '392812af: Add a check for rust-src before comparing UI diagnostics'
+  description: 'Reference: 392812af [WIP] Add a check for rust-src before comparing UI diagnostics'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-259
+- id: NH-261
+  title: 'd8868382: Fix the RTI test that rejects a forwarded scope flag'
+  description: 'Reference: d8868382 [WIP] Fix the RTI test that rejects a forwarded scope flag'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-260
+- id: NH-262
+  title: '30d8bc7f: Fix repeated labels in generated closed set schemas'
+  description: 'Reference: 30d8bc7f [WIP] Fix repeated labels in generated closed set schemas'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-261
+- id: NH-263
+  title: 'bb520eb4: Fix wasted draws in the opaque integer domain property'
+  description: 'Reference: bb520eb4 [WIP] Fix wasted draws in the opaque integer domain property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-262
+- id: NH-264
+  title: 'fa145e74: Fix repeated validator builds in schema regressions'
+  description: 'Reference: fa145e74 [WIP] Fix repeated validator builds in schema regressions'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-263
+- id: NH-265
+  title: '7aee098a: Add a check for fresh trees in prop_total'
+  description: 'Reference: 7aee098a [WIP] Add a check for fresh trees in prop_total'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-264
+- id: NH-266
+  title: '0fae27f7: Fix redundant copies in the exhaustive Unicode check'
+  description: 'Reference: 0fae27f7 [WIP] Fix redundant copies in the exhaustive Unicode check'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-265
+- id: NH-267
+  title: '1549bfa4: Add a check for three letters in a row in `to_regex_pattern`'
+  description: 'Reference: 1549bfa4 [WIP] Add a check for three letters in a row in `to_regex_pattern`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-266
+- id: NH-268
+  title: '3ad64e15: Add a check for reducing decimals at the `i64::MIN` limit'
+  description: 'Reference: 3ad64e15 [WIP] Add a check for reducing decimals at the `i64::MIN` limit'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-267
+- id: NH-269
+  title: '0903847c: Add checks for `StrLenCap::union` with six byte lengths'
+  description: 'Reference: 0903847c [WIP] Add checks for `StrLenCap::union` with six byte lengths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-268
+- id: NH-270
+  title: 'e6e1547d: Add a check for the raw length limit in `parse_http_url`'
+  description: 'Reference: e6e1547d [WIP] Add a check for the raw length limit in `parse_http_url`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-269
+- id: NH-271
+  title: 'c7ed0885: Add a check for NaN in `partial_cmp` of refined values'
+  description: 'Reference: c7ed0885 [WIP] Add a check for NaN in `partial_cmp` of refined values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-270
+- id: NH-272
+  title: 'cb7b7062: Fix index `checked_add` tests that miss a wrapped sum'
+  description: 'Reference: cb7b7062 [WIP] Fix index `checked_add` tests that miss a wrapped sum'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-271
+- id: NH-273
+  title: 'bf657fc9: Add a check for `DurationAtMost` limits above 64 bits'
+  description: 'Reference: bf657fc9 [WIP] Add a check for `DurationAtMost` limits above 64 bits'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-272
+- id: NH-274
+  title: 'fac75e1f: Fix `TotalMap` equality tests that miss a difference'
+  description: 'Reference: fac75e1f [WIP] Fix `TotalMap` equality tests that miss a difference'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-273
+- id: NH-275
+  title: 'b9482c01: Fix temporary allocations when decoding small arrays'
+  description: 'Reference: b9482c01 [WIP] Fix temporary allocations when decoding small arrays'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-274
+- id: NH-276
+  title: '34c3fac1: Fix early string copies on rejected lengths'
+  description: 'Reference: 34c3fac1 [WIP] Fix early string copies on rejected lengths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-275
+- id: NH-277
+  title: 'b7d10b98: Fix quadratic work when expanding closed-set proofs'
+  description: 'Reference: b7d10b98 [WIP] Fix quadratic work when expanding closed-set proofs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-276
+- id: NH-278
+  title: 'cddd562c: Fix unreachable `NotNormalized` in borrowed string errors'
+  description: 'Reference: cddd562c [WIP] Fix unreachable `NotNormalized` in borrowed string errors'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-277
+- id: NH-279
+  title: '732c5880: Fix widening of `NonZero` domains that end at zero'
+  description: 'Reference: 732c5880 [WIP] Fix widening of `NonZero` domains that end at zero'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-278
+- id: NH-280
+  title: '214edbde: Fix missing midpoint weight in signed NonZero samples'
+  description: 'Reference: 214edbde [WIP] Fix missing midpoint weight in signed NonZero samples'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-279
+- id: NH-281
+  title: 'de83b128: Fix zero draws for nonzero schemas on plain integers'
+  description: 'Reference: de83b128 [WIP] Fix zero draws for nonzero schemas on plain integers'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-280
+- id: NH-282
+  title: '92e51d29: Fix map shrinking that left every key untouched'
+  description: 'Reference: 92e51d29 [WIP] Fix map shrinking that left every key untouched'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-281
+- id: NH-283
+  title: '262096e3: Fix string shrink steps that repeat the visible value'
+  description: 'Reference: 262096e3 [WIP] Fix string shrink steps that repeat the visible value'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-282
+- id: NH-284
+  title: '5d18d4e8: Fix empty collections whose item type has no values'
+  description: 'Reference: 5d18d4e8 [WIP] Fix empty collections whose item type has no values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-283
+- id: NH-285
+  title: '45a8bbd1: Fix collection lengths that were never generated'
+  description: 'Reference: 45a8bbd1 [WIP] Fix collection lengths that were never generated'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-284
+- id: NH-286
+  title: 'f421e861: Fix the limit of four values for single wide characters'
+  description: 'Reference: f421e861 [WIP] Fix the limit of four values for single wide characters'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-285
+- id: NH-287
+  title: 'eb5e72b9: Fix NFC strings from two letters that compose'
+  description: 'Reference: eb5e72b9 [WIP] Fix NFC strings from two letters that compose'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-286
+- id: NH-288
+  title: 'a0e7f45d: Fix skewed strings with two possible character widths'
+  description: 'Reference: a0e7f45d [WIP] Fix skewed strings with two possible character widths'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-287
+- id: NH-289
+  title: 'a2e82dcf: Fix blocked pairs with two `DistinctBy` rules'
+  description: 'Reference: a2e82dcf [WIP] Fix blocked pairs with two `DistinctBy` rules'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-288
+- id: NH-290
+  title: '039abb1a: Fix wasted draws for distinct `bool` keys'
+  description: 'Reference: 039abb1a [WIP] Fix wasted draws for distinct `bool` keys'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-289
+- id: NH-291
+  title: 'b2e79874: Fix sampling of string domains with `predicate(Type)`'
+  description: 'Reference: b2e79874 [WIP] Fix sampling of string domains with `predicate(Type)`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-290
+- id: NH-292
+  title: '3335832e: Fix gaps in HTTP URL sampling'
+  description: 'Reference: 3335832e [WIP] Fix gaps in HTTP URL sampling'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-291
+- id: NH-293
+  title: 'ffe43c23: Fix repeated key indexing in TotalMap sampling'
+  description: 'Reference: ffe43c23 [WIP] Fix repeated key indexing in TotalMap sampling'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-292
+- id: NH-294
+  title: '4ad6246e: Fix redundant byte selection in fixed-width string sampling'
+  description: 'Reference: 4ad6246e [WIP] Fix redundant byte selection in fixed-width string sampling'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-293
+- id: NH-295
+  title: 'f8e74d6b: Fix text sampling for model fields'
+  description: 'Reference: f8e74d6b [WIP] Fix text sampling for model fields'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-294
+- id: NH-296
+  title: '8e63fcf3: Fix constant rejection rows in the domain argument property'
+  description: 'Reference: 8e63fcf3 [WIP] Fix constant rejection rows in the domain argument property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-295
+- id: NH-297
+  title: '59271ade: Fix constant rows in the f32 and f64 interval property'
+  description: 'Reference: 59271ade [WIP] Fix constant rows in the f32 and f64 interval property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-296
+- id: NH-298
+  title: 'c9e84745: Fix constant checks in the JSON Schema builder properties'
+  description: 'Reference: c9e84745 [WIP] Fix constant checks in the JSON Schema builder properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-297
+- id: NH-299
+  title: '35745b55: Fix constant inputs in the Verus erasure property'
+  description: 'Reference: 35745b55 [WIP] Fix constant inputs in the Verus erasure property'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-298
+- id: NH-300
+  title: 'c75eb9c2: Fix strategy properties that repeat constant inputs'
+  description: 'Reference: c75eb9c2 [WIP] Fix strategy properties that repeat constant inputs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-299
+- id: NH-301
+  title: 'd3933eb9: Fix schema properties that ignore their inputs'
+  description: 'Reference: d3933eb9 [WIP] Fix schema properties that ignore their inputs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-300
+- id: NH-302
+  title: '3d6dd010: Fix constant rejection rows in the macro parser properties'
+  description: 'Reference: 3d6dd010 [WIP] Fix constant rejection rows in the macro parser properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-301
+- id: NH-303
+  title: '580db7f2: Fix constant inputs in the Verus emit properties'
+  description: 'Reference: 580db7f2 [WIP] Fix constant inputs in the Verus emit properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-302
+- id: NH-304
+  title: '9093f320: Fix constant inputs in the xtask properties'
+  description: 'Reference: 9093f320 [WIP] Fix constant inputs in the xtask properties'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-303
+- id: NH-305
+  title: '4febdc93: Fix generated derives captured by a caller''s import'
+  description: 'Reference: 4febdc93 [WIP] Fix generated derives captured by a caller''s import'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-304
+- id: NH-306
+  title: '16759c5b: Fix verified Clone for a caller''s own macros'
+  description: 'Reference: 16759c5b [WIP] Fix verified Clone for a caller''s own macros'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-305
+- id: NH-307
+  title: 'd0a9d298: Fix advice for a derive imported as Default or Deserialize'
+  description: 'Reference: d0a9d298 [WIP] Fix advice for a derive imported as Default or Deserialize'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-306
+- id: NH-308
+  title: 'b193fb91: Fix endless recursion in strategies of recursive models'
+  description: 'Reference: b193fb91 [WIP] Fix endless recursion in strategies of recursive models'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-307
+- id: NH-309
+  title: '3221c707: Fix shrinking of distinct vectors past keys freed later'
+  description: 'Reference: 3221c707 [WIP] Fix shrinking of distinct vectors past keys freed later'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-308
+- id: NH-310
+  title: '35beead2: Fix RTI selection for two tested functions of xtask'
+  description: 'Reference: 35beead2 [WIP] Fix RTI selection for two tested functions of xtask'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-309
+- id: NH-311
+  title: 'd6b817d5: Fix RTI selection in the path module'
+  description: 'Reference: d6b817d5 [WIP] Fix RTI selection in the path module'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-310
+- id: NH-312
+  title: '718d95ec: Fix RTI selection of the Serde field label methods'
+  description: 'Reference: 718d95ec [WIP] Fix RTI selection of the Serde field label methods'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-311
+- id: NH-313
+  title: '7855598e: Add RTI tests for trait methods in boundary/testing.rs'
+  description: 'Reference: 7855598e [WIP] Add RTI tests for trait methods in boundary/testing.rs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-312
+- id: NH-314
+  title: '5fd007ee: Fix ghost statements left in plain Rust by verin::verus!'
+  description: 'Reference: 5fd007ee [WIP] Fix ghost statements left in plain Rust by verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-313
+- id: NH-315
+  title: 'ab88d061: Remove the empty type invariant from models without rules'
+  description: 'Reference: ab88d061 [WIP] Remove the empty type invariant from models without rules'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-314
+- id: NH-316
+  title: '42fcaf3b: Add proof specifications for `==` on verin types'
+  description: 'Reference: 42fcaf3b [WIP] Add proof specifications for `==` on verin types'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-315
+- id: NH-317
+  title: '29812733: Add the Verus form of a `predicate(..)` domain to the docs'
+  description: 'Reference: 29812733 [WIP] Add the Verus form of a `predicate(..)` domain to the docs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-316
+- id: NH-318
+  title: 'cd689290: Fix errors of verin::verus! that mark the whole block'
+  description: 'Reference: cd689290 [WIP] Fix errors of verin::verus! that mark the whole block'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-317
+- id: NH-319
+  title: 'e53d1bdd: Add `type` aliases to verin::verus!'
+  description: 'Reference: e53d1bdd [WIP] Add `type` aliases to verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-318
+- id: NH-320
+  title: '7e018bf0: Fix `spec(checked) fn` refused by verin::verus!'
+  description: 'Reference: 7e018bf0 [WIP] Fix `spec(checked) fn` refused by verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-319
+- id: NH-321
+  title: '0badaa6f: Fix empty `impl` left for a `ghost struct` in verus!'
+  description: 'Reference: 0badaa6f [WIP] Fix empty `impl` left for a `ghost struct` in verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-320
+- id: NH-322
+  title: '4e556a02: Fix clauses in verin::verus! that end in `else { .. }@`'
+  description: 'Reference: 4e556a02 [WIP] Fix clauses in verin::verus! that end in `else { .. }@`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-321
+- id: NH-323
+  title: '933d66d4: Fix named tuple results left in plain Rust by verus!'
+  description: 'Reference: 933d66d4 [WIP] Fix named tuple results left in plain Rust by verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-322
+- id: NH-324
+  title: '900e994c: Fix closure contracts left in plain Rust by verus!'
+  description: 'Reference: 900e994c [WIP] Fix closure contracts left in plain Rust by verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-323
+- id: NH-325
+  title: 'cdd7915e: Fix proofs that lose which bound a number missed'
+  description: 'Reference: cdd7915e [WIP] Fix proofs that lose which bound a number missed'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-324
+- id: NH-326
+  title: '912f3ecc: Fix proofs that lose the length in a map''s error'
+  description: 'Reference: 912f3ecc [WIP] Fix proofs that lose the length in a map''s error'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-325
+- id: NH-327
+  title: 'fc2c85ad: Fix proofs that lose why a string was rejected'
+  description: 'Reference: fc2c85ad [WIP] Fix proofs that lose why a string was rejected'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-326
+- id: NH-328
+  title: '143ee817: Fix a kernel proof that lets every number be rejected'
+  description: 'Reference: 143ee817 [WIP] Fix a kernel proof that lets every number be rejected'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-327
+- id: NH-329
+  title: 'e99aa154: Fix text that a reader passes as bytes being refused'
+  description: 'Reference: e99aa154 [WIP] Fix text that a reader passes as bytes being refused'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-328
+- id: NH-330
+  title: 'bb476788: Fix the error of a full collection in formats like bincode'
+  description: 'Reference: bb476788 [WIP] Fix the error of a full collection in formats like bincode'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-329
+- id: NH-331
+  title: 'b6bac6ff: Fix nested model errors that do not name the outer field'
+  description: 'Reference: b6bac6ff [WIP] Fix nested model errors that do not name the outer field'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-330
+- id: NH-332
+  title: 'f9b930c6: Fix `try_push` panic when `Or` joins two full length rules'
+  description: 'Reference: f9b930c6 [WIP] Fix `try_push` panic when `Or` joins two full length rules'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-331
+- id: NH-333
+  title: '56b7e62a: Fix schemas of `Option` map keys that lose their rules'
+  description: 'Reference: 56b7e62a [WIP] Fix schemas of `Option` map keys that lose their rules'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-332
+- id: NH-334
+  title: '5e3879a1: Fix key schema rules lost beside a `$ref` to `true`'
+  description: 'Reference: 5e3879a1 [WIP] Fix key schema rules lost beside a `$ref` to `true`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-333
+- id: NH-335
+  title: 'e465b73f: Fix panic of bounded_vec_strategy for the greatest length'
+  description: 'Reference: e465b73f [WIP] Fix panic of bounded_vec_strategy for the greatest length'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-334
+- id: NH-336
+  title: '2561e804: Fix the path error that calls `C:notes.txt` absolute'
+  description: 'Reference: 2561e804 [WIP] Fix the path error that calls `C:notes.txt` absolute'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-335
+- id: NH-337
+  title: 'bda059bd: Add the limit of the normalization slack to the docs'
+  description: 'Reference: bda059bd [WIP] Add the limit of the normalization slack to the docs'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-336
+- id: NH-338
+  title: '24895fdb: Fix integer endpoints in the range of a `Decimal`'
+  description: 'Reference: 24895fdb [WIP] Fix integer endpoints in the range of a `Decimal`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-337
+- id: NH-339
+  title: '28cda53e: Fix `#[repr(transparent)]` written on a domain'
+  description: 'Reference: 28cda53e [WIP] Fix `#[repr(transparent)]` written on a domain'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-338
+- id: NH-340
+  title: 'c2ba5b19: Fix a type that replaces a const parameter in `Value`'
+  description: 'Reference: c2ba5b19 [WIP] Fix a type that replaces a const parameter in `Value`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-339
+- id: NH-341
+  title: '6bb2885d: Fix `Value` for a type parameter named like its type'
+  description: 'Reference: 6bb2885d [WIP] Fix `Value` for a type parameter named like its type'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-340
+- id: NH-342
+  title: '09404a85: Fix `Value` bounds for a macro call in a field type'
+  description: 'Reference: 09404a85 [WIP] Fix `Value` bounds for a macro call in a field type'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-341
+- id: NH-343
+  title: '83c96f41: Fix the error for named constants in `bytes(A | B)`'
+  description: 'Reference: 83c96f41 [WIP] Fix the error for named constants in `bytes(A | B)`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-342
+- id: NH-344
+  title: '7725f6bf: Fix trailing commas in `#[verin(..)]` and checks'
+  description: 'Reference: 7725f6bf [WIP] Fix trailing commas in `#[verin(..)]` and checks'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-343
+- id: NH-345
+  title: 'b1394581: Fix silently ignored attributes on literal options'
+  description: 'Reference: b1394581 [WIP] Fix silently ignored attributes on literal options'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-344
+- id: NH-346
+  title: '5d7d8d35: Fix a length limit hidden by the distinct checker'
+  description: 'Reference: 5d7d8d35 [WIP] Fix a length limit hidden by the distinct checker'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-345
+- id: NH-347
+  title: 'cb5e15a5: Fix `index_below(..)` on a compiler with a narrower `usize`'
+  description: 'Reference: cb5e15a5 [WIP] Fix `index_below(..)` on a compiler with a narrower `usize`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-346
+- id: NH-348
+  title: 'a9e2fa1a: Fix the docs of `InvalidChar` with two character rules'
+  description: 'Reference: a9e2fa1a [WIP] Fix the docs of `InvalidChar` with two character rules'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-347
+- id: NH-349
+  title: 'f071eeca: Fix Verus directives hidden by an optional path segment'
+  description: 'Reference: f071eeca [WIP] Fix Verus directives hidden by an optional path segment'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-348
+- id: NH-350
+  title: '6a508521: Fix linked directories skipped by cargo xtask verify'
+  description: 'Reference: 6a508521 [WIP] Fix linked directories skipped by cargo xtask verify'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-349
+- id: NH-351
+  title: 'dde11732: Fix coverage(off) accepted by cargo xtask coverage'
+  description: 'Reference: dde11732 [WIP] Fix coverage(off) accepted by cargo xtask coverage'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-350
+- id: NH-352
+  title: '16ca636e: Fix script recipes hidden by quotes in a justfile'
+  description: 'Reference: 16ca636e [WIP] Fix script recipes hidden by quotes in a justfile'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-351
+- id: NH-353
+  title: '909318af: Fix doc attributes that replace a recipe description'
+  description: 'Reference: 909318af [WIP] Fix doc attributes that replace a recipe description'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-352
+- id: NH-354
+  title: '1d4b61e5: Fix unchecked table of trusted code in verification.md'
+  description: 'Reference: 1d4b61e5 [WIP] Fix unchecked table of trusted code in verification.md'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-353
+- id: NH-355
+  title: 'fac9650c: Add docs on what `predicate(Custom)` needs from its types'
+  description: 'Reference: fac9650c [WIP] Add docs on what `predicate(Custom)` needs from its types'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-354
+- id: NH-356
+  title: 'b2b7d982: Fix the guide''s claim that every `bytes` form takes constants'
+  description: 'Reference: b2b7d982 [WIP] Fix the guide''s claim that every `bytes` form takes constants'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-355
+- id: NH-357
+  title: 'fc5ec2a2: Fix the claim that a relative path is always safe to join'
+  description: 'Reference: fc5ec2a2 [WIP] Fix the claim that a relative path is always safe to join'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-356
+- id: NH-358
+  title: '9507bfbe: Fix the docs of a test type that claim HTTPS only'
+  description: 'Reference: 9507bfbe [WIP] Fix the docs of a test type that claim HTTPS only'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-357
+- id: NH-359
+  title: '02a524c0: Fix porting advice that changes the width of an index on the wire'
+  description: 'Reference: 02a524c0 [WIP] Fix porting advice that changes the width of an index on the wire'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-358
+- id: NH-360
+  title: '0fcbfc6c: Fix porting advice for constructors that always succeed'
+  description: 'Reference: 0fcbfc6c [WIP] Fix porting advice for constructors that always succeed'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-359
+- id: NH-361
+  title: '9be38be6: Add docs on Decimal and serde_json''s arbitrary_precision'
+  description: 'Reference: 9be38be6 [WIP] Add docs on Decimal and serde_json''s arbitrary_precision'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-360
+- id: NH-362
+  title: '771e5a0b: Add docs on models as CSV rows and XML root elements'
+  description: 'Reference: 771e5a0b [WIP] Add docs on models as CSV rows and XML root elements'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-361
+- id: NH-363
+  title: 'be721b23: Fix a postcondition without a named result in a test crate'
+  description: 'Reference: be721b23 [WIP] Fix a postcondition without a named result in a test crate'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-362
+- id: NH-364
+  title: '23dbca6d: Fix proofs that lose the items of a cloned vector'
+  description: 'Reference: 23dbca6d [WIP] Fix proofs that lose the items of a cloned vector'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-363
+- id: NH-365
+  title: 'fef745c3: Fix proofs that lose the values of a cloned map'
+  description: 'Reference: fef745c3 [WIP] Fix proofs that lose the values of a cloned map'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-364
+- id: NH-366
+  title: 'a8729673: Fix a kernel proof that accepts numbers below the minimum'
+  description: 'Reference: a8729673 [WIP] Fix a kernel proof that accepts numbers below the minimum'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-365
+- id: NH-367
+  title: 'da2a5677: Fix proofs that lose where trimmed whitespace ends'
+  description: 'Reference: da2a5677 [WIP] Fix proofs that lose where trimmed whitespace ends'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-366
+- id: NH-368
+  title: '421de384: Fix `exec` fields refused by verin::verus!'
+  description: 'Reference: 421de384 [WIP] Fix `exec` fields refused by verin::verus!'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-367
+- id: NH-369
+  title: 'becd628b: Fix clauses that use `isnt` or `has` after a condition'
+  description: 'Reference: becd628b [WIP] Fix clauses that use `isnt` or `has` after a condition'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-368
+- id: NH-370
+  title: 'bd7da66d: Fix `try_push` panic when `And` has its length rule second'
+  description: 'Reference: bd7da66d [WIP] Fix `try_push` panic when `And` has its length rule second'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-369
+- id: NH-371
+  title: 'ffedd7a6: Fix the claim that `try_from_str` never allocates on failure'
+  description: 'Reference: ffedd7a6 [WIP] Fix the claim that `try_from_str` never allocates on failure'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-370
+- id: NH-372
+  title: 'dafabb0a: Fix the docs of `WireInjective` that include float domains'
+  description: 'Reference: dafabb0a [WIP] Fix the docs of `WireInjective` that include float domains'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-371
+- id: NH-373
+  title: '35b469d8: Fix the wrong length reported for a model with too many values'
+  description: 'Reference: 35b469d8 [WIP] Fix the wrong length reported for a model with too many values'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-372
+- id: NH-374
+  title: '6f4c5931: Fix macros that emit code for features `verin` does not have'
+  description: 'Reference: 6f4c5931 [WIP] Fix macros that emit code for features `verin` does not have'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-373
+- id: NH-375
+  title: 'e9a6899c: Add docs on using `verin` under another dependency name'
+  description: 'Reference: e9a6899c [WIP] Add docs on using `verin` under another dependency name'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-374
+- id: NH-376
+  title: '379539d1: Fix unreachable path errors after an alphabet check'
+  description: 'Reference: 379539d1 [WIP] Fix unreachable path errors after an alphabet check'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-375
+- id: NH-377
+  title: '90339fef: Fix an unreachable `CharLen` after a byte length check'
+  description: 'Reference: 90339fef [WIP] Fix an unreachable `CharLen` after a byte length check'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-376
+- id: NH-378
+  title: '0cca4a8d: Fix deprecation warnings from a domain''s field type'
+  description: 'Reference: 0cca4a8d [WIP] Fix deprecation warnings from a domain''s field type'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-377
+- id: NH-379
+  title: 'fcd8eda9: Fix the error for a misspelled suffix on a range bound'
+  description: 'Reference: fcd8eda9 [WIP] Fix the error for a misspelled suffix on a range bound'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-378
+- id: NH-380
+  title: '87f2ff21: Fix float and decimal bound errors that mark the struct'
+  description: 'Reference: 87f2ff21 [WIP] Fix float and decimal bound errors that mark the struct'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-379
+- id: NH-381
+  title: 'fb5f88ea: Fix the position of errors for invalid dates'
+  description: 'Reference: fb5f88ea [WIP] Fix the position of errors for invalid dates'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-380
+- id: NH-382
+  title: 'de4d14fc: Fix the error for `distinct` next to `distinct_by`'
+  description: 'Reference: de4d14fc [WIP] Fix the error for `distinct` next to `distinct_by`'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-381
+- id: NH-383
+  title: '34470892: Fix Clippy failures if a caller forbids some lints'
+  description: 'Reference: 34470892 [WIP] Fix Clippy failures if a caller forbids some lints'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-382
+- id: NH-384
+  title: '47a29680: Fix lost targets of absolute references in map key schemas'
+  description: 'Reference: 47a29680 [WIP] Fix lost targets of absolute references in map key schemas'
+  status: pending
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-383
