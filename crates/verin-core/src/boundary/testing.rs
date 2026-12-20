@@ -6270,7 +6270,10 @@ mod tests {
     }
 
     mod bounded_map_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::bounded_map_strategy;
 
@@ -6302,31 +6305,38 @@ mod tests {
             .unwrap();
             assert_eq!(proptest::strategy::ValueTree::current(&empty_map_tree).len(), 0);
             assert!(!proptest::strategy::ValueTree::simplify(&mut empty_map_tree));
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &bounded_map_strategy::<u8, u16>(2, 1),
-                    &mut runner,
-                )
-                .is_err()
-            );
-            TestRunner::new(cfg())
-                .run(&strat_bool, |m| {
-                    assert_eq!(m.len(), 2);
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&bounded_map_strategy::<u8, u16>(0, 3), |m| {
-                    assert!(m.len() <= 3);
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&bounded_map_strategy::<u16, u8>(2, 4), |m| {
-                    assert!((2..=4).contains(&m.len()));
-                    Ok(())
-                })
-                .unwrap();
+            let inverted = bounded_map_strategy::<u8, u16>(2, 1);
+            let err = inverted.new_tree(&mut runner).err().unwrap();
+            assert_eq!(err.message(), "empty map length interval");
+
+            let mut panel = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Includes both byte key endpoints and repeated values.
+                rng_seed: RngSeed::Fixed(118),
+                ..cfg()
+            });
+            let byte_keys = bounded_map_strategy::<u8, u16>(0, 3);
+            let byte_values = bounded_map_strategy::<u16, u8>(2, 4);
+            let mut keys = BTreeSet::new();
+            let mut key_lengths = BTreeSet::new();
+            let mut value_lengths = BTreeSet::new();
+            let mut repeated_value = false;
+            for _ in 0..12 {
+                let by_byte = byte_keys.new_tree(&mut panel).unwrap().current();
+                let to_byte = byte_values.new_tree(&mut panel).unwrap().current();
+                let both = strat_bool.new_tree(&mut panel).unwrap().current();
+                assert_eq!(both.len(), 2);
+                key_lengths.insert(by_byte.len());
+                value_lengths.insert(to_byte.len());
+                keys.extend(by_byte.into_keys());
+                let distinct: BTreeSet<_> = to_byte.values().collect();
+                repeated_value |= distinct.len() < to_byte.len();
+            }
+            assert_eq!(key_lengths, BTreeSet::from([0, 1, 2, 3]));
+            assert_eq!(value_lengths, BTreeSet::from([2, 3, 4]));
+            assert!(keys.contains(&u8::MIN));
+            assert!(keys.contains(&u8::MAX));
+            assert!(repeated_value);
             // Uninhabited min_len > carrier cardinality must reject instead of violating min_len.
             assert!(
                 proptest::strategy::Strategy::new_tree(
@@ -8985,34 +8995,42 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_maps_within_bounds(lo in 0_usize..=2_usize, span in 0_usize..=3_usize) {
-                let hi = lo + span;
-                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                let mut runner = TestRunner::new(cfg.clone());
-                let empty_map_tree = proptest::strategy::Strategy::new_tree(
-                    &bounded_map_strategy::<u8, u16>(0, 0),
-                    &mut runner,
-                )
-                .unwrap();
-                prop_assert_eq!(proptest::strategy::ValueTree::current(&empty_map_tree).len(), 0);
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &bounded_map_strategy::<u8, u16>(hi + 1, hi),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                TestRunner::new(cfg)
-                    .run(&bounded_map_strategy::<u8, u16>(lo, hi), |m| {
-                        prop_assert!((lo..=hi).contains(&m.len()));
+            fn produces_maps_within_bounds(
+                (lo, hi, ranged) in (0_usize..=2, 1_usize..=3).prop_flat_map(|(lo, span)| {
+                    let hi = lo + span;
+                    let maps = proptest::array::uniform3(bounded_map_strategy::<u8, u16>(lo, hi));
+                    (Just(lo), Just(hi), maps)
+                }),
+                (size, fixed) in (1_usize..=16).prop_flat_map(|size| {
+                    (Just(size), bounded_map_strategy::<u8, u16>(size, size))
+                }),
+                empty in bounded_map_strategy::<u8, u16>(0, 0),
+                invalid_hi in 0_usize..=5,
+            ) {
+                ranged.into_iter()
+                    .map(|map| (lo..=hi, map))
+                    .chain([(size..=size, fixed), (0..=0, empty)])
+                    .try_for_each(|(bounds, map)| {
+                        prop_assert!(bounds.contains(&map.len()));
                         Ok(())
-                    })
-                    .unwrap();
+                    })?;
+
+                let mut runner = TestRunner::new(Config {
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let inverted = bounded_map_strategy::<u8, u16>(invalid_hi + 1, invalid_hi);
+                let err = inverted.new_tree(&mut runner).err().unwrap();
+                prop_assert_eq!(err.message(), "empty map length interval");
             }
         }
     }
