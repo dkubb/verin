@@ -942,8 +942,9 @@ mod proptests {
 
             #[test]
             fn verifies_parity_and_reports_all_parse_and_drift_failures(
-                bad_summary in "[A-Za-z0-9]{1,20}",
-                bad_line in "[a-z]{1,12}",
+                bad_summary in proptest::string::string_regex("[A-Za-z0-9]{1,20}")
+                    .expect("valid pattern"),
+                bad_line in proptest::string::string_regex("[a-z]{1,12}").expect("valid pattern"),
             ) {
                 let repo = create_valid_fixture_repo("verin_jfp_prop");
                 prop_assert!(verify_justfile_parity(repo.path()).is_ok());
@@ -1008,7 +1009,8 @@ mod proptests {
                 secs in any::<crate::tasks::FuzzSeconds>(),
                 too_big in 86_401u32..=200_000u32,
                 target in any::<FuzzTarget>(),
-                unknown in "zzz_[a-z]{1,10}",
+                unknown in proptest::string::string_regex("zzz_[a-z]{1,10}")
+                    .expect("valid pattern"),
             ) {
                 let repo = create_valid_fixture_repo("verin_rm_prop");
                 let manifest_dir = repo.path().join("xtask");
