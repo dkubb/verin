@@ -2,9 +2,11 @@
 //!
 //! Least-power choice: store `Vec<LineItem>` (keeping per-item domain types)
 //! refined by `len(1..=64)` and `distinct_by(LineItem::sku, wire_key_preserving)`
-//! so callers get panic-free `.first()`, bounded `serde` streaming (under the
-//! explicit `wire_key_preserving` opt-in asserting that equal wire encodings
-//! always project equal SKUs), and checked `try_push`.
+//! so callers get panic-free `.first()`, bounded `serde` streaming, and checked
+//! `try_push`. Generated codecs require `wire_key_preserving`, asserting that
+//! equal SKUs remain equal and distinct SKUs remain distinct across encode and
+//! decode under every supported format and feature set; in-memory `distinct_by`
+//! checks need no opt-in.
 
 use verin::DomainType;
 
@@ -60,8 +62,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Human-readable JSON accepts objects and rejects positional arrays or unknown keys:
     #[cfg(feature = "serde")]
     {
-        let decoded: OrderLines = serde_json::from_str(r#"[{"sku":"HAT-01","quantity":1}]"#)?;
+        let wire = serde_json::to_string(&lines)?;
+        assert_eq!(serde_json::from_str::<OrderLines>(&wire)?, lines);
+
+        // Distinct quantities never mask a duplicate SKU across encode/decode:
+        let more_hats = LineItem::try_new(lines.first().sku().clone(), 2)?;
+        let dup_wire = serde_json::to_string(&[lines.first(), &more_hats])?;
+        assert!(serde_json::from_str::<OrderLines>(&dup_wire).is_err());
+
+        // Distinct JSON spellings that decode to the same SKU are caught as duplicates:
+        let escaped = r#"[{"sku":"HAT-01","quantity":1},{"sku":"\u0048AT-01","quantity":2}]"#;
+        assert_eq!(serde_json::from_str::<Vec<LineItem>>(escaped)?[1], more_hats);
+        assert!(matches!(
+            serde_json::from_str::<OrderLines>(escaped),
+            Err(err) if err.to_string().contains("DuplicateError { index: 1 }")
+        ));
+
+        let canonical = r#"[{"sku":"HAT-01","quantity":1}]"#;
+        let decoded: OrderLines = serde_json::from_str(canonical)?;
         assert_eq!(decoded.first().sku().as_ref(), "HAT-01");
+        assert_eq!(serde_json::to_string(&decoded)?, canonical);
         assert!(serde_json::from_str::<OrderLines>(r#"[["HAT-01",1]]"#).is_err());
         assert!(
             serde_json::from_str::<OrderLines>(r#"[{"sku":"HAT-01","quantity":1,"extra":true}]"#)

@@ -85,9 +85,10 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]`, including generic collection
     domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
-    `verin::serde_caps` helpers. With `serde` enabled, `distinct_by` requires
-    the explicit `wire_key_preserving` opt-in asserting that equal wire
-    representations project equal keys.
+    `verin::serde_caps` helpers. In-memory `distinct_by` checks need no opt-in
+    even with `serde` enabled; generated codecs require `wire_key_preserving`,
+    asserting that equal keys stay equal and distinct keys stay distinct across
+    encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with inline
     `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
