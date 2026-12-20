@@ -214,7 +214,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - S17-B2
-  evidence: 'commit 2487fbc4 (ref a718101d; MSRV 1.100.1 across manifests/CI/xtask/docs + Clippy 1.100.1 lint adaptations); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
+  evidence: 'commit 2487fbc4 + CI Kani fix 45530fb5 (ref a718101d; lowered non-Verus MSRV to 1.100.0 for Kani 0.68.0 rustc 1.100.0-nightly compatibility while keeping pinned toolchain & verus_consumer at 1.100.1); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-002
   title: '16e9f2a2: Fix Serde-only core test builds'
   description: 'Reference: 16e9f2a2 [WIP] Fix Serde-only core test builds'
@@ -378,171 +378,195 @@ tasks:
 - id: NH-022
   title: '4d44ded7: Add checks that signed map keys in schemas accept zero'
   description: 'Reference: 4d44ded7 [WIP] Add checks that signed map keys in schemas accept zero'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-021
+  evidence: 'commit 44878329 (ref 4d44ded7); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-023
   title: 'a112bb66: Add signed widening boundary tests'
   description: 'Reference: a112bb66 [WIP] Add signed widening boundary tests'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-022
+  evidence: 'commit dc33cf01 (ref a112bb66); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-024
   title: '6695f528: Fix the schema test build without the serde feature'
   description: 'Reference: 6695f528 [WIP] Fix the schema test build without the serde feature'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-023
+  evidence: 'commit 1034d2f1 (ref 6695f528); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-025
   title: 'd61bda05: Fix float range tests that miss lost negative subnormals'
   description: 'Reference: d61bda05 [WIP] Fix float range tests that miss lost negative subnormals'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-024
+  evidence: 'commit 2bd73c5f (ref d61bda05); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-026
   title: '9c598611: Add a direct check for negative zero in f64 range samples'
   description: 'Reference: 9c598611 [WIP] Add a direct check for negative zero in f64 range samples'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-025
+  evidence: 'commit cdda38ac (ref 9c598611); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-027
   title: '37870a51: Add tests for empty and single-value float ranges'
   description: 'Reference: 37870a51 [WIP] Add tests for empty and single-value float ranges'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-026
+  evidence: 'commit 1492abb5 (ref 37870a51); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-028
   title: 'd9ba4e6f: Add checks that model error limits hold after field checks'
   description: 'Reference: d9ba4e6f [WIP] Add checks that model error limits hold after field checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-027
+  evidence: 'commit c300908f (ref d9ba4e6f); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-029
   title: '76d85850: Fix the checks that a lowercase letter shrinks to "a"'
   description: 'Reference: 76d85850 [WIP] Fix the checks that a lowercase letter shrinks to "a"'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-028
+  evidence: 'commit 37c2a213 (ref 76d85850); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-030
   title: '4a5c8c23: Fix bounded ASCII shrink tests that can pass without shrinking'
   description: 'Reference: 4a5c8c23 [WIP] Fix bounded ASCII shrink tests that can pass without shrinking'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-029
+  evidence: 'commit 807d7dab (ref 4a5c8c23); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-031
   title: 'dbaafbf1: Fix vector shrink tests that accept an extra byte'
   description: 'Reference: dbaafbf1 [WIP] Fix vector shrink tests that accept an extra byte'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-030
+  evidence: 'commit 3b4cd0a2 (ref dbaafbf1); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-032
   title: '3bd4ac96: Fix integer sample tests that miss a lost value'
   description: 'Reference: 3bd4ac96 [WIP] Fix integer sample tests that miss a lost value'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-031
+  evidence: 'commit bb69feea (ref 3bd4ac96); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-033
   title: 'fc17f76b: Fix trimmed string tests that miss misplaced spaces'
   description: 'Reference: fc17f76b [WIP] Fix trimmed string tests that miss misplaced spaces'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-032
+  evidence: 'commit eba8cfdb (ref fc17f76b); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-034
   title: 'f1e6c5e7: Fix string sample tests that ignore the rule''s own lengths'
   description: 'Reference: f1e6c5e7 [WIP] Fix string sample tests that ignore the rule''s own lengths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-033
+  evidence: 'commit 366d8fe8 (ref f1e6c5e7); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-035
   title: '38d7d56d: Fix path sample tests that miss a lost length'
   description: 'Reference: 38d7d56d [WIP] Fix path sample tests that miss a lost length'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-034
+  evidence: 'commit ef77f603 (ref 38d7d56d); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-036
   title: 'de59742a: Fix short path sample tests that miss a lost length'
   description: 'Reference: de59742a [WIP] Fix short path sample tests that miss a lost length'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-035
+  evidence: 'commit d0e59099 (ref de59742a); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-037
   title: '94c444c1: Fix checks that closed-set samples reach every member'
   description: 'Reference: 94c444c1 [WIP] Fix checks that closed-set samples reach every member'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-036
+  evidence: 'commit 874e83f3 (ref 94c444c1); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-038
   title: 'd7a5286d: Fix duration sample tests that miss lost boundary values'
   description: 'Reference: d7a5286d [WIP] Fix duration sample tests that miss lost boundary values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-037
+  evidence: 'commit 432cbda9 (ref d7a5286d); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-039
   title: '24a88b37: Fix finite f32 sample tests that miss lost signed values'
   description: 'Reference: 24a88b37 [WIP] Fix finite f32 sample tests that miss lost signed values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-038
+  evidence: 'commit 5f05b9f6 (ref 24a88b37; improved with nonfinite_bits == None check matching NH-040); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-040
   title: '89da1d71: Fix finite f64 sample tests that miss lost signed values'
   description: 'Reference: 89da1d71 [WIP] Fix finite f64 sample tests that miss lost signed values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-039
+  evidence: 'commit a77a308c (ref 89da1d71); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-041
   title: 'a07b159e: Fix finite float domain tests that ignore changed bits'
   description: 'Reference: a07b159e [WIP] Fix finite float domain tests that ignore changed bits'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-040
+  evidence: 'commit 8cec1bb6 (ref a07b159e); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-042
   title: '57445bf4: Fix float range tests that accept values above 2/3'
   description: 'Reference: 57445bf4 [WIP] Fix float range tests that accept values above 2/3'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-041
+  evidence: 'commit 7e28fdf0 (ref 57445bf4); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-043
   title: 'f16e349e: Fix decimal sample tests that compare only numeric values'
   description: 'Reference: f16e349e [WIP] Fix decimal sample tests that compare only numeric values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-042
+  evidence: 'commit 6fbc2af1 (ref f16e349e); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-044
   title: '1ba3e573: Fix checks for the variety of HTTP URL samples'
   description: 'Reference: 1ba3e573 [WIP] Fix checks for the variety of HTTP URL samples'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-043
+  evidence: 'commit 3becd2a0 (ref 1ba3e573); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-045
   title: 'e277f555: Fix UUID sample tests that accept a constant data bit'
   description: 'Reference: e277f555 [WIP] Fix UUID sample tests that accept a constant data bit'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-044
+  evidence: 'commit 41bc26e7 (ref e277f555); Milestone 2 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix (7/7), lint, coverage 100.00% (38314R/2577F/35938L/3470B, 0 missed), consumers 3/3'
 - id: NH-046
   title: '8597b240: Fix vector sample tests that miss dropped repeated elements'
   description: 'Reference: 8597b240 [WIP] Fix vector sample tests that miss dropped repeated elements'
