@@ -43,6 +43,7 @@ vstd                  = { version = ">=0.0.0-2026-11-01-0000", default-features 
 
 [dev-dependencies]
 proptest              = { version = "1.6", default-features = false, features = ["std"] }
+serde_json            = { version = "1.0", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

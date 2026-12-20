@@ -287,7 +287,7 @@ impl FeatureSlice {
         match self {
             Self::NoDefault => &["check", "--workspace", "--all-targets", "--no-default-features"],
             Self::Serde => {
-                &["check", "--workspace", "--no-default-features", "--features", "serde"]
+                &["check", "--workspace", "--tests", "--no-default-features", "--features", "serde"]
             }
             Self::Schemars => {
                 &["check", "--workspace", "--no-default-features", "--features", "schemars"]
@@ -1298,7 +1298,10 @@ mod tests {
             feature_matrix(Path::new("/repo"), &mut r).unwrap();
             assert_eq!(r.status_calls.len(), 6);
             assert!(r.status_calls[0].args.contains(&"--no-default-features".to_owned()));
-            assert!(r.status_calls[1].args.contains(&"serde".to_owned()));
+            assert_eq!(
+                r.status_calls[1].args,
+                ["check", "--workspace", "--tests", "--no-default-features", "--features", "serde"]
+            );
             assert!(r.status_calls[2].args.contains(&"schemars".to_owned()));
             assert!(r.status_calls[3].args.contains(&"proptest".to_owned()));
             assert!(r.status_calls[4].args.contains(&"verus".to_owned()));
