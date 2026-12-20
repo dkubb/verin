@@ -4489,7 +4489,8 @@ mod proptests {
                     max_b in proptest::option::of(0usize..=8),
                     op1 in proptest::prelude::any::<bool>(),
                     op2 in proptest::prelude::any::<bool>(),
-                    probe in "[0-9a-z]{0,6}",
+                    probe in proptest::string::string_regex("[0-9a-z]{0,6}")
+                        .expect("valid pattern"),
                 ) {
                     let s1 = Schema::Str {
                         min_chars: min_c,
@@ -4878,7 +4879,7 @@ mod proptests {
                 })]
                 #[test]
                 fn agrees_with_str_and_closed_set_oracles(
-                    s in ".*",
+                    s in proptest::string::string_regex(".*").expect("valid pattern"),
                     digit in b'0'..=b'9',
                 ) {
                     let bounded = Schema::Str {
@@ -5031,7 +5032,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_len_chars_predicate(s in ".*") {
+                    fn denotes_agrees_with_len_chars_predicate(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         let schema = LenChars::<2, 6>::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5056,7 +5059,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_len_bytes_predicate(s in ".*") {
+                    fn denotes_agrees_with_len_bytes_predicate(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         let schema = LenBytes::<1, 6>::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5082,7 +5087,7 @@ mod proptests {
                     })]
                     #[test]
                     fn envelope_is_order_independent_and_overapproximates_predicate(
-                        s in "[a-z]{0,10}",
+                        s in proptest::string::string_regex("[a-z]{0,10}").expect("valid pattern"),
                     ) {
                         let asc = LenBytesEither::<3, 6>::str_schema();
                         let desc = LenBytesEither::<6, 3>::str_schema();
@@ -5109,7 +5114,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_non_empty_predicate(s in ".*") {
+                    fn denotes_agrees_with_non_empty_predicate(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         let schema = NonEmpty::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5136,7 +5143,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_each_char_predicate(s in "[0-9a-z]{0,8}") {
+                    fn denotes_agrees_with_each_char_predicate(
+                        s in proptest::string::string_regex("[0-9a-z]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = EachChar::<AsciiDigit>::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5168,7 +5178,8 @@ mod proptests {
                     })]
                     #[test]
                     fn overapproximates_normal_relative_path_and_rejects_empty(
-                        s in "[a-z/\\.]{0,8}",
+                        s in proptest::string::string_regex("[a-z/\\.]{0,8}")
+                            .expect("valid pattern"),
                     ) {
                         let schema = NormalRelativePath::str_schema();
                         proptest::prop_assert!(!schema.denotes_str(""));
@@ -5194,7 +5205,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn overapproximates_is_trimmed(s in "[ a-z\t]{0,8}") {
+                    fn overapproximates_is_trimmed(
+                        s in proptest::string::string_regex("[ a-z\t]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = IsTrimmed::str_schema();
                         if IsTrimmed::check(&s).is_ok() {
                             proptest::prop_assert!(schema.denotes_str(&s));
@@ -5218,7 +5232,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn overapproximates_is_ascii_trimmed(s in "[ a-z\t]{0,8}") {
+                    fn overapproximates_is_ascii_trimmed(
+                        s in proptest::string::string_regex("[ a-z\t]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = IsAsciiTrimmed::str_schema();
                         if IsAsciiTrimmed::check(&s).is_ok() {
                             proptest::prop_assert!(schema.denotes_str(&s));
@@ -5242,7 +5259,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_is_ascii_uppercase(s in "[a-zA-Z0-9é]{0,8}") {
+                    fn denotes_agrees_with_is_ascii_uppercase(
+                        s in proptest::string::string_regex("[a-zA-Z0-9é]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = IsAsciiUppercase::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5267,7 +5287,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_is_ascii_lowercase(s in "[a-zA-Z0-9É]{0,8}") {
+                    fn denotes_agrees_with_is_ascii_lowercase(
+                        s in proptest::string::string_regex("[a-zA-Z0-9É]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = IsAsciiLowercase::str_schema();
                         proptest::prop_assert_eq!(
                             schema.denotes_str(&s),
@@ -5294,7 +5317,10 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn denotes_agrees_with_conjunction_of_str_predicates(s in "[0-9a-z]{0,8}") {
+                    fn denotes_agrees_with_conjunction_of_str_predicates(
+                        s in proptest::string::string_regex("[0-9a-z]{0,8}")
+                            .expect("valid pattern"),
+                    ) {
                         let schema = And::<LenChars<2, 5>, EachChar<AsciiDigit>>::str_schema();
                         let expected = LenChars::<2, 5>::check(&s).is_ok()
                             && EachChar::<AsciiDigit>::check(&s).is_ok();
@@ -5630,7 +5656,9 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn matches_inner_str_schema_and_predicate_denotation(s in ".*") {
+                        fn matches_inner_str_schema_and_predicate_denotation(
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                        ) {
                             let schema =
                                 <StrRule<LenChars<1, 4>> as PredicateSchema<String>>::schema();
                             proptest::prop_assert_eq!(&schema, &LenChars::<1, 4>::str_schema());
@@ -6049,7 +6077,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn always_returns_opaque_str_schema(s in ".*") {
+                    fn always_returns_opaque_str_schema(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         let schema = <IsNfc as StrSchemaOf>::str_schema();
                         proptest::prop_assert_eq!(
                             &schema,
