@@ -2352,6 +2352,12 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             serde_json::json!({"xx": 1}),
             "field `keyed_routes`: ",
         );
+        for field in ["inline_map", "keyed_routes"] {
+            let mut bad_val = base_json.clone();
+            bad_val[field]["aa"] = 0.into();
+            let err = serde_json::from_value::<ContainerHost>(bad_val).unwrap_err();
+            assert_eq!(err.to_string(), format!("field `{field}`: BelowMin {{ value: 0 }}"));
+        }
         check_labeled_err(
             base_json.clone(),
             "key_only_map",
