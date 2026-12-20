@@ -523,6 +523,16 @@ pub fn expand_duration_domain_with_emit(
 }
 
 #[cfg(test)]
+const SCALED_UNITS: &[(&str, u128)] = &[
+    ("us", 1_000),
+    ("ms", 1_000_000),
+    ("s", 1_000_000_000),
+    ("m", 60_000_000_000),
+    ("h", 3_600_000_000_000),
+    ("d", 86_400_000_000_000),
+];
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod looks_like_duration_range {
@@ -559,18 +569,20 @@ mod tests {
         use quote::quote;
         use syn::ExprRange;
 
-        use super::super::{DurationConstraint, parse_duration_range};
+        use super::super::{DurationConstraint, SCALED_UNITS, parse_duration_range};
 
-        #[test]
-        fn parses_all_duration_units_and_range_forms() {
-            let unwrap_constraint = |c: DurationConstraint| match c {
+        fn unwrap_constraint(c: DurationConstraint) -> (&'static str, u128, u128) {
+            match c {
                 DurationConstraint::InRange(range) => {
                     ("in_range", range.min().as_nanos(), range.max().as_nanos())
                 }
                 DurationConstraint::AtLeast(lo) => ("at_least", lo.as_nanos(), 0),
                 DurationConstraint::AtMost(hi) => ("at_most", 0, hi.as_nanos()),
-            };
+            }
+        }
 
+        #[test]
+        fn parses_all_duration_units_and_range_forms() {
             let r1: ExprRange = syn::parse2(quote!(2ns..=3us)).unwrap();
             assert_eq!(
                 unwrap_constraint(parse_duration_range(&r1).unwrap()),
@@ -612,6 +624,36 @@ mod tests {
                 unwrap_constraint(parse_duration_range(&r5).unwrap()),
                 ("at_least", 10_000_000, 0)
             );
+        }
+
+        #[test]
+        fn rejects_a_seconds_product_that_would_wrap_to_zero() {
+            // 10^9 has factor 2^9, so 2^119 seconds wraps to 0 mod 2^128.
+            let seconds = 1_u128 << 119;
+            let range = syn::parse_str(&format!("..={seconds}s")).unwrap();
+            assert_eq!(
+                parse_duration_range(&range).unwrap_err().to_string(),
+                "duration literal exceeds Duration::MAX"
+            );
+        }
+
+        #[test]
+        fn checks_duration_and_product_limits_for_each_scaled_unit() {
+            for &(unit, scale) in SCALED_UNITS {
+                let limit = core::time::Duration::MAX.as_nanos() / scale;
+                let last = syn::parse_str(&format!("..={limit}{unit}")).unwrap();
+                assert_eq!(
+                    unwrap_constraint(parse_duration_range(&last).unwrap()),
+                    ("at_most", 0, limit * scale)
+                );
+                for count in [limit + 1, u128::MAX / scale + 1] {
+                    let range = syn::parse_str(&format!("..={count}{unit}")).unwrap();
+                    assert_eq!(
+                        parse_duration_range(&range).unwrap_err().to_string(),
+                        "duration literal exceeds Duration::MAX"
+                    );
+                }
+            }
         }
 
         #[test]
@@ -816,14 +858,37 @@ mod proptests {
         use quote::quote;
         use syn::ExprRange;
 
-        use super::super::{DurationConstraint, parse_duration_range};
+        use super::super::{DurationConstraint, SCALED_UNITS, parse_duration_range};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
+                // Shrinking both the unit and a full u128 can exceed 4 * 32 steps.
+                max_shrink_iters: 256,
                 cases: 32,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
+
+            #[test]
+            fn checks_scaling_before_converting_to_seconds(
+                (unit, scale) in prop::sample::select(SCALED_UNITS),
+                raw in any::<u128>(),
+            ) {
+                let parse = |n: u128| {
+                    parse_duration_range(&syn::parse_str(&format!("..={n}{unit}")).unwrap())
+                };
+                let limit = core::time::Duration::MAX.as_nanos() / scale;
+                prop_assert_eq!(parse(raw).is_ok(), raw <= limit);
+
+                // Reuse the same offset for an in-range duration and a wrapped overflow.
+                let offset = raw % limit;
+                prop_assert!(matches!(
+                    parse(offset),
+                    Ok(DurationConstraint::AtMost(d)) if d.as_nanos() == offset * scale
+                ));
+                let first_overflow = u128::MAX / scale + 1;
+                prop_assert!(parse(first_overflow + offset).is_err());
+            }
 
             #[test]
             fn parses_valid_units_and_rejects_invalid_ranges(
