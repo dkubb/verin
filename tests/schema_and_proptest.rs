@@ -2468,6 +2468,60 @@ where
 }
 
 #[cfg(feature = "proptest")]
+#[verin::domain(normal_relative_path, chars(7), each_char('/' | 'é'))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SevenSlash(String);
+
+/// All 128 seven-character strings over `'/'` and `'é'`, paired with independent
+/// validity (`starts_with('é') && ends_with('é') && !contains("//")`, giving 13 paths).
+#[cfg(feature = "proptest")]
+fn seven_slash_candidates() -> impl Iterator<Item = (String, bool)> {
+    (0_u8..128).map(|mask| {
+        let s: String = (0..7).map(|bit| if (mask >> bit) & 1 == 0 { 'é' } else { '/' }).collect();
+        let valid = s.starts_with('é') && s.ends_with('é') && !s.contains("//");
+        (s, valid)
+    })
+}
+
+#[cfg(feature = "proptest")]
+fn seven_slash_language() -> std::collections::BTreeSet<String> {
+    seven_slash_candidates().filter(|(_, valid)| *valid).map(|(s, _)| s).collect()
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn seven_slash_accepts_exactly_the_path_language() {
+    let candidates: Vec<_> = seven_slash_candidates().collect();
+    let accepted: Vec<_> =
+        candidates.iter().map(|(s, _)| SevenSlash::try_new(s.clone()).is_ok()).collect();
+    for ((s, valid), accepted) in candidates.iter().zip(accepted) {
+        assert_eq!(accepted, *valid, "{s:?}");
+    }
+    assert_eq!(seven_slash_language().len(), 13);
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn seven_slash_strategy_reaches_every_valid_path() {
+    use proptest::prelude::any;
+
+    let language = seven_slash_language();
+    let sampled = sample_str_set(any::<SevenSlash>(), 512);
+    assert_eq!(sampled, language);
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn seven_slash_draws_and_shrinks_stay_in_the_language() {
+    use proptest::prelude::any;
+
+    let language = seven_slash_language();
+    assert_zero_rejects_and_valid_shrinks(any::<SevenSlash>(), 64, |v| {
+        assert!(language.contains(v.as_inner()), "{v:?}");
+    });
+}
+
+#[cfg(feature = "proptest")]
 #[test]
 fn exact_dp_utf8_trim_and_path_samplers_cover_all_inhabited_witnesses() {
     use std::collections::BTreeSet;
@@ -2501,10 +2555,6 @@ fn exact_dp_utf8_trim_and_path_samplers_cover_all_inhabited_witnesses() {
     #[verin::domain(normal_relative_path, chars(3), each_char('/' | '🦀'))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct CrabPath(String);
-
-    #[verin::domain(normal_relative_path, chars(7), each_char('/' | 'é'))]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct SevenSlash(String);
 
     #[verin::domain(normal_relative_path, chars(2), each_char('.' | ':' | 'a'))]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2548,7 +2598,6 @@ fn exact_dp_utf8_trim_and_path_samplers_cover_all_inhabited_witnesses() {
         sample_str_set(any::<CrabPath>(), 64),
         BTreeSet::from(["🦀/🦀".to_owned(), "🦀🦀🦀".to_owned()])
     );
-    assert!(sample_str_set(any::<SevenSlash>(), 64).len() >= 4);
     assert_eq!(
         sample_str_set(any::<PunctPath>(), 256),
         BTreeSet::from([
