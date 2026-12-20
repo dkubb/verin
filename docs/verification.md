@@ -99,13 +99,15 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       mutated `FnMut` states.
 1. **Algebraic & Widening Soundness (`verin-core/src/verus_proofs.rs`):**
     Soundness of all sealed numeric and index `Implies` widening edges (plus an
-    arithmetic duration interval-inclusion lemma; runtime duration widening
-    uses `try_weaken`), and `SpecIntSchema` / `Schema::intersect` soundness,
-    extensional commutativity, and idempotence (up to membership equivalence
-    across closed-set order and empty-alphabet normalization; opaque markers
-    indicate conservative over-approximation) verified directly against the
-    real `CharSet`, `ValidationCollector`, `normalize`, and
-    `intersect_int_interval` implementations.
+    arithmetic duration interval-inclusion lemma), and
+    `SpecIntSchema` / `Schema::intersect` soundness, extensional commutativity,
+    and idempotence (up to membership equivalence across closed-set order and
+    empty-alphabet normalization; opaque markers indicate conservative
+    over-approximation) verified directly against the real `CharSet`,
+    `ValidationCollector`, `normalize`, and `intersect_int_interval`
+    implementations. For checked conversions between `Duration` domains, call
+    `Target::try_new(source.into_inner())` or `Refined::try_weaken` via
+    `DomainType::into_refined` / `from_refined`.
 1. **Downstream Consumers (`tests/{plain,no_std,verus}_consumer`):** Automatic
     `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
     and `View` (`@`) propagation in `tests/verus_consumer`, paired with strict

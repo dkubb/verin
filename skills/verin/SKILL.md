@@ -60,7 +60,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         with one-sided syntax (`..=MAX` / `MIN..`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
         numeric and index `Implies` edges; invalid widenings fail to compile.
-        (For `Duration` domains, use `try_weaken` for checked conversion.)
+        For `Duration` domains (e.g. `RetryBackoff` -> `RequestTimeout` in
+        example 03), convert with
+        `RequestTimeout::try_new(delay.into_inner())`, or import
+        `verin::DomainType` and call
+        `delay.into_refined().try_weaken().map(RequestTimeout::from_refined)`.
 1. **Finite closed sets:** Use `#[verin::closed_set]` with
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
     total, panic-free indexed tables over every variant. Add `no_proptest` when
