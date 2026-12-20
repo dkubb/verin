@@ -76,6 +76,22 @@ fn unicode_other_reaches_mixed_newlines_and_supplementary_private_use() {
     assert!(private_use);
 }
 
+fn edit_span_inputs() -> impl Strategy<Value = (usize, usize, bool)> {
+    let point = || prop_oneof![0usize..20, any::<usize>()];
+    (point(), point(), any::<bool>(), 0u8..10).prop_map(|(start, end, extra_key, relation)| {
+        // Keep half the draws independent; pair the rest near the larger endpoint so
+        // equal, adjacent, and usize::MAX spans occur regularly at large coordinates.
+        let lower = start.max(end).min(usize::MAX - 1);
+        let upper = match relation {
+            0 => lower,
+            1 | 2 => lower + 1,
+            3 | 4 => usize::MAX,
+            _ => return (start, end, extra_key),
+        };
+        if start < end { (lower, upper, extra_key) } else { (upper, lower, extra_key) }
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 512,
@@ -134,14 +150,12 @@ proptest! {
 
     #[test]
     fn diff_edit_span_and_strict_serde(
-        start in prop_oneof![0usize..20, any::<usize>()],
-        end in prop_oneof![0usize..20, any::<usize>()],
-        extra_key in any::<bool>(),
+        (start, end, extra_key) in edit_span_inputs(),
     ) {
         let json = if extra_key {
             format!(r#"{{"start":{start},"end":{end},"extra":1}}"#)
         } else {
-            format!(r#"{{"start":{start},"end":{end}}}"#)
+            format!(r#"{{"end":{end},"start":{start}}}"#)
         };
         assert_edit_span_equiv(start, end, &json);
     }
@@ -300,6 +314,24 @@ proptest! {
     ) {
         // Nonzero offset guarantees distinct SKUs even across wrapping addition.
         assert_order_lines_equiv(&[(sku, qty), (sku.wrapping_add(offset), qty)]);
+    }
+}
+
+#[test]
+fn edit_span_large_endpoints() {
+    let high = usize::from(u16::MAX) + 1;
+    for (start, end) in [
+        (high, high),
+        (high, high + 1),
+        (high + 1, high),
+        (0, usize::MAX),
+        (usize::MAX, 0),
+        (usize::MAX - 1, usize::MAX),
+        (usize::MAX, usize::MAX - 1),
+        (usize::MAX, usize::MAX),
+    ] {
+        let reversed = format!(r#"{{"end":{end},"start":{start}}}"#);
+        assert_edit_span_equiv(start, end, &reversed);
     }
 }
 
