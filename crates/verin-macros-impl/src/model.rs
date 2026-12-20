@@ -3090,7 +3090,7 @@ mod proptests {
                 #[test]
                 fn parses_both_modes_and_rejects_malformed_specs(
                     suffix in 1u32..500u32,
-                    msg in "[a-z ]{1,16}",
+                    msg in proptest::string::string_regex("[a-z ]{1,16}").expect("valid pattern"),
                 ) {
                     let mode_tag = |mode: &CheckMode| match mode {
                         CheckMode::SelfRef(_) => 0_u8,
@@ -4203,7 +4203,8 @@ mod proptests {
                     Just(DefaultDerivePolicy::Allow),
                     Just(DefaultDerivePolicy::Forbid),
                 ],
-                label in "#\\[verin::[a-z_]{1,12}\\]",
+                label in proptest::string::string_regex("#\\[verin::[a-z_]{1,12}\\]")
+                    .expect("valid pattern"),
             ) {
                 let forbids_default = policy == DefaultDerivePolicy::Forbid;
                 let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
