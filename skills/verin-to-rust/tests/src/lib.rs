@@ -1104,10 +1104,8 @@ pub fn assert_ports_equiv(raw: u16) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!(*vr.as_inner(), raw);
             assert_eq!(sr.get(), raw);
-            let vw_u = serde_json::to_string(&vr).unwrap();
-            let sw_u = serde_json::to_string(&sr).unwrap();
-            assert_eq!(vw_u, expected_json);
-            assert_eq!(sw_u, expected_json);
+            assert_eq!(json_round_trip(&vr), expected_json);
+            assert_eq!(json_round_trip(&sr), expected_json);
             let vw: verin_ref::Port = vr.widen();
             let sw: standalone::Port = sr.into();
             assert_eq!(*vw.as_inner(), raw);
@@ -1127,7 +1125,7 @@ pub fn assert_ports_equiv(raw: u16) {
         serde_json::from_str::<verin_ref::Port>(&json),
         serde_json::from_str::<standalone::Port>(&json),
     ) {
-        (Ok(vr), Ok(sr)) => assert_eq!(*vr.as_inner(), sr.get()),
+        (Ok(vr), Ok(sr)) => assert_eq!((*vr.as_inner(), sr.get()), (raw, raw)),
         (Err(ve), Err(se)) => assert_eq!(
             classify_serde_error(&ve),
             classify_serde_error(&se),
@@ -1139,7 +1137,7 @@ pub fn assert_ports_equiv(raw: u16) {
         serde_json::from_str::<verin_ref::UserPort>(&json),
         serde_json::from_str::<standalone::UserPort>(&json),
     ) {
-        (Ok(vr), Ok(sr)) => assert_eq!(*vr.as_inner(), sr.get()),
+        (Ok(vr), Ok(sr)) => assert_eq!((*vr.as_inner(), sr.get()), (raw, raw)),
         (Err(ve), Err(se)) => assert_eq!(
             classify_serde_error(&ve),
             classify_serde_error(&se),
