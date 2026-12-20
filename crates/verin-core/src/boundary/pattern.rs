@@ -179,7 +179,8 @@ mod proptests {
                                     >,
                                 >,
                             >(),
-                            non_digit in "[a-zA-Z_-]{1,6}",
+                            non_digit in proptest::string::string_regex("[a-zA-Z_-]{1,6}")
+                                .expect("valid suffix pattern"),
                         ) {
                             let digits = digits.into_inner();
                             prop_assert!(MatchesRegex::<DigitsOnly>::check(&digits).is_ok());
