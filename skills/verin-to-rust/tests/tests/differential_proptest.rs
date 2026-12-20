@@ -176,6 +176,35 @@ proptest! {
     })]
 
     #[test]
+    fn diff_carrier_code_json_character_cap(
+        code in any::<verin_ref::CarrierCode>(),
+        split in any::<prop::sample::Index>(),
+        whitespace in proptest::string::string_regex(r"\s{66}").expect("valid whitespace pattern"),
+    ) {
+        let lower = code.as_ref().to_ascii_lowercase();
+        let padded_json = |len: usize| {
+            let padding = len - lower.len();
+            let left = split.index(padding + 1);
+            let mut spaces = whitespace.chars();
+            let mut raw = String::new();
+            raw.extend(spaces.by_ref().take(left));
+            raw.push_str(&lower);
+            raw.extend(spaces.take(padding - left));
+            serde_json::to_string(&raw).unwrap()
+        };
+
+        let accepted = serde_json::from_str::<standalone::CarrierCode>(&padded_json(67)).unwrap();
+        prop_assert_eq!(accepted.as_str(), code.as_ref());
+        prop_assert_eq!(
+            serde_json::to_string(&accepted).unwrap(),
+            serde_json::to_string(code.as_ref()).unwrap(),
+        );
+
+        let error = serde_json::from_str::<standalone::CarrierCode>(&padded_json(68)).unwrap_err();
+        prop_assert_eq!(classify_serde_error(&error), SerdeErrorCause::StringCharCap);
+    }
+
+    #[test]
     fn diff_git_oid_reports_invalid_low_digit(
         id in any::<verin_ref::GitTreeId>(),
         ch in prop::char::ranges(vec!['\0'..='/', ':'..='`', 'g'..=char::MAX].into()),
@@ -219,6 +248,13 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_carrier_equiv("b!");
     assert_carrier_equiv("ab");
     assert_carrier_equiv(" AB ");
+
+    let at_cap = format!(r#""{}LH""#, " ".repeat(65));
+    let accepted = serde_json::from_str::<standalone::CarrierCode>(&at_cap).unwrap();
+    assert_eq!(serde_json::to_string(&accepted).unwrap(), r#""LH""#);
+    let over_cap = format!(r#""{}LH""#, " ".repeat(66));
+    let error = serde_json::from_str::<standalone::CarrierCode>(&over_cap).unwrap_err();
+    assert_eq!(classify_serde_error(&error), SerdeErrorCause::StringCharCap);
 
     let mut oid = "0".repeat(40);
     oid.replace_range(1..2, "G");
