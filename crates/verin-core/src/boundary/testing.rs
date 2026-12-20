@@ -2762,7 +2762,7 @@ mod test_support {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod int_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::int_domain_strategy;
         use super::super::test_support::{DomU8, OpaqueIntU8};
@@ -2783,9 +2783,19 @@ mod tests {
                 >,
                 super::super::test_support::PredSchema,
             >;
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            // This stream reaches all five opaque values within 96 accepted draws.
+            let cfg = || Config {
+                cases: 16,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Includes a value above the lower bound in 16 draws.
+                rng_seed: RngSeed::Fixed(818_491),
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let bounded = || Config { max_local_rejects: 0, ..cfg() };
             let saw_gt_one_interval = core::cell::Cell::new(false);
-            TestRunner::new(cfg())
+            TestRunner::new(bounded())
                 .run(&int_domain_strategy::<DomU8>(), |v| {
                     assert!((1..=10).contains(v.as_inner()));
                     saw_gt_one_interval.set(saw_gt_one_interval.get() | (*v.as_inner() > 1));
@@ -2797,33 +2807,27 @@ mod tests {
                 })
                 .unwrap();
             assert!(saw_gt_one_interval.get());
-            let saw_gt_one_opaque = core::cell::Cell::new(false);
-            TestRunner::new(Config { cases: 96, failure_persistence: None, ..Config::default() })
+            let seen_opaque = [const { core::cell::Cell::new(false) }; 5];
+            TestRunner::new(Config { cases: 96, ..cfg() })
                 .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
                     assert!((1..=5).contains(v.as_inner()));
-                    saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
+                    seen_opaque[usize::from(*v.as_inner() - 1)].set(true);
                     let r = OpaqueIntU8::from_refined(v.into_refined());
                     assert!((1..=5).contains(r.as_refined().as_inner()));
                     assert!((1..=5).contains(&r.into_inner()));
                     Ok(())
                 })
                 .unwrap();
-            assert!(saw_gt_one_opaque.get());
+            assert_eq!(seen_opaque.map(core::cell::Cell::into_inner), [true; 5]);
             // Interval disjoint from (-1..=1) kills `int_bounds_from_schema -> (-1, 1)` and match arm deletion.
-            TestRunner::new(cfg())
+            TestRunner::new(bounded())
                 .run(&int_domain_strategy::<HighBand>(), |v| {
                     assert!((100..=200).contains(v.as_inner()));
                     Ok(())
                 })
                 .unwrap();
             // Contradictory empty schema short-circuits with zero retries instead of burning local rejects.
-            let mut zero_runner = TestRunner::new(Config {
-                cases: 1,
-                max_local_rejects: 0,
-                max_global_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            });
+            let mut zero_runner = TestRunner::new(Config { cases: 1, ..bounded() });
             let err = proptest::strategy::Strategy::new_tree(
                 &int_domain_strategy::<EmptyIntDom>(),
                 &mut zero_runner,
@@ -6748,7 +6752,7 @@ mod tests {
 mod proptests {
     mod int_domain_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::int_domain_strategy;
         use super::super::test_support::{DomU8, OpaqueIntU8};
@@ -6762,7 +6766,10 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_values_always_satisfy_domain_invariant(cases in 4_u32..=8_u32) {
+            fn sampled_values_always_satisfy_domain_invariant(
+                cases in 4_u32..=8_u32,
+                seed in any::<u64>(),
+            ) {
                 type HighBand = super::super::test_support::TestDom<
                     u64,
                     crate::primitive::Within<100, 200>,
@@ -6778,39 +6785,32 @@ mod proptests {
                 >;
                 let cfg = || Config {
                     cases,
-                    failure_persistence: None,
-                    ..Config::default()
-                };
-                TestRunner::new(cfg()).run(&int_domain_strategy::<HighBand>(), |v| {
-                    prop_assert!((100..=200).contains(v.as_inner()));
-                    Ok(())
-                }).unwrap();
-                TestRunner::new(cfg()).run(&int_domain_strategy::<DomU8>(), |v| {
-                    prop_assert!((1..=10).contains(v.as_inner()));
-                    Ok(())
-                }).unwrap();
-                let saw_gt_one_opaque = core::cell::Cell::new(false);
-                TestRunner::new(Config { cases: 96, failure_persistence: None, ..Config::default() })
-                    .run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
-                        prop_assert!((1..=5).contains(v.as_inner()));
-                        saw_gt_one_opaque.set(saw_gt_one_opaque.get() | (*v.as_inner() > 1));
-                        Ok(())
-                    })
-                    .unwrap();
-                prop_assert!(saw_gt_one_opaque.get());
-                let mut zero_runner = TestRunner::new(Config {
-                    cases: 1,
-                    max_local_rejects: 0,
+                    rng_seed: RngSeed::Fixed(seed),
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                });
+                };
+                let bounded = || Config { max_local_rejects: 0, ..cfg() };
+                TestRunner::new(bounded()).run(&int_domain_strategy::<HighBand>(), |v| {
+                    prop_assert!((100..=200).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
+                TestRunner::new(bounded()).run(&int_domain_strategy::<DomU8>(), |v| {
+                    prop_assert!((1..=10).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
+                // Only the opaque schema needs local retries to discover its valid subset.
+                TestRunner::new(cfg()).run(&int_domain_strategy::<OpaqueIntU8>(), |v| {
+                    prop_assert!((1..=5).contains(v.as_inner()));
+                    Ok(())
+                }).unwrap();
+                let mut zero_runner = TestRunner::new(Config { cases: 1, ..bounded() });
                 let err = proptest::strategy::Strategy::new_tree(
                     &int_domain_strategy::<EmptyIntDom>(),
                     &mut zero_runner,
                 )
                 .err()
-            .unwrap();
+                .unwrap();
                 prop_assert_eq!(err.message(), "empty bounded integer interval");
             }
         }
