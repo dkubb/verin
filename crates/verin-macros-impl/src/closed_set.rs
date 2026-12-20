@@ -1017,10 +1017,13 @@ mod tests {
                 }
             }
 
-            // Fixed equal-length wire regressions for first, middle, and last differing byte (L200).
-            for (w0, w1, expected_idx, len) in
-                [("aa", "ba", 0usize, 2usize), ("aba", "aca", 1, 3), ("aa", "ab", 1, 2)]
-            {
+            // Fixed equal-length wire regressions for first, middle, last, and multi-byte UTF-8 differing byte (L200).
+            for (w0, w1, expected_idx, len) in [
+                ("aa", "ba", 0usize, 2usize),
+                ("aba", "aca", 1, 3),
+                ("aa", "ab", 1, 2),
+                ("é", "ê", 1, 2),
+            ] {
                 let rendered = expand(
                     &quote!(),
                     quote!(
@@ -1340,8 +1343,9 @@ mod proptests {
             fn valid_sets_emit_closed_set_and_duplicate_wires_fail(
                 suffix in 1u32..500u32,
                 vis_idx in 0usize..6usize,
-                prefix_len in 0usize..=4usize,
-                suffix_len in 0usize..=4usize,
+                prefix_chars in proptest::collection::vec(any::<char>(), 0..=4),
+                (a, b) in (any::<char>(), any::<char>()),
+                suffix_chars in proptest::collection::vec(any::<char>(), 0..=4),
                 wire_a in any::<LowerWire>(),
                 wire_b in any::<LowerWire>(),
             ) {
@@ -1470,10 +1474,11 @@ mod proptests {
                 .to_string();
                 prop_assert!(!diff_len_out.contains("assert (__verin_sa ["));
 
-                let prefix = "a".repeat(prefix_len);
-                let suffix_tail = "c".repeat(suffix_len);
-                let wire_left = format!("{prefix}x{suffix_tail}");
-                let wire_right = format!("{prefix}y{suffix_tail}");
+                let prefix: String = prefix_chars.into_iter().collect();
+                let suffix_tail: String = suffix_chars.into_iter().collect();
+                // Swapping `a` and `b` keeps UTF-8 byte lengths equal; `x`/`y` breaks ties when `a == b`.
+                let wire_left = format!("{prefix}{a}{b}x{suffix_tail}");
+                let wire_right = format!("{prefix}{b}{a}y{suffix_tail}");
                 let same_len_out = expand(
                     &quote!(),
                     quote!(
@@ -1487,13 +1492,14 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                let total_len = prefix_len + 1 + suffix_len;
-                for idx in 0..total_len {
-                    let needle = format!(
-                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
-                    );
-                    prop_assert_eq!(same_len_out.contains(&needle), idx == prefix_len);
-                }
+                let first_diff_byte = (0..wire_left.len())
+                    .find(|&i| wire_left.as_bytes()[i] != wire_right.as_bytes()[i])
+                    .unwrap();
+                let needle = format!(
+                    "assert (__verin_sa [{first_diff_byte}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{first_diff_byte}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                );
+                prop_assert_eq!(same_len_out.matches("assert (__verin_sa [").count(), 1);
+                prop_assert!(same_len_out.contains(&needle));
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
                 // Variant literally named `spec_wire_bytes` keeps trait impl and omits inherent impl.
@@ -1501,9 +1507,9 @@ mod proptests {
                     &quote!(),
                     quote!(
                         #vis enum #name {
-                            #[r#verin(r#wire = #wire_left)]
+                            #[r#verin(r#wire = #wire_a)]
                             spec_wire_bytes,
-                            #[verin(wire = #wire_right)]
+                            #[verin(wire = #wire_longer)]
                             Other,
                         }
                     ),
