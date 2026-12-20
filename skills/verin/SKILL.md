@@ -115,7 +115,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
     `0.00..=1000000.00, max_scale = 2` (`Decimal`; note validation runs on the
-    parsed `Decimal` carrier — unquoted JSON numbers pass through `f64`, and
+    parsed `Decimal` carrier — `serde_json` passes unquoted `i64`/`u64`
+    integers exactly, while unquoted fractions, exponents, and out-of-range
+    integers pass through `f64`, and quoted JSON strings bypass `f64`;
     `Decimal` uses a 96-bit signed mantissa (28–29 decimal digits depending on
     magnitude; some 29-digit integers are exact while larger integers overflow)
     with maximum scale 28 where fractional coefficients over 28 decimal places
