@@ -6523,21 +6523,44 @@ mod tests {
     }
 
     mod map_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
 
-        use super::super::map_domain_strategy;
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
+
         use super::super::test_support::MapDom;
+        use super::super::{bounded_map_strategy, map_domain_strategy};
         use crate::kernel::DomainType;
 
         #[test]
         fn generates_admissible_map_domains() {
-            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
-                .run(&map_domain_strategy::<MapDom, u8, u16>(1, 3), |m| {
-                    assert!((1..=3).contains(&m.as_inner().len()));
-                    Ok(())
-                })
-                .unwrap();
+            let config = Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Covers all lengths, both byte key endpoints and a collision.
+                rng_seed: RngSeed::Fixed(6981),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let mut raw_runner = TestRunner::new(config.clone());
+            let mut runner = TestRunner::new(config);
+            let raw = bounded_map_strategy::<u8, u16>(1, 3);
+            let wrapped = map_domain_strategy::<MapDom, u8, u16>(1, 3);
+            let mut lengths = BTreeSet::new();
+            let mut keys = BTreeSet::new();
+            for _ in 0..8 {
+                // Every raw map is admissible, so wrapping must preserve every entry.
+                let expected = raw.new_tree(&mut raw_runner).unwrap().current();
+                let sample = wrapped.new_tree(&mut runner).unwrap().current();
+                let map = sample.as_inner();
+                assert_eq!(map, &expected);
+                lengths.insert(map.len());
+                keys.extend(map.keys().copied());
+            }
+            assert_eq!(lengths, BTreeSet::from([1, 2, 3]));
+            assert!(keys.contains(&u8::MIN));
+            assert!(keys.contains(&u8::MAX));
         }
     }
 
@@ -9025,7 +9048,6 @@ mod proptests {
 
     mod map_domain_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::map_domain_strategy;
         use super::super::test_support::MapDom;
@@ -9034,19 +9056,22 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_map_domains(cases in 2_u32..=4_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
-                    .run(&map_domain_strategy::<MapDom, u8, u16>(1, 3), |m| {
-                        prop_assert!((1..=3).contains(&m.as_inner().len()));
-                        Ok(())
-                    })
-                    .unwrap();
+            fn produces_admissible_map_domains(
+                samples in proptest::collection::vec(
+                    map_domain_strategy::<MapDom, u8, u16>(1, 3), 2..=4,
+                ),
+            ) {
+                samples.into_iter().try_for_each(|m| {
+                    prop_assert!((1..=3).contains(&m.as_inner().len()));
+                    Ok(())
+                })?;
             }
         }
     }
