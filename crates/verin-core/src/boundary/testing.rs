@@ -4097,7 +4097,10 @@ mod tests {
     }
 
     mod normal_relative_path_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::normal_relative_path_strategy;
         use super::super::test_support::{
@@ -4108,7 +4111,16 @@ mod tests {
 
         #[test]
         fn generates_valid_normal_relative_paths() {
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
+            let cfg = || Config {
+                cases: 16,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // This seed reaches all five short lengths in 16 draws.
+                rng_seed: RngSeed::Fixed(818_491),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
             TestRunner::new(cfg())
                 .run(&normal_relative_path_strategy::<RelPathStr>(), |path| {
                     let s = path.as_inner();
@@ -4118,12 +4130,12 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            TestRunner::new(cfg())
-                .run(&normal_relative_path_strategy::<ShortRelPathStr>(), |path| {
-                    assert!((1..=5).contains(&path.as_inner().len()));
-                    Ok(())
-                })
-                .unwrap();
+            let mut runner = TestRunner::new(cfg());
+            let short = normal_relative_path_strategy::<ShortRelPathStr>();
+            let lengths: BTreeSet<_> = (0..runner.config().cases)
+                .map(|_| short.new_tree(&mut runner).unwrap().current().as_inner().len())
+                .collect();
+            assert_eq!(lengths, BTreeSet::from([1, 2, 3, 4, 5]));
             TestRunner::new(cfg())
                 .run(&normal_relative_path_strategy::<LongRelPathStr>(), |path| {
                     assert!((40..=80).contains(&path.as_inner().len()));
@@ -7241,7 +7253,7 @@ mod proptests {
 
     mod normal_relative_path_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::normal_relative_path_strategy;
         use super::super::test_support::{
@@ -7258,9 +7270,15 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_paths_are_non_empty_and_relative(cases in 2_u32..=4_u32) {
+            fn sampled_paths_are_non_empty_and_relative(
+                cases in 2_u32..=4_u32,
+                seed in any::<u64>(),
+            ) {
                 let cfg = || Config {
                     cases,
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
                 };
