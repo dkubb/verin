@@ -3584,6 +3584,13 @@ fn recursive_schema_identity_and_custom_definitions_path() {
         &json!({"children":[{"children":{"k":1}}]}),
     );
 
+    // Exercise both recursive key variants in memory at the two-entry limit.
+    let empty_children = RecEnumChildren::try_new(BTreeMap::new()).unwrap();
+    let two_entries =
+        BTreeMap::from([(RecEnumKey::Leaf, 1), (RecEnumKey::Branch(empty_children), 2)]);
+    let rec_children = RecEnumChildren::try_new(two_entries).unwrap();
+    assert_eq!(rec_children.items().len(), 2);
+
     // Recursive enum key rooted at BOTH `RecEnumKey` and `RecEnumChildren`:
     // valid unit key `"Leaf"` and valid empty map must pass BOTH serde and JSON Schema;
     // unknown key `"Bad"` must fail serde; overflowing `maxProperties: 2` fails both.
@@ -4369,8 +4376,11 @@ fn s15_3_to_10_schemars_ref_scope_type_and_generator_isolation() {
         let good = json!({"first": {"n": 1}, "second": {"items": {}}});
         let bad_swap = json!({"first": {"items": {}}, "second": {"items": {}}});
         let bad_key = json!({"first": {"n": 1}, "second": {"items": {"k": 1}}});
-        let parsed: Outer = serde_json::from_value(good.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&parsed).unwrap(), good);
+        #[cfg(feature = "serde")]
+        {
+            let parsed: Outer = serde_json::from_value(good.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), good);
+        }
         for s in all_settings() {
             let schema =
                 serde_json::to_value(s.into_generator().into_root_schema_for::<Outer>()).unwrap();

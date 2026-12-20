@@ -276,6 +276,8 @@ enum FeatureSlice {
     Schemars,
     #[verin(wire = "proptest")]
     Proptest,
+    #[verin(wire = "schemars,proptest")]
+    SchemaAndProptest,
     #[verin(wire = "verus")]
     Verus,
     #[verin(wire = "all-features")]
@@ -295,6 +297,18 @@ impl FeatureSlice {
             Self::Proptest => {
                 &["check", "--workspace", "--no-default-features", "--features", "proptest"]
             }
+            // Earlier unlocked workspace checks ensure Cargo.lock exists.
+            Self::SchemaAndProptest => &[
+                "check",
+                "--locked",
+                "-p",
+                "verin",
+                "--no-default-features",
+                "--features",
+                "schemars,proptest",
+                "--test",
+                "schema_and_proptest",
+            ],
             Self::Verus => {
                 &["check", "--workspace", "--no-default-features", "--features", "verus"]
             }
@@ -303,8 +317,8 @@ impl FeatureSlice {
     }
 }
 
-/// Bounded workspace feature-combination compile matrix
-/// (`--no-default-features`, `serde`, `schemars`, `proptest`, `verus`, `--all-features`).
+/// Check the workspace feature matrix and compile `schema_and_proptest`
+/// with only its declared `schemars` and `proptest` features.
 pub fn feature_matrix(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     for &slice in FeatureSlice::members() {
@@ -1341,10 +1355,10 @@ mod tests {
         use crate::cmd::test_support::FakeRunner;
 
         #[test]
-        fn checks_all_six_feature_slices_and_propagates_errors() {
+        fn checks_each_feature_slice_and_stops_at_the_first_error() {
             let mut r = FakeRunner::default();
             feature_matrix(Path::new("/repo"), &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 6);
+            assert_eq!(r.status_calls.len(), 7);
             assert!(r.status_calls[0].args.contains(&"--no-default-features".to_owned()));
             assert_eq!(
                 r.status_calls[1].args,
@@ -1352,13 +1366,32 @@ mod tests {
             );
             assert!(r.status_calls[2].args.contains(&"schemars".to_owned()));
             assert!(r.status_calls[3].args.contains(&"proptest".to_owned()));
-            assert!(r.status_calls[4].args.contains(&"verus".to_owned()));
-            assert!(r.status_calls[5].args.contains(&"--all-features".to_owned()));
+            assert_eq!(
+                r.status_calls[4].args,
+                [
+                    "check",
+                    "--locked",
+                    "-p",
+                    "verin",
+                    "--no-default-features",
+                    "--features",
+                    "schemars,proptest",
+                    "--test",
+                    "schema_and_proptest",
+                ]
+            );
+            assert!(r.status_calls[5].args.contains(&"verus".to_owned()));
+            assert!(r.status_calls[6].args.contains(&"--all-features".to_owned()));
 
-            let mut fail = FakeRunner::default();
-            fail.push_status(Ok(()));
-            fail.push_status(Err("fm".to_owned()));
-            assert_eq!(feature_matrix(Path::new("/repo"), &mut fail).unwrap_err(), "fm");
+            for step in 0..r.status_calls.len() {
+                let mut fail = FakeRunner::default();
+                for _ in 0..step {
+                    fail.push_status(Ok(()));
+                }
+                fail.push_status(Err("fm".to_owned()));
+                assert_eq!(feature_matrix(Path::new("/repo"), &mut fail).unwrap_err(), "fm");
+                assert_eq!(fail.status_calls, r.status_calls[..=step]);
+            }
         }
     }
 
@@ -1608,10 +1641,10 @@ mod tests {
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 19);
+            assert_eq!(r.status_calls.len(), 20);
 
             // Propagates failures across fmt_check, lint, feature_matrix, test, examples, doc_build, and docs.
-            for fail_status in [0usize, 2, 5, 11, 14, 16, 17, 18] {
+            for fail_status in [0usize, 2, 5, 9, 12, 15, 17, 18, 19] {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -2255,7 +2288,10 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 feature_matrix(&root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 6);
+                prop_assert_eq!(r.status_calls.len(), 7);
+                for call in &r.status_calls {
+                    prop_assert_eq!(call.cwd.as_deref(), Some(root.as_path()));
+                }
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
                 prop_assert!(feature_matrix(&root, &mut fail).is_err());
@@ -2540,9 +2576,9 @@ mod proptests {
                 r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 ci(root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 19);
+                prop_assert_eq!(r.status_calls.len(), 20);
 
-                for fail_status in [0usize, 2, 5, 11, 14, 16, 17, 18] {
+                for fail_status in [0usize, 2, 5, 9, 12, 15, 17, 18, 19] {
                     let mut f = FakeRunner::default();
                     f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                     f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
