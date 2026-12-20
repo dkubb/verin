@@ -1169,3 +1169,63 @@ fn port_json_admission_boundaries() {
         assert_eq!(serde_json::from_str::<standalone::UserPort>(wire).unwrap().get(), expected);
     }
 }
+
+fn assert_tree_id_order(left: &verin_ref::GitTreeId, right: &verin_ref::GitTreeId) {
+    let expected = left.as_ref().cmp(right.as_ref());
+    let a = standalone::GitTreeId::try_new(left.as_ref()).unwrap();
+    let b = standalone::GitTreeId::try_new(right.as_ref()).unwrap();
+    assert_eq!(left.cmp(right), expected);
+    assert_eq!(left.partial_cmp(right), Some(expected));
+    assert_eq!(a.cmp(&b), expected);
+    assert_eq!(a.partial_cmp(&b), Some(expected));
+}
+
+#[test]
+fn git_tree_id_order_at_last_digit() {
+    let short = verin_ref::GitTreeId::try_new("a".repeat(39) + "b").unwrap();
+    let long = verin_ref::GitTreeId::try_new("a".repeat(64)).unwrap();
+    assert_tree_id_order(&short, &long);
+    assert_tree_id_order(&long, &short);
+
+    for (short, long) in [(40, 40), (64, 64), (40, 64)] {
+        // The last shared digit must govern even when the smaller ID is longer.
+        let prefix = "0".repeat(short - 1);
+        let high = verin_ref::GitTreeId::try_new(format!("{prefix}a")).unwrap();
+        let low = verin_ref::GitTreeId::try_new(format!("{prefix}9{}", "f".repeat(long - short)))
+            .unwrap();
+        assert_tree_id_order(&high, &high);
+        assert_tree_id_order(&low, &high);
+        assert_tree_id_order(&high, &low);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn diff_git_tree_id_single_digit_order(
+        // Draw fixed-width 40-char or 64-char hex IDs directly from random words.
+        text in prop_oneof![
+            any::<(u128, u32)>().prop_map(|(hi, lo)| format!("{hi:032x}{lo:08x}")),
+            any::<(u128, u128)>().prop_map(|(hi, lo)| format!("{hi:032x}{lo:032x}")),
+        ],
+        slot in any::<prop::sample::Index>(),
+        step in 1usize..16,
+    ) {
+        // Nonzero modular step reaches every distinct hex digit with zero rejects.
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let left = verin_ref::GitTreeId::try_new(text).unwrap();
+        let mut digits = left.as_ref().as_bytes().to_vec();
+        let index = slot.index(digits.len());
+        let old = HEX.iter().position(|&d| d == digits[index]).unwrap();
+        digits[index] = HEX[(old + step) % HEX.len()];
+        let right = verin_ref::GitTreeId::try_new(String::from_utf8(digits).unwrap()).unwrap();
+        assert_tree_id_order(&left, &right);
+    }
+}
