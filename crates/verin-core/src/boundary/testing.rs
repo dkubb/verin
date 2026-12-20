@@ -2523,9 +2523,9 @@ mod test_support {
     use crate::composition::And;
     use crate::kernel::{DomainType, Predicate, Refined, Value};
     use crate::primitive::{
-        AsciiLowercase, AsciiUppercase, AtLeast, AtMost, ClosedSet, Distinct, DurationInRange,
-        EachChar, LenBytes, LenChars, LenEntries, LenItems, NonEmpty, NormalRelativePath, StrRule,
-        Within,
+        AsciiLowercase, AsciiUppercase, AtLeast, AtMost, CharLiteral, CharOr, ClosedSet, Distinct,
+        DurationInRange, EachChar, LenBytes, LenChars, LenEntries, LenItems, NonEmpty,
+        NormalRelativePath, StrRule, Within,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2677,6 +2677,11 @@ mod test_support {
     pub type Utf8WideStr =
         TestDom<String, StrRule<And<LenChars<1, 2>, LenBytes<5, 8>>>, PredSchema>;
     pub type Utf8NormalStr = TestDom<String, StrRule<LenChars<1, 4>>, PredSchema>;
+    pub type XOrSpaceStr<const MAX: usize> = TestDom<
+        String,
+        StrRule<And<LenChars<3, MAX>, EachChar<CharOr<CharLiteral<'X'>, CharLiteral<' '>>>>>,
+        PredSchema,
+    >;
     pub type SpaceOnlyStr = TestDom<
         String,
         StrRule<And<LenChars<1, 3>, EachChar<crate::primitive::AsciiByte<b' '>>>>,
@@ -3009,16 +3014,22 @@ mod tests {
     }
 
     mod str_domain_strategy_trimmed {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy_trimmed;
-        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr};
+        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr, XOrSpaceStr};
         use crate::kernel::DomainType;
 
         #[test]
         fn generates_trimmed_strings_and_handles_whitespace_only_fallback() {
             let cfg = || Config {
                 cases: 32,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Draws both XXX and X X in eight tries.
+                rng_seed: RngSeed::Fixed(42),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
@@ -3027,19 +3038,20 @@ mod tests {
             TestRunner::new(cfg())
                 .run(&str_domain_strategy_trimmed::<AsciiBoundedStr>(), |s| {
                     let raw = s.as_inner();
-                    assert_eq!(raw.trim(), raw);
-                    assert!((1..=4).contains(&raw.len()));
+                    assert!((2..=4).contains(&raw.len()));
+                    assert!(raw.bytes().all(|b| b.is_ascii_uppercase()));
                     Ok(())
                 })
                 .unwrap();
             let mut runner = TestRunner::new(cfg());
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &str_domain_strategy_trimmed::<SpaceOnlyStr>(),
-                    &mut runner,
-                )
-                .is_err()
-            );
+            let mixed = str_domain_strategy_trimmed::<XOrSpaceStr<3>>();
+            let seen: BTreeSet<_> = (0..8)
+                .map(|_| mixed.new_tree(&mut runner).unwrap().current().into_inner())
+                .collect();
+            assert_eq!(seen, BTreeSet::from(["XXX".into(), "X X".into()]));
+            let err =
+                str_domain_strategy_trimmed::<SpaceOnlyStr>().new_tree(&mut runner).err().unwrap();
+            assert_eq!(err.message(), "no admissible characters for string strategy");
         }
     }
 
@@ -6924,10 +6936,10 @@ mod proptests {
 
     mod str_domain_strategy_trimmed {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy_trimmed;
-        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr};
+        use super::super::test_support::{AsciiBoundedStr, SpaceOnlyStr, XOrSpaceStr};
         use crate::kernel::DomainType;
 
         proptest! {
@@ -6938,9 +6950,13 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_trimmed_strings_have_zero_rejections(cases in 2_u32..=4_u32) {
+            fn sampled_trimmed_strings_have_zero_rejections(
+                cases in 2_u32..=4_u32,
+                seed in any::<u64>(),
+            ) {
                 let cfg = || Config {
                     cases,
+                    rng_seed: RngSeed::Fixed(seed),
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
@@ -6948,14 +6964,27 @@ mod proptests {
                 };
                 TestRunner::new(cfg())
                     .run(&str_domain_strategy_trimmed::<AsciiBoundedStr>(), |s| {
-                        prop_assert_eq!(s.as_inner().trim(), s.as_inner());
+                        let raw = s.as_inner();
+                        prop_assert!((2..=4).contains(&raw.len()));
+                        prop_assert!(raw.bytes().all(|b| b.is_ascii_uppercase()));
+                        Ok(())
+                    })
+                    .unwrap();
+                // One to six interior positions yield 126 legal trimmed strings.
+                TestRunner::new(cfg())
+                    .run(&str_domain_strategy_trimmed::<XOrSpaceStr<8>>(), |s| {
+                        let raw = s.as_inner();
+                        prop_assert!((3..=8).contains(&raw.len()));
+                        prop_assert_eq!(raw.trim(), raw);
                         Ok(())
                     })
                     .unwrap();
                 let mut runner = TestRunner::new(cfg());
-                prop_assert!(
-                    str_domain_strategy_trimmed::<SpaceOnlyStr>().new_tree(&mut runner).is_err()
-                );
+                let err = str_domain_strategy_trimmed::<SpaceOnlyStr>()
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                prop_assert_eq!(err.message(), "no admissible characters for string strategy");
             }
         }
     }
