@@ -558,7 +558,8 @@ pub fn consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<()
     plain_consumers(repo_root, runner)?;
     test_verus_consumer(repo_root, runner)?;
     println!(
-        "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), verus_consumer (dual-mode plain cargo + Verus), rustdoc, tests, and 0 vstd dependencies"
+        "consumers: passed plain_consumer (strict clippy::restriction) and no_std_consumer (#![no_std]) \
+         with rustdoc, tests, and 0 vstd dependencies; verus_consumer passed Verus, cargo check, and cargo test"
     );
     Ok(())
 }
