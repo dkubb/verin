@@ -1608,11 +1608,12 @@ fn assert_order_lines_items_eq(vr: &verin_ref::OrderLines, sr: &standalone::Orde
     assert_eq!((vr.last().sku, vr.last().qty), (sr.last().sku, sr.last().qty));
     let v_pairs: Vec<(u16, u16)> = vr.as_inner().iter().map(|item| (item.sku, item.qty)).collect();
     let s_pairs: Vec<(u16, u16)> = sr.iter().map(|item| (item.sku, item.qty)).collect();
+    assert_eq!(sr.is_empty(), s_pairs.is_empty());
     assert_eq!(v_pairs, s_pairs);
 }
 
-/// Assert exact admission, `first`/`last`/`len`, all-element, error-variant, and streaming serde parity
-/// for `OrderLines`.
+/// Assert admission, query, all-element, error-variant, and streaming serde parity for
+/// `OrderLines`, including `first`, `last`, `len`, and `is_empty`.
 ///
 /// # Panics
 ///

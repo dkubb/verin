@@ -163,6 +163,27 @@ proptest! {
     }
 }
 
+// Every draw exercises the targeted edge case directly, so 32 cases suffice.
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn diff_order_lines_distinct_skus_can_share_quantity(
+        sku in any::<u16>(),
+        offset in 1u16..=u16::MAX,
+        qty in any::<u16>(),
+    ) {
+        // Nonzero offset guarantees distinct SKUs even across wrapping addition.
+        assert_order_lines_equiv(&[(sku, qty), (sku.wrapping_add(offset), qty)]);
+    }
+}
+
 #[test]
 fn diff_strict_raw_json_wire_parity_regressions() {
     assert_edit_span_equiv(4, 6, "[4, 6]");
@@ -178,6 +199,9 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_carrier_equiv("b!");
     assert_carrier_equiv("ab");
     assert_carrier_equiv(" AB ");
+
+    // Singleton order has an empty tail but is still non-empty.
+    assert_order_lines_equiv(&[(1, 10)]);
 
     // Middle-element parity on multi-item OrderLines:
     assert_order_lines_equiv(&[(1, 10), (2, 20), (3, 30)]);
