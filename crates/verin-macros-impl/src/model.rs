@@ -3114,12 +3114,16 @@ mod proptests {
                     .unwrap();
                     prop_assert_eq!(mode_tag(&v.mode), 2);
 
+                    let suffixed = format!("{msg:?}junk{suffix}")
+                        .parse::<proc_macro2::Literal>()
+                        .unwrap();
                     for bad in [
                         quote!(123, #msg, Self::ok),
                         quote!(#var #msg, Self::ok),
                         quote!(#var, 123, Self::ok),
                         quote!(#var, #msg Self::ok),
                         quote!(#var, #msg, @),
+                        quote!(#var, #suffixed, Self::ok),
                         quote!(#var, #msg, Self::ok extra),
                         quote!(#var, #msg, wrong = Self::a, spec = Self::b),
                         quote!(#var, #msg, exec = Self::a, wrong = Self::b),
