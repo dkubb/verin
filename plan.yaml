@@ -210,150 +210,171 @@ tasks:
 - id: NH-001
   title: 'a718101d: Change the minimum Rust version to 1.100.1'
   description: 'Reference: a718101d [WIP] Change the minimum Rust version to 1.100.1'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - S17-B2
+  evidence: 'commit 2487fbc4 (ref a718101d; MSRV 1.100.1 across manifests/CI/xtask/docs + Clippy 1.100.1 lint adaptations); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-002
   title: '16e9f2a2: Fix Serde-only core test builds'
   description: 'Reference: 16e9f2a2 [WIP] Fix Serde-only core test builds'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-001
+  evidence: 'commit 480f1129 (ref 16e9f2a2; serde_json dev-dep in verin-core + --tests in FeatureSlice::Serde); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-003
   title: 'd5270bc3: Fix malformed binary Result tags reported as unknown names'
   description: 'Reference: d5270bc3 [WIP] Fix malformed binary Result tags reported as unknown names'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-002
+  evidence: 'commit 44468cc3 (ref d5270bc3; Result VariantVisitor::visit_bytes reports invalid UTF-8 as invalid_value(Bytes)); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-004
   title: 'd0689f69: Fix bound names that select the wrong Serde collection reader'
   description: 'Reference: d0689f69 [WIP] Fix bound names that select the wrong Serde collection reader'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-003
+  evidence: 'commit e55a0aa1 (ref d0689f69; structural RefinedReader replaces detect_collection_serde_kind token sniffing); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-005
   title: '37294e7f: Fix lost field names in errors from maps with custom keys'
   description: 'Reference: 37294e7f [WIP] Fix lost field names in errors from maps with custom keys'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-004
+  evidence: 'commit 01d02840 (ref 37294e7f; MapValuePath + MapDispatch mixed/nested map labeling + Box<str> keys); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-006
   title: '14b98eb8: Add field path checks for rejected map values'
   description: 'Reference: 14b98eb8 [WIP] Add field path checks for rejected map values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-005
+  evidence: 'commit 6a0808e7 (ref 14b98eb8; field path checks for rejected map values in inline_map and keyed_routes); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-007
   title: '9a2197bc: Add named nested field checks for inline bounds'
   description: 'Reference: 9a2197bc [WIP] Add named nested field checks for inline bounds'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-006
+  evidence: 'commit 7c97f2ab (ref 9a2197bc; named nested field path checks for inline-bounded priority); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-008
   title: '34ca21b2: Add compact nested field path checks'
   description: 'Reference: 34ca21b2 [WIP] Add compact nested field path checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-007
+  evidence: 'commit 42ddec1f (ref 34ca21b2; compact positional-sequence nested field path checks across all 4 positions); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-009
   title: 'bb9986f5: Add closed-set coverage for restricted module paths'
   description: 'Reference: bb9986f5 [WIP] Add closed-set coverage for restricted module paths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-008
+  evidence: 'commit 5e462c26 (ref bb9986f5; closed-set multi-segment pub(in crate::outer) visibility coverage); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-010
   title: '3773ef3c: Fix closed-set proof tests that accept character offsets'
   description: 'Reference: 3773ef3c [WIP] Fix closed-set proof tests that accept character offsets'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-009
+  evidence: 'commit ada72907 (ref 3773ef3c; UTF-8 byte-offset closed-set proof checks (char-vec proptest without regex)); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-011
   title: '02a33bc8: Fix model proof tests that miss a wrongly omitted method'
   description: 'Reference: 02a33bc8 [WIP] Fix model proof tests that miss a wrongly omitted method'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-010
+  evidence: 'commit 2179257b (ref 02a33bc8; model proof error-shim collision matrix across callbacks, variants, visibilities); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-012
   title: '72abe157: Fix self-matching consumer spelling checks'
   description: 'Reference: 72abe157 [WIP] Fix self-matching consumer spelling checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-011
+  evidence: 'commit 01121b95 (ref 72abe157; exact trimmed-line counting in verus_consumer spelling checks); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-013
   title: '4c158e7e: Fix skipped runtime tests for the Verus consumer'
   description: 'Reference: 4c158e7e [WIP] Fix skipped runtime tests for the Verus consumer'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-012
+  evidence: 'commit 0b14ea71 (ref 4c158e7e; verus-consumer and consumers now run cargo check --lib and cargo test --lib); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-014
   title: 'fe08a058: Fix consumer tests that miss Cargo tree parsing mistakes'
   description: 'Reference: fe08a058 [WIP] Fix consumer tests that miss Cargo tree parsing mistakes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-013
+  evidence: 'commit 22667db8 (ref fe08a058; exact cargo tree args and multiline vstd-helper/path decoy tests); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-015
   title: 'cc5567c2: Fix the claim that verus_consumer has no vstd dependency'
   description: 'Reference: cc5567c2 [WIP] Fix the claim that verus_consumer has no vstd dependency'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-014
+  evidence: 'commit df20a5b7 (ref cc5567c2; accurate zero-vstd attribution in README.md, llms-full.txt, and consumers output); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-016
   title: '5f4a6e98: Fix string API names in the design guide'
   description: 'Reference: 5f4a6e98 [WIP] Fix string API names in the design guide'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-015
+  evidence: 'commit cd6fc9c1 (ref 5f4a6e98; fix exported string API names in docs/DESIGN.md); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-017
   title: 'f0b373a5: Fix the design guide on what string schemas reject'
   description: 'Reference: f0b373a5 [WIP] Fix the design guide on what string schemas reject'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-016
+  evidence: 'commit 399d4b62 (ref f0b373a5; clarify exact vs opaque string schemas (trim/trim_ascii) in docs/DESIGN.md); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-018
   title: '2cbad302: Fix the documented minimum error limit'
   description: 'Reference: 2cbad302 [WIP] Fix the documented minimum error limit'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-017
+  evidence: 'commit 37f91452 (ref 2cbad302; document max_errors.max(1) floor and assert ordered cap truncation 0..=3); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-019
   title: '198a6a49: Fix try_weaken guidance that does not compile'
   description: 'Reference: 198a6a49 [WIP] Fix try_weaken guidance that does not compile'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-018
+  evidence: 'commit 5e6fed3d (ref 198a6a49; fix try_weaken guidance to name Refined::try_weaken across trait/docs/skill); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-020
   title: '36018b76: Fix the claim that all JSON numbers reach Decimal through f64'
   description: 'Reference: 36018b76 [WIP] Fix the claim that all JSON numbers reach Decimal through f64'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-019
+  evidence: 'commit e44f6956 (ref 36018b76; clarify i64/u64 vs f64 vs quoted Decimal JSON parsing + 2^53 roundtrip test); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-021
   title: '7bd19d04: Fix what wire_key_preserving is documented to promise'
   description: 'Reference: 7bd19d04 [WIP] Fix what wire_key_preserving is documented to promise'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-020
+  evidence: 'commit 6e84e761 (ref 7bd19d04; clarify wire_key_preserving encode/decode contract + example 09 checks); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
 - id: NH-022
   title: '4d44ded7: Add checks that signed map keys in schemas accept zero'
   description: 'Reference: 4d44ded7 [WIP] Add checks that signed map keys in schemas accept zero'
