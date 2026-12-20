@@ -673,8 +673,8 @@ proptest! {
 
     #[test]
     fn diff_classifier_preserves_delimiter_bearing_unexpected_payloads(
-        prefix in "[a-z0-9]{1,8}",
-        suffix in "[a-z0-9]{1,8}",
+        prefix in proptest::string::string_regex("[a-z0-9]{1,8}").expect("valid pattern"),
+        suffix in proptest::string::string_regex("[a-z0-9]{1,8}").expect("valid pattern"),
     ) {
         let payload = format!("{prefix}, expected {suffix} at line 1 column 2");
         let doc = serde_json::json!({"start": payload, "end": 2}).to_string();
