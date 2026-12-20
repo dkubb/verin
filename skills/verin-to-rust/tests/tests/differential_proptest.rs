@@ -1153,3 +1153,19 @@ fn raw_fare_tier_wire_spellings() {
         assert_raw_json_equiv(wire);
     }
 }
+
+#[test]
+fn port_json_admission_boundaries() {
+    assert!(serde_json::from_str::<verin_ref::Port>("0").is_err());
+    assert!(serde_json::from_str::<standalone::Port>("0").is_err());
+    assert!(serde_json::from_str::<verin_ref::UserPort>("1023").is_err());
+    assert!(serde_json::from_str::<standalone::UserPort>("1023").is_err());
+
+    for (wire, expected) in [("1024", 1024), ("65535", u16::MAX)] {
+        assert_eq!(
+            *serde_json::from_str::<verin_ref::UserPort>(wire).unwrap().as_inner(),
+            expected
+        );
+        assert_eq!(serde_json::from_str::<standalone::UserPort>(wire).unwrap().get(), expected);
+    }
+}
