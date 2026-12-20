@@ -2271,7 +2271,10 @@ mod proptests {
             })]
 
             #[test]
-            fn matches_exact_rust_float_suffixes(idx in 0_usize..2_usize, bad in "[a-z]{1,4}") {
+            fn matches_exact_rust_float_suffixes(
+                idx in 0_usize..2_usize,
+                bad in proptest::string::string_regex("[a-z]{1,4}").expect("valid pattern"),
+            ) {
                 let valid = ["f32", "f64"];
                 prop_assert!(is_rust_float_suffix(valid[idx]));
                 let is_valid = valid.contains(&bad.as_str());
