@@ -178,7 +178,7 @@ fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
         C::Ci => D::core("ci", "Run the full local PR verification gate"),
         C::VerusCore => D::formal("verus-core", "Run Verus formal verification on verin-core"),
         C::VerusConsumer => {
-            D::formal("verus-consumer", "Run Verus formal verification on tests/verus_consumer")
+            D::formal("verus-consumer", "Verify verus_consumer with Verus and run its Rust tests")
         }
         C::Verus => {
             D::formal("verus", "Run Verus formal verification on verin-core and verus_consumer")
