@@ -39,8 +39,42 @@ impl<P: RegexPattern> Predicate<str> for MatchesRegex<P> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod test_support {
+    extern crate std;
+
+    use std::sync::LazyLock;
+
+    use regex::Regex;
+
+    use super::RegexPattern;
+
+    pub(super) struct DigitsOnly;
+
+    impl RegexPattern for DigitsOnly {
+        #[allow(clippy::expect_used)]
+        fn regex() -> &'static Regex {
+            static DIGITS: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new("^[0-9]+$").expect("valid digit pattern"));
+            &DIGITS
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    mod digits_only {
+        mod regex_pattern {
+            mod regex {
+                use crate::boundary::pattern::RegexPattern;
+                use crate::boundary::pattern::test_support::DigitsOnly;
+
+                #[test]
+                fn reuses_compiled_expression() {
+                    assert!(core::ptr::eq(DigitsOnly::regex(), DigitsOnly::regex()));
+                }
+            }
+        }
+    }
     mod pattern_mismatch {
         pub(super) mod display {
             pub(super) mod fmt {
@@ -63,19 +97,9 @@ mod tests {
         pub(super) mod predicate {
             pub(super) mod check {
                 pub(super) mod str {
-                    use alloc::boxed::Box;
-
-                    use regex::Regex;
-
-                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+                    use crate::boundary::pattern::test_support::DigitsOnly;
+                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch};
                     use crate::kernel::Predicate;
-
-                    struct DigitsOnly;
-                    impl RegexPattern for DigitsOnly {
-                        fn regex() -> &'static Regex {
-                            Box::leak(Box::new(Regex::new("^[0-9]+$").unwrap()))
-                        }
-                    }
 
                     #[test]
                     fn accepts_matching_and_rejects_non_matching_strings() {
@@ -94,7 +118,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
     mod pattern_mismatch {
         pub(super) mod display {
@@ -128,21 +151,13 @@ mod proptests {
         pub(super) mod predicate {
             pub(super) mod check {
                 pub(super) mod str {
-                    use alloc::boxed::Box;
                     use alloc::format;
 
                     use proptest::prelude::*;
-                    use regex::Regex;
 
-                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+                    use crate::boundary::pattern::test_support::DigitsOnly;
+                    use crate::boundary::pattern::{MatchesRegex, PatternMismatch};
                     use crate::kernel::Predicate;
-
-                    struct DigitsOnly;
-                    impl RegexPattern for DigitsOnly {
-                        fn regex() -> &'static Regex {
-                            Box::leak(Box::new(Regex::new("^[0-9]+$").unwrap()))
-                        }
-                    }
 
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
