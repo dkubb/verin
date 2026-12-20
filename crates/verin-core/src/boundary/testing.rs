@@ -5931,7 +5931,8 @@ mod tests {
 
     mod vec_distinct_domain_strategy {
         use alloc::collections::BTreeSet;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::test_support::DistinctVecDom;
         use super::super::vec_distinct_domain_strategy;
@@ -5949,13 +5950,9 @@ mod tests {
             let strat = vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4);
             assert!(alloc::format!("{strat:?}").contains("DistinctVecStrategy"));
             let mut runner = TestRunner::new(cfg.clone());
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &vec_distinct_domain_strategy::<DistinctVecDom, u16>(2, 1),
-                    &mut runner,
-                )
-                .is_err()
-            );
+            let inverted = vec_distinct_domain_strategy::<DistinctVecDom, u16>(2, 1);
+            let err = inverted.new_tree(&mut runner).err().unwrap();
+            assert_eq!(err.message(), "empty distinct vec length interval");
             assert!(
                 proptest::strategy::Strategy::new_tree(
                     &vec_distinct_domain_strategy::<DistinctVecDom, u16>(0, 0),
@@ -6005,15 +6002,27 @@ mod tests {
                 )
                 .is_err()
             );
-            TestRunner::new(cfg)
-                .run(&strat, |v| {
-                    let slice = v.as_inner();
-                    assert!((1..=4).contains(&slice.len()));
-                    let unique: BTreeSet<u16> = slice.iter().copied().collect();
-                    assert_eq!(unique.len(), slice.len());
-                    Ok(())
-                })
-                .unwrap();
+            let mut panel = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Covers all lengths and all six orders of three elements.
+                rng_seed: RngSeed::Fixed(271),
+                ..cfg
+            });
+            let mut lengths = BTreeSet::new();
+            let mut orders = BTreeSet::new();
+            for _ in 0..20 {
+                let sample = strat.new_tree(&mut panel).unwrap().current();
+                let slice = sample.as_inner();
+                lengths.insert(slice.len());
+                let unique: BTreeSet<u16> = slice.iter().copied().collect();
+                assert_eq!(unique.len(), slice.len());
+                // The three pairwise comparisons identify the insertion order.
+                if let [a, b, c] = slice.as_slice() {
+                    orders.insert((a < b, a < c, b < c));
+                }
+            }
+            assert_eq!(lengths, BTreeSet::from([1, 2, 3, 4]));
+            assert_eq!(orders.len(), 6);
         }
 
         #[test]
@@ -8845,43 +8854,38 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_distinct_vec_domains(cases in 2_u32..=4_u32) {
-                let cfg = Config {
-                    cases,
+            fn produces_admissible_distinct_vec_domains(
+                samples in proptest::collection::vec(
+                    vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), 2..=4,
+                ),
+            ) {
+                let mut runner = TestRunner::new(Config {
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                };
-                let mut runner = TestRunner::new(cfg.clone());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &vec_distinct_domain_strategy::<DistinctVecDom, u16>(3, 2),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &vec_distinct_domain_strategy::<DistinctVecDom, u16>(0, 0),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
-                TestRunner::new(cfg)
-                    .run(&vec_distinct_domain_strategy::<DistinctVecDom, u16>(1, 4), |v| {
-                        let slice = v.as_inner();
-                        prop_assert!((1..=4).contains(&slice.len()));
-                        let unique: BTreeSet<u16> = slice.iter().copied().collect();
-                        prop_assert_eq!(unique.len(), slice.len());
-                        Ok(())
-                    })
-                    .unwrap();
+                });
+                let hi = samples.len();
+                let inverted = vec_distinct_domain_strategy::<DistinctVecDom, u16>(hi + 1, hi);
+                let err = inverted.new_tree(&mut runner).err().unwrap();
+                prop_assert_eq!(err.message(), "empty distinct vec length interval");
+                let empty = vec_distinct_domain_strategy::<DistinctVecDom, u16>(0, 0);
+                prop_assert!(empty.new_tree(&mut runner).is_err());
+
+                samples.into_iter().try_for_each(|v| {
+                    let slice = v.as_inner();
+                    prop_assert!((1..=4).contains(&slice.len()));
+                    let unique: BTreeSet<u16> = slice.iter().copied().collect();
+                    prop_assert_eq!(unique.len(), slice.len());
+                    Ok(())
+                })?;
             }
         }
     }
