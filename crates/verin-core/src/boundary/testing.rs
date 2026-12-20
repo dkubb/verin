@@ -5890,7 +5890,11 @@ mod tests {
     }
 
     mod vec_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::test_support::VecDom;
         use super::super::vec_domain_strategy;
@@ -5898,13 +5902,26 @@ mod tests {
 
         #[test]
         fn generates_admissible_vec_domains() {
-            let cfg = Config { cases: 16, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
-                .run(&vec_domain_strategy::<VecDom, u8>(1, 4), |v| {
-                    assert!((1..=4).contains(&v.as_inner().len()));
-                    Ok(())
-                })
-                .unwrap();
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Covers every length, both byte endpoints and repeated elements in 16 draws.
+                rng_seed: RngSeed::Fixed(1682),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strategy = vec_domain_strategy::<VecDom, u8>(1, 4);
+            let samples = core::array::from_fn::<_, 16, _>(|_| {
+                strategy.new_tree(&mut runner).unwrap().current()
+            });
+            let vectors = samples.each_ref().map(DomainType::as_inner);
+            assert_eq!(BTreeSet::from(vectors.map(Vec::len)), BTreeSet::from([1, 2, 3, 4]));
+            assert!(vectors.iter().any(|v| v.contains(&u8::MIN)));
+            assert!(vectors.iter().any(|v| v.contains(&u8::MAX)));
+            // Ordinary vectors permit both adjacent and separated repeats.
+            assert!(vectors.iter().any(|v| v.windows(2).any(|pair| pair[0] == pair[1])));
+            assert!(vectors.iter().any(|v| v.len() > 2 && v.first() == v.last()));
         }
     }
 
@@ -8774,7 +8791,6 @@ mod proptests {
 
     mod vec_domain_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::test_support::VecDom;
         use super::super::vec_domain_strategy;
@@ -8783,19 +8799,20 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_vec_domains(cases in 2_u32..=4_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
-                    .run(&vec_domain_strategy::<VecDom, u8>(1, 4), |v| {
-                        prop_assert!((1..=4).contains(&v.as_inner().len()));
-                        Ok(())
-                    })
-                    .unwrap();
+            fn produces_admissible_vec_domains(
+                samples in proptest::collection::vec(vec_domain_strategy::<VecDom, u8>(1, 4), 2..=4),
+            ) {
+                samples.into_iter().try_for_each(|v| {
+                    prop_assert!((1..=4).contains(&v.as_inner().len()));
+                    Ok(())
+                })?;
             }
         }
     }
