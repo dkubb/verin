@@ -1351,7 +1351,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn identity_on_arbitrary_str_slices(s in ".*") {
+                    fn identity_on_arbitrary_str_slices(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         let slice: &core::primitive::str = s.as_str();
                         proptest::prop_assert_eq!(
                             <&core::primitive::str as StrCarrier>::as_str(&slice),
@@ -1377,7 +1379,9 @@ mod proptests {
                         ..proptest::test_runner::Config::default()
                     })]
                     #[test]
-                    fn matches_inherent_string_as_str(s in ".*") {
+                    fn matches_inherent_string_as_str(
+                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                    ) {
                         proptest::prop_assert_eq!(<String as StrCarrier>::as_str(&s), s.as_str());
                     }
                 }
@@ -1400,7 +1404,9 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn matches_source_slice_for_boxed_str(s in ".*") {
+                        fn matches_source_slice_for_boxed_str(
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                        ) {
                             let boxed: Box<core::primitive::str> = s.clone().into_boxed_str();
                             proptest::prop_assert_eq!(
                                 <Box<core::primitive::str> as StrCarrier>::as_str(&boxed),
@@ -1428,7 +1434,9 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn matches_source_slice_for_borrowed_and_owned_cow(s in ".*") {
+                        fn matches_source_slice_for_borrowed_and_owned_cow(
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                        ) {
                             let borrowed: Cow<'_, core::primitive::str> = Cow::Borrowed(s.as_str());
                             let owned: Cow<'_, core::primitive::str> = Cow::Owned(s.clone());
                             proptest::prop_assert_eq!(
@@ -1466,7 +1474,9 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn agrees_with_inner_predicate_across_carriers(s in ".*") {
+                        fn agrees_with_inner_predicate_across_carriers(
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                        ) {
                             let expected = NonEmpty::check(&s);
                             let slice = s.as_str();
                             let boxed: Box<str> = s.clone().into_boxed_str();
@@ -1536,7 +1546,7 @@ mod proptests {
                         })]
                         #[test]
                         fn agrees_with_unicode_scalar_count_and_boundaries(
-                            s in ".*",
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
                             ch in proptest::prelude::any::<char>(),
                         ) {
                             let count = s.chars().count();
@@ -1616,7 +1626,7 @@ mod proptests {
                         })]
                         #[test]
                         fn agrees_with_utf8_byte_length_and_boundaries(
-                            s in ".*",
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
                             byte in b'a'..=b'z',
                         ) {
                             let len = s.len();
@@ -1667,7 +1677,7 @@ mod proptests {
                         })]
                         #[test]
                         fn accepts_exact_either_length_and_rejects_others(
-                            s in ".*",
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
                             byte in b'a'..=b'z',
                         ) {
                             let len = s.len();
@@ -1737,7 +1747,10 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn agrees_with_is_empty(s in ".*", ch in proptest::prelude::any::<char>()) {
+                        fn agrees_with_is_empty(
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                            ch in proptest::prelude::any::<char>(),
+                        ) {
                             let expected = if s.is_empty() { Err(EmptyError) } else { Ok(()) };
                             proptest::prop_assert_eq!(NonEmpty::check(&s), expected);
                             proptest::prop_assert_eq!(NonEmpty::check(""), Err(EmptyError));
@@ -2158,10 +2171,11 @@ mod proptests {
                         })]
                         #[test]
                         fn matches_first_failing_char_index_oracle(
-                            s in ".*",
-                            prefix in "[0-9]{0,6}",
+                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                            prefix in proptest::string::string_regex("[0-9]{0,6}")
+                                .expect("valid pattern"),
                             bad in b'a'..=b'z',
-                            suffix in ".*",
+                            suffix in proptest::string::string_regex(".*").expect("valid pattern"),
                         ) {
                             let expected = s
                                 .char_indices()
@@ -2226,7 +2240,10 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn agrees_with_str_trim_len(s in "[ a-z\t\u{000B}\u{00A0}]{0,8}") {
+                        fn agrees_with_str_trim_len(
+                            s in proptest::string::string_regex("[ a-z\t\u{000B}\u{00A0}]{0,8}")
+                                .expect("valid pattern"),
+                        ) {
                             let expected = if s.trim().len() == s.len() {
                                 Ok(())
                             } else {
@@ -2255,7 +2272,10 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn agrees_with_str_trim_ascii_len(s in "[ a-z\t\u{000B}\u{00A0}]{0,8}") {
+                        fn agrees_with_str_trim_ascii_len(
+                            s in proptest::string::string_regex("[ a-z\t\u{000B}\u{00A0}]{0,8}")
+                                .expect("valid pattern"),
+                        ) {
                             let expected = if s.trim_ascii().len() == s.len() {
                                 Ok(())
                             } else {
@@ -2284,7 +2304,10 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn rejects_iff_any_ascii_lowercase_present(s in "[a-zA-Z0-9é]{0,8}") {
+                        fn rejects_iff_any_ascii_lowercase_present(
+                            s in proptest::string::string_regex("[a-zA-Z0-9é]{0,8}")
+                                .expect("valid pattern"),
+                        ) {
                             let expected = if s.bytes().any(|b| b.is_ascii_lowercase()) {
                                 Err(NotNormalizedError)
                             } else {
@@ -2313,7 +2336,10 @@ mod proptests {
                             ..proptest::test_runner::Config::default()
                         })]
                         #[test]
-                        fn rejects_iff_any_ascii_uppercase_present(s in "[a-zA-Z0-9É]{0,8}") {
+                        fn rejects_iff_any_ascii_uppercase_present(
+                            s in proptest::string::string_regex("[a-zA-Z0-9É]{0,8}")
+                                .expect("valid pattern"),
+                        ) {
                             let expected = if s.bytes().any(|b| b.is_ascii_uppercase()) {
                                 Err(NotNormalizedError)
                             } else {
