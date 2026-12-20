@@ -5025,7 +5025,10 @@ mod tests {
     }
 
     mod duration_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::duration_domain_strategy;
         use super::super::test_support::{DurDom, SubsecDurDom};
@@ -5033,28 +5036,35 @@ mod tests {
 
         #[test]
         fn generates_admissible_durations_within_nanos_range() {
-            let cfg = || Config {
+            let mut runner = TestRunner::new(Config {
                 cases: 32,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // This seed reaches all five boundary targets in both domains.
+                rng_seed: RngSeed::Fixed(13),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
-            };
-            TestRunner::new(cfg())
-                .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
-                    let ns = d.as_inner().as_nanos();
-                    assert!((1_000_000..=5_000_000_000).contains(&ns));
-                    Ok(())
+            });
+            let durations = (
+                duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000),
+                duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999),
+            );
+            let (wide, subsecond): (BTreeSet<_>, BTreeSet<_>) = (0..runner.config().cases)
+                .map(|_| {
+                    let (a, b) = durations.new_tree(&mut runner).unwrap().current();
+                    (a.as_inner().as_nanos(), b.as_inner().as_nanos())
                 })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999), |d| {
-                    let ns = d.as_inner().as_nanos();
-                    assert!((1_000_000..=999_999_999).contains(&ns));
-                    Ok(())
-                })
-                .unwrap();
-            let mut runner = TestRunner::new(cfg());
+                .unzip();
+            for (draws, hi, mid) in
+                [(wide, 5_000_000_000, 2_500_500_000), (subsecond, 999_999_999, 500_499_999)]
+            {
+                assert_eq!(draws.first(), Some(&1_000_000));
+                assert_eq!(draws.last(), Some(&hi));
+                for target in [1_000_001, mid, hi - 1] {
+                    assert!(draws.contains(&target), "missing {target} ns");
+                }
+            }
             let beyond = crate::primitive::DURATION_MAX_NANOS + 1;
             assert!(
                 proptest::strategy::Strategy::new_tree(
@@ -7947,35 +7957,36 @@ mod proptests {
         use crate::kernel::DomainType;
 
         proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+            #![proptest_config(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
+                ..Config::default()
             })]
 
             #[test]
-            fn samples_satisfy_duration_bounds(cases in 2_u32..=6_u32) {
-                let cfg = || Config {
-                    cases,
+            fn samples_satisfy_duration_bounds(
+                samples in proptest::collection::vec((
+                    duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000),
+                    duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999),
+                ), 2..=6),
+            ) {
+                let hi = samples[0].1.as_inner().as_nanos();
+                for (wide, subsecond) in samples {
+                    prop_assert!((1_000_000..=5_000_000_000).contains(&wide.as_inner().as_nanos()));
+                    prop_assert!((1_000_000..=999_999_999).contains(&subsecond.as_inner().as_nanos()));
+                }
+                // Both endpoints fit the wider domain, but their order is inverted.
+                let mut runner = TestRunner::new(Config {
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                };
-                TestRunner::new(cfg())
-                    .run(&duration_domain_strategy::<DurDom>(1_000_000, 5_000_000_000), |d| {
-                        let ns = d.as_inner().as_nanos();
-                        prop_assert!((1_000_000..=5_000_000_000).contains(&ns));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&duration_domain_strategy::<SubsecDurDom>(1_000_000, 999_999_999), |d| {
-                        let ns = d.as_inner().as_nanos();
-                        prop_assert!((1_000_000..=999_999_999).contains(&ns));
-                        Ok(())
-                    })
-                    .unwrap();
+                });
+                let inverted = duration_domain_strategy::<DurDom>(hi + 1, hi);
+                let error = inverted.new_tree(&mut runner).err();
+                prop_assert_eq!(error, Some("empty duration interval".into()));
             }
         }
     }
