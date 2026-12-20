@@ -1708,6 +1708,10 @@ mod tests {
 
 #[cfg(test)]
 mod proptests {
+    fn path_segment() -> impl proptest::strategy::Strategy<Value = String> {
+        proptest::string::string_regex("[a-z]{1,8}").expect("valid pattern")
+    }
+
     mod fuzz_target_selection {
         mod parse {
             use proptest::prelude::*;
@@ -1724,7 +1728,8 @@ mod proptests {
                 #[test]
                 fn roundtrips_all_targets_and_rejects_unknown_names(
                     target in any::<FuzzTarget>(),
-                    bogus in "unknown_[a-z0-9]{1,12}",
+                    bogus in proptest::string::string_regex("unknown_[a-z0-9]{1,12}")
+                        .expect("valid pattern"),
                 ) {
                     prop_assert_eq!(FuzzTargetSelection::parse("all"), Ok(FuzzTargetSelection::All));
                     prop_assert_eq!(
@@ -1754,7 +1759,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_two_cargo_checks_for_any_repo_root(seg in "[a-z]{1,8}") {
+            fn runs_two_cargo_checks_for_any_repo_root(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 check(&root, &mut r).unwrap();
@@ -1786,7 +1791,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_two_fmt_checks_for_any_repo_root(seg in "[a-z]{1,8}") {
+            fn runs_two_fmt_checks_for_any_repo_root(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 fmt_check(&root, &mut r).unwrap();
@@ -1817,7 +1822,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_three_clippy_checks_and_propagates_step_failures(seg in "[a-z]{1,8}") {
+            fn runs_three_clippy_checks_and_propagates_step_failures(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 lint(&root, &mut r).unwrap();
@@ -1850,7 +1855,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_three_test_steps_for_both_scopes(seg in "[a-z]{1,8}") {
+            fn runs_three_test_steps_for_both_scopes(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 for scope in [TestScope::Full, TestScope::SkipUi] {
                     let mut r = FakeRunner::default();
@@ -1885,7 +1890,7 @@ mod proptests {
             })]
 
             #[test]
-            fn invokes_compile_fail_for_any_root(seg in "[a-z]{1,8}") {
+            fn invokes_compile_fail_for_any_root(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 ui_tests(&root, &mut r).unwrap();
@@ -1960,7 +1965,7 @@ mod proptests {
             })]
 
             #[test]
-            fn denies_warnings_for_any_root(seg in "[a-z]{1,8}") {
+            fn denies_warnings_for_any_root(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 doc_build(&root, &mut r).unwrap();
@@ -2089,7 +2094,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_all_three_verus_invocations(seg in "[a-z]{1,8}") {
+            fn runs_all_three_verus_invocations(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 verus(&root, &mut r).unwrap();
@@ -2118,7 +2123,7 @@ mod proptests {
             })]
 
             #[test]
-            fn checks_both_plain_consumers_and_zero_vstd(seg in "[a-z]{1,8}") {
+            fn checks_both_plain_consumers_and_zero_vstd(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 plain_consumers(&root, &mut r).unwrap();
@@ -2184,7 +2189,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_all_consumer_checks(seg in "[a-z]{1,8}") {
+            fn runs_all_consumer_checks(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 consumers(&root, &mut r).unwrap();
@@ -2226,7 +2231,7 @@ mod proptests {
             })]
 
             #[test]
-            fn invokes_cargo_deny(seg in "[a-z]{1,8}") {
+            fn invokes_cargo_deny(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 deny(&root, &mut r).unwrap();
@@ -2255,7 +2260,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_msrv_toolchain(seg in "[a-z]{1,8}") {
+            fn runs_msrv_toolchain(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 msrv(&root, &mut r).unwrap();
@@ -2284,7 +2289,7 @@ mod proptests {
             })]
 
             #[test]
-            fn checks_all_feature_slices(seg in "[a-z]{1,8}") {
+            fn checks_all_feature_slices(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 feature_matrix(&root, &mut r).unwrap();
@@ -2315,7 +2320,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_kani_on_verin_core(seg in "[a-z]{1,8}") {
+            fn runs_kani_on_verin_core(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 kani(&root, &mut r).unwrap();
@@ -2343,7 +2348,7 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_clippy_and_tests_for_skill_diff(seg in "[a-z]{1,8}") {
+            fn runs_clippy_and_tests_for_skill_diff(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 skill_diff(&root, &mut r).unwrap();
@@ -2621,7 +2626,7 @@ mod proptests {
             })]
 
             #[test]
-            fn delegates_and_propagates_errors(seg in "[a-z]{1,8}") {
+            fn delegates_and_propagates_errors(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 r.push_status(Err("cov".to_owned()));
