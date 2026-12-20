@@ -1313,31 +1313,57 @@ vstd::prelude::verus! {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod const_ctor {
+        pub(super) mod i128 {
+            pub(super) mod try_from_i128 {
+                use crate::kernel::ConstCtor;
+
+                #[test]
+                fn preserves_zero_and_both_extremes() {
+                    assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MIN), Some(i128::MIN));
+                    assert_eq!(ConstCtor::<i128>::try_from_i128(0), Some(0));
+                    assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MAX), Some(i128::MAX));
+                }
+            }
+        }
+
+        pub(super) mod core {
+            pub(super) mod num {
+                pub(super) mod non_zero_i128 {
+                    pub(super) mod try_from_i128 {
+                        use core::num::NonZeroI128;
+
+                        use crate::kernel::ConstCtor;
+
+                        #[test]
+                        fn rejects_zero_and_preserves_both_extremes() {
+                            assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
+                            assert_eq!(
+                                ConstCtor::<NonZeroI128>::try_from_i128(i128::MIN)
+                                    .map(NonZeroI128::get),
+                                Some(i128::MIN)
+                            );
+                            assert_eq!(
+                                ConstCtor::<NonZeroI128>::try_from_i128(i128::MAX)
+                                    .map(NonZeroI128::get),
+                                Some(i128::MAX)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         pub(super) mod try_from_i128 {
             use core::num::{
-                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
-                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroIsize, NonZeroU8, NonZeroU16,
+                NonZeroU32, NonZeroU64, NonZeroUsize,
             };
 
             use super::super::super::ConstCtor;
 
             #[test]
             #[allow(clippy::cast_lossless)]
-            fn converts_in_range_and_rejects_out_of_range_and_zero_for_all_carriers() {
-                assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MIN), Some(i128::MIN));
-                assert_eq!(ConstCtor::<i128>::try_from_i128(0), Some(0));
-                assert_eq!(ConstCtor::<i128>::try_from_i128(i128::MAX), Some(i128::MAX));
-
-                assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
-                assert_eq!(
-                    ConstCtor::<NonZeroI128>::try_from_i128(i128::MIN).map(NonZeroI128::get),
-                    Some(i128::MIN)
-                );
-                assert_eq!(
-                    ConstCtor::<NonZeroI128>::try_from_i128(i128::MAX).map(NonZeroI128::get),
-                    Some(i128::MAX)
-                );
-
+            fn converts_in_range_and_rejects_out_of_range_and_zero_for_generated_carriers() {
                 macro_rules! check_int {
                     ($ty:ty) => {{
                         let min = <$ty>::MIN as i128;
@@ -1577,10 +1603,66 @@ mod tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
     mod const_ctor {
+        pub(super) mod i128 {
+            pub(super) mod try_from_i128 {
+                use proptest::prelude::*;
+
+                use crate::kernel::ConstCtor;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn preserves_every_input(raw in any::<i128>()) {
+                        prop_assert_eq!(ConstCtor::<i128>::try_from_i128(raw), Some(raw));
+                    }
+                }
+            }
+        }
+
+        pub(super) mod core {
+            pub(super) mod num {
+                pub(super) mod non_zero_i128 {
+                    pub(super) mod try_from_i128 {
+                        use core::num::NonZeroI128;
+                        use proptest::prelude::*;
+
+                        use crate::kernel::ConstCtor;
+
+                        #[test]
+                        fn matches_nonzero_construction() {
+                            use proptest::test_runner::{Config, TestRunner};
+
+                            assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
+                            TestRunner::new(Config {
+                                cases: 32,
+                                max_local_rejects: 0,
+                                max_global_rejects: 0,
+                                failure_persistence: None,
+                                ..Config::default()
+                            })
+                            .run(&any::<i128>(), |raw| {
+                                prop_assert_eq!(
+                                    ConstCtor::<NonZeroI128>::try_from_i128(raw),
+                                    NonZeroI128::new(raw)
+                                );
+                                Ok(())
+                            })
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+        }
+
         pub(super) mod try_from_i128 {
             use core::num::{
-                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
-                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroIsize, NonZeroU8, NonZeroU16,
+                NonZeroU32, NonZeroU64, NonZeroUsize,
             };
 
             use proptest::prelude::*;
@@ -1596,18 +1678,11 @@ mod proptests {
 
                 #[test]
                 #[allow(clippy::cast_lossless)]
-                fn matches_try_from_and_nonzero_semantics_across_all_carriers(
+                fn matches_try_from_and_nonzero_semantics_across_generated_carriers(
                     raw in any::<i128>(),
                     small_i8 in any::<i8>(),
                     small_u8 in any::<u8>(),
                 ) {
-                    prop_assert_eq!(ConstCtor::<i128>::try_from_i128(raw), Some(raw));
-                    prop_assert_eq!(
-                        ConstCtor::<NonZeroI128>::try_from_i128(raw),
-                        NonZeroI128::new(raw)
-                    );
-                    prop_assert_eq!(ConstCtor::<NonZeroI128>::try_from_i128(0), None);
-
                     macro_rules! prop_int {
                         ($ty:ty, $sample:expr) => {{
                             let min = <$ty>::MIN as i128;
