@@ -1140,3 +1140,16 @@ proptest! {
         prop_assert_eq!(classify_serde_error(&err), SerdeErrorCause::InvalidType(expected));
     }
 }
+
+#[test]
+fn raw_fare_tier_wire_spellings() {
+    for (wire, reference, converted) in [
+        (r#""economy""#, verin_ref::FareTier::Economy, standalone::FareTier::Economy),
+        (r#""business""#, verin_ref::FareTier::Business, standalone::FareTier::Business),
+        (r#""first""#, verin_ref::FareTier::First, standalone::FareTier::First),
+    ] {
+        assert_eq!(serde_json::from_str::<verin_ref::FareTier>(wire).unwrap(), reference);
+        assert_eq!(serde_json::from_str::<standalone::FareTier>(wire).unwrap(), converted);
+        assert_raw_json_equiv(wire);
+    }
+}
