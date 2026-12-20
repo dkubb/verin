@@ -1120,6 +1120,247 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     assert_eq!(shrunk_map.as_inner().values().copied().next(), Some(0));
 }
 
+#[verin::model]
+#[verin::check(OrderBad, "start must be <= mid", Self::start_le_mid)]
+#[verin::check(CapBad, "mid + end must be <= 15", Self::sum_within_cap)]
+#[derive(Debug, PartialEq, Eq)]
+struct ThreeStage {
+    #[verin(1..=10)]
+    start: u8,
+    #[verin(1..=10)]
+    mid: u8,
+    #[verin(1..=10)]
+    end: u8,
+}
+impl ThreeStage {
+    fn start_le_mid(&self) -> bool {
+        self.start <= self.mid
+    }
+    fn sum_within_cap(&self) -> bool {
+        u16::from(self.mid) + u16::from(self.end) <= 15
+    }
+}
+
+mod capped_model_reports {
+    use std::cell::Cell;
+    use std::fmt::Debug;
+
+    use verin::RangeError::{AboveMax, BelowMin};
+
+    use super::{ThreeStage, ThreeStageError};
+
+    fn assert_report<T: Debug + PartialEq, E: Debug + PartialEq>(
+        result: Result<T, verin::ValidationReport<E>>,
+        fields: &T,
+        failures: &[E],
+        cap: usize,
+    ) {
+        if failures.is_empty() {
+            assert_eq!(&result.unwrap(), fields);
+        } else {
+            let report = result.unwrap_err();
+            let retained = failures.len().min(cap.max(1));
+            assert_eq!(report.errors(), &failures[..retained], "{fields:?}, cap {cap}");
+            assert_eq!(report.is_truncated(), retained < failures.len(), "{fields:?}, cap {cap}");
+        }
+    }
+
+    #[test]
+    fn self_checks_keep_callers_limit_after_field_validation() {
+        for start in 1..=10 {
+            for mid in 1..=10 {
+                for end in 1..=10 {
+                    let mut failures = Vec::new();
+                    if start > mid {
+                        failures.push(ThreeStageError::OrderBad);
+                    }
+                    if mid + end > 15 {
+                        failures.push(ThreeStageError::CapBad);
+                    }
+                    assert_eq!(
+                        ThreeStage::try_new(start, mid, end).err().as_ref(),
+                        failures.first()
+                    );
+                    for cap in 0..=3 {
+                        assert_report(
+                            ThreeStage::try_new_all_capped(cap, start, mid, end)
+                                .map(ThreeStage::into_parts),
+                            &(start, mid, end),
+                            &failures,
+                            cap,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn record(passed: bool) -> bool {
+        CALLS.set(CALLS.get() + 1);
+        passed
+    }
+
+    const ORDER: fn(&u8, &u8) -> bool = |lo, hi| record(lo <= hi);
+    const SUM: fn(&u8, &u8) -> bool = |lo, hi| record(u16::from(*lo) + u16::from(*hi) <= 15);
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Order, "order", exec = ORDER)]
+    #[verin::check(Sum, "sum", exec = SUM)]
+    struct Borrowed {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Order, "order", exec = ORDER, spec = spec_order)]
+    #[verin::check(Sum, "sum", exec = SUM, spec = spec_sum)]
+    struct WithSpec {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Order, "order", exec = ORDER)]
+    #[verin::check(Sum, "sum", Self::sum)]
+    struct Mixed {
+        #[verin(1..=10)]
+        lo: u8,
+        #[verin(1..=10)]
+        hi: u8,
+    }
+
+    impl Mixed {
+        fn sum(&self) -> bool {
+            SUM(&self.lo, &self.hi)
+        }
+    }
+
+    fn field_error(value: u8) -> Option<verin::RangeError<u8>> {
+        match value {
+            0 => Some(BelowMin { value }),
+            1..=10 => None,
+            _ => Some(AboveMax { value }),
+        }
+    }
+
+    macro_rules! check_phases {
+        ($test:ident, $model:ident, $error:ident) => {
+            #[test]
+            fn $test() {
+                for lo in 0..=11 {
+                    for hi in 0..=11 {
+                        let mut failures = Vec::new();
+                        failures.extend(field_error(lo).map($error::Lo));
+                        failures.extend(field_error(hi).map($error::Hi));
+                        let fields_valid = failures.is_empty();
+                        if fields_valid {
+                            if lo > hi {
+                                failures.push($error::Order);
+                            }
+                            if lo + hi > 15 {
+                                failures.push($error::Sum);
+                            }
+                        }
+                        CALLS.set(0);
+                        assert_eq!($model::try_new(lo, hi).err().as_ref(), failures.first());
+                        let fast_calls = if lo > hi { 1 } else { 2 };
+                        assert_eq!(CALLS.get(), if fields_valid { fast_calls } else { 0 });
+
+                        for cap in [0, 1, 2, 3, usize::MAX] {
+                            CALLS.set(0);
+                            let result = $model::try_new_all_capped(cap, lo, hi);
+                            assert_eq!(
+                                CALLS.get(),
+                                if fields_valid { 2 } else { 0 },
+                                "{lo}, {hi}, cap {cap}"
+                            );
+                            assert_report(
+                                result.map($model::into_parts),
+                                &(lo, hi),
+                                &failures,
+                                cap,
+                            );
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    check_phases!(borrowed_checks_require_valid_fields, Borrowed, BorrowedError);
+    check_phases!(checks_with_specs_require_valid_fields, WithSpec, WithSpecError);
+    check_phases!(mixed_checks_require_valid_fields, Mixed, MixedError);
+
+    // Each rule's ordinal is its threshold. The two models exercise the original
+    // collector and the fresh collector created after field validation.
+    macro_rules! thresholds {
+        ($($rule:ident),+ $(,)?) => {
+            #[repr(u8)]
+            enum Rule { $($rule),+ }
+
+            #[verin::model(no_proptest)]
+            $(#[verin::check($rule, "threshold", exec = |n: &u8| record(*n > Rule::$rule as u8))])*
+            struct Direct {
+                passes: u8,
+            }
+
+            #[verin::model(no_proptest)]
+            $(#[verin::check($rule, "threshold", |m: &Self| record(m.passes > Rule::$rule as u8))])*
+            struct Checked {
+                #[verin(0..=65)]
+                passes: u8,
+            }
+
+            const DIRECT: [DirectError; 65] = [$(DirectError::$rule),+];
+            const CHECKED: [CheckedError; 65] = [$(CheckedError::$rule),+];
+        };
+    }
+
+    thresholds! {
+        R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12,
+        R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25,
+        R26, R27, R28, R29, R30, R31, R32, R33, R34, R35, R36, R37, R38,
+        R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51,
+        R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R63, R64,
+    }
+
+    macro_rules! check_limits {
+        ($test:ident, $model:ident, $rules:ident) => {
+            #[test]
+            fn $test() {
+                for passes in [0, 1, 2, 65] {
+                    let failures = &$rules[usize::from(passes)..];
+                    CALLS.set(0);
+                    assert_eq!($model::try_new(passes).err().as_ref(), failures.first());
+                    assert_eq!(CALLS.get(), (usize::from(passes) + 1).min(65));
+
+                    CALLS.set(0);
+                    let default = $model::try_new_all(passes).map($model::into_parts);
+                    assert_eq!(CALLS.get(), 65);
+                    assert_report(default, &passes, failures, 64);
+                    for cap in [0, 1, 63, 64, 65, 66, usize::MAX] {
+                        CALLS.set(0);
+                        let result = $model::try_new_all_capped(cap, passes);
+                        assert_eq!(CALLS.get(), 65);
+                        assert_report(result.map($model::into_parts), &passes, failures, cap);
+                    }
+                }
+            }
+        };
+    }
+
+    check_limits!(direct_checks_can_exceed_default_limit, Direct, DIRECT);
+    check_limits!(post_field_checks_can_exceed_default_limit, Checked, CHECKED);
+}
+
 #[test]
 #[allow(clippy::too_many_lines, clippy::items_after_statements)]
 fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
@@ -1145,27 +1386,6 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
 
     // 2. Multi-field + multi-check model: distinct field labels, distinct second check message,
     //    and fail-fast order matching report head for both fields and cross-field checks.
-    #[verin::model]
-    #[verin::check(OrderBad, "start must be <= mid", Self::start_le_mid)]
-    #[verin::check(CapBad, "mid + end must be <= 15", Self::sum_within_cap)]
-    #[derive(Debug, PartialEq, Eq)]
-    struct ThreeStage {
-        #[verin(1..=10)]
-        start: u8,
-        #[verin(1..=10)]
-        mid: u8,
-        #[verin(1..=10)]
-        end: u8,
-    }
-    impl ThreeStage {
-        fn start_le_mid(&self) -> bool {
-            self.start <= self.mid
-        }
-        fn sum_within_cap(&self) -> bool {
-            u16::from(self.mid) + u16::from(self.end) <= 15
-        }
-    }
-
     // Isolated field errors carry their own field labels.
     let e_start = ThreeStage::try_new(0, 5, 5).unwrap_err();
     let e_mid = ThreeStage::try_new(5, 0, 5).unwrap_err();
@@ -1216,6 +1436,9 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
     assert_eq!(rep_checks.errors().len(), 2);
     assert_eq!(rep_checks.errors()[0].to_string(), "start must be <= mid");
     assert_eq!(rep_checks.errors()[1].to_string(), "mid + end must be <= 15");
+    let first = ThreeStage::try_new_all_capped(1, 9, 8, 9).unwrap_err();
+    assert_eq!(first.errors(), &[ThreeStageError::OrderBad]);
+    assert!(first.is_truncated());
 
     // 3. Generated scalar, text, and collection formatters report exact values/indices/offsets.
     #[verin::domain(chars(2..=4), each_char(ascii_lowercase))]
