@@ -1329,6 +1329,10 @@ mod proptests {
 
     mod system_runner {
         mod command_runner {
+            fn command_input() -> impl proptest::strategy::Strategy<Value = String> {
+                proptest::string::string_regex("[a-z0-9]{1,12}").expect("valid pattern")
+            }
+
             mod read_env {
                 use proptest::prelude::*;
 
@@ -1368,7 +1372,7 @@ mod proptests {
 
                     #[test]
                     fn honors_env_unset_stdin_cwd_exit_code_and_spawn_errors(
-                        val in "[a-z0-9]{1,12}",
+                        val in super::command_input(),
                     ) {
                         let mut runner = SystemRunner;
                         let sh = Program::Custom(
@@ -1432,7 +1436,7 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn captures_stdout_stderr_and_spawn_errors(val in "[a-z0-9]{1,12}") {
+                    fn captures_stdout_stderr_and_spawn_errors(val in super::command_input()) {
                         let mut runner = SystemRunner;
                         let sh = Program::Custom(
                             ExecutablePath::try_new("/bin/sh".to_owned()).unwrap(),
@@ -1477,7 +1481,7 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn pipes_stdin_and_combines_failure_streams(payload in "[a-z0-9]{1,12}") {
+                    fn pipes_stdin_and_combines_failure_streams(payload in super::command_input()) {
                         let mut runner = SystemRunner;
                         let sh = Program::Custom(
                             ExecutablePath::try_new("/bin/sh".to_owned()).unwrap(),
@@ -1589,8 +1593,9 @@ mod proptests {
                 #[test]
                 fn accepts_safe_ascii_names_and_rejects_slash_containing_names(
                     good in any::<TempEntryName>(),
-                    stem in "[a-zA-Z0-9]{1,8}",
-                    ext in "[a-z0-9]{1,8}",
+                    stem in proptest::string::string_regex("[a-zA-Z0-9]{1,8}")
+                        .expect("valid pattern"),
+                    ext in proptest::string::string_regex("[a-z0-9]{1,8}").expect("valid pattern"),
                 ) {
                     prop_assert_eq!(TempEntryName::try_new(good.as_inner().clone()).unwrap(), good);
                     let bad = format!("{stem}/{ext}");
