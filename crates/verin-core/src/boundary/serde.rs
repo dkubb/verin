@@ -2380,13 +2380,9 @@ impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLab
                     }
 
                     fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                        match v {
-                            b"Ok" => Ok(ResultVariant::Ok),
-                            b"Err" => Ok(ResultVariant::Err),
-                            _ => {
-                                let s = core::str::from_utf8(v).unwrap_or("\u{fffd}");
-                                Err(de::Error::unknown_variant(s, &["Ok", "Err"]))
-                            }
+                        match core::str::from_utf8(v) {
+                            Ok(name) => self.visit_str(name),
+                            Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
                         }
                     }
                 }
@@ -5045,6 +5041,82 @@ mod tests {
         }
 
         #[test]
+        fn result_tags_distinguish_malformed_bytes_from_unknown_names() {
+            use core::fmt;
+            use serde::de::{Error, Expected, Unexpected, value::MapAccessDeserializer};
+
+            #[derive(Debug)]
+            struct RecordedTagErr {
+                text: String,
+                unexpected_bytes: Option<Vec<u8>>,
+            }
+
+            impl fmt::Display for RecordedTagErr {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str(&self.text)
+                }
+            }
+
+            impl core::error::Error for RecordedTagErr {}
+
+            impl Error for RecordedTagErr {
+                fn custom<T: fmt::Display>(msg: T) -> Self {
+                    Self { text: alloc::format!("{msg}"), unexpected_bytes: None }
+                }
+
+                fn invalid_value(unexp: Unexpected<'_>, exp: &dyn Expected) -> Self {
+                    let mut err =
+                        Self::custom(format_args!("invalid value: {unexp}, expected {exp}"));
+                    if let Unexpected::Bytes(raw) = unexp {
+                        err.unexpected_bytes = Some(raw.to_vec());
+                    }
+                    err
+                }
+            }
+
+            let decode_bytes_tag = |tag: &[u8]| {
+                let map = MapDeserializer::<_, RecordedTagErr>::new([(tag, 1_u8)].into_iter());
+                Result::<u8, u8>::deserialize_labeled(
+                    MapAccessDeserializer::new(map),
+                    FieldLabel::None,
+                )
+                .unwrap_err()
+            };
+
+            for malformed in [b"\xff".as_slice(), b"\xfe".as_slice()] {
+                let err = decode_bytes_tag(malformed);
+                assert_eq!(err.unexpected_bytes.as_deref(), Some(malformed));
+            }
+            assert_eq!(
+                alloc::format!("{}", decode_bytes_tag(b"Bad")),
+                "unknown variant `Bad`, expected `Ok` or `Err`"
+            );
+
+            // Non-byte invalid tag (out-of-range variant index) leaves unexpected_bytes empty.
+            let idx_map = MapDeserializer::<_, RecordedTagErr>::new([(2_u64, 1_u8)].into_iter());
+            let idx_err = Result::<u8, u8>::deserialize_labeled(
+                MapAccessDeserializer::new(idx_map),
+                FieldLabel::None,
+            )
+            .unwrap_err();
+            assert_eq!(idx_err.unexpected_bytes, None);
+
+            let decode_raw = |raw: &[u8]| {
+                Result::<u8, u8>::deserialize_labeled(
+                    RawEnumDe(TagKind::Bytes(raw), 1),
+                    FieldLabel::None,
+                )
+                .unwrap_err()
+                .0
+            };
+            assert_eq!(decode_raw(b"\xff"), "invalid value: byte array, expected `Ok` or `Err`");
+            assert_eq!(
+                decode_raw("\u{fffd}".as_bytes()),
+                "unknown variant `\u{fffd}`, expected `Ok` or `Err`"
+            );
+        }
+
+        #[test]
         #[allow(clippy::too_many_lines)]
         fn threads_field_labels_across_containers_rules_and_dispatch() {
             type Pos = Refined<u8, AtLeast<1>>;
@@ -5677,20 +5749,6 @@ mod tests {
                 .unwrap_err()
                 .into_inner(),
                 7
-            );
-            assert!(
-                Result::<Pos, Pos>::deserialize_labeled(
-                    RawEnumDe(TagKind::Bytes(b"Bad"), 1),
-                    root,
-                )
-                .is_err()
-            );
-            assert!(
-                Result::<Pos, Pos>::deserialize_labeled(
-                    RawEnumDe(TagKind::Bytes(b"\xff"), 1),
-                    root,
-                )
-                .is_err()
             );
             assert!(
                 Result::<Pos, Pos>::deserialize_labeled(RawEnumDe(TagKind::WrongType, 1), root)
