@@ -1168,10 +1168,28 @@ mod tests {
 
         #[test]
         fn verifies_plain_and_no_std_consumers_and_enforces_zero_vstd() {
+            let names = ["plain_consumer", "no_std_consumer"];
+            let tree = |name: &str| CommandOutput {
+                success: true,
+                stdout: format!(
+                    "{name} v0.0.0 (/tmp/vstd-checkout/tests/{name})\n\
+                     verin v0.0.0 (/tmp/vstd-checkout)\n\
+                     vstd-helper v1.0.0\n"
+                ),
+                stderr: String::new(),
+            };
             let mut r = FakeRunner::default();
-            plain_consumers(Path::new("/repo"), &mut r).unwrap();
+            for name in names {
+                r.push_output(Ok(tree(name)));
+            }
+            plain_consumers(Path::new("/tmp/vstd-checkout"), &mut r).unwrap();
             assert_eq!(r.status_calls.len(), 6);
             assert_eq!(r.output_calls.len(), 2);
+            for (call, name) in r.output_calls.iter().zip(names) {
+                let manifest = format!("tests/{name}/Cargo.toml");
+                assert_eq!(call.program, "cargo");
+                assert_eq!(call.args, ["tree", "--prefix", "none", "--manifest-path", &manifest]);
+            }
 
             // Propagates failures across every status call.
             for step in 0..6 {
@@ -1183,7 +1201,7 @@ mod tests {
                 assert_eq!(plain_consumers(Path::new("/repo"), &mut fail).unwrap_err(), "pc");
             }
 
-            // Rejects cargo tree spawn err, non-zero exit, and vstd leakage.
+            // Rejects cargo tree spawn err, non-zero exit, and vstd leakage in either consumer.
             let mut spawn = FakeRunner::default();
             spawn.push_output(Err("tree".to_owned()));
             assert_eq!(plain_consumers(Path::new("/repo"), &mut spawn).unwrap_err(), "tree");
@@ -1200,34 +1218,18 @@ mod tests {
                     .contains("cargo tree")
             );
 
-            let mut vstd_dir = FakeRunner::default();
-            vstd_dir.push_output(Ok(CommandOutput {
-                success: true,
-                stdout: "plain_consumer v0.0.0 (/tmp/vstd-checkout/tests/plain_consumer)\nverin v0.0.0 (/tmp/vstd-checkout)\n".to_owned(),
-                stderr: String::new(),
-            }));
-            vstd_dir.push_output(Ok(CommandOutput {
-                success: true,
-                stdout: "no_std_consumer v0.0.0 (/tmp/vstd-checkout/tests/no_std_consumer)\n"
-                    .to_owned(),
-                stderr: String::new(),
-            }));
-            plain_consumers(Path::new("/tmp/vstd-checkout"), &mut vstd_dir).unwrap();
-
-            let mut vstd_leak = FakeRunner::default();
-            vstd_leak.push_output(Ok(CommandOutput {
-                success: true,
-                stdout: "ok".to_owned(),
-                stderr: String::new(),
-            }));
-            vstd_leak.push_output(Ok(CommandOutput {
-                success: true,
-                stdout: "vstd v0.0.0".to_owned(),
-                stderr: String::new(),
-            }));
-            assert!(
-                plain_consumers(Path::new("/repo"), &mut vstd_leak).unwrap_err().contains("vstd")
-            );
+            for affected in names {
+                let mut leak = FakeRunner::default();
+                for name in names {
+                    let mut out = tree(name);
+                    if name == affected {
+                        out.stdout.push_str("vstd v0.0.0\n");
+                    }
+                    leak.push_output(Ok(out));
+                }
+                let err = plain_consumers(Path::new("/tmp/vstd-checkout"), &mut leak).unwrap_err();
+                assert_eq!(err, format!("ERROR: {affected} pulled vstd into its dependency tree"));
+            }
         }
     }
 
