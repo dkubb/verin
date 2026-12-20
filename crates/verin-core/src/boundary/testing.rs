@@ -5705,7 +5705,10 @@ mod tests {
 
     #[cfg(feature = "url")]
     mod http_url_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::http_url_strategy;
         use super::super::test_support::UrlDom;
@@ -5713,15 +5716,39 @@ mod tests {
 
         #[test]
         fn generates_valid_http_and_https_urls() {
-            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
-                .run(&http_url_strategy::<UrlDom>(), |u| {
-                    let scheme = u.as_inner().scheme();
-                    assert!(matches!(scheme, "http" | "https"));
-                    assert!(u.as_inner().host_str().is_some());
-                    Ok(())
-                })
-                .unwrap();
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Covers both path shapes for every scheme and host in 20 draws.
+                rng_seed: RngSeed::Fixed(52),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strategy = http_url_strategy::<UrlDom>();
+            let urls = core::array::from_fn::<_, 20, _>(|_| {
+                strategy.new_tree(&mut runner).unwrap().current().into_inner()
+            });
+
+            let mut origins = BTreeSet::new();
+            let mut depths = BTreeSet::new();
+            let mut lengths = BTreeSet::new();
+            for url in &urls {
+                assert!(matches!(url.scheme(), "http" | "https"));
+                // Empty paths and explicit slashes both parse as the root.
+                origins.insert((url.scheme(), url.host_str().unwrap(), url.path() == "/"));
+                let segments = url.path_segments().unwrap().filter(|part| !part.is_empty());
+                depths.insert(segments.clone().count());
+                lengths.extend(segments.map(str::len));
+            }
+            for scheme in ["http", "https"] {
+                for host in ["a.io", "example.com", "api.service-1.example.org"] {
+                    assert!(origins.contains(&(scheme, host, true)));
+                    assert!(origins.contains(&(scheme, host, false)));
+                }
+            }
+            assert!((1..=3).all(|depth| depths.contains(&depth)));
+            assert!((1..=8).all(|len| lengths.contains(&len)));
         }
     }
 
@@ -8579,7 +8606,6 @@ mod proptests {
     #[cfg(feature = "url")]
     mod http_url_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::http_url_strategy;
         use super::super::test_support::UrlDom;
@@ -8588,21 +8614,22 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_http_urls(cases in 2_u32..=6_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
-                    .run(&http_url_strategy::<UrlDom>(), |u| {
-                        let scheme = u.as_inner().scheme();
-                        prop_assert!(matches!(scheme, "http" | "https"));
-                        prop_assert!(u.as_inner().host_str().is_some());
-                        Ok(())
-                    })
-                    .unwrap();
+            fn produces_admissible_http_urls(
+                urls in proptest::collection::vec(http_url_strategy::<UrlDom>(), 2..=6),
+            ) {
+                urls.into_iter().try_for_each(|u| {
+                    let url = u.as_inner();
+                    prop_assert!(["http", "https"].contains(&url.scheme()));
+                    prop_assert!(url.host_str().is_some());
+                    Ok(())
+                })?;
             }
         }
     }
