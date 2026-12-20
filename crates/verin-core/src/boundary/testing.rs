@@ -4176,7 +4176,8 @@ mod tests {
     }
 
     mod closed_set_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::closed_set_strategy;
         use super::super::test_support::TestTier;
@@ -4190,15 +4191,21 @@ mod tests {
             assert_eq!(TestTier::Pro.as_str(), "pro");
             let mut runner = TestRunner::new(Config {
                 cases: 16,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Draws both tiers within 16 samples.
+                rng_seed: RngSeed::Fixed(818_491),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
             });
-            runner
-                .run(&closed_set_strategy::<TestTier>(), |tier| {
-                    assert!(TestTier::members().contains(&tier));
-                    Ok(())
-                })
-                .unwrap();
+            let tiers = closed_set_strategy::<TestTier>();
+            let mut seen = [false; 2];
+            for _ in 0..runner.config().cases {
+                let tier = tiers.new_tree(&mut runner).unwrap().current();
+                seen[tier.index()] = true;
+            }
+            assert_eq!(seen, [true, true]);
         }
     }
 
@@ -7324,7 +7331,6 @@ mod proptests {
 
     mod closed_set_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::closed_set_strategy;
         use super::super::test_support::TestTier;
@@ -7333,21 +7339,19 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn sampled_values_belong_to_closed_set(cases in 1_u32..=4_u32) {
-                let mut runner = TestRunner::new(Config {
-                    cases,
-                    failure_persistence: None,
-                    ..Config::default()
-                });
-                runner.run(&closed_set_strategy::<TestTier>(), |tier| {
-                    prop_assert!(TestTier::members().contains(&tier));
-                    Ok(())
-                }).unwrap();
+            fn sampled_values_belong_to_closed_set(
+                tiers in proptest::collection::vec(closed_set_strategy::<TestTier>(), 1..=4),
+            ) {
+                for tier in tiers {
+                    prop_assert_eq!(TestTier::members().get(tier.index()), Some(&tier));
+                }
             }
         }
     }
