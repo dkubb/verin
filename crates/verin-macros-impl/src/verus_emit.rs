@@ -4464,60 +4464,68 @@ mod tests {
                 (syn::parse_quote!(pub(in self)), "spec fn"),
                 (syn::parse_quote!(), "spec fn"),
             ];
+            let call_pairs = [(false, false), (true, false), (false, true), (true, true)];
+            let tag_cb = quote!(SpanError::spec_err_tag);
+            let expected_cb = quote!(SpanError::spec_expected_err_tags);
             for (v, expected_spec_vis) in &all_vis {
-                for (collide_tag, collide_expected) in
-                    [(false, false), (true, false), (false, true), (true, true)]
-                {
-                    let mut matrix_checks = Vec::new();
-                    if collide_tag {
-                        matrix_checks.push(ModelVerusCheck {
-                            variant: &tag_v,
-                            exec_expr: &exec_expr,
-                            spec_expr: &spec_expr,
-                        });
+                let no_cb = &[(false, false)][..];
+                for (tag_variant, expected_variant, slice_range, cb_cases) in [
+                    (false, false, 0..1, no_cb),
+                    (true, false, 0..1, no_cb),
+                    (false, true, 1..2, no_cb),
+                    (false, false, 0..2, &call_pairs),
+                    (true, false, 0..2, &call_pairs),
+                    (false, true, 0..2, &call_pairs),
+                    (true, true, 0..2, &call_pairs),
+                ] {
+                    for &(tag_call, expected_call) in cb_cases {
+                        let matrix_checks = [
+                            ModelVerusCheck {
+                                variant: if tag_variant { &tag_v } else { &plain_v },
+                                exec_expr: if tag_call { &tag_cb } else { &exec_expr },
+                                spec_expr: &spec_expr,
+                            },
+                            ModelVerusCheck {
+                                variant: if expected_variant { &expected_v } else { &variant },
+                                exec_expr: &exec_expr,
+                                spec_expr: if expected_call { &expected_cb } else { &spec_expr },
+                            },
+                        ];
+                        let rendered = emit_model_verus(
+                            v,
+                            &name,
+                            &attrs_copy_clone,
+                            &colliding_clean,
+                            std::slice::from_ref(&colliding_ident),
+                            std::slice::from_ref(&usize_ty),
+                            &seal_ident,
+                            &err_name,
+                            &[],
+                            &matrix_checks[slice_range.clone()],
+                            &quote!(usize),
+                            &quote!(self.__verin_collector),
+                        )
+                        .to_string();
+                        let owner_body = |hdr: &str| {
+                            rendered.split("impl ").find_map(|seg| seg.strip_prefix(hdr))
+                        };
+                        let err_body = owner_body("SpanError {");
+                        let model_body = owner_body("Span {").unwrap();
+                        let expect_tag = !tag_variant && !tag_call;
+                        let expect_expected = !expected_variant && !expected_call;
+                        assert_eq!(err_body.is_some(), expect_tag || expect_expected);
+                        for (method, expected) in [
+                            ("spec_err_tag", expect_tag),
+                            ("spec_expected_err_tags", expect_expected),
+                        ] {
+                            let sig = format!("{expected_spec_vis} {method} (");
+                            assert_eq!(
+                                err_body.unwrap_or_default().matches(&sig).count(),
+                                usize::from(expected)
+                            );
+                            assert!(model_body.contains(&format!("spec fn __verin_{method} (")));
+                        }
                     }
-                    if collide_expected {
-                        matrix_checks.push(ModelVerusCheck {
-                            variant: &expected_v,
-                            exec_expr: &exec_expr,
-                            spec_expr: &spec_expr,
-                        });
-                    }
-                    if matrix_checks.is_empty() {
-                        matrix_checks.push(ModelVerusCheck {
-                            variant: &plain_v,
-                            exec_expr: &exec_expr,
-                            spec_expr: &spec_expr,
-                        });
-                    }
-                    let rendered = emit_model_verus(
-                        v,
-                        &name,
-                        &attrs_copy_clone,
-                        &colliding_clean,
-                        std::slice::from_ref(&colliding_ident),
-                        std::slice::from_ref(&usize_ty),
-                        &seal_ident,
-                        &err_name,
-                        &[],
-                        &matrix_checks,
-                        &quote!(usize),
-                        &quote!(self.__verin_collector),
-                    )
-                    .to_string();
-                    let expect_tag = !collide_tag;
-                    let expect_expected = !collide_expected;
-                    assert_eq!(rendered.contains("impl SpanError"), expect_tag || expect_expected);
-                    assert_eq!(
-                        rendered.contains(&format!("{expected_spec_vis} spec_err_tag")),
-                        expect_tag
-                    );
-                    assert_eq!(
-                        rendered.contains(&format!("{expected_spec_vis} spec_expected_err_tags")),
-                        expect_expected
-                    );
-                    assert!(rendered.contains("spec fn __verin_spec_err_tag"));
-                    assert!(rendered.contains("spec fn __verin_spec_expected_err_tags"));
                 }
             }
 
