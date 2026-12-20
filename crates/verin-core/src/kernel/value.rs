@@ -435,17 +435,12 @@ mod tests {
         mod clone {
             use super::*;
 
-            #[allow(clippy::module_inception)]
-            mod clone {
-                use super::*;
-
-                #[test]
-                #[allow(clippy::clone_on_copy)]
-                fn clones_copy_field_seal() {
-                    let a = CheckedModelSeal::<(u8,)>::new();
-                    let b = a.clone();
-                    assert_eq!(a, b);
-                }
+            #[test]
+            #[allow(clippy::clone_on_copy)]
+            fn clones_copy_field_seal() {
+                let a = CheckedModelSeal::<(u8,)>::new();
+                let b = a.clone();
+                assert_eq!(a, b);
             }
         }
 
@@ -502,17 +497,12 @@ mod tests {
         mod hash {
             use super::*;
 
-            #[allow(clippy::module_inception)]
-            mod hash {
-                use super::*;
-
-                #[test]
-                fn hashes_zero_bytes() {
-                    let mut h = CountHasher::default();
-                    h.write(&[1]);
-                    CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
-                    assert_eq!(h.finish(), 1);
-                }
+            #[test]
+            fn hashes_zero_bytes() {
+                let mut h = CountHasher::default();
+                h.write(&[1]);
+                CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
+                assert_eq!(h.finish(), 1);
             }
         }
 
@@ -761,26 +751,21 @@ mod proptests {
         mod clone {
             use super::*;
 
-            #[allow(clippy::module_inception)]
-            mod clone {
-                use super::*;
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    #[allow(clippy::clone_on_copy)]
-                    fn always_clones_copy_seal(count in 1usize..16usize) {
-                        let seals: Vec<CheckedModelSeal<(u8,)>> =
-                            (0..count).map(|_| CheckedModelSeal::new()).collect();
-                        let cloned: Vec<CheckedModelSeal<(u8,)>> =
-                            seals.iter().map(Clone::clone).collect();
-                        prop_assert_eq!(cloned, seals);
-                    }
+                #[test]
+                #[allow(clippy::clone_on_copy)]
+                fn always_clones_copy_seal(count in 1usize..16usize) {
+                    let seals: Vec<CheckedModelSeal<(u8,)>> =
+                        (0..count).map(|_| CheckedModelSeal::new()).collect();
+                    let cloned: Vec<CheckedModelSeal<(u8,)>> =
+                        seals.iter().map(Clone::clone).collect();
+                    prop_assert_eq!(cloned, seals);
                 }
             }
         }
@@ -863,24 +848,19 @@ mod proptests {
         mod hash {
             use super::*;
 
-            #[allow(clippy::module_inception)]
-            mod hash {
-                use super::*;
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_hashes_zero_bytes(prefix in prop::collection::vec(any::<u8>(), 0..32)) {
-                        let mut h = CountHasher::default();
-                        h.write(&prefix);
-                        CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
-                        prop_assert_eq!(h.finish(), prefix.len() as u64);
-                    }
+                #[test]
+                fn always_hashes_zero_bytes(prefix in prop::collection::vec(any::<u8>(), 0..32)) {
+                    let mut h = CountHasher::default();
+                    h.write(&prefix);
+                    CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
+                    prop_assert_eq!(h.finish(), prefix.len() as u64);
                 }
             }
         }
