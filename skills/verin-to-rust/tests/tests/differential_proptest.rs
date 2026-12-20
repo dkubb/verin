@@ -131,6 +131,11 @@ proptest! {
     #[test]
     fn diff_source_path_known_good_bad_and_random(raw in adversarial_string()) {
         assert_source_path_equiv(&raw);
+        let reference =
+            serde_json::from_value::<verin_ref::SourcePath>(serde_json::Value::String(raw.clone()))
+                .map_err(|e| classify_serde_error(&e));
+        let owned = read_source_path_string(raw);
+        prop_assert_eq!(owned.as_deref(), reference.as_ref().map(AsRef::<str>::as_ref));
     }
 
     #[test]
@@ -914,6 +919,32 @@ fn order_lines_sequence_error_priority_parity() {
     );
 }
 
+fn read_source_path_string(raw: String) -> Result<String, SerdeErrorCause> {
+    use serde::Deserialize as _;
+
+    // Borrowing exercises visit_str; consuming exercises visit_string.
+    let token = serde_json::Value::String(raw);
+    let borrowed =
+        standalone::SourcePath::deserialize(&token).map_err(|e| classify_serde_error(&e));
+    let owned = standalone::SourcePath::deserialize(token).map_err(|e| classify_serde_error(&e));
+    assert_eq!(owned, borrowed);
+    owned.map(String::from)
+}
+
+#[test]
+fn source_path_string_ownership_preserves_results() {
+    let path = " Src/界.TxT ";
+    assert_eq!(read_source_path_string(path.to_owned()).as_deref(), Ok(path));
+    assert_eq!(
+        read_source_path_string("src/../lib.rs".to_owned()),
+        Err(SerdeErrorCause::PathParentSegment),
+    );
+    assert_eq!(
+        read_source_path_string("界\t".to_owned()),
+        Err(SerdeErrorCause::PathForbiddenByte { byte_offset: 3, byte: b'\t' }),
+    );
+}
+
 #[test]
 fn source_path_rejects_byte_tokens_and_preserves_roundtrip_sizes() {
     use serde::Deserialize as _;
@@ -923,6 +954,15 @@ fn source_path_rejects_byte_tokens_and_preserves_roundtrip_sizes() {
     let s_bytes = standalone::SourcePath::deserialize(RawBytesDeserializer(b"src/lib.rs"));
     assert!(v_bytes.is_err(), "verin SourcePath must reject byte tokens");
     assert!(s_bytes.is_err(), "standalone SourcePath must reject byte tokens");
+
+    // Reject byte tokens before inspecting the path text.
+    let bytes = b"src/../lib.rs";
+    for error in [
+        verin_ref::SourcePath::deserialize(RawBytesDeserializer(bytes)).unwrap_err(),
+        standalone::SourcePath::deserialize(RawBytesDeserializer(bytes)).unwrap_err(),
+    ] {
+        assert!(error.0.starts_with("invalid type: byte array"));
+    }
 
     // Invalid UTF-8 byte token is also rejected by both.
     let v_bad = verin_ref::SourcePath::deserialize(RawBytesDeserializer(&[0xff, 0xfe]));
