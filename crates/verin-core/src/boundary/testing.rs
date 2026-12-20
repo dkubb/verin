@@ -3355,6 +3355,30 @@ mod tests {
         }
 
         #[test]
+        fn empty_alphabet_requires_zero_length_to_be_admissible() {
+            let mut runner = TestRunner::new(zero_reject_cfg());
+            let hint = StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![0, 1]),
+                ..StrSampleHint::default()
+            };
+            let mut draw = |min_chars| {
+                let schema = Schema::Str {
+                    min_chars,
+                    max_chars: Some(1),
+                    min_bytes: 0,
+                    max_bytes: Some(1),
+                    charset: CharSet::EMPTY,
+                    opaque: false,
+                };
+                raw_str_strategy_with_hint(&schema, &hint)
+                    .new_tree(&mut runner)
+                    .map(|tree| tree.current())
+            };
+            assert_eq!(draw(0), Ok(String::new()));
+            assert_eq!(draw(1), Err("no admissible characters for string strategy".into()));
+        }
+
+        #[test]
         fn covers_empty_schema_trimmed_edge_and_ascii_trim_plans() {
             let mut runner = TestRunner::new(zero_reject_cfg());
             assert!(
@@ -7269,9 +7293,12 @@ mod proptests {
     }
 
     mod str_domain_strategy_from_pred {
-        use alloc::string::String;
+        use alloc::collections::BTreeSet;
+        use alloc::string::{String, ToString};
 
         use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
@@ -7280,7 +7307,7 @@ mod proptests {
         };
         use crate::algebra::{CharSet, Schema};
         use crate::composition::And;
-        use crate::kernel::DomainType;
+        use crate::kernel::{DomainType, Predicate};
         use crate::primitive::{
             CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NormalRelativePath,
             StrRule,
@@ -7306,6 +7333,120 @@ mod proptests {
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
+
+            #[test]
+            fn path_byte_lengths_match_enumerated_words(
+                letter in proptest::char::range('a', 'z'),
+                wide in prop_oneof![proptest::char::range('一', '龥'), proptest::char::range('🚀', '🛴')],
+                max_chars in 4..=5_usize,
+                max_bytes in 9..=20_usize,
+            ) {
+                // A slash is the only one-byte option in the second alphabet.
+                for alphabet in [&['.', '/', wide][..], &['/', wide], &[letter, wide]] {
+                    let charset = alphabet.iter().fold(CharSet::EMPTY, |set, &ch| {
+                        set.union(CharSet::literal(ch))
+                    });
+                    let plan = utf8_pools(charset, Some(&[wide]), true, StrTrimMode::None);
+                    let suffix = build_utf8_dp(&plan, max_chars + 1, max_bytes);
+                    let mut words = alloc::vec![String::new()];
+                    for nc in 1..=max_chars {
+                        let mut longer = alloc::vec::Vec::new();
+                        let mut lengths = BTreeSet::new();
+                        for word in &words {
+                            for &ch in alphabet {
+                                let mut next = word.clone();
+                                next.push(ch);
+                                if next.split('/').all(|part| !["", ".", ".."].contains(&part)) {
+                                    lengths.insert(next.len());
+                                }
+                                longer.push(next);
+                            }
+                        }
+                        words = longer;
+                        // A complete path and a suffix following '/' obey the same segment rules.
+                        let full = build_utf8_dp(&plan, nc, max_bytes);
+                        for nb in 0..=max_bytes {
+                            let idx = nc * (max_bytes + 1) + nb;
+                            let possible = lengths.contains(&nb);
+                            prop_assert_eq!(full[idx] & 1 != 0, possible);
+                            prop_assert_eq!(suffix[idx] & 2 != 0, possible);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn hinted_plans_respect_length_and_alphabet_constraints(
+                letter in proptest::char::range('a', 'z'),
+                wide in prop_oneof![
+                    proptest::char::range('é', 'Ω'),
+                    proptest::char::range('一', '龥'),
+                    proptest::char::range('🚀', '🛴'),
+                ],
+                seed in any::<u64>(),
+            ) {
+                let mut runner = TestRunner::new(Config {
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let mut draw = |schema: &Schema, hint: &StrSampleHint| {
+                    raw_str_strategy_with_hint(schema, hint)
+                        .new_tree(&mut runner)
+                        .map(|tree| tree.current())
+                };
+                let width = wide.len_utf8();
+                let schema = |charset, min_chars, max_chars, min_bytes| Schema::Str {
+                    min_chars,
+                    max_chars: Some(max_chars),
+                    min_bytes,
+                    max_bytes: Some(width),
+                    charset,
+                    opaque: false,
+                };
+                let hint = StrSampleHint {
+                    non_ascii_literals: Some(alloc::vec![wide]),
+                    ..StrSampleHint::default()
+                };
+                let exact = StrSampleHint {
+                    discrete_byte_lens: Some(alloc::vec![width]),
+                    ..hint.clone()
+                };
+                let ascii = CharSet::literal(letter);
+                let both = ascii.union(CharSet::literal(wide));
+                let scalar = draw(&schema(both, 1, 1, 1), &hint).unwrap();
+                prop_assert!([letter.to_string(), wide.to_string()].contains(&scalar));
+                let word = draw(&schema(both, 1, width, 1), &exact).unwrap();
+                prop_assert!([letter.to_string().repeat(width), wide.to_string()].contains(&word));
+
+                // A single ASCII letter cannot fill the same byte budget.
+                let too_short = schema(ascii, 1, 1, width);
+                let no_length = "empty string length plan";
+                prop_assert_eq!(draw(&too_short, &hint), Err(no_length.into()));
+                prop_assert_eq!(draw(&too_short, &exact), Err(no_length.into()));
+
+                let empty = |chars, bytes| schema(CharSet::EMPTY, chars, width, bytes);
+                let allow_zero = StrSampleHint {
+                    discrete_byte_lens: Some(alloc::vec![0, width]),
+                    ..hint
+                };
+                let no_chars = "no admissible characters for string strategy";
+                prop_assert_eq!(draw(&empty(0, 0), &allow_zero), Ok(String::new()));
+                prop_assert_eq!(draw(&empty(0, 0), &exact), Err(no_chars.into()));
+                prop_assert_eq!(draw(&empty(width, 0), &allow_zero), Err(no_chars.into()));
+                prop_assert_eq!(draw(&empty(0, width), &allow_zero), Err(no_chars.into()));
+
+                let plain = draw(&Schema::Opaque, &exact).unwrap();
+                prop_assert_eq!(plain.len(), width);
+                prop_assert!(plain.bytes().all(|b| b.is_ascii_lowercase()));
+                let path_hint = StrSampleHint { is_normal_relative_path: true, ..exact };
+                let path = draw(&Schema::Opaque, &path_hint).unwrap();
+                prop_assert_eq!(path.len(), width);
+                prop_assert!(NormalRelativePath::check(&path).is_ok());
+                prop_assert_eq!(draw(&Schema::Empty, &path_hint), Err("empty string schema".into()));
+            }
 
             #[test]
             fn sampled_pred_hint_strings_have_zero_rejections(
