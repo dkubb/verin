@@ -11,8 +11,124 @@ use verin_to_rust_tests::{
     verin_ref,
 };
 
+// Shrinking a prop_oneof union can switch arms and replace a short failing
+// string with a 40-char Git ID; shrink the drawn string directly by deletion.
+#[derive(Debug)]
+struct ByDeletion<S>(S);
+
+impl<S: Strategy<Value = String>> Strategy for ByDeletion<S> {
+    type Value = String;
+    type Tree = StringDeletions;
+
+    fn new_tree(
+        &self,
+        runner: &mut proptest::test_runner::TestRunner,
+    ) -> prop::strategy::NewTree<Self> {
+        use prop::strategy::ValueTree as _;
+        self.0.new_tree(runner).map(|tree| StringDeletions {
+            text: tree.current(),
+            index: 0,
+            removed: None,
+            retry: false,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StringDeletions {
+    text: String,
+    // Byte offset of the next candidate deletion or the char awaiting rollback.
+    index: usize,
+    removed: Option<char>,
+    retry: bool,
+}
+
+impl prop::strategy::ValueTree for StringDeletions {
+    type Value = String;
+
+    fn current(&self) -> String {
+        self.text.clone()
+    }
+
+    fn simplify(&mut self) -> bool {
+        // Deleting a later char can unlock an earlier deletion (e.g. removing '/'
+        // in "界/a" lets "界" drop without producing an absolute path). Finish the
+        // pass before retrying so a required prefix is not re-probed repeatedly.
+        self.retry |= self.removed.take().is_some() && self.index != 0;
+        if self.index == self.text.len() {
+            if !self.retry {
+                return false;
+            }
+            self.index = 0;
+            self.retry = false;
+        }
+        self.removed = Some(self.text.remove(self.index));
+        true
+    }
+
+    fn complicate(&mut self) -> bool {
+        let Some(ch) = self.removed.take() else { return false };
+        self.text.insert(self.index, ch);
+        self.index += ch.len_utf8();
+        true
+    }
+}
+
+#[test]
+fn by_deletion_shrinks_by_whole_characters() {
+    use prop::strategy::ValueTree as _;
+    use proptest::test_runner::TestRunner;
+
+    let mut tree =
+        ByDeletion(Just("界/a".to_owned())).new_tree(&mut TestRunner::deterministic()).unwrap();
+    assert_eq!(tree.current(), "界/a");
+    assert!(tree.simplify());
+    assert_eq!(tree.current(), "/a");
+    assert!(tree.complicate());
+    assert_eq!(tree.current(), "界/a");
+    assert!(!tree.complicate());
+
+    assert!(tree.simplify());
+    assert_eq!(tree.current(), "界a");
+    assert!(tree.simplify());
+    assert_eq!(tree.current(), "界");
+    assert!(tree.complicate());
+    assert_eq!(tree.current(), "界a");
+    assert!(tree.simplify());
+    assert_eq!(tree.current(), "a");
+    assert!(tree.simplify());
+    assert_eq!(tree.current(), "");
+    assert!(!tree.simplify());
+    assert!(!tree.complicate());
+}
+
+#[test]
+fn adversarial_string_keeps_a_single_character_path_failure() {
+    use proptest::test_runner::{RngAlgorithm, RngSeed, TestError, TestRunner};
+
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 512,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        rng_algorithm: RngAlgorithm::ChaCha,
+        rng_seed: RngSeed::Fixed(101),
+        max_shrink_iters: 2048,
+        ..ProptestConfig::default()
+    });
+
+    // Simulate a reader that uppercases valid paths and verify shrinking reaches "é".
+    let result = runner.run(&adversarial_string(), |raw| {
+        if verin_ref::SourcePath::try_new(raw.clone()).is_ok() && raw.to_uppercase() != raw {
+            return Err(TestCaseError::fail("case changed"));
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(TestError::Fail("case changed".into(), "é".into())));
+}
+
 fn adversarial_string() -> impl Strategy<Value = String> {
-    prop_oneof![
+    let strings = prop_oneof![
         // Known-good constructive values from `verin`:
         any::<verin_ref::CarrierCode>().prop_map(|c| c.as_ref().to_owned()),
         any::<verin_ref::GitTreeId>().prop_map(|g| g.as_ref().to_owned()),
@@ -42,7 +158,8 @@ fn adversarial_string() -> impl Strategy<Value = String> {
         ]),
         // Parse Proptest's default string pattern once per property.
         proptest::string::string_regex(any::<String>()).expect("valid default string pattern"),
-    ]
+    ];
+    ByDeletion(strings)
 }
 
 fn strings_with_unicode_other() -> impl Strategy<Value = String> {
