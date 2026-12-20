@@ -158,6 +158,7 @@ proptest! {
             format!(r#"{{"end":{end},"start":{start}}}"#)
         };
         assert_edit_span_equiv(start, end, &json);
+        assert_compact_endpoints(start, end);
     }
 
     #[test]
@@ -317,6 +318,62 @@ proptest! {
     }
 }
 
+struct CompactSpan<'a>(&'a [usize]);
+
+impl<'de> serde::Deserializer<'de> for CompactSpan<'_> {
+    type Error = serde_json::Error;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        // Keep trailing elements in the sequence so the visitor checks exact arity.
+        visitor.visit_seq(serde::de::value::SeqDeserializer::new(self.0.iter().copied()))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct enum identifier ignored_any
+    }
+}
+
+fn read_compact_span(fields: &[usize]) -> Result<(usize, usize), SerdeErrorCause> {
+    use serde::Deserialize as _;
+
+    let reference = verin_ref::EditSpan::deserialize(CompactSpan(fields))
+        .map(|span| (*span.start(), *span.end()))
+        .map_err(|error| classify_serde_error(&error));
+    let actual = standalone::EditSpan::deserialize(CompactSpan(fields))
+        .map(|span| (span.start(), span.end()))
+        .map_err(|error| classify_serde_error(&error));
+    assert_eq!(actual, reference, "compact fields {fields:?}");
+    actual
+}
+
+#[test]
+fn edit_span_compact_sequence_shape() {
+    use SerdeErrorCause::{EditSpanInvariant, InvalidLength};
+
+    assert_eq!(read_compact_span(&[2, 5]), Ok((2, 5)));
+    assert_eq!(read_compact_span(&[2, 2]), Err(EditSpanInvariant));
+    assert_eq!(read_compact_span(&[5, 2]), Err(EditSpanInvariant));
+    assert_eq!(read_compact_span(&[]), Err(InvalidLength(0)));
+    assert_eq!(read_compact_span(&[0]), Err(InvalidLength(1)));
+    assert_eq!(read_compact_span(&[2, 5, 7]), Err(InvalidLength(3)));
+    assert_eq!(read_compact_span(&[2, 2, 7]), Err(InvalidLength(3)));
+    assert_eq!(read_compact_span(&[5, 2, 0, 1]), Err(InvalidLength(3)));
+}
+
+fn assert_compact_endpoints(start: usize, end: usize) {
+    let expected = (start < end).then_some((start, end)).ok_or(SerdeErrorCause::EditSpanInvariant);
+    assert_eq!(read_compact_span(&[start, end]), expected);
+}
+
 #[test]
 fn edit_span_large_endpoints() {
     let high = usize::from(u16::MAX) + 1;
@@ -332,6 +389,7 @@ fn edit_span_large_endpoints() {
     ] {
         let reversed = format!(r#"{{"end":{end},"start":{start}}}"#);
         assert_edit_span_equiv(start, end, &reversed);
+        assert_compact_endpoints(start, end);
     }
 }
 
