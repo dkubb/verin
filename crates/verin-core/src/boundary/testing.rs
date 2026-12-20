@@ -5147,9 +5147,30 @@ mod tests {
             }
 
             pub mod range_strategy {
-                use proptest::test_runner::{Config, TestRunner};
+                use proptest::strategy::{Strategy, ValueTree};
+                use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
                 use super::super::super::super::FloatSample;
+
+                #[test]
+                fn reaches_negative_zero_between_smallest_normal_magnitudes() {
+                    // The midpoint of this symmetric interval is +0.0, so only explicit
+                    // negative-zero sampling can match its exact sign bit.
+                    let strategy = f64::range_strategy(-f64::MIN_POSITIVE, f64::MIN_POSITIVE);
+                    let mut runner = TestRunner::new_with_rng(
+                        Config {
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        },
+                        TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]),
+                    );
+                    assert!((0..256).any(|_| {
+                        let value = strategy.new_tree(&mut runner).unwrap().current();
+                        value.to_bits() == (-0.0_f64).to_bits()
+                    }));
+                }
 
                 #[test]
                 fn generates_ranged_f64_samples() {
