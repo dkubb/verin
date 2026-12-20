@@ -8258,6 +8258,7 @@ mod proptests {
             use alloc::format;
 
             use proptest::prelude::*;
+            use proptest::string::string_regex;
 
             use super::super::super::FieldLabel;
             use super::super::super::test_support::TestErr;
@@ -8270,7 +8271,10 @@ mod proptests {
                 })]
 
                 #[test]
-                fn formats_error_with_prefix_iff_labeled(msg in "[a-z]{1,8}", depth in 0usize..=2usize) {
+                fn formats_error_with_prefix_iff_labeled(
+                    msg in string_regex("[a-z]{1,8}").expect("valid pattern"),
+                    depth in 0usize..=2usize,
+                ) {
                     let root = FieldLabel::None;
                     let one = root.child("x");
                     let two = one.child("y");
