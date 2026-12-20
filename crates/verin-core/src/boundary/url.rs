@@ -416,7 +416,8 @@ mod proptests {
 
                         #[test]
                         fn enforces_length_scheme_userinfo_and_fragment_policy(
-                            path in "[a-z0-9/_-]{1,24}",
+                            path in proptest::string::string_regex("[a-z0-9/_-]{1,24}")
+                                .expect("valid pattern"),
                             user in any::<LowerCred>(),
                             pass in any::<LowerCred>(),
                             frag in any::<LowerAlnumFrag>(),
@@ -501,10 +502,10 @@ mod proptests {
 
             #[test]
             fn enforces_pre_parse_cap_url_syntax_and_post_parse_policy(
-                path in "[a-z0-9]{1,16}",
+                path in proptest::string::string_regex("[a-z0-9]{1,16}").expect("valid pattern"),
                 extra in 1_usize..=64_usize,
                 spaces in 700_usize..=800_usize,
-                bad_raw in "[a-z ]{1,12}",
+                bad_raw in proptest::string::string_regex("[a-z ]{1,12}").expect("valid pattern"),
             ) {
                 let valid = format!("https://example.com/{path}");
                 let parsed = parse_http_url(&valid).unwrap();
