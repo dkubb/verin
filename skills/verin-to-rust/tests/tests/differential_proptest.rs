@@ -45,6 +45,37 @@ fn adversarial_string() -> impl Strategy<Value = String> {
     ]
 }
 
+fn strings_with_unicode_other() -> impl Strategy<Value = String> {
+    proptest::string::string_regex(r"(?s:.*\p{C}.*)").expect("valid Unicode pattern")
+}
+
+#[test]
+fn unicode_other_reaches_mixed_newlines_and_supplementary_private_use() {
+    use prop::strategy::ValueTree as _;
+    use proptest::test_runner::{RngAlgorithm, RngSeed, TestRunner};
+
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 512,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        rng_algorithm: RngAlgorithm::ChaCha,
+        rng_seed: RngSeed::Fixed(42),
+        ..ProptestConfig::default()
+    });
+    let strings = strings_with_unicode_other();
+    let mut mixed_newline = false;
+    let mut private_use = false;
+    for _ in 0..runner.config().cases {
+        let text = strings.new_tree(&mut runner).unwrap().current();
+        mixed_newline |= text.contains('\n') && text.contains(|c| c != '\n');
+        private_use |=
+            text.contains(|c| matches!(c, '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}'));
+    }
+    assert!(mixed_newline);
+    assert!(private_use);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 512,
@@ -118,6 +149,17 @@ proptest! {
     #[test]
     fn diff_random_raw_bytes_via_fuzz_entrypoint(data in prop::collection::vec(any::<u8>(), 0..=160)) {
         fuzz_step(&data);
+    }
+
+    // Proptest's default string pattern excludes Unicode Other. Exercise it at any position.
+    #[test]
+    fn diff_strings_with_unicode_other(
+        raw in strings_with_unicode_other(),
+    ) {
+        assert_carrier_equiv(&raw);
+        assert_git_oid_equiv(&raw);
+        assert_source_path_equiv(&raw);
+        assert_fare_tier_equiv(&raw, (100, 300, 900));
     }
 }
 
