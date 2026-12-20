@@ -570,178 +570,203 @@ tasks:
 - id: NH-046
   title: '8597b240: Fix vector sample tests that miss dropped repeated elements'
   description: 'Reference: 8597b240 [WIP] Fix vector sample tests that miss dropped repeated elements'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-045
+  evidence: Implemented on main as b564b1d9 (ref 8597b240); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-047
   title: '32fb05fd: Fix vector sample tests that miss the extra maximum length'
   description: 'Reference: 32fb05fd [WIP] Fix vector sample tests that miss the extra maximum length'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-046
+  evidence: Implemented on main as cbf6d0bd (ref 32fb05fd); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-048
   title: 'c0bf51b7: Fix distinct vector sample tests that miss a lost order'
   description: 'Reference: c0bf51b7 [WIP] Fix distinct vector sample tests that miss a lost order'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-047
+  evidence: Implemented on main as e3d3ccfc (ref c0bf51b7); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-049
   title: '031835eb: Fix map sample tests that check only the number of entries'
   description: 'Reference: 031835eb [WIP] Fix map sample tests that check only the number of entries'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-048
+  evidence: Implemented on main as ec2888b3 (ref 031835eb); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-050
   title: '753e34e2: Fix distinct_by tests that accept comparing the whole pair'
   description: 'Reference: 753e34e2 [WIP] Fix distinct_by tests that accept comparing the whole pair'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-049
+  evidence: Implemented on main as 26efdb5c (ref 753e34e2); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-051
   title: '0c9a343c: Fix map domain tests that accept changed entries'
   description: 'Reference: 0c9a343c [WIP] Fix map domain tests that accept changed entries'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-050
+  evidence: Implemented on main as d16c1cce (ref 0c9a343c); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-052
   title: '299cf53e: Fix repeated samples in the bounded integer property'
   description: 'Reference: 299cf53e [WIP] Fix repeated samples in the bounded integer property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-051
+  evidence: Implemented on main as 798ea9e8 (ref 299cf53e); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-053
   title: '15e5cd3a: Fix date sample tests that miss replaced boundary days'
   description: 'Reference: 15e5cd3a [WIP] Fix date sample tests that miss replaced boundary days'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-052
+  evidence: Implemented on main as c147f81f (ref 15e5cd3a); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-054
   title: '415a10a3: Fix repeated samples in the predicate-hint string property'
   description: 'Reference: 415a10a3 [WIP] Fix repeated samples in the predicate-hint string property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-053
+  evidence: Implemented on main as 6637eb36 (ref 415a10a3); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-055
   title: '1384b644: Add coverage for UTF-8 sampling plans'
   description: 'Reference: 1384b644 [WIP] Add coverage for UTF-8 sampling plans'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-054
+  evidence: Implemented on main as cd8534d1 (ref 1384b644); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-056
   title: 'e4025c19: Add a shared digit regex fixture'
   description: 'Reference: e4025c19 [WIP] Add a shared digit regex fixture'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-055
+  evidence: Implemented on main as 50102c2c (ref e4025c19); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-057
   title: '6db26614: Fix repeated regex parsing in the MatchesRegex property'
   description: 'Reference: 6db26614 [WIP] Fix repeated regex parsing in the MatchesRegex property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-056
+  evidence: Implemented on main as 1c39e28f (ref 6db26614); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-058
   title: '3818c5ec: Fix repeated regex parsing in the NormalRelativePath property'
   description: 'Reference: 3818c5ec [WIP] Fix repeated regex parsing in the NormalRelativePath property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-057
+  evidence: Implemented on main as 2695197d (ref 3818c5ec); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-059
   title: 'f3351248: Fix repeated regex parsing in the normalizer properties'
   description: 'Reference: f3351248 [WIP] Fix repeated regex parsing in the normalizer properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-058
+  evidence: Implemented on main as 0618cca9 (ref f3351248); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-060
   title: '9697b654: Fix repeated regex parsing in the skill test string generator'
   description: 'Reference: 9697b654 [WIP] Fix repeated regex parsing in the skill test string generator'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-059
+  evidence: Implemented on main as 0dee4100 (ref 9697b654); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-061
   title: '9ab7a051: Add a parity property for strings with Unicode Other characters'
   description: 'Reference: 9ab7a051 [WIP] Add a parity property for strings with Unicode Other characters'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-060
+  evidence: Implemented on main as ae9430d5 (ref 9ab7a051); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-062
   title: 'b3ccd871: Fix repeated regex parsing in the closed-set properties'
   description: 'Reference: b3ccd871 [WIP] Fix repeated regex parsing in the closed-set properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-061
+  evidence: Implemented on main as ff064619 (ref b3ccd871); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-063
   title: '007e641c: Fix repeated regex parsing in refined_truncated_chars test'
   description: 'Reference: 007e641c [WIP] Fix repeated regex parsing in refined_truncated_chars test'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-062
+  evidence: Implemented on main as 71f3c824 (ref 007e641c); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-064
   title: 'e88c4091: Fix repeated regex parsing in the URL properties'
   description: 'Reference: e88c4091 [WIP] Fix repeated regex parsing in the URL properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-063
+  evidence: Implemented on main as b3229b5e (ref e88c4091); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-065
   title: '2ffd387a: Fix repeated regex parsing in the FieldLabel property'
   description: 'Reference: 2ffd387a [WIP] Fix repeated regex parsing in the FieldLabel property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-064
+  evidence: Implemented on main as 6556624e (ref 2ffd387a); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-066
   title: '4489bb7b: Fix repeated regex parsing in the Refined properties'
   description: 'Reference: 4489bb7b [WIP] Fix repeated regex parsing in the Refined properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-065
+  evidence: Implemented on main as c1ae180c (ref 4489bb7b); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-067
   title: '224bdf39: Move three Refined method tests to paths that RTI finds'
   description: 'Reference: 224bdf39 [WIP] Move three Refined method tests to paths that RTI finds'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-066
+  evidence: Implemented on main as 97744e88 (ref 224bdf39); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-068
   title: 'afd08abf: Move CheckedModelSeal clone and hash tests where RTI finds them'
   description: 'Reference: afd08abf [WIP] Move CheckedModelSeal clone and hash tests where RTI finds them'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-067
+  evidence: Implemented on main as 5541bacd (ref afd08abf); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-069
   title: '62b67c4d: Fix RTI selection for the i128 constant converters'
   description: 'Reference: 62b67c4d [WIP] Fix RTI selection for the i128 constant converters'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-068
+  evidence: Implemented on main as 42e93fa5 (ref 62b67c4d); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-070
   title: 'fca67bea: Fix repeated regex parsing in the string predicate properties'
   description: 'Reference: fca67bea [WIP] Fix repeated regex parsing in the string predicate properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-069
+  evidence: Implemented on main as e40a72df (ref fca67bea); verified by Milestone 3 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
 - id: NH-071
   title: '73a35c31: Fix string carrier tests that accept a shortened string'
   description: 'Reference: 73a35c31 [WIP] Fix string carrier tests that accept a shortened string'
