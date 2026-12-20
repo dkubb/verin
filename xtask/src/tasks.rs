@@ -790,6 +790,16 @@ pub fn run_coverage(repo_root: &Path, runner: &mut impl CommandRunner) -> Result
     coverage::run(repo_root, runner)
 }
 
+/// Workspace fuzz targets and their `[[bin]]` names in `fuzz/Cargo.toml`, listed
+/// independently of `FuzzTarget::as_str` so a misrouted wire name fails tests.
+#[cfg(test)]
+const FUZZ_TARGET_BINARIES: [(FuzzTarget, &str); 4] = [
+    (FuzzTarget::SerdeStreaming, "fuzz_serde_streaming"),
+    (FuzzTarget::SchemaOracle, "fuzz_schema_oracle"),
+    (FuzzTarget::PathAndUrl, "fuzz_path_and_url"),
+    (FuzzTarget::MacrosNoPanic, "fuzz_macros_no_panic"),
+];
+
 #[cfg(test)]
 mod tests {
     mod fuzz_target_selection {
@@ -1563,32 +1573,52 @@ mod tests {
     mod fuzz {
         use std::path::Path;
 
-        use super::super::{DEFAULT_FUZZ_SECONDS, FuzzTarget, FuzzTargetSelection, fuzz};
+        use super::super::{DEFAULT_FUZZ_SECONDS, FUZZ_TARGET_BINARIES, FuzzTargetSelection, fuzz};
         use crate::cmd::EnvVar;
         use crate::cmd::test_support::FakeRunner;
 
+        fn default_args(name: &str) -> [&str; 6] {
+            ["fuzz", "run", name, "--", "-max_total_time=15", "-rss_limit_mb=4096"]
+        }
+
         #[test]
-        fn runs_all_or_single_fuzz_targets_and_propagates_errors() {
-            let mut all = FakeRunner::default();
-            fuzz(Path::new("/repo"), FuzzTargetSelection::All, DEFAULT_FUZZ_SECONDS, &mut all)
+        fn runs_all_fuzz_targets_in_manifest_order() {
+            let mut runner = FakeRunner::default();
+
+            fuzz(Path::new("/repo"), FuzzTargetSelection::All, DEFAULT_FUZZ_SECONDS, &mut runner)
                 .unwrap();
-            assert_eq!(all.status_calls.len(), FuzzTarget::members().len());
+
+            // Check call count before zipping so missing or extra calls cannot hide.
+            assert_eq!(runner.status_calls.len(), FUZZ_TARGET_BINARIES.len());
             assert_eq!(
-                all.status_calls[0].envs,
+                runner.status_calls[0].envs,
                 vec![(EnvVar::RustupToolchain, "nightly-2026-12-09".to_owned())]
             );
+            for (call, (_, name)) in runner.status_calls.iter().zip(FUZZ_TARGET_BINARIES) {
+                assert_eq!(call.args, default_args(name), "target {name}");
+            }
+        }
 
-            let mut one = FakeRunner::default();
-            fuzz(
-                Path::new("/repo"),
-                FuzzTargetSelection::Single(FuzzTarget::PathAndUrl),
-                DEFAULT_FUZZ_SECONDS,
-                &mut one,
-            )
-            .unwrap();
-            assert_eq!(one.status_calls.len(), 1);
-            assert!(one.status_calls[0].args.contains(&"fuzz_path_and_url".to_owned()));
+        #[test]
+        fn runs_only_the_selected_fuzz_target() {
+            for (target, name) in FUZZ_TARGET_BINARIES {
+                let mut runner = FakeRunner::default();
 
+                fuzz(
+                    Path::new("/repo"),
+                    FuzzTargetSelection::Single(target),
+                    DEFAULT_FUZZ_SECONDS,
+                    &mut runner,
+                )
+                .unwrap();
+
+                assert_eq!(runner.status_calls.len(), 1, "target {name}");
+                assert_eq!(runner.status_calls[0].args, default_args(name), "target {name}");
+            }
+        }
+
+        #[test]
+        fn propagates_fuzz_runner_errors() {
             let mut fail = FakeRunner::default();
             fail.push_status(Err("f".to_owned()));
             assert_eq!(
@@ -1602,18 +1632,28 @@ mod tests {
     mod skill_fuzz {
         use std::path::Path;
 
-        use super::super::{DEFAULT_FUZZ_SECONDS, skill_fuzz};
+        use super::super::{DEFAULT_FUZZ_SECONDS, FuzzSeconds, skill_fuzz};
         use crate::cmd::test_support::FakeRunner;
 
         #[test]
         fn invokes_skill_fuzz_in_skill_tests_directory() {
-            let mut r = FakeRunner::default();
-            skill_fuzz(Path::new("/repo"), DEFAULT_FUZZ_SECONDS, &mut r).unwrap();
-            assert_eq!(
-                r.status_calls[0].cwd.as_deref(),
-                Some(Path::new("/repo/skills/verin-to-rust/tests"))
-            );
-            assert!(r.status_calls[0].args.contains(&"-max_total_time=15".to_owned()));
+            // Pair the default duration with a fixed non-default duration (29s).
+            for (seconds, time) in [
+                (DEFAULT_FUZZ_SECONDS, "-max_total_time=15"),
+                (FuzzSeconds::const_new::<29>(), "-max_total_time=29"),
+            ] {
+                let mut r = FakeRunner::default();
+                skill_fuzz(Path::new("/repo"), seconds, &mut r).unwrap();
+                assert_eq!(r.status_calls.len(), 1);
+                assert_eq!(
+                    r.status_calls[0].cwd.as_deref(),
+                    Some(Path::new("/repo/skills/verin-to-rust/tests"))
+                );
+                assert_eq!(
+                    r.status_calls[0].args,
+                    ["fuzz", "run", "fuzz-verin-to-rust", "--", time, "-rss_limit_mb=4096"]
+                );
+            }
         }
     }
 
@@ -2497,7 +2537,9 @@ mod proptests {
 
         use proptest::prelude::*;
 
-        use super::super::{FuzzSeconds, FuzzTarget, FuzzTargetSelection, fuzz};
+        use super::super::{
+            FUZZ_TARGET_BINARIES, FuzzSeconds, FuzzTarget, FuzzTargetSelection, fuzz,
+        };
         use crate::cmd::test_support::FakeRunner;
 
         proptest! {
@@ -2512,16 +2554,25 @@ mod proptests {
                 d in any::<FuzzSeconds>(),
                 target in any::<FuzzTarget>(),
             ) {
-                let secs = *d.as_inner();
+                let time = format!("-max_total_time={}", d.as_inner());
+                let args = |name: &'static str| {
+                    ["fuzz", "run", name, "--", &time, "-rss_limit_mb=4096"]
+                };
                 let mut all = FakeRunner::default();
                 fuzz(Path::new("/repo"), FuzzTargetSelection::All, d, &mut all).unwrap();
-                prop_assert_eq!(all.status_calls.len(), FuzzTarget::members().len());
+                prop_assert_eq!(all.status_calls.len(), FUZZ_TARGET_BINARIES.len());
+                for (call, (_, name)) in all.status_calls.iter().zip(FUZZ_TARGET_BINARIES) {
+                    prop_assert_eq!(call.args.as_slice(), args(name), "target {}", name);
+                }
 
+                let (_, name) = FUZZ_TARGET_BINARIES
+                    .into_iter()
+                    .find(|&(t, _)| t == target)
+                    .unwrap();
                 let mut one = FakeRunner::default();
                 fuzz(Path::new("/repo"), FuzzTargetSelection::Single(target), d, &mut one).unwrap();
-                prop_assert_eq!(one.status_calls.len(), 1);
-                let max_time_arg = format!("-max_total_time={secs}");
-                prop_assert!(one.status_calls[0].args.contains(&max_time_arg));
+                prop_assert_eq!(one.status_calls.len(), 1, "target {}", name);
+                prop_assert_eq!(one.status_calls[0].args.as_slice(), args(name), "target {}", name);
 
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
@@ -2546,12 +2597,15 @@ mod proptests {
             })]
 
             #[test]
-            fn passes_max_total_time_to_skill_fuzz(d in any::<FuzzSeconds>()) {
-                let secs = *d.as_inner();
+            fn passes_exact_skill_fuzz_arguments_for_any_valid_duration(d in any::<FuzzSeconds>()) {
+                let time = format!("-max_total_time={}", d.as_inner());
                 let mut r = FakeRunner::default();
                 skill_fuzz(Path::new("/repo"), d, &mut r).unwrap();
-                let max_time_arg = format!("-max_total_time={secs}");
-                prop_assert!(r.status_calls[0].args.contains(&max_time_arg));
+                prop_assert_eq!(r.status_calls.len(), 1);
+                prop_assert_eq!(
+                    r.status_calls[0].args.as_slice(),
+                    ["fuzz", "run", "fuzz-verin-to-rust", "--", &time, "-rss_limit_mb=4096"]
+                );
             }
         }
     }
