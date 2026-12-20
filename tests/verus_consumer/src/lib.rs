@@ -4578,19 +4578,20 @@ mod s16_e4_runtime_and_spelling_checks {
 
     #[test]
     fn formatter_preserves_raw_and_local_visibility_fixture_spellings() {
-        let src = include_str!("lib.rs");
-        for needle in [
-            "#[r#derive(Debug, r#Clone, PartialEq, Eq)]",
-            "pub struct DefaultVerusVec<T = u8,>(Vec<T>);",
-            "pub struct DefaultVerusMap<K = u8, V = K,>(BTreeMap<K, V>);",
-            "pub(self) struct LocalStrSelf(String);",
-            "pub(in self) struct LocalStrInSelf(String);",
-            "pub(self) struct LocalVecSelf(Vec<u8>);",
-            "pub(in self) struct LocalDistinctVecInSelf(Vec<u8>);",
-            "pub(self) struct LocalModelSelf {",
-            "pub(in self) struct LocalModelInSelf {",
+        let source = include_str!("lib.rs");
+        for (decl, expected) in [
+            ("#[r#derive(Debug, r#Clone, PartialEq, Eq)]", 5),
+            ("pub struct DefaultVerusVec<T = u8,>(Vec<T>);", 1),
+            ("pub struct DefaultVerusMap<K = u8, V = K,>(BTreeMap<K, V>);", 1),
+            ("pub(self) struct LocalStrSelf(String);", 1),
+            ("pub(in self) struct LocalStrInSelf(String);", 1),
+            ("pub(self) struct LocalVecSelf(Vec<u8>);", 1),
+            ("pub(in self) struct LocalDistinctVecInSelf(Vec<u8>);", 1),
+            ("pub(self) struct LocalModelSelf {", 1),
+            ("pub(in self) struct LocalModelInSelf {", 1),
         ] {
-            assert!(src.contains(needle), "missing preserved fixture spelling: {needle}");
+            let count = source.lines().filter(|line| line.trim() == decl).count();
+            assert_eq!(count, expected, "unexpected fixture spelling count for `{decl}`");
         }
     }
 }
