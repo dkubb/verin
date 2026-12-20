@@ -359,7 +359,5 @@ jobs:
           env-vars: VERUS_Z3_PATH
       - name: Setup Verus
         uses: $/.github/actions/setup-verus
-      - name: Run Verus proofs on verus_consumer
+      - name: Verify verus_consumer proofs and run plain Rust tests
         run: cargo xtask verus-consumer
-      - name: Check verus_consumer dual-mode compilation under plain cargo
-        run: cargo check --lib --manifest-path tests/verus_consumer/Cargo.toml

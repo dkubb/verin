@@ -67,7 +67,7 @@ ci:
 verus-core:
     cargo xtask verus-core
 
-# Run Verus formal verification on tests/verus_consumer
+# Verify verus_consumer with Verus and run its Rust tests
 verus-consumer:
     cargo xtask verus-consumer
 

@@ -462,16 +462,36 @@ pub fn verus_core(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(
     run_verus_checked(repo_root, VerusTarget::CoreAllFeatures, &envs, runner)
 }
 
-/// Runs Verus formal verification on `tests/verus_consumer`.
-pub fn verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+fn prove_verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let envs = verus_env(repo_root, runner)?;
     run_verus_checked(repo_root, VerusTarget::Consumer, &envs, runner)
+}
+
+fn test_verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    for subcmd in ["check", "test"] {
+        runner.run_status(
+            &Program::Tool(Tool::Cargo),
+            &[subcmd, "--lib", "--manifest-path", SubManifest::VerusConsumer.as_str()],
+            &[],
+            &[],
+            StdinMode::Inherit,
+            Some(repo_root),
+        )?;
+    }
+    Ok(())
+}
+
+/// Runs Verus proofs, plain-Rust `cargo check --lib`, and `cargo test --lib`
+/// on `tests/verus_consumer`.
+pub fn verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    prove_verus_consumer(repo_root, runner)?;
+    test_verus_consumer(repo_root, runner)
 }
 
 /// Runs Verus formal verification on both `verin-core` and `tests/verus_consumer`.
 pub fn verus(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     verus_core(repo_root, runner)?;
-    verus_consumer(repo_root, runner)
+    prove_verus_consumer(repo_root, runner)
 }
 
 fn verify_zero_vstd(
@@ -536,14 +556,7 @@ pub fn plain_consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Res
 pub fn consumers(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     verus(repo_root, runner)?;
     plain_consumers(repo_root, runner)?;
-    runner.run_status(
-        &Program::Tool(Tool::Cargo),
-        &["check", "--lib", "--manifest-path", SubManifest::VerusConsumer.as_str()],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
+    test_verus_consumer(repo_root, runner)?;
     println!(
         "consumers: passed plain_consumer (strict clippy::restriction), no_std_consumer (#![no_std]), verus_consumer (dual-mode plain cargo + Verus), rustdoc, tests, and 0 vstd dependencies"
     );
@@ -1083,6 +1096,27 @@ mod tests {
                 r.output_calls[0].args,
                 vec!["verify", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
             );
+            assert_eq!(r.status_calls.len(), 2);
+            assert_eq!(
+                r.status_calls[0].args,
+                vec!["check", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
+            );
+            assert_eq!(
+                r.status_calls[1].args,
+                vec!["test", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
+            );
+
+            for fail_step in 0..2 {
+                let mut fail_cargo = FakeRunner::default();
+                for _ in 0..fail_step {
+                    fail_cargo.push_status(Ok(()));
+                }
+                fail_cargo.push_status(Err("vc-cargo".to_owned()));
+                assert_eq!(
+                    verus_consumer(Path::new("/repo"), &mut fail_cargo).unwrap_err(),
+                    "vc-cargo"
+                );
+            }
 
             let name =
                 TempEntryName::try_new(format!("verin_vcons_{}", std::process::id())).unwrap();
@@ -1209,10 +1243,14 @@ mod tests {
             let mut r = FakeRunner::default();
             consumers(Path::new("/repo"), &mut r).unwrap();
             assert_eq!(r.output_calls.len(), 5);
-            assert_eq!(r.status_calls.len(), 7);
+            assert_eq!(r.status_calls.len(), 8);
             assert_eq!(
                 r.status_calls[6].args,
                 vec!["check", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
+            );
+            assert_eq!(
+                r.status_calls[7].args,
+                vec!["test", "--lib", "--manifest-path", "tests/verus_consumer/Cargo.toml"]
             );
 
             let mut fail_verus = FakeRunner::default();
@@ -1233,6 +1271,13 @@ mod tests {
             }
             fail_dual.push_status(Err("dual".to_owned()));
             assert_eq!(consumers(Path::new("/repo"), &mut fail_dual).unwrap_err(), "dual");
+
+            let mut fail_test = FakeRunner::default();
+            for _ in 0..7 {
+                fail_test.push_status(Ok(()));
+            }
+            fail_test.push_status(Err("test".to_owned()));
+            assert_eq!(consumers(Path::new("/repo"), &mut fail_test).unwrap_err(), "test");
         }
     }
 
@@ -1971,6 +2016,11 @@ mod proptests {
                 let mut r = FakeRunner::default();
                 verus_consumer(Path::new("/repo"), &mut r).unwrap();
                 prop_assert_eq!(r.output_calls.len(), 1);
+                prop_assert_eq!(r.status_calls.len(), 2);
+
+                let mut fail_cargo = FakeRunner::default();
+                fail_cargo.push_status(Err("e".to_owned()));
+                prop_assert!(verus_consumer(Path::new("/repo"), &mut fail_cargo).is_err());
 
                 let name = TempEntryName::try_new(format!("verin_pvcons_{}_{id}", std::process::id())).unwrap();
                 let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
@@ -2102,7 +2152,8 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 consumers(&root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 7);
+                prop_assert_eq!(r.status_calls.len(), 8);
+                prop_assert!(r.status_calls.iter().all(|call| call.cwd.as_ref() == Some(&root)));
                 prop_assert_eq!(r.output_calls.len(), 5);
 
                 let mut fv = FakeRunner::default();
