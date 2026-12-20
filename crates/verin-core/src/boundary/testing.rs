@@ -5642,8 +5642,9 @@ mod tests {
 
     #[cfg(feature = "chrono")]
     mod date_range_strategy {
-        use chrono::Datelike;
-        use proptest::test_runner::{Config, TestRunner};
+        use chrono::{Datelike, NaiveDate};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::date_range_strategy;
         use crate::boundary::date::ymd_to_ce_days;
@@ -5652,20 +5653,40 @@ mod tests {
         fn generates_naive_dates_within_ce_day_bounds() {
             let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
             let hi = ymd_to_ce_days(2035, 12, 31).unwrap();
-            let cfg = || Config { cases: 32, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg())
-                .run(&date_range_strategy(lo, hi), |d| {
-                    let ce = d.num_days_from_ce();
-                    assert!((lo..=hi).contains(&ce));
-                    Ok(())
-                })
-                .unwrap();
-            let mut runner = TestRunner::new(cfg());
-            let mut single_date =
-                proptest::strategy::Strategy::new_tree(&date_range_strategy(lo, lo), &mut runner)
-                    .unwrap();
-            assert_eq!(proptest::strategy::ValueTree::current(&single_date).num_days_from_ce(), lo);
-            assert!(!proptest::strategy::ValueTree::simplify(&mut single_date));
+            let cfg = Config {
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let mut panel = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(4012),
+                ..cfg.clone()
+            });
+            let strategy = date_range_strategy(lo, hi);
+            let dates = core::array::from_fn::<_, 18, _>(|_| {
+                let date = strategy.new_tree(&mut panel).unwrap().current();
+                assert!((lo..=hi).contains(&date.num_days_from_ce()));
+                date
+            });
+            // Both endpoints, their neighbors, the midpoint, and a leap day.
+            for (year, month, day) in [
+                (2025, 1, 1),
+                (2025, 1, 2),
+                (2030, 7, 2),
+                (2035, 12, 30),
+                (2035, 12, 31),
+                (2032, 2, 29),
+            ] {
+                let expected = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+                assert!(dates.contains(&expected));
+            }
+
+            let mut runner = TestRunner::new(cfg);
+            let mut single_date = date_range_strategy(lo, lo).new_tree(&mut runner).unwrap();
+            assert_eq!(single_date.current().num_days_from_ce(), lo);
+            assert!(!single_date.simplify());
 
             // One-sided real date bounds sample distant years (1800 and 2200 around 2000).
             let y2000 = ymd_to_ce_days(2000, 1, 1).unwrap();
@@ -8633,41 +8654,38 @@ mod proptests {
         use crate::boundary::date::ymd_to_ce_days;
 
         proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+            #![proptest_config(Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
+                ..Config::default()
             })]
 
             #[test]
-            fn produces_dates_within_range(span in 0_i32..=3650_i32) {
-                let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
-                let hi = lo + span;
-                let cfg = Config { cases: 4, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg.clone())
-                    .run(&date_range_strategy(lo, hi), |d| {
-                        let ce = d.num_days_from_ce();
-                        prop_assert!((lo..=hi).contains(&ce));
-                        Ok(())
-                    })
-                    .unwrap();
-                let mut runner = TestRunner::new(cfg);
-                let single_tree = proptest::strategy::Strategy::new_tree(
-                    &date_range_strategy(lo, lo),
-                    &mut runner,
-                )
-                .unwrap();
-                prop_assert_eq!(
-                    proptest::strategy::ValueTree::current(&single_tree).num_days_from_ce(),
-                    lo
-                );
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &date_range_strategy(hi + 1, lo),
-                        &mut runner,
-                    )
-                    .is_err()
-                );
+            fn produces_dates_within_range(
+                (lo, hi, dates, singleton) in (0_i32..=3650).prop_flat_map(|span| {
+                    let lo = ymd_to_ce_days(2025, 1, 1).unwrap();
+                    let hi = lo + span;
+                    let dates = proptest::array::uniform4(date_range_strategy(lo, hi));
+                    (Just(lo), Just(hi), dates, date_range_strategy(hi, hi))
+                }),
+            ) {
+                dates.into_iter().try_for_each(|date| {
+                    prop_assert!((lo..=hi).contains(&date.num_days_from_ce()));
+                    Ok(())
+                })?;
+                prop_assert_eq!(singleton.num_days_from_ce(), hi);
+
+                let mut runner = TestRunner::new(Config {
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let inverted = date_range_strategy(hi + 1, lo);
+                let reason = inverted.new_tree(&mut runner).err().unwrap();
+                prop_assert_eq!(reason.message(), "empty NaiveDate interval");
             }
         }
     }
