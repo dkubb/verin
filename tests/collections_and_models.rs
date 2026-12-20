@@ -2279,6 +2279,8 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct NestedInner {
             port: SmallPort,
+            #[verin(1..=10)]
+            priority: u8,
         }
 
         #[verin::model]
@@ -2315,8 +2317,8 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             "port_res": {"Ok": 1},
             "port_box_slice": [1],
             "port_cow": [1],
-            "left_nested": {"port": 1},
-            "right_nested": {"port": 2}
+            "left_nested": {"port": 1, "priority": 3},
+            "right_nested": {"port": 2, "priority": 4}
         });
         let ok_host: ContainerHost = serde_json::from_value(base_json.clone()).unwrap();
         assert_eq!(ok_host.port_tuple().1, 9);
@@ -2406,6 +2408,16 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             serde_json::json!([0]),
             "field `port_cow`: ",
         );
+
+        for parent in ["left_nested", "right_nested"] {
+            let mut bad_prio = base_json.clone();
+            bad_prio[parent]["priority"] = 0.into();
+            let err = serde_json::from_value::<ContainerHost>(bad_prio).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("field `{parent}`: field `priority`: BelowMin {{ value: 0 }}")
+            );
+        }
 
         // Oversized 65-byte key in nested model preserves enclosing field path.
         let long_key = "a".repeat(65);
