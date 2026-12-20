@@ -5594,7 +5594,7 @@ mod tests {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         use proptest::arbitrary::Arbitrary;
-        use proptest::strategy::Just;
+        use proptest::strategy::{Just, ValueTree};
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_vec_strategy;
@@ -5656,6 +5656,7 @@ mod tests {
             // S15-13 (L136) & S15-14 (L149): fixed-length vec shrinks monotonically without
             // length-selector regrowth, and `Bounded` builds child strategy only once.
             let fixed = bounded_vec_strategy::<u8>(1, 1);
+            let mut saw_descent = false;
             for seed in 0_u8..32_u8 {
                 let mut r = TestRunner::new_with_rng(
                     Config { cases: 1, failure_persistence: None, ..Config::default() },
@@ -5665,14 +5666,17 @@ mod tests {
                     ),
                 );
                 let mut tree = proptest::strategy::Strategy::new_tree(&fixed, &mut r).unwrap();
-                let mut trace = alloc::vec![proptest::strategy::ValueTree::current(&tree)[0]];
-                while proptest::strategy::ValueTree::simplify(&mut tree) {
-                    trace.push(proptest::strategy::ValueTree::current(&tree)[0]);
+                let first: [u8; 1] = tree.current().try_into().unwrap();
+                let mut trace = alloc::vec![first];
+                while tree.simplify() {
+                    trace.push(tree.current().try_into().unwrap());
+                    assert!(trace.len() <= 9);
                 }
-                assert_eq!(trace.last(), Some(&0));
+                assert_eq!(trace.last(), Some(&[0]));
                 assert!(trace.windows(2).all(|w| w[0] > w[1]));
-                assert!(trace.len() <= 9);
+                saw_descent |= trace.len() > 1;
             }
+            assert!(saw_descent);
             BUILDS.store(0, Ordering::SeqCst);
             let cap_one = bounded_vec_strategy::<CountedUnit>(0, 1);
             assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
@@ -8482,7 +8486,8 @@ mod proptests {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::bounded_vec_strategy;
 
@@ -8509,9 +8514,20 @@ mod proptests {
             })]
 
             #[test]
-            fn produces_vecs_within_bounds(lo in 0_usize..=3_usize, span in 0_usize..=4_usize) {
+            fn produces_vecs_within_bounds(
+                lo in 0_usize..=3_usize,
+                span in 0_usize..=4_usize,
+                seed in any::<u64>(),
+            ) {
                 let hi = lo + span;
-                let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                let cfg = || Config {
+                    cases: 4,
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
                 TestRunner::new(cfg())
                     .run(&bounded_vec_strategy::<u8>(lo, hi), |v| {
                         prop_assert!((lo..=hi).contains(&v.len()));
@@ -8537,13 +8553,14 @@ mod proptests {
                 );
                 // S15-13: fixed-length vec shrinks strictly monotonically without length regrowth.
                 let fixed_v = bounded_vec_strategy::<u8>(1, 1);
-                let mut vt = proptest::strategy::Strategy::new_tree(&fixed_v, &mut runner).unwrap();
-                let mut vtrace = alloc::vec![proptest::strategy::ValueTree::current(&vt)[0]];
-                while proptest::strategy::ValueTree::simplify(&mut vt) {
-                    vtrace.push(proptest::strategy::ValueTree::current(&vt)[0]);
+                let mut tree = fixed_v.new_tree(&mut runner).unwrap();
+                let mut previous: [u8; 1] = tree.current().try_into().unwrap();
+                while tree.simplify() {
+                    let next: [u8; 1] = tree.current().try_into().unwrap();
+                    prop_assert!(next < previous, "{previous:?} shrank to {next:?}");
+                    previous = next;
                 }
-                prop_assert_eq!(vtrace.last(), Some(&0));
-                prop_assert!(vtrace.windows(2).all(|w| w[0] > w[1]));
+                prop_assert_eq!(previous, [0]);
                 PROP_BUILDS.store(0, Ordering::SeqCst);
                 let cap_one = bounded_vec_strategy::<PropCounted>(0, 1);
                 prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
