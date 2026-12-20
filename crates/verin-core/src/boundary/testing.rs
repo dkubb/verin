@@ -5425,27 +5425,40 @@ mod tests {
     }
 
     mod float_finite_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
-        use super::super::float_finite_strategy;
         use super::super::test_support::{FloatFiniteF32Dom, FloatFiniteF64Dom};
+        use super::super::{FloatSample, float_finite_strategy};
         use crate::kernel::DomainType;
 
         #[test]
         fn generates_finite_f32_and_f64_domains() {
-            let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg())
-                .run(&float_finite_strategy::<FloatFiniteF32Dom>(), |v| {
-                    assert!(v.as_inner().is_finite());
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&float_finite_strategy::<FloatFiniteF64Dom>(), |v| {
-                    assert!(v.as_inner().is_finite());
-                    Ok(())
-                })
-                .unwrap();
+            let mut raw_runner = TestRunner::new(Config {
+                cases: 16,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Both signs of zero, normal and subnormal values occur at each width.
+                rng_seed: RngSeed::Fixed(205),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            // Finite domains accept every raw draw, so wrapping must preserve its bits.
+            let mut domain_runner = raw_runner.clone();
+            let raw = (f32::finite_strategy(), f64::finite_strategy());
+            let domains = (
+                float_finite_strategy::<FloatFiniteF32Dom>(),
+                float_finite_strategy::<FloatFiniteF64Dom>(),
+            );
+            for _ in 0..raw_runner.config().cases {
+                let (x, y) = raw.new_tree(&mut raw_runner).unwrap().current();
+                let (left, right) = domains.new_tree(&mut domain_runner).unwrap().current();
+                assert!(left.as_inner().is_finite());
+                assert!(right.as_inner().is_finite());
+                assert_eq!(left.as_inner().to_bits(), x.to_bits());
+                assert_eq!(right.as_inner().to_bits(), y.to_bits());
+            }
         }
     }
 
@@ -8338,7 +8351,6 @@ mod proptests {
 
     mod float_finite_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::float_finite_strategy;
         use super::super::test_support::{FloatFiniteF32Dom, FloatFiniteF64Dom};
@@ -8347,25 +8359,24 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_finite_domains(cases in 2_u32..=4_u32) {
-                let cfg = || Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg())
-                    .run(&float_finite_strategy::<FloatFiniteF32Dom>(), |v| {
-                        prop_assert!(v.as_inner().is_finite());
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&float_finite_strategy::<FloatFiniteF64Dom>(), |v| {
-                        prop_assert!(v.as_inner().is_finite());
-                        Ok(())
-                    })
-                    .unwrap();
+            fn produces_admissible_finite_domains(
+                samples in proptest::collection::vec((
+                    float_finite_strategy::<FloatFiniteF32Dom>(),
+                    float_finite_strategy::<FloatFiniteF64Dom>(),
+                ), 2..=4),
+            ) {
+                samples.into_iter().try_for_each(|(left, right)| {
+                    prop_assert!(left.as_inner().is_finite());
+                    prop_assert!(right.as_inner().is_finite());
+                    Ok(())
+                })?;
             }
         }
     }
