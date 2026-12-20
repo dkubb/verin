@@ -4061,7 +4061,10 @@ mod tests {
     }
 
     mod normal_relative_path_strategy_with_lens {
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::normal_relative_path_strategy_with_lens;
         use super::super::test_support::RelPathStr;
@@ -4069,22 +4072,27 @@ mod tests {
 
         #[test]
         fn generates_discrete_length_normal_relative_paths_with_zero_rejections() {
-            let cfg = Config {
+            let mut runner = TestRunner::new(Config {
                 cases: 32,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(818_491),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
-            };
-            TestRunner::new(cfg)
-                .run(&normal_relative_path_strategy_with_lens::<RelPathStr>(&[4, 8]), |path| {
+            });
+            let paths = normal_relative_path_strategy_with_lens::<RelPathStr>(&[4, 8]);
+            // Exercise single and multiple segments at each requested byte length.
+            let observed: BTreeSet<_> = (0..runner.config().cases)
+                .map(|_| {
+                    let path = paths.new_tree(&mut runner).unwrap().current();
                     let s = path.as_inner();
-                    assert!(matches!(s.len(), 4 | 8));
                     assert!(!s.starts_with('/'));
                     assert!(s.split('/').all(|seg| !matches!(seg, "" | "." | "..")));
-                    Ok(())
+                    (s.len(), s.contains('/'))
                 })
-                .unwrap();
+                .collect();
+            assert_eq!(observed, BTreeSet::from([(4, false), (4, true), (8, false), (8, true)]));
         }
     }
 
@@ -7194,7 +7202,7 @@ mod proptests {
 
     mod normal_relative_path_strategy_with_lens {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::normal_relative_path_strategy_with_lens;
         use super::super::test_support::RelPathStr;
@@ -7208,9 +7216,13 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_discrete_paths_honor_lengths_with_zero_rejections(cases in 2_u32..=4_u32) {
+            fn sampled_discrete_paths_honor_lengths_with_zero_rejections(
+                cases in 2_u32..=4_u32,
+                seed in any::<u64>(),
+            ) {
                 let cfg = Config {
                     cases,
+                    rng_seed: RngSeed::Fixed(seed),
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
