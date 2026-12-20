@@ -156,8 +156,9 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       round trips separately (decoding a serialized value recovers it, and
       re-encoding accepted ingress yields its canonical form).
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
-      across every bounded rule and combinator, plus `<= MAX_ERRORS` on
-      `try_new_all_capped`.
+      across every bounded rule and combinator, plus retaining at most
+      `max_errors.max(1)` errors on `try_new_all_capped` (and up to 64 by
+      default on `try_new_all`).
     - Kani CBMC bit-precise proofs (16 harnesses covering IEEE-754 floats,
       `Duration`, `Decimal`, `NaiveDate`, and RFC 9562 UUIDs).
     - Three downstream consumer fixtures: `tests/plain_consumer` (strict

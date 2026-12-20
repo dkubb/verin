@@ -68,14 +68,19 @@ fn model_try_new_try_new_all_and_cap_truncation() {
     assert_eq!(inv_report.errors(), &[BoundedWindowError::EndBeforeStart]);
     assert!(!inv_report.is_truncated());
 
-    // All three fields failing: uncapped collects 3, capped at 2 truncates:
+    // Default limit retains all three field errors in declaration order.
     let all3 = BoundedWindow::try_new_all(0, 200, vec![]).unwrap_err();
-    assert_eq!(all3.errors().len(), 3);
+    assert!(matches!(
+        all3.errors(),
+        [BoundedWindowError::Start(_), BoundedWindowError::End(_), BoundedWindowError::Tags(_)]
+    ));
     assert!(!all3.is_truncated());
 
-    let capped = BoundedWindow::try_new_all_capped(2, 0, 200, vec![]).unwrap_err();
-    assert_eq!(capped.errors().len(), 2);
-    assert!(capped.is_truncated());
+    for (limit, retained) in [(0, 1), (1, 1), (2, 2), (3, 3)] {
+        let capped = BoundedWindow::try_new_all_capped(limit, 0, 200, vec![]).unwrap_err();
+        assert_eq!(capped.errors(), &all3.errors()[..retained]);
+        assert_eq!(capped.is_truncated(), retained < all3.errors().len());
+    }
 }
 
 #[cfg(feature = "chrono")]
