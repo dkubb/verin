@@ -680,89 +680,6 @@ mod tests {
             }
         }
 
-        pub(super) mod try_new_normalized_post {
-            use alloc::string::String;
-
-            use crate::composition::{And, Chain};
-            use crate::kernel::Refined;
-            use crate::primitive::{
-                EmptyError, IsAsciiUppercase, IsTrimmed, NonEmpty, StrRule, ToAsciiUppercase, Trim,
-            };
-
-            #[test]
-            fn normalizes_and_checks_user_predicate_with_carried_postcondition() {
-                type NormStr =
-                    Refined<String, StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>>;
-                let ok = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
-                    String::from("  ab  "),
-                )
-                .unwrap();
-                assert_eq!(ok.as_inner(), "AB");
-
-                let err = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
-                    String::from("   "),
-                )
-                .unwrap_err();
-                assert_eq!(err, EmptyError);
-            }
-        }
-
-        pub(super) mod try_new_implied_post {
-            use crate::composition::{And, Either};
-            use crate::kernel::Refined;
-            use crate::primitive::{
-                AsciiByte, AsciiDigit, AsciiLowercase, AsciiUppercase, CharLiteral, CharOr,
-                EachChar, EmptyError, InvalidCharError, IsAsciiLowercase, IsAsciiTrimmed,
-                IsAsciiUppercase, IsTrimmed, NonEmpty, StrImpliesHere, StrImpliesLeft,
-                StrImpliesPair, StrImpliesRight, StrRule,
-            };
-
-            #[test]
-            fn checks_user_predicate_and_carries_implied_postconditions() {
-                type UpperRef<'a> = Refined<
-                    &'a str,
-                    StrRule<
-                        And<
-                            And<NonEmpty, EachChar<CharOr<AsciiUppercase, AsciiByte<b'-'>>>>,
-                            And<IsTrimmed, IsAsciiUppercase>,
-                        >,
-                    >,
-                >;
-                type W = StrImpliesPair<
-                    StrImpliesRight<StrImpliesHere>,
-                    StrImpliesRight<StrImpliesHere>,
-                >;
-                type LowerRef<'a> = Refined<
-                    &'a str,
-                    StrRule<
-                        And<
-                            And<
-                                EachChar<CharOr<AsciiLowercase, CharLiteral<'-'>>>,
-                                EachChar<
-                                    CharOr<AsciiDigit, CharOr<AsciiLowercase, CharLiteral<'-'>>>,
-                                >,
-                            >,
-                            And<IsAsciiTrimmed, IsAsciiLowercase>,
-                        >,
-                    >,
-                >;
-                type WL =
-                    StrImpliesPair<StrImpliesLeft<StrImpliesHere>, StrImpliesLeft<StrImpliesHere>>;
-
-                let ok = UpperRef::try_new_implied_post::<W>("AB-C").unwrap();
-                assert_eq!(*ok.as_inner(), "AB-C");
-                assert_eq!(UpperRef::try_new_implied_post::<W>(""), Err(Either::Left(EmptyError)));
-                assert_eq!(
-                    UpperRef::try_new_implied_post::<W>("ab"),
-                    Err(Either::Right(InvalidCharError { byte_offset: 0, ch: 'a' }))
-                );
-
-                let low = LowerRef::try_new_implied_post::<WL>("a-z").unwrap();
-                assert_eq!(*low.as_inner(), "a-z");
-                assert!(LowerRef::try_new_implied_post::<WL>("A").is_err());
-            }
-        }
-
         pub(super) mod as_inner {
             use crate::kernel::Refined;
             use crate::primitive::Within;
@@ -836,6 +753,107 @@ mod tests {
             }
         }
 
+        pub(super) mod try_clone {
+            use alloc::vec;
+            use alloc::vec::Vec;
+
+            use crate::kernel::{Predicate, Refined};
+            use crate::primitive::LenItems;
+
+            struct SpareCap;
+            impl Predicate<Vec<u8>> for SpareCap {
+                type Error = (usize, usize);
+
+                fn check(v: &Vec<u8>) -> Result<(), Self::Error> {
+                    if v.len() < v.capacity() { Ok(()) } else { Err((v.len(), v.capacity())) }
+                }
+            }
+
+            #[test]
+            fn clones_and_rechecks_predicate() {
+                let ok = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![7]).unwrap();
+                assert_eq!(ok.try_clone(), Ok(ok.clone()));
+
+                let mut raw = Vec::with_capacity(2);
+                raw.push(7);
+                let spare = Refined::<Vec<u8>, SpareCap>::try_new(raw).unwrap();
+                assert_eq!(spare.try_clone(), Err((1, 1)));
+            }
+        }
+
+        pub(super) mod str {
+            pub(super) mod str_rule {
+                pub(super) mod and {
+                    pub(super) mod try_new_implied_post {
+                        use crate::composition::{And, Either};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            AsciiByte, AsciiDigit, AsciiLowercase, AsciiUppercase, CharLiteral,
+                            CharOr, EachChar, EmptyError, InvalidCharError, IsAsciiLowercase,
+                            IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, NonEmpty, StrImpliesHere,
+                            StrImpliesLeft, StrImpliesPair, StrImpliesRight, StrRule,
+                        };
+
+                        #[test]
+                        fn checks_user_predicate_and_carries_implied_postconditions() {
+                            type UpperRef<'a> = Refined<
+                                &'a str,
+                                StrRule<
+                                    And<
+                                        And<
+                                            NonEmpty,
+                                            EachChar<CharOr<AsciiUppercase, AsciiByte<b'-'>>>,
+                                        >,
+                                        And<IsTrimmed, IsAsciiUppercase>,
+                                    >,
+                                >,
+                            >;
+                            type W = StrImpliesPair<
+                                StrImpliesRight<StrImpliesHere>,
+                                StrImpliesRight<StrImpliesHere>,
+                            >;
+                            type LowerRef<'a> = Refined<
+                                &'a str,
+                                StrRule<
+                                    And<
+                                        And<
+                                            EachChar<CharOr<AsciiLowercase, CharLiteral<'-'>>>,
+                                            EachChar<
+                                                CharOr<
+                                                    AsciiDigit,
+                                                    CharOr<AsciiLowercase, CharLiteral<'-'>>,
+                                                >,
+                                            >,
+                                        >,
+                                        And<IsAsciiTrimmed, IsAsciiLowercase>,
+                                    >,
+                                >,
+                            >;
+                            type WL = StrImpliesPair<
+                                StrImpliesLeft<StrImpliesHere>,
+                                StrImpliesLeft<StrImpliesHere>,
+                            >;
+
+                            let ok = UpperRef::try_new_implied_post::<W>("AB-C").unwrap();
+                            assert_eq!(*ok.as_inner(), "AB-C");
+                            assert_eq!(
+                                UpperRef::try_new_implied_post::<W>(""),
+                                Err(Either::Left(EmptyError))
+                            );
+                            assert_eq!(
+                                UpperRef::try_new_implied_post::<W>("ab"),
+                                Err(Either::Right(InvalidCharError { byte_offset: 0, ch: 'a' }))
+                            );
+
+                            let low = LowerRef::try_new_implied_post::<WL>("a-z").unwrap();
+                            assert_eq!(*low.as_inner(), "a-z");
+                            assert!(LowerRef::try_new_implied_post::<WL>("A").is_err());
+                        }
+                    }
+                }
+            }
+        }
+
         pub(super) mod string {
             pub(super) mod str_rule {
                 pub(super) mod try_from_str {
@@ -855,6 +873,36 @@ mod tests {
                 }
 
                 pub(super) mod and {
+                    pub(super) mod try_new_normalized_post {
+                        use alloc::string::String;
+
+                        use crate::composition::{And, Chain};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            EmptyError, IsAsciiUppercase, IsTrimmed, NonEmpty, StrRule,
+                            ToAsciiUppercase, Trim,
+                        };
+
+                        #[test]
+                        fn normalizes_and_checks_user_predicate_with_carried_postcondition() {
+                            type NormStr = Refined<
+                                String,
+                                StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>,
+                            >;
+                            let ok = NormStr::try_new_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >(String::from("  ab  "))
+                            .unwrap();
+                            assert_eq!(ok.as_inner(), "AB");
+
+                            let err = NormStr::try_new_normalized_post::<
+                                Chain<Trim, ToAsciiUppercase>,
+                            >(String::from("   "))
+                            .unwrap_err();
+                            assert_eq!(err, EmptyError);
+                        }
+                    }
+
                     pub(super) mod try_from_str_normalized_post {
                         use alloc::string::String;
 
@@ -1075,34 +1123,6 @@ mod tests {
                     assert!(left_err.try_push(7).is_ok());
                     assert!(matches!(left_err.try_push(8), Err(Either::Left(_))));
                     assert_eq!(left_err.as_inner(), &vec![7]);
-                }
-            }
-
-            pub(super) mod try_clone {
-                use alloc::vec;
-                use alloc::vec::Vec;
-
-                use crate::kernel::{Predicate, Refined};
-                use crate::primitive::LenItems;
-
-                struct SpareCap;
-                impl Predicate<Vec<u8>> for SpareCap {
-                    type Error = (usize, usize);
-
-                    fn check(v: &Vec<u8>) -> Result<(), Self::Error> {
-                        if v.len() < v.capacity() { Ok(()) } else { Err((v.len(), v.capacity())) }
-                    }
-                }
-
-                #[test]
-                fn clones_and_rechecks_predicate() {
-                    let ok = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![7]).unwrap();
-                    assert_eq!(ok.try_clone(), Ok(ok.clone()));
-
-                    let mut raw = Vec::with_capacity(2);
-                    raw.push(7);
-                    let spare = Refined::<Vec<u8>, SpareCap>::try_new(raw).unwrap();
-                    assert_eq!(spare.try_clone(), Err((1, 1)));
                 }
             }
 
@@ -1417,118 +1437,6 @@ mod proptests {
             }
         }
 
-        pub(super) mod try_new_normalized_post {
-            use alloc::format;
-            use alloc::string::String;
-
-            use proptest::prelude::*;
-            use proptest::string::string_regex;
-
-            use crate::composition::{And, Chain};
-            use crate::kernel::Refined;
-            use crate::primitive::{
-                AsciiAlphanumeric, EachChar, EmptyError, IsAsciiUppercase, IsTrimmed, LenChars,
-                NonEmpty, StrRule, ToAsciiUppercase, Trim,
-            };
-
-            type CoreAlnum =
-                Refined<String, StrRule<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>>;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn normalizes_and_carries_postcondition_without_extra_error_arm(
-                    pad_left in string_regex("[ \t]{0,3}").expect("valid pattern"),
-                    core_str in any::<CoreAlnum>(),
-                    pad_right in string_regex("[ \t]{0,3}").expect("valid pattern"),
-                    blank in string_regex("[ \t\n]{0,5}").expect("valid pattern"),
-                ) {
-                    type NormStr =
-                        Refined<String, StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>>;
-                    let core_str = core_str.into_inner();
-                    let expected = core_str.to_ascii_uppercase();
-                    let ok = NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(
-                        format!("{pad_left}{core_str}{pad_right}"),
-                    )
-                    .unwrap();
-                    prop_assert_eq!(ok.as_inner(), &expected);
-                    prop_assert_eq!(
-                        NormStr::try_new_normalized_post::<Chain<Trim, ToAsciiUppercase>>(blank),
-                        Err(EmptyError)
-                    );
-                }
-            }
-        }
-
-        pub(super) mod try_new_implied_post {
-            use proptest::prelude::*;
-            use proptest::string::string_regex;
-
-            use crate::composition::{And, Either};
-            use crate::kernel::Refined;
-            use crate::primitive::{
-                AsciiByte, AsciiUppercase, CharLiteral, CharOr, EachChar, EmptyError,
-                IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, NonEmpty,
-                StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesRight, StrRule,
-            };
-
-            type UpperRef<'a> = Refined<
-                &'a str,
-                StrRule<
-                    And<
-                        And<NonEmpty, EachChar<CharOr<AsciiUppercase, AsciiByte<b'-'>>>>,
-                        And<IsTrimmed, IsAsciiUppercase>,
-                    >,
-                >,
-            >;
-            type WUpper =
-                StrImpliesPair<StrImpliesRight<StrImpliesHere>, StrImpliesRight<StrImpliesHere>>;
-
-            type LitRef<'a> = Refined<
-                &'a str,
-                StrRule<
-                    And<
-                        And<EachChar<CharLiteral<'-'>>, NonEmpty>,
-                        And<IsAsciiTrimmed, IsAsciiLowercase>,
-                    >,
-                >,
-            >;
-            type WLit =
-                StrImpliesPair<StrImpliesLeft<StrImpliesHere>, StrImpliesLeft<StrImpliesHere>>;
-
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn accepts_matching_slices_and_rejects_violations(
-                    good in string_regex("[A-Z-]{1,8}").expect("valid pattern"),
-                    bad in string_regex("[a-z ]{1,4}").expect("valid pattern"),
-                    dashes in string_regex("-{1,6}").expect("valid pattern"),
-                ) {
-                    let ok = UpperRef::try_new_implied_post::<WUpper>(&good).unwrap();
-                    prop_assert_eq!(*ok.as_inner(), good.as_str());
-                    prop_assert_eq!(
-                        UpperRef::try_new_implied_post::<WUpper>(""),
-                        Err(Either::Left(EmptyError))
-                    );
-                    prop_assert!(UpperRef::try_new_implied_post::<WUpper>(&bad).is_err());
-
-                    let lit = LitRef::try_new_implied_post::<WLit>(&dashes).unwrap();
-                    prop_assert_eq!(*lit.as_inner(), dashes.as_str());
-                    prop_assert!(LitRef::try_new_implied_post::<WLit>(&bad).is_err());
-                }
-            }
-        }
-
         pub(super) mod as_inner {
             use proptest::prelude::*;
 
@@ -1654,6 +1562,108 @@ mod proptests {
             }
         }
 
+        pub(super) mod try_clone {
+            use alloc::vec;
+            use alloc::vec::Vec;
+
+            use proptest::prelude::*;
+
+            use crate::kernel::Refined;
+            use crate::primitive::LenItems;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn cloned_refined_value_preserves_inner_and_predicate(a in any::<u8>()) {
+                    let v = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![a]).unwrap();
+                    prop_assert_eq!(v.try_clone(), Ok(v.clone()));
+                }
+            }
+        }
+
+        pub(super) mod str {
+            pub(super) mod str_rule {
+                pub(super) mod and {
+                    pub(super) mod try_new_implied_post {
+                        use proptest::prelude::*;
+                        use proptest::string::string_regex;
+
+                        use crate::composition::{And, Either};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            AsciiByte, AsciiUppercase, CharLiteral, CharOr, EachChar, EmptyError,
+                            IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed,
+                            NonEmpty, StrImpliesHere, StrImpliesLeft, StrImpliesPair,
+                            StrImpliesRight, StrRule,
+                        };
+
+                        type UpperRef<'a> = Refined<
+                            &'a str,
+                            StrRule<
+                                And<
+                                    And<
+                                        NonEmpty,
+                                        EachChar<CharOr<AsciiUppercase, AsciiByte<b'-'>>>,
+                                    >,
+                                    And<IsTrimmed, IsAsciiUppercase>,
+                                >,
+                            >,
+                        >;
+                        type WUpper = StrImpliesPair<
+                            StrImpliesRight<StrImpliesHere>,
+                            StrImpliesRight<StrImpliesHere>,
+                        >;
+
+                        type LitRef<'a> = Refined<
+                            &'a str,
+                            StrRule<
+                                And<
+                                    And<EachChar<CharLiteral<'-'>>, NonEmpty>,
+                                    And<IsAsciiTrimmed, IsAsciiLowercase>,
+                                >,
+                            >,
+                        >;
+                        type WLit = StrImpliesPair<
+                            StrImpliesLeft<StrImpliesHere>,
+                            StrImpliesLeft<StrImpliesHere>,
+                        >;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn accepts_matching_slices_and_rejects_violations(
+                                good in string_regex("[A-Z-]{1,8}").expect("valid pattern"),
+                                bad in string_regex("[a-z ]{1,4}").expect("valid pattern"),
+                                dashes in string_regex("-{1,6}").expect("valid pattern"),
+                            ) {
+                                let ok = UpperRef::try_new_implied_post::<WUpper>(&good).unwrap();
+                                prop_assert_eq!(*ok.as_inner(), good.as_str());
+                                prop_assert_eq!(
+                                    UpperRef::try_new_implied_post::<WUpper>(""),
+                                    Err(Either::Left(EmptyError))
+                                );
+                                prop_assert!(UpperRef::try_new_implied_post::<WUpper>(&bad).is_err());
+
+                                let lit = LitRef::try_new_implied_post::<WLit>(&dashes).unwrap();
+                                prop_assert_eq!(*lit.as_inner(), dashes.as_str());
+                                prop_assert!(LitRef::try_new_implied_post::<WLit>(&bad).is_err());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         pub(super) mod string {
             pub(super) mod str_rule {
                 pub(super) mod try_from_str {
@@ -1690,6 +1700,60 @@ mod proptests {
                 }
 
                 pub(super) mod and {
+                    pub(super) mod try_new_normalized_post {
+                        use alloc::format;
+                        use alloc::string::String;
+
+                        use proptest::prelude::*;
+                        use proptest::string::string_regex;
+
+                        use crate::composition::{And, Chain};
+                        use crate::kernel::Refined;
+                        use crate::primitive::{
+                            AsciiAlphanumeric, EachChar, EmptyError, IsAsciiUppercase, IsTrimmed,
+                            LenChars, NonEmpty, StrRule, ToAsciiUppercase, Trim,
+                        };
+
+                        type CoreAlnum = Refined<
+                            String,
+                            StrRule<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>,
+                        >;
+
+                        proptest! {
+                            #![proptest_config(proptest::test_runner::Config {
+                                cases: 32,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            })]
+
+                            #[test]
+                            fn normalizes_and_carries_postcondition_without_extra_error_arm(
+                                pad_left in string_regex("[ \t]{0,3}").expect("valid pattern"),
+                                core_str in any::<CoreAlnum>(),
+                                pad_right in string_regex("[ \t]{0,3}").expect("valid pattern"),
+                                blank in string_regex("[ \t\n]{0,5}").expect("valid pattern"),
+                            ) {
+                                type NormStr = Refined<
+                                    String,
+                                    StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>,
+                                >;
+                                let core_str = core_str.into_inner();
+                                let expected = core_str.to_ascii_uppercase();
+                                let ok = NormStr::try_new_normalized_post::<
+                                    Chain<Trim, ToAsciiUppercase>,
+                                >(format!("{pad_left}{core_str}{pad_right}"))
+                                .unwrap();
+                                prop_assert_eq!(ok.as_inner(), &expected);
+                                prop_assert_eq!(
+                                    NormStr::try_new_normalized_post::<
+                                        Chain<Trim, ToAsciiUppercase>,
+                                    >(blank),
+                                    Err(EmptyError)
+                                );
+                            }
+                        }
+                    }
+
                     pub(super) mod try_from_str_normalized_post {
                         use alloc::format;
                         use alloc::string::String;
@@ -1989,30 +2053,6 @@ mod proptests {
                         .unwrap();
                         prop_assert!(by_v.try_push((2, 0)).is_ok());
                         prop_assert_eq!(by_v.try_push((1, 1)), Err(DuplicateError { index: 2 }));
-                    }
-                }
-            }
-
-            pub(super) mod try_clone {
-                use alloc::vec;
-                use alloc::vec::Vec;
-
-                use proptest::prelude::*;
-
-                use crate::kernel::Refined;
-                use crate::primitive::LenItems;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn cloned_refined_value_preserves_inner_and_predicate(a in any::<u8>()) {
-                        let v = Refined::<Vec<u8>, LenItems<1, 2>>::try_new(vec![a]).unwrap();
-                        prop_assert_eq!(v.try_clone(), Ok(v.clone()));
                     }
                 }
             }
