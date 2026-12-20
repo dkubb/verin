@@ -1371,6 +1371,7 @@ mod proptests {
             use alloc::format;
 
             use proptest::prelude::*;
+            use proptest::string::string_regex;
 
             use crate::composition::And;
             use crate::kernel::Refined;
@@ -1392,10 +1393,10 @@ mod proptests {
 
                 #[test]
                 fn trims_then_checks_for_both_non_empty_and_blank_inputs(
-                    pad_left in "[ \t]{0,4}",
+                    pad_left in string_regex("[ \t]{0,4}").expect("valid pattern"),
                     core_str in any::<CoreAlnum>(),
-                    pad_right in "[ \t]{0,4}",
-                    blank in "[ \t\n]{0,6}",
+                    pad_right in string_regex("[ \t]{0,4}").expect("valid pattern"),
+                    blank in string_regex("[ \t\n]{0,6}").expect("valid pattern"),
                 ) {
                     let core_str = core_str.into_inner();
                     let padded = format!("{pad_left}{core_str}{pad_right}");
@@ -1421,6 +1422,7 @@ mod proptests {
             use alloc::string::String;
 
             use proptest::prelude::*;
+            use proptest::string::string_regex;
 
             use crate::composition::{And, Chain};
             use crate::kernel::Refined;
@@ -1441,10 +1443,10 @@ mod proptests {
 
                 #[test]
                 fn normalizes_and_carries_postcondition_without_extra_error_arm(
-                    pad_left in "[ \t]{0,3}",
+                    pad_left in string_regex("[ \t]{0,3}").expect("valid pattern"),
                     core_str in any::<CoreAlnum>(),
-                    pad_right in "[ \t]{0,3}",
-                    blank in "[ \t\n]{0,5}",
+                    pad_right in string_regex("[ \t]{0,3}").expect("valid pattern"),
+                    blank in string_regex("[ \t\n]{0,5}").expect("valid pattern"),
                 ) {
                     type NormStr =
                         Refined<String, StrRule<And<NonEmpty, And<IsTrimmed, IsAsciiUppercase>>>>;
@@ -1465,6 +1467,7 @@ mod proptests {
 
         pub(super) mod try_new_implied_post {
             use proptest::prelude::*;
+            use proptest::string::string_regex;
 
             use crate::composition::{And, Either};
             use crate::kernel::Refined;
@@ -1507,9 +1510,9 @@ mod proptests {
 
                 #[test]
                 fn accepts_matching_slices_and_rejects_violations(
-                    good in "[A-Z-]{1,8}",
-                    bad in "[a-z ]{1,4}",
-                    dashes in "-{1,6}",
+                    good in string_regex("[A-Z-]{1,8}").expect("valid pattern"),
+                    bad in string_regex("[a-z ]{1,4}").expect("valid pattern"),
+                    dashes in string_regex("-{1,6}").expect("valid pattern"),
                 ) {
                     let ok = UpperRef::try_new_implied_post::<WUpper>(&good).unwrap();
                     prop_assert_eq!(*ok.as_inner(), good.as_str());
@@ -1657,6 +1660,7 @@ mod proptests {
                     use alloc::string::String;
 
                     use proptest::prelude::*;
+                    use proptest::string::string_regex;
 
                     use crate::kernel::Refined;
                     use crate::primitive::{EmptyError, NonEmpty, StrRule};
@@ -1669,7 +1673,9 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn agrees_with_try_new_for_arbitrary_strings(raw in ".*") {
+                        fn agrees_with_try_new_for_arbitrary_strings(
+                            raw in string_regex(".*").expect("valid pattern"),
+                        ) {
                             let from_str =
                                 Refined::<String, StrRule<NonEmpty>>::try_from_str(&raw);
                             let from_owned =
@@ -1689,6 +1695,7 @@ mod proptests {
                         use alloc::string::String;
 
                         use proptest::prelude::*;
+                        use proptest::string::string_regex;
 
                         use crate::composition::{And, Chain};
                         use crate::kernel::Refined;
@@ -1711,9 +1718,9 @@ mod proptests {
 
                             #[test]
                             fn agrees_with_try_new_normalized_post_for_canonical_and_noncanonical(
-                                pad_left in "[ \t]{0,3}",
+                                pad_left in string_regex("[ \t]{0,3}").expect("valid pattern"),
                                 core_str in any::<CoreAlnum>(),
-                                pad_right in "[ \t]{0,3}",
+                                pad_right in string_regex("[ \t]{0,3}").expect("valid pattern"),
                             ) {
                                 type NormStr = Refined<
                                     String,
