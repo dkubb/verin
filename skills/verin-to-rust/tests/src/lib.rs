@@ -1018,6 +1018,25 @@ pub mod standalone {
 // Shared Differential Equivalence Oracles (used by both proptest AND cargo-fuzz)
 // =============================================================================
 
+// Matching serialization errors or identical wrong encodings must not pass as
+// parity; require successful JSON encoding and exact typed round-trip.
+fn json_round_trip<T>(value: &T) -> String
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + core::fmt::Debug,
+{
+    let wire = serde_json::to_string(value).expect("write JSON for comparison");
+    let decoded: T = serde_json::from_str(&wire).expect("read back serialized JSON");
+    assert_eq!(&decoded, value);
+    wire
+}
+
+// Verify borrowed string fixtures round-trip before domain normalization runs.
+fn string_fixture(raw: &str) -> String {
+    let wire = serde_json::to_string(raw).expect("write string fixture");
+    assert_eq!(serde_json::from_str::<String>(&wire).unwrap(), raw);
+    wire
+}
+
 /// Assert exact admission, value, error-variant, and JSON parity for `DiscountRate`.
 ///
 /// # Panics
@@ -1029,7 +1048,7 @@ pub fn assert_discount_equiv(raw: u8) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!(*vr.as_inner(), sr.get());
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            assert_eq!(json_round_trip(&vr), json_round_trip(&sr));
         }
         (
             Err(verin_ref::DiscountRateError::AboveMax { value: a }),
@@ -1037,7 +1056,7 @@ pub fn assert_discount_equiv(raw: u8) {
         ) => assert_eq!(a, b),
         (l, r) => panic!("DiscountRate mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
-    let json = serde_json::to_string(&raw).unwrap_or_default();
+    let json = json_round_trip(&raw);
     match (
         serde_json::from_str::<verin_ref::DiscountRate>(&json),
         serde_json::from_str::<standalone::DiscountRate>(&json),
@@ -1103,7 +1122,7 @@ pub fn assert_ports_equiv(raw: u16) {
         (l, r) => panic!("UserPort mismatch on {raw}: verin={l:?}, standalone={r:?}"),
     }
 
-    let json = serde_json::to_string(&raw).unwrap_or_default();
+    let json = json_round_trip(&raw);
     match (
         serde_json::from_str::<verin_ref::Port>(&json),
         serde_json::from_str::<standalone::Port>(&json),
@@ -1143,7 +1162,9 @@ pub fn assert_carrier_equiv(raw: &str) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!(vr.as_ref(), sr.as_str());
             assert_eq!(vr.as_domain_ref().as_str(), sr.as_domain_ref().as_str());
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            let canonical = string_fixture(sr.as_str());
+            assert_eq!(json_round_trip(&vr), canonical);
+            assert_eq!(json_round_trip(&sr), canonical);
         }
         (
             Err(verin_ref::CarrierCodeError::CharLen { actual: a }),
@@ -1181,7 +1202,7 @@ pub fn assert_carrier_equiv(raw: &str) {
     }
 
     // Wire JSON parity (including ingress cap and structured error payloads):
-    let json = serde_json::to_string(raw).unwrap_or_default();
+    let json = string_fixture(raw);
     let vj = serde_json::from_str::<verin_ref::CarrierCode>(&json);
     let sj = serde_json::from_str::<standalone::CarrierCode>(&json);
     match (vj, sj) {
@@ -1207,7 +1228,7 @@ pub fn assert_git_oid_equiv(raw: &str) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!(vr.as_ref(), sr.to_string());
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            assert_eq!(json_round_trip(&vr), json_round_trip(&sr));
         }
         (
             Err(verin_ref::GitTreeIdError::ByteLen { actual: a }),
@@ -1220,7 +1241,7 @@ pub fn assert_git_oid_equiv(raw: &str) {
         (l, r) => panic!("GitTreeId mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    let json = serde_json::to_string(raw).unwrap_or_default();
+    let json = string_fixture(raw);
     let vj = serde_json::from_str::<verin_ref::GitTreeId>(&json);
     let sj = serde_json::from_str::<standalone::GitTreeId>(&json);
     match (vj, sj) {
@@ -1245,7 +1266,7 @@ pub fn assert_source_path_equiv(raw: &str) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!(vr.as_ref(), sr.as_str());
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            assert_eq!(json_round_trip(&vr), json_round_trip(&sr));
         }
         (Err(verin_ref::SourcePathError::Empty), Err(standalone::SourcePathError::Empty))
         | (
@@ -1271,7 +1292,7 @@ pub fn assert_source_path_equiv(raw: &str) {
         (l, r) => panic!("SourcePath mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    let json = serde_json::to_string(raw).unwrap_or_default();
+    let json = string_fixture(raw);
     let vj = serde_json::from_str::<verin_ref::SourcePath>(&json);
     let sj = serde_json::from_str::<standalone::SourcePath>(&json);
     match (vj, sj) {
@@ -1291,7 +1312,7 @@ pub fn assert_source_path_equiv(raw: &str) {
 ///
 /// Panics if `verin` and standalone implementations diverge on `raw` or fares.
 pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
-    let json = serde_json::to_string(raw).unwrap_or_default();
+    let json = string_fixture(raw);
     let vj = serde_json::from_str::<verin_ref::FareTier>(&json);
     let sj = serde_json::from_str::<standalone::FareTier>(&json);
 
@@ -1627,7 +1648,7 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_order_lines_items_eq(&vr, &sr);
-            assert_eq!(serde_json::to_string(&vr).ok(), serde_json::to_string(&sr).ok());
+            assert_eq!(json_round_trip(&vr), json_round_trip(&sr));
         }
         (
             Err(verin_ref::OrderLinesError::Len { actual: a }),
@@ -1640,7 +1661,7 @@ pub fn assert_order_lines_equiv(items: &[(u16, u16)]) {
         (l, r) => panic!("OrderLines mismatch on {items:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    let json = serde_json::to_string(&v_raw).unwrap_or_default();
+    let json = json_round_trip(&v_raw);
     let vj = serde_json::from_str::<verin_ref::OrderLines>(&json);
     let sj = serde_json::from_str::<standalone::OrderLines>(&json);
     match (vj, sj) {
@@ -1669,9 +1690,7 @@ pub fn assert_edit_span_equiv(start: usize, end: usize, raw_json: &str) {
     match (v, s) {
         (Ok(vr), Ok(sr)) => {
             assert_eq!((*vr.start(), *vr.end()), (sr.start(), sr.end()));
-            let vw = serde_json::to_string(&vr).unwrap();
-            let sw = serde_json::to_string(&sr).unwrap();
-            assert_eq!(vw, sw);
+            assert_eq!(json_round_trip(&vr), json_round_trip(&sr));
         }
         (
             Err(verin_ref::EditSpanError::EmptyOrInverted),
@@ -1768,7 +1787,7 @@ pub fn assert_raw_json_equiv(raw_json: &str) {
     assert_raw_json_pair::<verin_ref::FareTier, standalone::FareTier>(
         "FareTier",
         raw_json,
-        |v, s| assert_eq!(serde_json::to_string(v).ok(), serde_json::to_string(s).ok()),
+        |v, s| assert_eq!(json_round_trip(v), json_round_trip(s)),
     );
     assert_raw_json_pair::<verin_ref::OrderLines, standalone::OrderLines>(
         "OrderLines",
@@ -1807,5 +1826,20 @@ pub fn fuzz_step(data: &[u8]) {
         assert_order_lines_equiv(&case.items);
         assert_edit_span_equiv(case.span.0, case.span.1, &case.raw_json);
         assert_raw_json_equiv(&case.raw_json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_round_trip;
+    use std::collections::BTreeMap;
+
+    #[test]
+    #[should_panic(expected = "write JSON for comparison")]
+    fn failed_writes_cannot_compare_equal() {
+        // JSON object keys must be strings, so tuple keys always fail to serialize.
+        let left = BTreeMap::from([((1, 2), 3)]);
+        let right = BTreeMap::from([((4, 5), 6)]);
+        assert_eq!(json_round_trip(&left), json_round_trip(&right));
     }
 }
