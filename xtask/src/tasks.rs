@@ -562,7 +562,7 @@ pub fn deny(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
     )
 }
 
-/// Verifies MSRV (1.85.0) on standalone `plain_consumer` and `verin-macros-impl --all-features`.
+/// Verifies MSRV (1.100.1) on standalone `plain_consumer` and `verin-macros-impl --all-features`.
 pub fn msrv(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     let msrv_env = [(EnvVar::RustupToolchain, EnvArg::Static(StaticEnvValue::MsrvToolchain))];
@@ -1268,11 +1268,11 @@ mod tests {
             assert_eq!(r.status_calls.len(), 2);
             assert_eq!(
                 r.status_calls[0].envs,
-                vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]
+                vec![(EnvVar::RustupToolchain, "1.100.1".to_owned())]
             );
             assert_eq!(
                 r.status_calls[1].envs,
-                vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]
+                vec![(EnvVar::RustupToolchain, "1.100.1".to_owned())]
             );
 
             let mut fail = FakeRunner::default();
@@ -2170,7 +2170,7 @@ mod proptests {
                 let mut r = FakeRunner::default();
                 msrv(&root, &mut r).unwrap();
                 prop_assert_eq!(r.status_calls.len(), 2);
-                prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustupToolchain, "1.85.0".to_owned())]);
+                prop_assert_eq!(&r.status_calls[0].envs, &vec![(EnvVar::RustupToolchain, "1.100.1".to_owned())]);
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
                 prop_assert!(msrv(&root, &mut fail).is_err());

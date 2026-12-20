@@ -58,9 +58,8 @@ pub(crate) fn extend_where_clause(
     base: Option<&syn::WhereClause>,
     extra: &[proc_macro2::TokenStream],
 ) -> proc_macro2::TokenStream {
-    let mut preds: Vec<proc_macro2::TokenStream> = base
-        .map(|wc| wc.predicates.iter().map(|p| quote::quote!(#p)).collect())
-        .unwrap_or_default();
+    let mut preds: Vec<proc_macro2::TokenStream> =
+        base.map_or_default(|wc| wc.predicates.iter().map(|p| quote::quote!(#p)).collect());
     preds.extend(extra.iter().cloned());
     if preds.is_empty() {
         proc_macro2::TokenStream::new()

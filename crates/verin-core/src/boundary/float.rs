@@ -149,11 +149,11 @@ pub fn reduce_decimal_to_rational(
     if let (Ok(num_i64), Ok(den_u64)) = (i64::try_from(num), u64::try_from(den)) {
         return Ok((num_i64, den_u64));
     }
-    while den % 2 == 0 && num % 2 == 0 {
+    while den.is_multiple_of(2) && num % 2 == 0 {
         num /= 2;
         den /= 2;
     }
-    while den % 5 == 0 && num % 5 == 0 {
+    while den.is_multiple_of(5) && num % 5 == 0 {
         num /= 5;
         den /= 5;
     }
