@@ -4,7 +4,7 @@
 name         = "no_std_consumer"
 version      = "0.0.0"
 edition      = "2024"
-rust-version = "1.100.1"
+rust-version = "1.100.0"
 publish      = false
 description  = "Standalone #![no_std] + alloc downstream consumer fixture verifying zero std leakage across verin-core and all macro expansions."
 

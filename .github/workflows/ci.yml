@@ -225,20 +225,20 @@ jobs:
         run: cargo xtask skill-diff
 
   msrv:
-    name: MSRV 1.100.1
+    name: MSRV 1.100.0
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
-      - name: Install Rust 1.100.1 (MSRV)
+      - name: Install Rust 1.100.0 (MSRV)
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.100.1
+          toolchain: 1.100.0
       - name: Cache plain_consumer MSRV Cargo registry and target
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: tests/plain_consumer -> target
-      - name: Verify plain_consumer compiles and passes tests on Rust 1.100.1
+      - name: Verify plain_consumer compiles and passes tests on Rust 1.100.0
         run: cargo test --manifest-path tests/plain_consumer/Cargo.toml
 
   coverage:
