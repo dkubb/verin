@@ -3699,3 +3699,56 @@ mod serde_extension_trait_isolation {
         assert!(val_err.contains("field `count`: "), "{val_err}");
     }
 }
+
+#[cfg(feature = "serde")]
+mod serde_reader_selection {
+    use std::collections::BTreeMap;
+
+    struct LenEntriesLimit;
+    impl LenEntriesLimit {
+        const MAX: i128 = 5;
+    }
+
+    #[verin::domain(1..=LenEntriesLimit::MAX)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct BoundCount(u8);
+
+    struct LenItemsLimit;
+    impl LenItemsLimit {
+        const END: usize = 3;
+    }
+
+    #[verin::domain(index_below(LenItemsLimit::END))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct BoundSlot(usize);
+
+    #[verin::domain(len_entries(1..=Self::MAX))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct DistinctDirectory(BTreeMap<String, u8>);
+
+    impl DistinctDirectory {
+        const MAX: usize = 1;
+    }
+
+    #[test]
+    fn bound_constant_names_never_select_collection_readers() {
+        let count = BoundCount::try_new(5).unwrap();
+        assert_eq!(serde_json::from_str::<BoundCount>("5").unwrap(), count);
+        assert_eq!(serde_json::to_string(&count).unwrap(), "5");
+        assert!(serde_json::from_str::<BoundCount>("6").is_err());
+
+        let slot = BoundSlot::try_new(2).unwrap();
+        assert_eq!(serde_json::from_str::<BoundSlot>("2").unwrap(), slot);
+        assert_eq!(serde_json::to_string(&slot).unwrap(), "2");
+        assert!(serde_json::from_str::<BoundSlot>("3").is_err());
+    }
+
+    #[test]
+    fn map_domain_named_distinct_uses_map_reader_even_with_self_bound() {
+        let dir = DistinctDirectory::try_new(BTreeMap::from([("a".to_owned(), 1)])).unwrap();
+        let wire = r#"{"a":1}"#;
+        assert_eq!(serde_json::from_str::<DistinctDirectory>(wire).unwrap(), dir);
+        assert_eq!(serde_json::to_string(&dir).unwrap(), wire);
+        assert!(serde_json::from_str::<DistinctDirectory>(r#"{"a":1,"b":2}"#).is_err());
+    }
+}
