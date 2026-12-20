@@ -926,11 +926,17 @@ mod tests {
             assert!(dep_var.contains("# [allow (deprecated)]"));
 
             // Separate trait (`VerusClosedSet`) vs inherent (`impl #name`) ownership across
-            // all 6 visibilities, opt-in `spec_wire_bytes`, and normal/raw/colliding variants (L199).
-            let vis_cases: [(proc_macro2::TokenStream, &str, &str); 6] = [
+            // visibilities (including multi-segment `pub(in crate::outer)`), opt-in
+            // `spec_wire_bytes`, and normal/raw/colliding variants (L199).
+            let vis_cases = [
                 (quote!(pub), "open", "pub open spec fn"),
                 (quote!(pub(crate)), "open (crate)", "pub open (crate) spec fn"),
                 (quote!(pub(super)), "open (super)", "pub open (super) spec fn"),
+                (
+                    quote!(pub(in crate::outer)),
+                    "open (in crate :: outer)",
+                    "pub open (in crate :: outer) spec fn",
+                ),
                 (quote!(pub(self)), "closed", "spec fn"),
                 (quote!(pub(in self)), "closed", "spec fn"),
                 (quote!(), "closed", "spec fn"),
