@@ -168,7 +168,8 @@ proptest! {
     #![proptest_config(ProptestConfig {
         cases: 32,
         // Shrinking a 64-digit ID can exhaust the default budget before shrinking the offset.
-        max_shrink_iters: 1024,
+        // Shrinking 67 independent four-byte scalars can exceed 1,200 steps.
+        max_shrink_iters: 2048,
         max_local_rejects: 0,
         max_global_rejects: 0,
         failure_persistence: None,
@@ -202,6 +203,22 @@ proptest! {
 
         let error = serde_json::from_str::<standalone::CarrierCode>(&padded_json(68)).unwrap_err();
         prop_assert_eq!(classify_serde_error(&error), SerdeErrorCause::StringCharCap);
+    }
+
+    #[test]
+    fn diff_carrier_code_json_byte_limit(
+        chars in prop::collection::vec(prop::char::range('\u{10000}', char::MAX), 67),
+    ) {
+        let rejection = |raw: &str| {
+            let wire = serde_json::to_string(raw).unwrap();
+            let error = serde_json::from_str::<standalone::CarrierCode>(&wire).unwrap_err();
+            classify_serde_error(&error)
+        };
+        // 67 four-byte scalars reach 268 bytes where domain validation still runs.
+        let mut raw: String = chars.into_iter().collect();
+        prop_assert_eq!(rejection(&raw), SerdeErrorCause::CharLen(67));
+        raw.push('x');
+        prop_assert_eq!(rejection(&raw), SerdeErrorCause::StringCharCap);
     }
 
     #[test]
@@ -255,6 +272,10 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     let over_cap = format!(r#""{}LH""#, " ".repeat(66));
     let error = serde_json::from_str::<standalone::CarrierCode>(&over_cap).unwrap_err();
     assert_eq!(classify_serde_error(&error), SerdeErrorCause::StringCharCap);
+
+    let at_byte_limit = serde_json::to_string(&"🪐".repeat(67)).unwrap();
+    let error = serde_json::from_str::<standalone::CarrierCode>(&at_byte_limit).unwrap_err();
+    assert_eq!(classify_serde_error(&error), SerdeErrorCause::CharLen(67));
 
     let mut oid = "0".repeat(40);
     oid.replace_range(1..2, "G");
