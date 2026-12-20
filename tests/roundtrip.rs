@@ -557,6 +557,49 @@ fn refined_normalized_string_predicates_round_trip_and_enforce_caps() {
 
 #[cfg(feature = "decimal-serde")]
 #[test]
+fn decimal_json_validates_the_value_delivered_by_the_parser() {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(-9007199254740992.0..=9007199254740992.0, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TwoTo53Limit(Decimal);
+
+    for sign in [-1_i64, 1] {
+        let edge = sign * (1_i64 << 53);
+        let past_edge = edge + sign;
+        let expected_edge = TwoTo53Limit::try_new(Decimal::from(edge)).unwrap();
+        for suffix in ["", ".0", "e0"] {
+            let wire = format!("{edge}{suffix}");
+            assert_eq!(
+                serde_json::from_str::<TwoTo53Limit>(&wire).unwrap(),
+                expected_edge,
+                "{wire}"
+            );
+        }
+
+        // Unquoted i64 and quoted strings preserve exact 2^53 + 1 and fail validation.
+        for wire in [past_edge.to_string(), format!(r#""{past_edge}""#)] {
+            assert_eq!(serde_json::from_str::<Decimal>(&wire).unwrap(), Decimal::from(past_edge));
+            assert!(serde_json::from_str::<TwoTo53Limit>(&wire).is_err(), "{wire}");
+        }
+
+        // Fractional / exponent spellings route through f64 (direction depends on float_roundtrip).
+        for suffix in [".0", "e0"] {
+            let wire = format!("{past_edge}{suffix}");
+            let as_f64 = serde_json::from_str::<f64>(&wire).unwrap();
+            let rounded = Decimal::from_str(&as_f64.to_string()).unwrap();
+            assert_ne!(rounded, Decimal::from(past_edge), "{wire}");
+            assert_eq!(serde_json::from_str::<Decimal>(&wire).unwrap(), rounded, "{wire}");
+            assert_eq!(
+                serde_json::from_str::<TwoTo53Limit>(&wire).ok(),
+                TwoTo53Limit::try_new(rounded).ok()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "decimal-serde")]
+#[test]
 fn decimal_text_and_json_round_trips() {
     use rust_decimal::Decimal;
 
