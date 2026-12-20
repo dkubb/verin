@@ -563,6 +563,7 @@ mod proptests {
             mod check {
                 mod str {
                     use proptest::prelude::*;
+                    use proptest::string::string_regex;
 
                     use super::super::super::super::{
                         NormalRelativePath, PathError, Predicate, format,
@@ -577,11 +578,12 @@ mod proptests {
 
                         #[test]
                         fn validates_all_path_classes(
-                            seg1 in "[a-zA-Z0-9_-]{1,8}",
-                            seg2 in "[a-zA-Z0-9_-]{1,8}",
-                            single in "[a-zA-Z0-9]",
-                            digit in "[0-9]",
-                            drive in "[a-zA-Z]",
+                            [seg1, seg2] in proptest::array::uniform2(
+                                string_regex("[a-zA-Z0-9_-]{1,8}").expect("valid segment pattern"),
+                            ),
+                            single in string_regex("[a-zA-Z0-9]").expect("valid alphanumeric"),
+                            digit in string_regex("[0-9]").expect("valid digit pattern"),
+                            drive in string_regex("[a-zA-Z]").expect("valid drive pattern"),
                             ctrl in 0_u8..0x20,
                         ) {
                             // Valid paths covering len==1, non-alpha first char with ':', alpha+non-':', multi-segment:
