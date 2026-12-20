@@ -124,22 +124,23 @@ pub(crate) fn emit_wire_key_preserving(
     TokenStream::new()
 }
 
-#[cfg(feature = "serde")]
-enum CollectionSerdeKind {
-    Vec,
-    Map,
+/// Reader selection derived from the parsed declaration rather than sniffing
+/// predicate token text (which may contain arbitrary caller identifiers).
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "serde"), allow(dead_code))]
+pub(crate) enum RefinedReader<'a> {
+    Rule(&'a TokenStream),
+    Sequence(&'a TokenStream),
+    Map(&'a TokenStream),
 }
 
 #[cfg(feature = "serde")]
-fn detect_collection_serde_kind(pred_ty: &TokenStream) -> Option<CollectionSerdeKind> {
-    let pred_str = pred_ty.to_string();
-    if pred_str.contains("LenItems") || pred_str.contains("Distinct") {
-        return Some(CollectionSerdeKind::Vec);
+impl<'a> RefinedReader<'a> {
+    const fn predicate(self) -> &'a TokenStream {
+        match self {
+            Self::Rule(pred) | Self::Sequence(pred) | Self::Map(pred) => pred,
+        }
     }
-    if pred_str.contains("LenEntries") {
-        return Some(CollectionSerdeKind::Map);
-    }
-    None
 }
 
 #[cfg(feature = "serde")]
@@ -173,7 +174,14 @@ fn emit_copy_dispatch_seed(
 /// when the `serde` feature is enabled.
 #[cfg(feature = "serde")]
 pub fn emit_refined_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    emit_refined_serde_with_generics(name, &syn::Generics::default(), inner_ty, pred_ty, &[], None)
+    emit_refined_serde_with_generics(
+        name,
+        &syn::Generics::default(),
+        inner_ty,
+        RefinedReader::Rule(pred_ty),
+        &[],
+        None,
+    )
 }
 
 /// Emit transparent `Serialize` + `Deserialize` for a (possibly generic)
@@ -184,10 +192,11 @@ pub(crate) fn emit_refined_serde_with_generics(
     name: &Ident,
     generics: &syn::Generics,
     inner_ty: &Type,
-    pred_ty: &TokenStream,
+    reader: RefinedReader<'_>,
     struct_extra_where: &[TokenStream],
     require_elem_wire_injective: Option<&Type>,
 ) -> TokenStream {
+    let pred_ty = reader.predicate();
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::collect_generics_idents(generics, &mut reserved);
@@ -221,8 +230,8 @@ pub(crate) fn emit_refined_serde_with_generics(
                 const _: () = #assert_fn::<#elem_ty>();
             }
         });
-        let de_body = match detect_collection_serde_kind(pred_ty) {
-            Some(CollectionSerdeKind::Vec) => {
+        let de_body = match reader {
+            RefinedReader::Sequence(_) => {
                 let elem_alias = crate::fresh_hygienic_ident("__VerinSerdeElem", &reserved);
                 let elem_seed = crate::fresh_hygienic_ident("__VerinElemSeed", &reserved);
                 let seed_def = emit_copy_dispatch_seed(
@@ -261,7 +270,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                     )
                 }
             }
-            Some(CollectionSerdeKind::Map) => {
+            RefinedReader::Map(_) => {
                 let k_alias = crate::fresh_hygienic_ident("__VerinSerdeKey", &reserved);
                 let v_alias = crate::fresh_hygienic_ident("__VerinSerdeVal", &reserved);
                 let k_seed = crate::fresh_hygienic_ident("__VerinKeySeed", &reserved);
@@ -312,7 +321,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                     )
                 }
             }
-            None => {
+            RefinedReader::Rule(_) => {
                 quote! {
                     ::core::result::Result::map(
                         <::verin::Refined<
@@ -469,7 +478,7 @@ pub(crate) fn emit_refined_serde_with_generics(
     _name: &Ident,
     _generics: &syn::Generics,
     _inner_ty: &Type,
-    _pred_ty: &TokenStream,
+    _reader: RefinedReader<'_>,
     _struct_extra_where: &[TokenStream],
     _require_elem_wire_injective: Option<&Type>,
 ) -> TokenStream {
@@ -742,7 +751,7 @@ pub fn emit_closed_set_serde(_name: &Ident, _max_wire_bytes: usize) -> TokenStre
 pub struct ModelSerdeField<'a> {
     pub ident: &'a Ident,
     pub ty: TokenStream,
-    pub pred_ty: Option<TokenStream>,
+    pub reader: Option<RefinedReader<'a>>,
 }
 
 /// Emit strict flat-struct `Serialize` + DoS-capped `Deserialize` for
@@ -767,8 +776,8 @@ pub fn emit_model_serde(
     for f in fields {
         reserved.insert(crate::unraw_ident(f.ident));
         crate::verus_emit::collect_token_idents(f.ty.clone(), &mut reserved);
-        if let Some(pred_ty) = &f.pred_ty {
-            crate::verus_emit::collect_token_idents(pred_ty.clone(), &mut reserved);
+        if let Some(reader) = f.reader {
+            crate::verus_emit::collect_token_idents(reader.predicate().clone(), &mut reserved);
         }
     }
 
@@ -806,18 +815,15 @@ pub fn emit_model_serde(
         .iter()
         .enumerate()
         .map(|(idx, f)| {
-            f.pred_ty
-                .as_ref()
+            f.reader
                 .map(|_| crate::fresh_hygienic_ident(&format!("__VerinFieldPred{idx}"), &reserved))
         })
         .collect();
-    let coll_kinds: Vec<Option<CollectionSerdeKind>> =
-        fields.iter().map(|f| f.pred_ty.as_ref().and_then(detect_collection_serde_kind)).collect();
     let seed_idents: Vec<Option<Ident>> = fields
         .iter()
         .enumerate()
         .map(|(idx, f)| {
-            (f.pred_ty.is_none() || coll_kinds[idx].is_some())
+            (!matches!(f.reader, Some(RefinedReader::Rule(_))))
                 .then(|| crate::fresh_hygienic_ident(&format!("__VerinFieldSeed{idx}"), &reserved))
         })
         .collect();
@@ -826,7 +832,8 @@ pub fn emit_model_serde(
         let ty_alias = &ty_aliases[idx];
         let ty = &f.ty;
         outer_type_defs.push(quote! { type #ty_alias = #ty; });
-        if let (Some(pred_alias), Some(pred_ty)) = (&pred_aliases[idx], &f.pred_ty) {
+        if let (Some(pred_alias), Some(reader)) = (&pred_aliases[idx], f.reader) {
+            let pred_ty = reader.predicate();
             outer_type_defs.push(quote! { type #pred_alias = #pred_ty; });
         }
     }
@@ -834,11 +841,11 @@ pub fn emit_model_serde(
     let field_seed_defs: Vec<TokenStream> = fields
         .iter()
         .enumerate()
-        .filter_map(|(idx, _)| {
+        .filter_map(|(idx, f)| {
             let seed_ident = seed_idents[idx].as_ref()?;
             let ty = &ty_aliases[idx];
-            match (&pred_aliases[idx], &coll_kinds[idx]) {
-                (Some(pred), Some(CollectionSerdeKind::Vec)) => {
+            match (&pred_aliases[idx], f.reader) {
+                (Some(pred), Some(RefinedReader::Sequence(_))) => {
                     let elem_alias =
                         crate::fresh_hygienic_ident(&format!("__VerinFieldElem{idx}"), &reserved);
                     let elem_seed =
@@ -886,7 +893,7 @@ pub fn emit_model_serde(
                         }
                     })
                 }
-                (Some(pred), Some(CollectionSerdeKind::Map)) => {
+                (Some(pred), Some(RefinedReader::Map(_))) => {
                     let k_alias =
                         crate::fresh_hygienic_ident(&format!("__VerinFieldKey{idx}"), &reserved);
                     let v_alias =
@@ -1387,7 +1394,7 @@ mod tests {
     mod emit_refined_serde {
         use quote::{format_ident, quote};
 
-        use super::super::{emit_refined_serde, emit_refined_serde_with_generics};
+        use super::super::{RefinedReader, emit_refined_serde, emit_refined_serde_with_generics};
 
         #[test]
         fn emits_refined_serde_according_to_feature() {
@@ -1404,7 +1411,7 @@ mod tests {
                 &name,
                 &gen_t,
                 &gen_ty,
-                &gen_pred,
+                RefinedReader::Sequence(&gen_pred),
                 &[],
                 Some(&gen_elem),
             )
@@ -1413,28 +1420,48 @@ mod tests {
                 &name,
                 &syn::Generics::default(),
                 &ty,
-                &pred,
+                RefinedReader::Rule(&pred),
                 &[],
                 Some(&elem_u8),
             )
             .to_string();
             let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
-            let vec_out = emit_refined_serde(&name, &vec_ty, &gen_pred).to_string();
+            let vec_out = emit_refined_serde_with_generics(
+                &name,
+                &syn::Generics::default(),
+                &vec_ty,
+                RefinedReader::Sequence(&gen_pred),
+                &[],
+                None,
+            )
+            .to_string();
             let distinct_pred = quote!(::verin::Distinct);
-            let distinct_out = emit_refined_serde(&name, &vec_ty, &distinct_pred).to_string();
-            let vec_non_coll_out = emit_refined_serde(&name, &vec_ty, &pred).to_string();
+            let distinct_out = emit_refined_serde_with_generics(
+                &name,
+                &syn::Generics::default(),
+                &vec_ty,
+                RefinedReader::Sequence(&distinct_pred),
+                &[],
+                None,
+            )
+            .to_string();
             let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
             let map_pred = quote!(::verin::LenEntries<1, 4>);
-            let map_out = emit_refined_serde(&name, &map_ty, &map_pred).to_string();
-            let map_non_coll_out = emit_refined_serde(&name, &map_ty, &pred).to_string();
-            let _ = (&vec_out, &distinct_out, &vec_non_coll_out, &map_out, &map_non_coll_out);
+            let map_out = emit_refined_serde_with_generics(
+                &name,
+                &syn::Generics::default(),
+                &map_ty,
+                RefinedReader::Map(&map_pred),
+                &[],
+                None,
+            )
+            .to_string();
+            let _ = (&vec_out, &distinct_out, &map_out);
             #[cfg(feature = "serde")]
             {
                 assert!(vec_out.contains("deserialize_vec_with_policy_and_seed"));
                 assert!(distinct_out.contains("deserialize_vec_with_policy_and_seed"));
-                assert!(!vec_non_coll_out.contains("deserialize_vec_with_policy_and_seed"));
                 assert!(map_out.contains("deserialize_map_with_policy_and_seeds"));
-                assert!(!map_non_coll_out.contains("deserialize_map_with_policy_and_seeds"));
             }
             let mut hrtb_gen: syn::Generics = syn::parse_quote!(<T>);
             hrtb_gen.where_clause = Some(syn::parse_quote!(where T: for<'de> Trait<'de>));
@@ -1442,7 +1469,7 @@ mod tests {
                 &name,
                 &hrtb_gen,
                 &gen_ty,
-                &gen_pred,
+                RefinedReader::Sequence(&gen_pred),
                 &[],
                 Some(&gen_elem),
             )
@@ -1468,6 +1495,33 @@ mod tests {
                 assert_eq!(generic, "");
                 assert_eq!(concrete_wire, "");
                 assert_eq!(hrtb, "");
+            }
+        }
+
+        #[test]
+        fn ignores_colliding_bound_names_when_selecting_reader() {
+            let name = format_ident!("DistinctUsers");
+            let u8_ty: syn::Type = syn::parse_quote!(u8);
+            let scalar_pred = quote!(::verin::AtMost<{ LenEntriesLimit::MAX }>);
+            let scalar_out = emit_refined_serde(&name, &u8_ty, &scalar_pred).to_string();
+            let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
+            let map_pred = quote!(::verin::LenEntries<1, { Self::MAX }>);
+            let map_out = emit_refined_serde_with_generics(
+                &name,
+                &syn::Generics::default(),
+                &map_ty,
+                RefinedReader::Map(&map_pred),
+                &[],
+                None,
+            )
+            .to_string();
+            let _ = (&scalar_out, &map_out);
+            #[cfg(feature = "serde")]
+            {
+                assert!(!scalar_out.contains("deserialize_vec_with_policy_and_seed"));
+                assert!(!scalar_out.contains("deserialize_map_with_policy_and_seeds"));
+                assert!(map_out.contains("deserialize_map_with_policy_and_seeds"));
+                assert!(!map_out.contains("deserialize_vec_with_policy_and_seed"));
             }
         }
     }
@@ -1581,7 +1635,7 @@ mod tests {
     mod emit_model_serde {
         use quote::{format_ident, quote};
 
-        use super::super::{ModelSerdeField, emit_model_serde};
+        use super::super::{ModelSerdeField, RefinedReader, emit_model_serde};
 
         #[test]
         fn emits_model_serde_for_predicated_plain_empty_and_date_models() {
@@ -1591,22 +1645,25 @@ mod tests {
             let f3 = format_ident!("items");
             let f4 = format_ident!("routes");
             let ty = quote!(u8);
+            let scalar = quote!(::verin::AtMost<10>);
+            let items = quote!(::verin::LenItems<1, 4>);
+            let entries = quote!(::verin::LenEntries<1, 4>);
             let fields = [
                 ModelSerdeField {
                     ident: &f1,
                     ty: ty.clone(),
-                    pred_ty: Some(quote!(::verin::AtMost<10>)),
+                    reader: Some(RefinedReader::Rule(&scalar)),
                 },
-                ModelSerdeField { ident: &f2, ty, pred_ty: None },
+                ModelSerdeField { ident: &f2, ty, reader: None },
                 ModelSerdeField {
                     ident: &f3,
                     ty: quote!(Vec<u8>),
-                    pred_ty: Some(quote!(::verin::LenItems<1, 4>)),
+                    reader: Some(RefinedReader::Sequence(&items)),
                 },
                 ModelSerdeField {
                     ident: &f4,
                     ty: quote!(BTreeMap<u8, u8>),
-                    pred_ty: Some(quote!(::verin::LenEntries<1, 4>)),
+                    reader: Some(RefinedReader::Map(&entries)),
                 },
             ];
             let plain_out = emit_model_serde(&name, &fields, false, false).to_string();
@@ -1770,7 +1827,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::{emit_refined_serde, emit_refined_serde_with_generics};
+        use super::super::{RefinedReader, emit_refined_serde, emit_refined_serde_with_generics};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -1780,29 +1837,49 @@ mod proptests {
             })]
 
             #[test]
-            fn emits_serde_for_any_type_name(suffix in 1u32..1000u32) {
+            fn emits_serde_for_any_type_name(
+                suffix in 1u32..1000u32,
+                decoy_idx in 0usize..3usize,
+            ) {
                 let name = format_ident!("Ref{suffix}");
+                let decoy_prefix = ["LenItems", "LenEntries", "Distinct"][decoy_idx];
+                let decoy = format_ident!("{decoy_prefix}Bound{suffix}");
                 let ty: syn::Type = syn::parse_quote!(u16);
-                let pred = quote!(::verin::AtLeast<1>);
+                let pred = quote!(::verin::AtMost<{ #decoy::MAX }>);
                 let rendered = emit_refined_serde(&name, &ty, &pred).to_string();
                 let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
-                let vec_pred = quote!(::verin::LenItems<0, 8>);
-                let vec_out = emit_refined_serde(&name, &vec_ty, &vec_pred).to_string();
-                let distinct_out =
-                    emit_refined_serde(&name, &vec_ty, &quote!(::verin::Distinct)).to_string();
-                let vec_non_coll = emit_refined_serde(&name, &vec_ty, &pred).to_string();
+                let vec_pred = quote!(::verin::LenItems<0, { #decoy::MAX }>);
+                let vec_out = emit_refined_serde_with_generics(
+                    &name,
+                    &syn::Generics::default(),
+                    &vec_ty,
+                    RefinedReader::Sequence(&vec_pred),
+                    &[],
+                    None,
+                )
+                .to_string();
                 let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
-                let map_pred = quote!(::verin::LenEntries<1, 4>);
-                let map_out = emit_refined_serde(&name, &map_ty, &map_pred).to_string();
-                let map_non_coll = emit_refined_serde(&name, &map_ty, &pred).to_string();
-                let _ = (&vec_out, &distinct_out, &vec_non_coll, &map_out, &map_non_coll);
+                let map_pred = quote!(::verin::LenEntries<1, { #decoy::MAX }>);
+                let map_out = emit_refined_serde_with_generics(
+                    &name,
+                    &syn::Generics::default(),
+                    &map_ty,
+                    RefinedReader::Map(&map_pred),
+                    &[],
+                    None,
+                )
+                .to_string();
+                let _ = (&vec_out, &map_out);
                 #[cfg(feature = "serde")]
                 {
-                    prop_assert!(vec_out.contains("deserialize_vec_with_policy_and_seed"));
-                    prop_assert!(distinct_out.contains("deserialize_vec_with_policy_and_seed"));
-                    prop_assert!(!vec_non_coll.contains("deserialize_vec_with_policy_and_seed"));
-                    prop_assert!(map_out.contains("deserialize_map_with_policy_and_seeds"));
-                    prop_assert!(!map_non_coll.contains("deserialize_map_with_policy_and_seeds"));
+                    for (out, want_seq, want_map) in [
+                        (&rendered, false, false),
+                        (&vec_out, true, false),
+                        (&map_out, false, true),
+                    ] {
+                        prop_assert_eq!(out.contains("deserialize_vec_with_policy_and_seed"), want_seq);
+                        prop_assert_eq!(out.contains("deserialize_map_with_policy_and_seeds"), want_map);
+                    }
                 }
                 let gen_t: syn::Generics = syn::parse_quote!(<T>);
                 let gen_ty: syn::Type = syn::parse_quote!(Vec<T>);
@@ -1811,7 +1888,7 @@ mod proptests {
                     &name,
                     &gen_t,
                     &gen_ty,
-                    &gen_pred,
+                    RefinedReader::Sequence(&gen_pred),
                     &[],
                     None,
                 )
@@ -1993,7 +2070,7 @@ mod proptests {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
-        use super::super::{ModelSerdeField, emit_model_serde};
+        use super::super::{ModelSerdeField, RefinedReader, emit_model_serde};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2013,22 +2090,25 @@ mod proptests {
                 let f_vec = format_ident!("vec_{suffix}");
                 let f_map = format_ident!("map_{suffix}");
                 let ty = quote!(u8);
+                let scalar = quote!(::verin::AtMost<10>);
+                let items = quote!(::verin::LenItems<1, 4>);
+                let entries = quote!(::verin::LenEntries<1, 4>);
                 let fields = [
                     ModelSerdeField {
                         ident: &f_pred,
                         ty: ty.clone(),
-                        pred_ty: Some(quote!(::verin::AtMost<10>)),
+                        reader: Some(RefinedReader::Rule(&scalar)),
                     },
-                    ModelSerdeField { ident: &f_plain, ty, pred_ty: None },
+                    ModelSerdeField { ident: &f_plain, ty, reader: None },
                     ModelSerdeField {
                         ident: &f_vec,
                         ty: quote!(Vec<u8>),
-                        pred_ty: Some(quote!(::verin::LenItems<1, 4>)),
+                        reader: Some(RefinedReader::Sequence(&items)),
                     },
                     ModelSerdeField {
                         ident: &f_map,
                         ty: quote!(BTreeMap<u8, u8>),
-                        pred_ty: Some(quote!(::verin::LenEntries<1, 4>)),
+                        reader: Some(RefinedReader::Map(&entries)),
                     },
                 ];
                 let rendered = emit_model_serde(&name, &fields, has_dates, false).to_string();

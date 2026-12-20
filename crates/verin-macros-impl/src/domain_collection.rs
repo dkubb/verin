@@ -10,7 +10,8 @@ use crate::schema_emit::{
     emit_vec_json_schema,
 };
 use crate::serde_emit::{
-    emit_delegated_wire_injective, emit_refined_serde_with_generics, emit_wire_key_preserving,
+    RefinedReader, emit_delegated_wire_injective, emit_refined_serde_with_generics,
+    emit_wire_key_preserving,
 };
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
@@ -163,7 +164,7 @@ pub fn expand_collection_domain_with_emit(
                 name,
                 generics,
                 inner_ty,
-                &pred_ty,
+                RefinedReader::Map(&pred_ty),
                 &struct_extra,
                 None,
             );
@@ -787,7 +788,7 @@ fn expand_vec_domain(
             name,
             generics,
             inner_ty,
-            &pred_ty,
+            RefinedReader::Sequence(&pred_ty),
             &struct_extra,
             require_elem_wire_injective,
         );

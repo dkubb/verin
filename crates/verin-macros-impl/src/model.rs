@@ -13,7 +13,7 @@ use crate::domain_str::parse_usize_range;
 use crate::schema_emit::{
     ModelArbField, ModelSchemaField, emit_model_arbitrary, emit_model_json_schema,
 };
-use crate::serde_emit::{ModelSerdeField, emit_model_serde};
+use crate::serde_emit::{ModelSerdeField, RefinedReader, emit_model_serde};
 use crate::verus_emit::{
     ModelVerusCheck, ModelVerusField, emit_composite_model_verus, emit_model_verus,
     is_verus_builtin_type, is_verus_int_key_type,
@@ -1377,7 +1377,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         .map(|f| ModelSerdeField {
             ident: &f.ident,
             ty: f.resolved_ty.clone(),
-            pred_ty: f.pred_ty.clone(),
+            reader: f.pred_ty.as_ref().map(|pred| match f.constraint {
+                Some(FieldConstraint::LenItems(_)) => RefinedReader::Sequence(pred),
+                Some(FieldConstraint::LenEntries(_)) => RefinedReader::Map(pred),
+                _ => RefinedReader::Rule(pred),
+            }),
         })
         .collect();
     let is_deprecated = crate::has_deprecated_attr(&struct_attrs) || any_deprecated_field;
