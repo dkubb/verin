@@ -97,9 +97,9 @@ pub use boundary::schemars::{
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
-    CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, LabeledRefinedFieldSeed,
-    NonNullWire, PlainDispatch, RefinedFieldSeed, SerializeRule, SpecDispatch, StrCap,
-    StrCapPolicy, StrLenCap, WireInjective, WireKeyPreserving, deserialize_capped_map,
+    CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, Labeled, LabeledRefinedFieldSeed,
+    MapValuePath, NonNullWire, Plain, PlainDispatch, RefinedFieldSeed, SerializeRule, SpecDispatch,
+    StrCap, StrCapPolicy, StrLenCap, WireInjective, WireKeyPreserving, deserialize_capped_map,
     deserialize_capped_map_with_seeds, deserialize_capped_string,
     deserialize_capped_string_with_label, deserialize_capped_vec, deserialize_capped_vec_with_seed,
     deserialize_map_with_policy_and_seeds, deserialize_normalized_str,

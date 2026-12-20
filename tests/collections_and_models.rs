@@ -1950,6 +1950,39 @@ fn s14_2_composite_collection_and_serde_caps_soundness_regressions() {
 
 #[cfg(feature = "serde")]
 #[test]
+fn aliased_map_values_keep_the_enclosing_model_path() {
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(transparent)]
+    struct CustomKey(String);
+    impl verin::Value for CustomKey {}
+
+    #[verin::domain(1..=5)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct RoutePort(u8);
+
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    struct RouteEntry {
+        port: RoutePort,
+    }
+
+    type NestedGroups = BTreeMap<String, BTreeMap<String, BTreeMap<CustomKey, RouteEntry>>>;
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct RouteConfig {
+        groups: NestedGroups,
+    }
+
+    let make_json = |port| serde_json::json!({"groups":{"a":{"b":{"c":{"port":port}}}}});
+    let ok: RouteConfig = serde_json::from_value(make_json(3)).unwrap();
+    assert_eq!(serde_json::to_value(ok).unwrap(), make_json(3));
+    let err = serde_json::from_value::<RouteConfig>(make_json(0)).unwrap_err();
+    assert_eq!(err.to_string(), "field `groups`: field `port`: BelowMin { value: 0 }");
+}
+
+#[cfg(feature = "serde")]
+#[test]
 #[allow(clippy::too_many_lines)]
 fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     use std::collections::BTreeMap;
