@@ -5552,7 +5552,8 @@ mod tests {
 
     #[cfg(feature = "decimal")]
     mod decimal_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
         use rust_decimal::Decimal;
 
         use super::super::decimal_domain_strategy;
@@ -5564,93 +5565,78 @@ mod tests {
 
         #[test]
         fn generates_admissible_decimals_within_range_and_scale() {
-            let cfg = || Config {
-                cases: 64,
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Covers the numeric and scale endpoints of each grid in 32 draws.
+                rng_seed: RngSeed::Fixed(24),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
                 ..Config::default()
-            };
-            let min = Decimal::new(1, 2);
-            let max = Decimal::new(10_000, 2);
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
-                    let v = *d.as_inner();
-                    assert!((min..=max).contains(&v));
-                    assert!(v.scale() <= 2);
-                    Ok(())
-                })
-                .unwrap();
-
-            // Bounds with finer scale than `max_allowed_scale` (both positive and negative).
-            let p_lo = Decimal::new(1, 3);
-            let p_hi = Decimal::new(999, 3);
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(1, 3, 999, 3, 2), |d| {
-                    let v = *d.as_inner();
-                    assert!((p_lo..=p_hi).contains(&v));
-                    assert!(v.scale() <= 2);
-                    Ok(())
-                })
-                .unwrap();
-            let n_lo = Decimal::new(-999, 3);
-            let n_hi = Decimal::new(-1, 3);
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(-999, 3, -1, 3, 2), |d| {
-                    let v = *d.as_inner();
-                    assert!((n_lo..=n_hi).contains(&v));
-                    assert!(v.scale() <= 2);
-                    Ok(())
-                })
-                .unwrap();
-
-            // High scale overflow skipping (`v > MAX_96` and `v < -MAX_96`) at scale 28.
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(10, 0, 20, 0, 28), |d| {
-                    let v = *d.as_inner();
-                    assert!((Decimal::from(10)..=Decimal::from(20)).contains(&v));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(-20, 0, -10, 0, 28), |d| {
-                    let v = *d.as_inner();
-                    assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(&v));
-                    Ok(())
-                })
-                .unwrap();
-
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(2_000_000, 0, 3_000_000, 0, 0), |d| {
-                    let v = *d.as_inner();
-                    assert!((Decimal::from(2_000_000)..=Decimal::from(3_000_000)).contains(&v));
-                    Ok(())
-                })
-                .unwrap();
-
-            // Empty grid within `max_allowed_scale` must reject rather than emit an out-of-scale value.
-            let mut runner = TestRunner::new(cfg());
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &decimal_domain_strategy::<AnyDecDom>(1001, 3, 1009, 3, 2),
-                    &mut runner
-                )
-                .is_err()
+            });
+            let grids = (
+                decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2),
+                decimal_domain_strategy::<AnyDecDom>(1, 3, 999, 3, 2),
+                decimal_domain_strategy::<AnyDecDom>(-999, 3, -1, 3, 2),
+                decimal_domain_strategy::<AnyDecDom>(10, 0, 20, 0, 28),
+                decimal_domain_strategy::<AnyDecDom>(-20, 0, -10, 0, 28),
+                decimal_domain_strategy::<AnyDecDom>(0, 40, 0, 40, 28),
+                decimal_domain_strategy::<AnyDecDom>(2_000_000, 0, 3_000_000, 0, 0),
             );
-            // Scales > 28 (including > 38 overflow) compute exact ceil/floor bounds.
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &decimal_domain_strategy::<AnyDecDom>(1, 40, -1, 40, 28),
-                    &mut runner
-                )
-                .is_err()
-            );
-            TestRunner::new(cfg())
-                .run(&decimal_domain_strategy::<AnyDecDom>(0, 40, 0, 40, 28), |d| {
-                    assert_eq!(*d.as_inner(), Decimal::ZERO);
-                    Ok(())
-                })
-                .unwrap();
+            let samples = core::array::from_fn::<_, 32, _>(|_| {
+                let (amount, pos, neg, wide_pos, wide_neg, zero, whole) =
+                    grids.new_tree(&mut runner).unwrap().current();
+                assert!(zero.as_inner().is_zero());
+                let values = [
+                    amount.into_inner(),
+                    pos.into_inner(),
+                    neg.into_inner(),
+                    wide_pos.into_inner(),
+                    wide_neg.into_inner(),
+                    whole.into_inner(),
+                ];
+                (values, zero.into_inner())
+            });
+
+            let cent = Decimal::new(1, 2);
+            let cents = Decimal::new(99, 2);
+            for (column, (lo, hi, first_scale, last_scale)) in [
+                (cent, Decimal::from(100), 0, 2),
+                // Rounding inward to the hundredths grid excludes both thousandths bounds.
+                (cent, cents, 1, 2),
+                (-cents, -cent, 1, 2),
+                // At scale 28 even 10 exceeds the 96-bit mantissa.
+                (Decimal::from(10), Decimal::from(20), 0, 27),
+                (Decimal::from(-20), Decimal::from(-10), 0, 27),
+                (Decimal::from(2_000_000), Decimal::from(3_000_000), 0, 0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let values = samples.iter().map(|(row, _)| row[column]);
+                let scales = values.clone().map(|value| value.scale());
+                assert_eq!(values.clone().min(), Some(lo));
+                assert_eq!(values.max(), Some(hi));
+                assert_eq!(scales.clone().min(), Some(first_scale));
+                assert_eq!(scales.max(), Some(last_scale));
+            }
+            // Numeric equality discards the sign and scale of zero.
+            for encoding in [(0, false), (28, true)] {
+                assert!(
+                    samples
+                        .iter()
+                        .any(|(_, zero)| (zero.scale(), zero.is_sign_negative()) == encoding)
+                );
+            }
+
+            // Between grid points, and inverted at a scale whose power of ten overflows i128.
+            for (lo, hi, scale, limit) in [(1001, 1009, 3, 2), (1, -1, 40, 28)] {
+                let err = decimal_domain_strategy::<AnyDecDom>(lo, scale, hi, scale, limit)
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                assert_eq!(err.message(), "empty decimal grid within max_allowed_scale");
+            }
         }
     }
 
@@ -8493,65 +8479,50 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_decimals(cases in 2_u32..=6_u32) {
-                let cfg = || Config {
-                    cases,
+            fn produces_admissible_decimals(
+                samples in proptest::collection::vec((
+                    decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2),
+                    decimal_domain_strategy::<AnyDecPropDom>(1, 3, 999, 3, 2),
+                    decimal_domain_strategy::<AnyDecPropDom>(-999, 3, -1, 3, 2),
+                    decimal_domain_strategy::<AnyDecPropDom>(10, 0, 20, 0, 28),
+                    decimal_domain_strategy::<AnyDecPropDom>(-20, 0, -10, 0, 28),
+                    decimal_domain_strategy::<AnyDecPropDom>(0, 40, 0, 40, 28),
+                ), 2..=6),
+                index in any::<i64>(),
+                scale in 0_u32..=27,
+            ) {
+                samples.into_iter().try_for_each(|(amount, pos, neg, wide_pos, wide_neg, zero)| {
+                    prop_assert!((Decimal::new(1, 2)..=Decimal::from(100)).contains(amount.as_inner()));
+                    prop_assert!(amount.as_inner().scale() <= 2);
+                    prop_assert!((Decimal::new(1, 3)..=Decimal::new(999, 3)).contains(pos.as_inner()));
+                    prop_assert!(pos.as_inner().scale() <= 2);
+                    prop_assert!((Decimal::new(-999, 3)..=Decimal::new(-1, 3)).contains(neg.as_inner()));
+                    prop_assert!(neg.as_inner().scale() <= 2);
+                    prop_assert!((Decimal::from(10)..=Decimal::from(20)).contains(wide_pos.as_inner()));
+                    prop_assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(wide_neg.as_inner()));
+                    prop_assert!(zero.as_inner().is_zero());
+                    Ok(())
+                })?;
+
+                // At one extra decimal place, digits 1..=9 lie strictly between adjacent grid points.
+                let base = i128::from(index) * 10;
+                let mut runner = TestRunner::new(Config {
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                };
-                let min = Decimal::new(1, 2);
-                let max = Decimal::new(10_000, 2);
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<DecDom>(1, 2, 10_000, 2, 2), |d| {
-                        let v = *d.as_inner();
-                        prop_assert!((min..=max).contains(&v));
-                        prop_assert!(v.scale() <= 2);
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<AnyDecPropDom>(1, 3, 999, 3, 2), |d| {
-                        let v = *d.as_inner();
-                        prop_assert!((Decimal::new(1, 3)..=Decimal::new(999, 3)).contains(&v));
-                        prop_assert!(v.scale() <= 2);
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<AnyDecPropDom>(-999, 3, -1, 3, 2), |d| {
-                        let v = *d.as_inner();
-                        prop_assert!((Decimal::new(-999, 3)..=Decimal::new(-1, 3)).contains(&v));
-                        prop_assert!(v.scale() <= 2);
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<AnyDecPropDom>(10, 0, 20, 0, 28), |d| {
-                        prop_assert!((Decimal::from(10)..=Decimal::from(20)).contains(d.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                TestRunner::new(cfg())
-                    .run(&decimal_domain_strategy::<AnyDecPropDom>(-20, 0, -10, 0, 28), |d| {
-                        prop_assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(d.as_inner()));
-                        Ok(())
-                    })
-                    .unwrap();
-                let mut runner = TestRunner::new(cfg());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &decimal_domain_strategy::<AnyDecPropDom>(1001, 3, 1009, 3, 2),
-                        &mut runner
-                    )
-                    .is_err()
-                );
+                });
+                let err = decimal_domain_strategy::<AnyDecPropDom>(
+                    base + 1, scale + 1, base + 9, scale + 1, scale,
+                ).new_tree(&mut runner).err().unwrap();
+                prop_assert_eq!(err.message(), "empty decimal grid within max_allowed_scale");
             }
         }
     }
