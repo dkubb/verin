@@ -163,6 +163,12 @@ proptest! {
     }
 }
 
+fn edit_span_key_error(key: &str) -> SerdeErrorCause {
+    let doc = serde_json::json!({(key): 0}).to_string();
+    let error = serde_json::from_str::<standalone::EditSpan>(&doc).unwrap_err();
+    classify_serde_error(&error)
+}
+
 // Every draw exercises the targeted edge case directly, so 32 cases suffice.
 proptest! {
     #![proptest_config(ProptestConfig {
@@ -240,6 +246,36 @@ proptest! {
     }
 
     #[test]
+    fn diff_edit_span_json_key_byte_limit(
+        wide in prop::char::range('\u{80}', char::MAX),
+        // Mix arbitrary text with multibyte-dense keys so bytes exceed chars.
+        chars in prop_oneof![
+            prop::collection::vec(any::<char>(), 0..=62),
+            prop::collection::vec(prop::char::range('\u{80}', char::MAX), 0..=15),
+        ],
+        slot in any::<prop::sample::Index>(),
+        fill in prop::char::range('\0', '\x7f'),
+        extra in prop::char::range('\0', '\x7f'),
+    ) {
+        // Reserve room for one multibyte scalar so 65 bytes fits within <= 64 chars.
+        let budget = 64 - wide.len_utf8();
+        let mut key = String::new();
+        for ch in chars {
+            if key.len() + ch.len_utf8() > budget {
+                break;
+            }
+            key.push(ch);
+        }
+        key.extend(std::iter::repeat_n(fill, budget - key.len()));
+        let index = slot.index(key.chars().count() + 1);
+        let at = key.char_indices().nth(index).map_or(key.len(), |(i, _)| i);
+        key.insert(at, wide);
+        let over = format!("{key}{extra}");
+        prop_assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
+        prop_assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+    }
+
+    #[test]
     fn diff_order_lines_distinct_skus_can_share_quantity(
         sku in any::<u16>(),
         offset in 1u16..=u16::MAX,
@@ -248,6 +284,17 @@ proptest! {
         // Nonzero offset guarantees distinct SKUs even across wrapping addition.
         assert_order_lines_equiv(&[(sku, qty), (sku.wrapping_add(offset), qty)]);
     }
+}
+
+#[test]
+fn edit_span_json_key_distinguishes_byte_and_character_counts() {
+    let key = "é".repeat(32);
+    let over = format!("{key}x");
+    assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
+    assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+
+    let escaped = "界".repeat(20) + "\"\\n`";
+    assert_eq!(edit_span_key_error(&escaped), SerdeErrorCause::UnknownField(escaped));
 }
 
 #[test]
