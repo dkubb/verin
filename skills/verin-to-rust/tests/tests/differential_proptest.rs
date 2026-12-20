@@ -40,8 +40,8 @@ fn adversarial_string() -> impl Strategy<Value = String> {
             "a\x7fb".to_owned(),
             "Economy".to_owned(),
         ]),
-        // Fully arbitrary Unicode strings:
-        any::<String>(),
+        // Parse Proptest's default string pattern once per property.
+        proptest::string::string_regex(any::<String>()).expect("valid default string pattern"),
     ]
 }
 
