@@ -4896,6 +4896,7 @@ mod tests {
     }
 
     mod bounded_str_strategy {
+        use proptest::strategy::ValueTree;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_str_strategy;
@@ -4945,6 +4946,7 @@ mod tests {
             );
             // S15-12 (L135): fixed-length ASCII string shrinks monotonically without regrowth.
             let fixed = bounded_str_strategy(1, Some(1), 0, None);
+            let mut saw_descent = false;
             for seed in 0_u8..32_u8 {
                 let mut r = TestRunner::new_with_rng(
                     Config { cases: 1, failure_persistence: None, ..Config::default() },
@@ -4954,15 +4956,19 @@ mod tests {
                     ),
                 );
                 let mut tree = proptest::strategy::Strategy::new_tree(&fixed, &mut r).unwrap();
-                let mut trace =
-                    alloc::vec![proptest::strategy::ValueTree::current(&tree).as_bytes()[0]];
-                while proptest::strategy::ValueTree::simplify(&mut tree) {
-                    trace.push(proptest::strategy::ValueTree::current(&tree).as_bytes()[0]);
+                let mut trace = alloc::vec![tree.current()];
+                while tree.simplify() {
+                    trace.push(tree.current());
                 }
-                assert_eq!(trace.last(), Some(&b'a'));
+                for value in &trace {
+                    assert!(matches!(value.as_bytes(), [b'a'..=b'z']));
+                }
+                assert_eq!(trace.last().unwrap(), "a");
                 assert!(trace.windows(2).all(|w| w[0] > w[1]));
                 assert!(trace.len() <= 6);
+                saw_descent |= trace.len() > 1;
             }
+            assert!(saw_descent);
         }
     }
 
@@ -7771,7 +7777,8 @@ mod proptests {
 
     mod bounded_str_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::bounded_str_strategy;
 
@@ -7786,9 +7793,17 @@ mod proptests {
             fn samples_respect_both_bounded_and_unbounded_limits(
                 lo in 0_usize..=4_usize,
                 span in 0_usize..=4_usize,
+                seed in any::<u64>(),
             ) {
                 let hi = lo + span;
-                let cfg = || Config { cases: 4, failure_persistence: None, ..Config::default() };
+                let cfg = || Config {
+                    cases: 4,
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
                 TestRunner::new(cfg())
                     .run(&bounded_str_strategy(lo, Some(hi), lo, Some(hi + 2)), |s| {
                         prop_assert!((lo..=hi).contains(&s.len()));
@@ -7829,13 +7844,16 @@ mod proptests {
                 );
                 // S15-12: fixed-length ASCII string shrinks strictly monotonically.
                 let fixed_s = bounded_str_strategy(1, Some(1), 0, None);
-                let mut ft = proptest::strategy::Strategy::new_tree(&fixed_s, &mut runner).unwrap();
-                let mut ftrace = alloc::vec![proptest::strategy::ValueTree::current(&ft).as_bytes()[0]];
-                while proptest::strategy::ValueTree::simplify(&mut ft) {
-                    ftrace.push(proptest::strategy::ValueTree::current(&ft).as_bytes()[0]);
+                let mut tree = fixed_s.new_tree(&mut runner).unwrap();
+                let mut previous = tree.current();
+                prop_assert!(matches!(previous.as_bytes(), [b'a'..=b'z']));
+                while tree.simplify() {
+                    let next = tree.current();
+                    prop_assert!(matches!(next.as_bytes(), [b'a'..=b'z']));
+                    prop_assert!(next < previous, "{previous:?} shrank to {next:?}");
+                    previous = next;
                 }
-                prop_assert_eq!(ftrace.last(), Some(&b'a'));
-                prop_assert!(ftrace.windows(2).all(|w| w[0] > w[1]));
+                prop_assert_eq!(previous, "a");
             }
         }
     }
