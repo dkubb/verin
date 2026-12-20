@@ -6160,7 +6160,8 @@ mod tests {
         use alloc::collections::BTreeSet;
         use alloc::vec::Vec;
 
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Just, Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::test_support::{OpaqueSchema, TestDom};
         use super::super::vec_distinct_by_domain_strategy;
@@ -6188,7 +6189,6 @@ mod tests {
         #[test]
         fn generates_distinct_by_vec_domains_with_zero_rejections() {
             let cfg = Config {
-                cases: 32,
                 max_local_rejects: 0,
                 max_global_rejects: 0,
                 failure_persistence: None,
@@ -6198,74 +6198,70 @@ mod tests {
                 vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(1, 4, pair_key);
             assert!(alloc::format!("{strat:?}").contains("DistinctByVecStrategy"));
             let mut runner = TestRunner::new(cfg.clone());
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 1, pair_key),
-                    &mut runner,
-                )
-                .is_err()
-            );
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(0, 0, pair_key),
-                    &mut runner,
-                )
-                .is_err()
-            );
-            let mut by_tree = proptest::strategy::Strategy::new_tree(
-                &vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 2, pair_key),
-                &mut runner,
-            )
-            .unwrap();
+            let inverted =
+                vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 1, pair_key);
+            let err = inverted.new_tree(&mut runner).err().unwrap();
+            assert_eq!(err.message(), "empty distinct-by vec length interval");
+            let empty =
+                vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(0, 0, pair_key);
+            assert!(empty.new_tree(&mut runner).is_err());
+            let pair =
+                vec_distinct_by_domain_strategy::<DistinctByPairDom, _, _, _>(2, 2, pair_key);
+            let mut by_tree = pair.new_tree(&mut runner).unwrap();
             let mut steps = 0_usize;
-            while proptest::strategy::ValueTree::simplify(&mut by_tree) {
-                let cur = proptest::strategy::ValueTree::current(&by_tree);
+            while by_tree.simplify() {
+                let cur = by_tree.current();
                 assert_eq!(cur.as_inner().len(), 2);
                 assert_ne!(cur.as_inner()[0].0, cur.as_inner()[1].0);
                 steps += 1;
                 assert!(steps < 128);
             }
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &super::super::DistinctByVecStrategy {
-                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            2_usize,
-                        )),
-                        elem_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            (0_u16, 0_u8),
-                        )),
-                        min_len: 0,
-                        key_fn: pair_key,
-                        _key: core::marker::PhantomData,
-                    },
-                    &mut runner,
-                )
-                .is_ok()
-            );
-            assert!(
-                proptest::strategy::Strategy::new_tree(
-                    &super::super::DistinctByVecStrategy {
-                        len_strat: proptest::strategy::Strategy::boxed(proptest::strategy::Just(
-                            1_usize,
-                        )),
-                        elem_strat: super::super::rejecting_strategy::<(u16, u8)>("fail child"),
-                        min_len: 0,
-                        key_fn: pair_key,
-                        _key: core::marker::PhantomData,
-                    },
-                    &mut runner,
-                )
-                .is_err()
-            );
-            TestRunner::new(cfg)
-                .run(&strat, |v| {
-                    let slice = v.as_inner();
-                    assert!((1..=4).contains(&slice.len()));
-                    let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
-                    assert_eq!(unique.len(), slice.len());
-                    Ok(())
-                })
-                .unwrap();
+
+            let mut panel = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Includes repeated payloads and all six orders of three keys.
+                rng_seed: RngSeed::Fixed(1046),
+                ..cfg
+            });
+            let mut lengths = BTreeSet::new();
+            let mut orders = BTreeSet::new();
+            let mut repeated_payload = false;
+            for _ in 0..16 {
+                let sample = strat.new_tree(&mut panel).unwrap().current();
+                let items = sample.as_inner();
+                lengths.insert(items.len());
+                let keys: BTreeSet<_> = items.iter().map(pair_key).collect();
+                assert_eq!(keys.len(), items.len());
+                let payloads: BTreeSet<_> = items.iter().map(|(_, p)| p).collect();
+                repeated_payload |= payloads.len() < items.len();
+                if let [(a, _), (b, _), (c, _)] = items.as_slice() {
+                    orders.insert((a < b, a < c, b < c));
+                }
+            }
+            assert_eq!(lengths, BTreeSet::from([1, 2, 3, 4]));
+            assert!(repeated_payload);
+            assert_eq!(orders.len(), 6);
+
+            // One key with different payloads can fill only one slot.
+            let same_key = super::super::DistinctByVecStrategy {
+                len_strat: Just(2_usize).boxed(),
+                elem_strat: (Just(0_u16), proptest::arbitrary::any::<u8>()).boxed(),
+                min_len: 0,
+                key_fn: pair_key,
+                _key: core::marker::PhantomData,
+            };
+            let retained = same_key.new_tree(&mut panel).unwrap().current();
+            assert_eq!(retained.len(), 1);
+            assert_eq!(retained[0].0, 0);
+
+            let failed_child = super::super::DistinctByVecStrategy {
+                len_strat: Just(1_usize).boxed(),
+                elem_strat: super::super::rejecting_strategy::<(u16, u8)>("fail child"),
+                min_len: 0,
+                key_fn: pair_key,
+                _key: core::marker::PhantomData,
+            };
+            assert!(failed_child.new_tree(&mut runner).is_err());
         }
     }
 
@@ -8936,52 +8932,44 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_distinct_by_vec_domains(cases in 2_u32..=4_u32) {
-                let cfg = Config {
-                    cases,
+            fn produces_admissible_distinct_by_vec_domains(
+                samples in proptest::collection::vec(
+                    vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
+                        1, 4, pair_key,
+                    ), 2..=4,
+                ),
+            ) {
+                let mut runner = TestRunner::new(Config {
                     max_local_rejects: 0,
                     max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
-                };
-                let mut runner = TestRunner::new(cfg.clone());
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
-                            3, 2, pair_key,
-                        ),
-                        &mut runner,
-                    )
-                    .is_err()
+                });
+                let hi = samples.len();
+                let inverted = vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
+                    hi + 1, hi, pair_key,
                 );
-                prop_assert!(
-                    proptest::strategy::Strategy::new_tree(
-                        &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
-                            0, 0, pair_key,
-                        ),
-                        &mut runner,
-                    )
-                    .is_err()
+                let err = inverted.new_tree(&mut runner).err().unwrap();
+                prop_assert_eq!(err.message(), "empty distinct-by vec length interval");
+                let empty = vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
+                    0, 0, pair_key,
                 );
-                TestRunner::new(cfg)
-                    .run(
-                        &vec_distinct_by_domain_strategy::<DistinctByPairPropDom, _, _, _>(
-                            1, 4, pair_key,
-                        ),
-                        |v| {
-                            let slice = v.as_inner();
-                            prop_assert!((1..=4).contains(&slice.len()));
-                            let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
-                            prop_assert_eq!(unique.len(), slice.len());
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
+                prop_assert!(empty.new_tree(&mut runner).is_err());
+
+                samples.into_iter().try_for_each(|v| {
+                    let slice = v.as_inner();
+                    prop_assert!((1..=4).contains(&slice.len()));
+                    let unique: BTreeSet<u16> = slice.iter().map(|(k, _)| *k).collect();
+                    prop_assert_eq!(unique.len(), slice.len());
+                    Ok(())
+                })?;
             }
         }
     }
