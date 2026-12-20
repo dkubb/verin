@@ -3056,10 +3056,12 @@ mod tests {
     }
 
     mod str_domain_strategy_from_pred {
+        use alloc::collections::BTreeSet;
         use alloc::format;
         use alloc::string::String;
 
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
@@ -3149,15 +3151,35 @@ mod tests {
             }
         }
 
+        fn hint_sample_runner() -> TestRunner {
+            TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Start each hint check from the same seed.
+                rng_seed: RngSeed::Fixed(93),
+                ..zero_reject_cfg()
+            })
+        }
+
         #[test]
         fn covers_discrete_multibyte_mixed_literals_and_multibyte_paths_with_zero_rejections() {
-            TestRunner::new(zero_reject_cfg())
-                .run(&str_domain_strategy_from_pred::<SingleWideDom>(false), |s| {
-                    assert_eq!(s.as_inner().chars().count(), 1);
-                    assert!(matches!(s.as_inner().len(), 2 | 3));
-                    Ok(())
-                })
-                .unwrap();
+            let mut runner = hint_sample_runner();
+            let wide = str_domain_strategy_from_pred::<SingleWideDom>(false);
+            let short = str_domain_strategy_from_pred::<ShortPathDom>(false);
+            let mut widths = BTreeSet::new();
+            let mut paths = BTreeSet::new();
+            for _ in 0..12 {
+                let s = wide.new_tree(&mut runner).unwrap().current();
+                assert_eq!(s.as_inner().chars().count(), 1);
+                widths.insert(s.as_inner().len());
+
+                let path = short.new_tree(&mut runner).unwrap().current();
+                assert_eq!(path.as_inner().chars().count(), 1);
+                assert_eq!(path.as_inner().len(), 2);
+                paths.insert(path.into_inner());
+            }
+            assert_eq!(widths, BTreeSet::from([2, 3]));
+            assert!(paths.len() > 1);
+
             TestRunner::new(zero_reject_cfg())
                 .run(&str_domain_strategy_from_pred::<MixedLitDom>(false), |s| {
                     assert_eq!(s.as_inner(), "ß");
@@ -3168,13 +3190,6 @@ mod tests {
                 .run(&str_domain_strategy_from_pred::<TrimmedMixedDom>(true), |s| {
                     assert_eq!(s.as_inner().trim(), s.as_inner());
                     assert!((1..=3).contains(&s.as_inner().chars().count()));
-                    Ok(())
-                })
-                .unwrap();
-            TestRunner::new(zero_reject_cfg())
-                .run(&str_domain_strategy_from_pred::<ShortPathDom>(false), |s| {
-                    assert_eq!(s.as_inner().chars().count(), 1);
-                    assert_eq!(s.as_inner().len(), 2);
                     Ok(())
                 })
                 .unwrap();
@@ -3190,17 +3205,16 @@ mod tests {
                 charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
                 opaque: false,
             };
-            TestRunner::new(zero_reject_cfg())
-                .run(
-                    &raw_str_strategy_with_hint(&non_ascii_schema, &StrSampleHint::default()),
-                    |s| {
-                        assert!((1..=2).contains(&s.chars().count()));
-                        assert!((2..=8).contains(&s.len()));
-                        assert!(s.chars().all(|c| !c.is_ascii()));
-                        Ok(())
-                    },
-                )
-                .unwrap();
+            let mut runner = hint_sample_runner();
+            let raw = raw_str_strategy_with_hint(&non_ascii_schema, &StrSampleHint::default());
+            let mut lengths = BTreeSet::new();
+            for _ in 0..21 {
+                let s = raw.new_tree(&mut runner).unwrap().current();
+                assert!((1..=2).contains(&s.chars().count()));
+                assert!(s.chars().all(|c| !c.is_ascii()));
+                lengths.insert(s.len());
+            }
+            assert_eq!(lengths, (2..=8).collect());
             let opaque_path_hint = StrSampleHint {
                 is_normal_relative_path: true,
                 discrete_byte_lens: Some(alloc::vec![4, 8]),
@@ -7258,7 +7272,6 @@ mod proptests {
         use alloc::string::String;
 
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
@@ -7288,6 +7301,8 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
@@ -7297,7 +7312,32 @@ mod proptests {
                 mask in 0_u8..=15_u8,
                 nc in 1_usize..=4_usize,
                 nb in 0_usize..=16_usize,
-                cases in 2_u32..=4_u32,
+                raw_strings in {
+                    let non_ascii_schema = Schema::Str {
+                        min_chars: 1,
+                        max_chars: Some(2),
+                        min_bytes: 2,
+                        max_bytes: Some(8),
+                        charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+                        opaque: false,
+                    };
+                    proptest::collection::vec(
+                        raw_str_strategy_with_hint(&non_ascii_schema, &StrSampleHint::default()),
+                        2..=4,
+                    )
+                },
+                wide_strings in proptest::collection::vec(
+                    str_domain_strategy_from_pred::<SingleWideDom>(false),
+                    2..=4,
+                ),
+                literals in proptest::collection::vec(
+                    str_domain_strategy_from_pred::<MixedLitDom>(false),
+                    2..=4,
+                ),
+                paths in proptest::collection::vec(
+                    str_domain_strategy_from_pred::<ShortPathDom>(false),
+                    2..=4,
+                ),
             ) {
                 let mut lits = alloc::vec::Vec::new();
                 if (mask & 0b0010) != 0 {
@@ -7332,54 +7372,26 @@ mod proptests {
                 }
                 prop_assert_eq!((dp[nc * 17 + nb] & 0b01) != 0, ref_dp[nb]);
 
-                let cfg = || Config {
-                    cases,
-                    max_local_rejects: 0,
-                    max_global_rejects: 0,
-                    failure_persistence: None,
-                    ..Config::default()
-                };
-                TestRunner::new(cfg())
-                    .run(&str_domain_strategy_from_pred::<SingleWideDom>(false), |s| {
-                        prop_assert_eq!(s.as_inner().chars().count(), 1);
-                        prop_assert!(matches!(s.as_inner().len(), 2 | 3));
-                        Ok(())
-                    })
-                    .unwrap();
-
-                TestRunner::new(cfg())
-                    .run(&str_domain_strategy_from_pred::<MixedLitDom>(false), |s| {
-                        prop_assert_eq!(s.as_inner(), "ß");
-                        Ok(())
-                    })
-                    .unwrap();
-
-                TestRunner::new(cfg())
-                    .run(&str_domain_strategy_from_pred::<ShortPathDom>(false), |s| {
-                        prop_assert_eq!(s.as_inner().chars().count(), 1);
-                        prop_assert_eq!(s.as_inner().len(), 2);
-                        Ok(())
-                    })
-                    .unwrap();
-
-                let non_ascii_schema = Schema::Str {
-                    min_chars: 1,
-                    max_chars: Some(2),
-                    min_bytes: 2,
-                    max_bytes: Some(8),
-                    charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
-                    opaque: false,
-                };
-                TestRunner::new(cfg())
-                    .run(
-                        &raw_str_strategy_with_hint(&non_ascii_schema, &StrSampleHint::default()),
-                        |s| {
-                            prop_assert!((1..=2).contains(&s.chars().count()));
-                            prop_assert!((2..=8).contains(&s.len()));
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
+                raw_strings.into_iter().try_for_each(|s| {
+                    prop_assert!((1..=2).contains(&s.chars().count()));
+                    prop_assert!((2..=8).contains(&s.len()));
+                    prop_assert!(s.chars().all(|c| !c.is_ascii()));
+                    Ok(())
+                })?;
+                wide_strings.into_iter().try_for_each(|s| {
+                    prop_assert_eq!(s.as_inner().chars().count(), 1);
+                    prop_assert!((2..=3).contains(&s.as_inner().len()));
+                    Ok(())
+                })?;
+                literals.into_iter().try_for_each(|s| {
+                    prop_assert_eq!(s.as_inner(), "ß");
+                    Ok(())
+                })?;
+                paths.into_iter().try_for_each(|s| {
+                    prop_assert_eq!(s.as_inner().chars().count(), 1);
+                    prop_assert_eq!(s.as_inner().len(), 2);
+                    Ok(())
+                })?;
             }
         }
     }
