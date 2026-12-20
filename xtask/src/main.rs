@@ -816,7 +816,7 @@ mod tests {
                 (&["check"], "check", 2),
                 (&["fmt-check"], "fmt", 2),
                 (&["lint"], "clippy", 3),
-                (&["feature-matrix"], "schemars", 6),
+                (&["feature-matrix"], "schema_and_proptest", 7),
                 (&["test"], "test", 3),
                 (&["test", "--skip-ui"], "--skip", 3),
                 (&["ui-tests"], "compile_fail", 1),
@@ -917,7 +917,7 @@ mod tests {
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
-            assert_eq!(cir.status_calls.len(), 19);
+            assert_eq!(cir.status_calls.len(), 20);
         }
     }
 }
@@ -1092,7 +1092,7 @@ mod proptests {
                     (&["check"], "check", 2),
                     (&["fmt-check"], "fmt", 2),
                     (&["lint"], "clippy", 3),
-                    (&["feature-matrix"], "schemars", 6),
+                    (&["feature-matrix"], "schema_and_proptest", 7),
                     (&["test"], "test", 3),
                     (&["test", "--skip-ui"], "--skip", 3),
                     (&["ui-tests"], "compile_fail", 1),
@@ -1186,7 +1186,7 @@ mod proptests {
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
-                prop_assert_eq!(cir.status_calls.len(), 19);
+                prop_assert_eq!(cir.status_calls.len(), 20);
             }
         }
     }
