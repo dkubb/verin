@@ -360,7 +360,9 @@ fn kani_decimal_le_matches_rust_decimal_cmp() {
     let b_mant = i128::from(kani::any::<i16>());
     let a_s: u32 = u32::from(kani::any::<u8>()) % 3;
     let b_s: u32 = u32::from(kani::any::<u8>()) % 3;
-    if let (Ok(a_scale), Ok(b_scale)) = (DecimalScale::try_new(a_s), DecimalScale::try_new(b_s)) {
+    let scales = (DecimalScale::try_new(a_s), DecimalScale::try_new(b_s));
+    assert!(matches!(scales, (Ok(_), Ok(_))));
+    if let (Ok(a_scale), Ok(b_scale)) = scales {
         let lhs = Decimal::from_i128_with_scale(a_mant, a_s);
         let rhs = Decimal::from_i128_with_scale(b_mant, b_s);
         assert!(decimal_le(a_mant, a_scale, b_mant, b_scale) == (lhs <= rhs));
@@ -392,7 +394,9 @@ fn kani_decimal_le_extreme_96bit_matches_rust_decimal_cmp() {
     let b_mant = CORNERS[usize::from(kani::any::<u8>()) % CORNERS.len()];
     let a_s = SCALES[usize::from(kani::any::<u8>()) % SCALES.len()];
     let b_s = SCALES[usize::from(kani::any::<u8>()) % SCALES.len()];
-    if let (Ok(a_scale), Ok(b_scale)) = (DecimalScale::try_new(a_s), DecimalScale::try_new(b_s)) {
+    let scales = (DecimalScale::try_new(a_s), DecimalScale::try_new(b_s));
+    assert!(matches!(scales, (Ok(_), Ok(_))));
+    if let (Ok(a_scale), Ok(b_scale)) = scales {
         let lhs = Decimal::from_i128_with_scale(a_mant, a_s);
         let rhs = Decimal::from_i128_with_scale(b_mant, b_s);
         assert!(decimal_le(a_mant, a_scale, b_mant, b_scale) == (lhs <= rhs));
