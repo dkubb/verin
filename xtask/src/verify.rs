@@ -439,34 +439,68 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
     }
 }
 
+/// Builtin attribute classification for derive-order checks.
+enum BuiltinAttr {
+    CfgAttr,
+    Derive,
+    Other,
+}
+
+/// Only bare `cfg_attr` activates attributes; outside known tool namespaces,
+/// any path ending in `derive` may re-export the builtin.
+fn classify_builtin_attr(path: &syn::Path) -> BuiltinAttr {
+    let segs: Vec<String> = path.segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    match skip_crate_local(&segs) {
+        ["cfg_attr"] => BuiltinAttr::CfgAttr,
+        [root, _, ..] if is_tool_root(root) => BuiltinAttr::Other,
+        [.., "derive"] => BuiltinAttr::Derive,
+        _ => BuiltinAttr::Other,
+    }
+}
+
 fn flatten_meta_in_order(meta: &syn::Meta, out: &mut Vec<syn::Meta>) {
-    if let syn::Meta::List(list) = meta {
-        let last_ident = list.path.segments.last().map(|seg| ident_name(&seg.ident));
-        if last_ident.as_deref() == Some("cfg_attr") {
-            let mut iter = list.tokens.clone().into_iter();
-            for tt in &mut iter {
-                if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',') {
-                    break;
-                }
+    if let syn::Meta::List(list) = meta
+        && matches!(classify_builtin_attr(&list.path), BuiltinAttr::CfgAttr)
+    {
+        let mut iter = list.tokens.clone().into_iter();
+        for tt in &mut iter {
+            if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',') {
+                break;
             }
-            let rest: TokenStream = iter.collect();
-            let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
-            if let Ok(items) = syn::parse::Parser::parse2(parser, rest) {
-                for nested in &items {
-                    flatten_meta_in_order(nested, out);
-                }
-            }
-            return;
         }
+        let rest: TokenStream = iter.collect();
+        let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+        if let Ok(items) = syn::parse::Parser::parse2(parser, rest) {
+            for nested in &items {
+                flatten_meta_in_order(nested, out);
+            }
+        }
+        return;
     }
     out.push(meta.clone());
 }
 
+/// Drops leading `crate`, `self`, and `super` segments so crate-local
+/// re-exports are classified by their remaining path.
+fn skip_crate_local<S: AsRef<str>>(segs: &[S]) -> &[S] {
+    let local =
+        segs.iter().take_while(|seg| matches!(seg.as_ref(), "crate" | "self" | "super")).count();
+    let (_, rest) = segs.split_at(local);
+    rest
+}
+
+/// Known inert tool attribute roots whose nested paths are metadata.
+fn is_tool_root(root: &str) -> bool {
+    matches!(root, "clippy" | "miri" | "rust_analyzer" | "rustfmt" | "verifier" | "verus")
+}
+
 fn parse_verin_item_meta(meta: &syn::Meta, allowed: &[VerinItemMacro]) -> Option<VerinItemMacro> {
     let segs: Vec<String> = meta.path().segments.iter().map(|seg| ident_name(&seg.ident)).collect();
-    let candidate = match segs.as_slice() {
+    let candidate = match skip_crate_local(&segs) {
         [name] => name.as_str(),
-        [.., prefix, name] if prefix == "verin" => name.as_str(),
+        [root, _, ..] if is_tool_root(root) => return None,
+        [.., root, name] if root == "verin" => name.as_str(),
         _ => return None,
     };
     let parsed = VerinItemMacro::parse(candidate).ok()?;
@@ -521,8 +555,7 @@ fn scan_meta_for_forbidden_derive(
     let syn::Meta::List(list) = meta else {
         return;
     };
-    let last_ident = list.path.segments.last().map(|seg| ident_name(&seg.ident));
-    if last_ident.as_deref() == Some("derive") {
+    if matches!(classify_builtin_attr(&list.path), BuiltinAttr::Derive) {
         let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
         if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
             for path in paths {
@@ -1843,6 +1876,220 @@ mod tests {
             }
         }
 
+        type DeriveDiagnostic = (&'static str, &'static str, &'static str);
+
+        const ITEM_MACRO_PATH_CASES: &[(&str, &[DeriveDiagnostic])] = &[
+            (
+                "mod helpers { pub use ::verin; }\n#[derive(Default)]\n#[helpers::verin::model]\npub struct Export { n: u8 }",
+                &[("Default", "model", "Export")],
+            ),
+            ("#[derive(Default)]\n#[clippy::verin::model]\npub struct Plain(pub u8);", &[]),
+            (
+                "#[derive(Default)]\n#[cfg_attr(all(), clippy::verin::model)]\npub struct PlainCond(pub u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::verin::model]\nstruct SerdeModel(u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::verin::domain]\nstruct SerdeDomain(u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::verin::closed_set]\nenum SerdeSet { V }",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize)]\n#[cfg_attr(all(), r#rustfmt::r#verin::r#domain)]\nstruct RawTool(u8);",
+                &[],
+            ),
+            ("#[derive(Default)]\n#[clippy::model]\npub struct ToolModel(u8);", &[]),
+            ("#[derive(serde::Deserialize)]\n#[clippy::other::domain]\nstruct Renamed(u8);", &[]),
+            ("#[derive(Default, serde::Deserialize)]\npub struct Neutral(u8);", &[]),
+            (
+                "use other::model;\n#[derive(serde::Deserialize)]\n#[model]\npub enum OtherModel { A }",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize)]\n#[clippy::verin::model]\n#[verin::domain(1..=2)]\npub struct Paired(u8);",
+                &[("Deserialize", "domain", "Paired")],
+            ),
+            (
+                "#[derive(serde::Deserialize)]\n#[cfg_attr(all(), clippy::verin::model)]\n#[cfg_attr(all(), ::verin::domain(1..=2))]\npub struct PairedCond(u8);",
+                &[("Deserialize", "domain", "PairedCond")],
+            ),
+            (
+                "#[derive(Default)]\n#[clippy::verin::model]\npub struct Dummy(u8);\n#[derive(Default)]\n#[verin::model]\npub struct Genuine { q: u8 }",
+                &[("Default", "model", "Genuine")],
+            ),
+            (
+                "#[derive(serde::Deserialize)]\n#[::verin::closed_set]\npub enum RootSet { A }",
+                &[("Deserialize", "closed_set", "RootSet")],
+            ),
+            (
+                "use verin::domain;\n#[derive(Deserialize)]\n#[domain(1..=2)]\npub struct Bare(u8);",
+                &[("Deserialize", "domain", "Bare")],
+            ),
+            (
+                "#[derive(Deserialize)]\n#[r#verin::r#model]\npub struct RawModel { q: u8 }",
+                &[("Deserialize", "model", "RawModel")],
+            ),
+            (
+                "extern crate verin;\n#[derive(Default)]\n#[crate::verin::model]\npub struct CrateModel { q: u8 }",
+                &[("Default", "model", "CrateModel")],
+            ),
+            (
+                "use verin::domain;\n#[derive(Deserialize)]\n#[self::domain(1..=2)]\npub struct SelfDomain(u8);",
+                &[("Deserialize", "domain", "SelfDomain")],
+            ),
+            (
+                "#[derive(Deserialize)]\n#[super::super::verin::closed_set]\npub enum SuperSet { A }",
+                &[("Deserialize", "closed_set", "SuperSet")],
+            ),
+            ("#[derive(Default)]\n#[crate::clippy::verin::model]\npub struct CrateTool(u8);", &[]),
+        ];
+
+        fn assert_exact_derive_order_diagnostics(
+            fixture: &str,
+            stem: &str,
+            cases: &[(&str, &[DeriveDiagnostic])],
+        ) {
+            let repo = create_valid_fixture_repo(fixture);
+            for (i, &(snippet, _)) in cases.iter().enumerate() {
+                write_file(
+                    repo.path(),
+                    &format!("tests/plain_consumer/src/{stem}_{i}.rs"),
+                    snippet,
+                );
+            }
+            let err = run(repo.path()).unwrap_err();
+            for (i, &(snippet, expected)) in cases.iter().enumerate() {
+                let rel = format!("tests/plain_consumer/src/{stem}_{i}.rs");
+                let prefix = format!("{rel}:");
+                let got: Vec<&str> = err.lines().filter(|line| line.starts_with(&prefix)).collect();
+                let want: Vec<String> = expected
+                    .iter()
+                    .map(|&(derive, mac, item)| {
+                        format!(
+                            "{rel}: forbidden `{derive}` derive placed above `#[verin::{mac}]` on `{item}` (place `#[verin::{mac}]` as the outermost attribute)"
+                        )
+                    })
+                    .collect();
+                assert_eq!(got, want, "snippet `{snippet}`, got:\n{err}");
+            }
+        }
+
+        #[test]
+        fn recognizes_verin_item_reexports_not_tool_metadata() {
+            assert_exact_derive_order_diagnostics(
+                "verin_v_item_path",
+                "path",
+                ITEM_MACRO_PATH_CASES,
+            );
+        }
+
+        const BUILTIN_ATTR_PATH_CASES: &[(&str, &[DeriveDiagnostic])] = &[
+            (
+                "mod helpers { pub use core::derive; }\n#[crate::helpers::derive(Default)]\n#[verin::model]\npub struct Export { n: u8 }",
+                &[("Default", "model", "Export")],
+            ),
+            ("#[rustfmt::derive(Default)]\n#[verin::model]\npub struct Count { n: u8 }", &[]),
+            (
+                "#[rustfmt::r#derive(serde::r#Deserialize)]\n#[verin::domain(1..=5)]\n#[derive(Debug)]\npub struct Score(u8);",
+                &[],
+            ),
+            (
+                "#[clippy::cfg_attr(all(), derive(serde::Deserialize))]\n#[verin::domain(1..=5)]\npub struct ClippyDomain(u8);",
+                &[],
+            ),
+            (
+                "#[cfg_attr(all(), clippy::derive(Default), r#rustfmt::r#derive(Deserialize))]\n#[verin::model]\npub struct ToolInside { n: u8 }",
+                &[],
+            ),
+            (
+                "#[rustfmt::cfg_attr(all(), cfg_attr(all(), derive(Default)), derive(Deserialize))]\n#[verin::model]\npub struct ToolOutside { n: u8 }",
+                &[],
+            ),
+            (
+                "#[derive(Default)]\n#[clippy::cfg_attr(all(), verin::model)]\npub struct PlainCond(pub u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::cfg_attr(all(), verin::model)]\nstruct SerdeModelCfg(u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::cfg_attr(all(), verin::domain)]\nstruct SerdeDomainCfg(u8);",
+                &[],
+            ),
+            (
+                "#[derive(serde::Deserialize, Debug, PartialEq, serde::Serialize)]\n#[clippy::cfg_attr(all(), verin::closed_set)]\nenum SerdeSetCfg { V }",
+                &[],
+            ),
+            (
+                "#[a::cfg_attr(all(), derive(Default))]\n#[verin::model]\nstruct Other { n: u8 }",
+                &[],
+            ),
+            (
+                "#[verin::model]\npub struct Stripped { n: u8 }\n#[verin::domain(1..=5)]\npub struct StrippedDomain(u8);\n#[verin::closed_set]\npub enum StrippedSet { A }",
+                &[],
+            ),
+            (
+                "#[verin::model]\n#[derive(Debug, Clone)]\npub struct Clean { n: u8 }\n#[derive(Default, serde::Deserialize)]\npub struct Neutral(u8);",
+                &[],
+            ),
+            (
+                "#[rustfmt::derive(Default)]\n#[clippy::cfg_attr(all(), derive(Default))]\n#[derive(Default)]\n#[verin::model]\npub struct Mixed { n: u8 }",
+                &[("Default", "model", "Mixed")],
+            ),
+            (
+                "#[cfg_attr(all(), clippy::derive(Default), derive(serde::Deserialize))]\n#[verin::domain(1..=5)]\npub struct MixedCond(u8);",
+                &[("Deserialize", "domain", "MixedCond")],
+            ),
+            (
+                "#[r#cfg_attr(all(), cfg_attr(all(), core::prelude::v1::derive(Default)))]\n#[verin::model]\npub struct Prelude { n: u8 }",
+                &[("Default", "model", "Prelude")],
+            ),
+            (
+                "#[::std::prelude::rust_2024::r#derive(serde::Deserialize)]\n#[verin::domain(1..=5)]\npub struct StdPrelude(u8);",
+                &[("Deserialize", "domain", "StdPrelude")],
+            ),
+            (
+                "#[core::derive(Deserialize)]\n#[verin::closed_set]\npub enum CoreRoot { A }",
+                &[("Deserialize", "closed_set", "CoreRoot")],
+            ),
+            (
+                "#[cfg_attr(feature = \"std\", derive(serde::Deserialize))]\n#[verin::closed_set]\npub enum KeyValue { A }",
+                &[("Deserialize", "closed_set", "KeyValue")],
+            ),
+            (
+                "#[::derive(Default)]\n#[::cfg_attr(all(), derive(serde::Deserialize))]\n#[verin::model]\npub struct Rooted { n: u8 }",
+                &[("Default", "model", "Rooted"), ("Deserialize", "model", "Rooted")],
+            ),
+            (
+                "#[derive(serde::Deserialize)]\n#[clippy::cfg_attr(all(), verin::model)]\n#[cfg_attr(all(), verin::domain(1..=2))]\npub struct PairedToolCfg(u8);",
+                &[("Deserialize", "domain", "PairedToolCfg")],
+            ),
+            (
+                "#[std::derive(Default)]\n#[core::prelude::rust_future::derive(serde::Deserialize)]\n#[verin::model]\npub struct Future { n: u8 }",
+                &[("Default", "model", "Future"), ("Deserialize", "model", "Future")],
+            ),
+            (
+                "pub use core::prelude::v1::derive;\n#[crate::derive(Default)]\n#[verin::model]\npub struct Reexport { n: u8 }",
+                &[("Default", "model", "Reexport")],
+            ),
+        ];
+
+        #[test]
+        fn reads_derive_reexports_and_cfg_attr_not_tool_metadata() {
+            assert_exact_derive_order_diagnostics(
+                "verin_v_builtin_path",
+                "builtin",
+                BUILTIN_ATTR_PATH_CASES,
+            );
+        }
+
         #[test]
         fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
             // TCB count drift + stale TCB entry.
@@ -1895,7 +2142,7 @@ mod proptests {
         use proptest::sample::select;
 
         use super::super::{
-            ForbiddenSoundnessToken, ForbiddenVerifierDirective, TcbDirective, run,
+            ForbiddenSoundnessToken, ForbiddenVerifierDirective, TcbDirective, VerinItemMacro, run,
         };
         use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
 
@@ -1961,7 +2208,7 @@ mod proptests {
         }
 
         #[test]
-        fn checks_nested_attributes_after_repetitions() {
+        fn checks_nested_attributes_and_reexports() {
             use proptest::string::string_regex;
             use proptest::test_runner::{Config, TestRunner};
 
@@ -1985,6 +2232,14 @@ mod proptests {
                         (
                             format!("macro_rules! m {{ ($($a:meta),+) => {{ #[cfg_attr(all(), $($a,)+ cfg_attr({name}, verifier::external, clippy::verifier::external))] fn f() {{}} }}; }}"),
                             "forbidden Verus TCB/soundness directive `verifier::external`",
+                        ),
+                        (
+                            format!("#[derive(Default)] #[{name}::verin::model] struct A {{ n: u8 }} #[derive(Default)] #[rustfmt::{name}::verin::model] struct B;"),
+                            "forbidden `Default` derive placed above `#[verin::model]` on `A`",
+                        ),
+                        (
+                            format!("#[cfg_attr(all(), crate::{name}::derive(Default), clippy::{name}::derive(Default))] #[verin::model] struct A {{ n: u8 }}"),
+                            "forbidden `Default` derive placed above `#[verin::model]` on `A`",
                         ),
                     ] {
                         write_file(repo.path(), rel, &source);
@@ -2012,6 +2267,7 @@ mod proptests {
                 tok in any::<ForbiddenSoundnessToken>(),
                 dir in any::<ForbiddenVerifierDirective>(),
                 tcb in any::<TcbDirective>(),
+                mac in any::<VerinItemMacro>(),
             ) {
                 // Clean repo with rich valid Rust/Verus/doc-hidden/derives/traits passes.
                 let clean = create_valid_fixture_repo("verin_vp_clean");
@@ -2056,8 +2312,17 @@ mod proptests {
                         "}\n",
                     ),
                 );
+                write_file(
+                    clean.path(),
+                    "tests/plain_consumer/src/tool_paths.rs",
+                    &format!(
+                        "#[derive(Default, serde::Deserialize)]\n#[clippy::verin::{m}]\n#[cfg_attr(all(), rustfmt::verin::{m})]\n#[clippy::{m}]\n#[clippy::cfg_attr(all(), verin::{m})]\npub struct Tool_{ident}(u8);\n#[derive(serde::Deserialize)]\n#[clippy::verin::{m}]\n#[rustfmt::cfg_attr(all(), verin::{m})]\npub enum ToolSet_{ident} {{ A }}\nuse other::model;\n#[derive(serde::Deserialize)]\n#[model]\npub enum Other_{ident} {{ A }}\n#[clippy::derive(Default, serde::Deserialize)]\n#[r#rustfmt::r#cfg_attr(all(), derive(Default), cfg_attr(all(), derive(serde::Deserialize)))]\n#[cfg_attr(all(), rustfmt::derive(Default, serde::Deserialize))]\n#[verin::{m}]\npub struct ToolDerive_{ident}(u8);\n#[rustfmt::derive(serde::Deserialize)]\n#[clippy::cfg_attr(all(), derive(serde::Deserialize))]\n#[verin::{m}]\npub enum ToolDeriveSet_{ident} {{ A }}\n",
+                        m = mac.as_str(),
+                    ),
+                );
                 write_file(clean.path(), "src/readme.txt", "ignored");
-                prop_assert!(run(clean.path()).is_ok());
+                let clean_result = run(clean.path());
+                prop_assert!(clean_result.is_ok(), "{clean_result:?}");
 
                 // Every soundness token and every forbidden verifier directive is rejected.
                 let r_tok = create_valid_fixture_repo("verin_vp_tok");
@@ -2175,6 +2440,11 @@ mod proptests {
                     ("tests/plain_consumer/src/ex.rs", "#[derive(::std::prelude::v1::Default)]\n#[verin::model]\npub struct Mp { a: u8 }", "`Default`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(serde_derive::Deserialize)]\n#[verin::domain(1..=2)]\npub struct Sd(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(serde::de::Deserialize)]\n#[verin::closed_set]\npub enum Sdm { A }", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[derive(serde::Deserialize)]\n#[clippy::verin::model]\n#[crate::verin::domain(1..=2)]\npub struct Mr(u8);", "`Deserialize` derive placed above `#[verin::domain]`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[clippy::derive(Deserialize)]\n#[core::prelude::v1::derive(Default)]\n#[verin::model]\npub struct Mpd { a: u8 }", "`Default`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[clippy::derive(Default)]\n#[::std::prelude::rust_future::r#derive(serde::Deserialize)]\n#[verin::model]\npub struct Mpf { a: u8 }", "`Deserialize`"),
+                    ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(feature = \"std\", rustfmt::derive(Deserialize), derive(Default))]\n#[verin::model]\npub struct Mkv { a: u8 }", "`Default`"),
+                    ("tests/plain_consumer/src/ex.rs", "use core::prelude::v1::derive;\n#[rustfmt::cfg_attr(all(), derive(Default))]\n#[r#cfg_attr(all(), clippy::derive(Default), self::r#derive(Deserialize))]\n#[verin::closed_set]\npub enum Cd { A }", "`Deserialize`"),
                     ("src/bad_lex.rs", "pub fn f() { \"unclosed }", "failed to lex"),
                     ("src/bad_ast.rs", "pub fn 123() {}", "failed to parse Rust AST"),
                 ];
